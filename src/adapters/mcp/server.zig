@@ -193,6 +193,12 @@ pub const Server = struct {
     /// Outbound requests awaiting a peer response, keyed by integer id. Cleared
     /// when the matching response/error arrives so late replies are ignored.
     pending_requests: std.AutoHashMap(i64, PendingRequest),
+    /// Raw inbound client frames that arrived on the serial transport while the
+    /// message loop was blocked awaiting a server→client protocol reply
+    /// (elicitation/sampling/roots). Re-entrant dispatch during that wait is
+    /// unsafe, so such frames are duped here and replayed by the message loop
+    /// once the wait returns. Owned by `allocator`.
+    deferred_requests: std.ArrayListUnmanaged([]u8),
     log_level: protocol.LogLevel = .info,
     /// Maximum accepted JSON-RPC POST body size for the built-in HTTP transport.
     pub const max_http_body_size: usize = http_runner.max_body_size;
@@ -287,6 +293,7 @@ pub const Server = struct {
             .prompts = .empty,
             .prompt_message_deinits = .init(allocator),
             .pending_requests = .init(allocator),
+            .deferred_requests = .empty,
         };
     }
 
@@ -310,6 +317,8 @@ pub const Server = struct {
         self.prompts.deinit(self.allocator);
         self.prompt_message_deinits.deinit();
         self.pending_requests.deinit();
+        for (self.deferred_requests.items) |raw| self.allocator.free(raw);
+        self.deferred_requests.deinit(self.allocator);
     }
 
     /// Frees the owned containers of a registered tool schema: nested property
@@ -527,9 +536,25 @@ pub const Server = struct {
             if (message_data) |data| {
                 try self.dispatchFrame(io, allocator, data);
             }
+            // Replay any inbound frames buffered while a dispatch was blocked on
+            // a server→client protocol reply. Dispatching a buffered frame may
+            // buffer further frames, so drain until stable.
+            try self.drainDeferredRequests(io, allocator);
         }
 
         self.state = .stopped;
+    }
+
+    /// Replays inbound frames buffered while the server was blocked awaiting a
+    /// server→client protocol reply. Each frame is dispatched through the normal
+    /// path (which may itself buffer further frames), preserving client-visible
+    /// request ordering. No-op when nothing was buffered.
+    fn drainDeferredRequests(self: *Self, io: std.Io, allocator: std.mem.Allocator) !void {
+        while (self.deferred_requests.items.len > 0) {
+            const raw = self.deferred_requests.orderedRemove(0);
+            defer self.allocator.free(raw);
+            try self.dispatchFrame(io, allocator, raw);
+        }
     }
 
     /// State shared with a tools/call worker thread. Lives on the dispatching

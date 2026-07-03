@@ -115,8 +115,9 @@ pub fn trySamplingCreateMessage(server: anytype, io: std.Io, allocator: std.mem.
 /// no transport is attached. Otherwise it allocates an outbound id, sends, and
 /// drains the serial transport against a deadline: frames not matching this id
 /// are dispatched normally (peer responses cleared, notifications handled) and
-/// nested inbound requests are rejected, so it neither deadlocks nor mis-binds a
-/// stray frame. An accepted result is cloned into `allocator` (`owns_result`).
+/// nested inbound requests are buffered for replay by the message loop, so it
+/// neither deadlocks nor mis-binds a stray frame. An accepted result is cloned
+/// into `allocator` (`owns_result`).
 pub fn requestClientProtocol(server: anytype, io: std.Io, allocator: std.mem.Allocator, request: app_ports.ProtocolRequest) !app_ports.ProtocolResponse {
     if (!supportsProtocolFeature(server, request.feature)) {
         return .{
@@ -234,23 +235,24 @@ pub fn requestClientProtocol(server: anytype, io: std.Io, allocator: std.mem.All
                     .unavailable_reason = "client returned an error response for the protocol helper request",
                 };
             },
-            .request => |inbound_request| try rejectNestedRequest(server, io, allocator, inbound_request),
+            .request => {
+                // Re-entrant dispatch on the serial transport is unsafe while we
+                // own the reader awaiting a peer reply, so buffer the raw nested
+                // frame for replay by the message loop once this wait returns.
+                // This preserves full-duplex JSON-RPC for clients (e.g. opencode)
+                // that pipeline inbound requests such as `tools/list` while we
+                // await an advisory `roots/list` reply; previously such frames
+                // were rejected with INVALID_REQUEST, which those clients treat
+                // as a hard failure to enumerate tools.
+                const buffered = try server.allocator.dupe(u8, data);
+                server.deferred_requests.append(server.allocator, buffered) catch {
+                    server.allocator.free(buffered);
+                    return error.OutOfMemory;
+                };
+            },
             .notification => |notification| try server.handleNotification(io, notification, data),
         }
     }
-}
-
-/// Refuses an inbound request that arrives while we are blocked awaiting a
-/// client protocol reply; re-entrant dispatch on the serial transport is unsafe.
-fn rejectNestedRequest(server: anytype, io: std.Io, allocator: std.mem.Allocator, request: jsonrpc.Request) !void {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const error_response = jsonrpc.createErrorResponse(
-        request.id,
-        jsonrpc.ErrorCode.INVALID_REQUEST,
-        "Server is awaiting a client protocol response; nested requests are not accepted",
-        null,
-    );
-    try server.sendResponse(io, allocator, .{ .error_response = error_response });
 }
 
 /// App-facing protocol helper adapter bound to the currently executing tools/call.

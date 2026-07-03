@@ -159,7 +159,7 @@ test "client protocol request waits for matching elicitation response" {
     try std.testing.expect(std.mem.indexOf(u8, sent, "elicitation/create") != null);
 }
 
-test "client protocol request rejects nested inbound requests while waiting for response" {
+test "client protocol request buffers nested inbound requests while waiting for response" {
     const allocator = std.testing.allocator;
     var server = Server.init(allocator, .{ .name = "protocol", .version = "1" });
     defer server.deinit();
@@ -193,9 +193,16 @@ test "client protocol request rejects nested inbound requests while waiting for 
     const sent = try joinedSent(allocator, &transport);
     defer allocator.free(sent);
     try std.testing.expect(std.mem.indexOf(u8, sent, "elicitation/create") != null);
-    try std.testing.expect(std.mem.indexOf(u8, sent, "\"id\":\"nested\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, sent, "nested requests are not accepted") != null);
+    // The nested inbound request must NOT be rejected while awaiting the reply:
+    // no INVALID_REQUEST error response is sent for it.
+    try std.testing.expect(std.mem.indexOf(u8, sent, "nested requests are not accepted") == null);
+    try std.testing.expect(std.mem.indexOf(u8, sent, "\"id\":\"nested\"") == null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"result\":{}") == null);
+    // Instead its raw frame is buffered for replay by the message loop.
+    try std.testing.expectEqual(@as(usize, 1), server.deferred_requests.items.len);
+    const buffered = server.deferred_requests.items[0];
+    try std.testing.expect(std.mem.indexOf(u8, buffered, "\"id\":\"nested\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, buffered, "\"method\":\"ping\"") != null);
 }
 
 /// Transport that never closes and always returns a non-matching notification
