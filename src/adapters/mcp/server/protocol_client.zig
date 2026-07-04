@@ -197,6 +197,10 @@ pub fn requestClientProtocol(server: anytype, io: std.Io, allocator: std.mem.All
             .status = .timeout,
             .unavailable_reason = "client protocol response was not available on the active transport",
         };
+        // The transport returns caller-owned memory; free this frame on every path
+        // (continue/return). The nested-request arm dupes into `deferred_requests`
+        // separately, so freeing the original frame here is always safe.
+        defer allocator.free(data);
         const parsed_message = jsonrpc.parseMessage(allocator, data) catch return .{
             .supported = true,
             .used = false,

@@ -170,6 +170,10 @@ pub const Server = struct {
     /// helper path so client round-trips (elicitation/sampling) fall back instead
     /// of reading the transport, which the message loop owns during that window.
     worker_active: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// Re-entrancy guard for `refreshClientRoots`: prevents a
+    /// `notifications/roots/list_changed` from nesting a second `roots/list`
+    /// wait inside one already in flight on the serial transport.
+    roots_refresh_in_flight: bool = false,
     /// Set by the message loop before spawning a worker so the worker's
     /// `handleRequest` adopts this main-loop-owned cancellation state (whose flip
     /// the loop controls) instead of a request-local one. Null on the inline path.
@@ -317,6 +321,10 @@ pub const Server = struct {
         self.prompts.deinit(self.allocator);
         self.prompt_message_deinits.deinit();
         self.pending_requests.deinit();
+        if (self.client_info) |ci| {
+            self.allocator.free(ci.name);
+            self.allocator.free(ci.version);
+        }
         for (self.deferred_requests.items) |raw| self.allocator.free(raw);
         self.deferred_requests.deinit(self.allocator);
     }
@@ -534,6 +542,7 @@ pub const Server = struct {
             };
 
             if (message_data) |data| {
+                defer allocator.free(data);
                 try self.dispatchFrame(io, allocator, data);
             }
             // Replay any inbound frames buffered while a dispatch was blocked on
@@ -550,11 +559,27 @@ pub const Server = struct {
     /// path (which may itself buffer further frames), preserving client-visible
     /// request ordering. No-op when nothing was buffered.
     fn drainDeferredRequests(self: *Self, io: std.Io, allocator: std.mem.Allocator) !void {
-        while (self.deferred_requests.items.len > 0) {
-            const raw = self.deferred_requests.orderedRemove(0);
-            defer self.allocator.free(raw);
-            try self.dispatchFrame(io, allocator, raw);
+        // Index-based drain avoids the O(n^2) shift of orderedRemove(0). Dispatching
+        // a frame may append more to the tail, so we walk by index. On any dispatch
+        // error we free the remaining buffered frames (no leak) and propagate.
+        var i: usize = 0;
+        while (i < self.deferred_requests.items.len) {
+            // Once a drained frame (e.g. `shutdown`) moves us into a terminal
+            // lifecycle state, stop dispatching further buffered requests: the
+            // MCP spec only allows initialized/cancelled/exit after shutdown.
+            // Remaining buffered frames are released by Server.deinit.
+            if (self.state == .shutting_down or self.state == .stopped) break;
+            const raw = self.deferred_requests.items[i];
+            self.dispatchFrame(io, allocator, raw) catch |err| {
+                self.allocator.free(raw);
+                for (self.deferred_requests.items[i + 1 ..]) |remaining| self.allocator.free(remaining);
+                self.deferred_requests.clearRetainingCapacity();
+                return err;
+            };
+            self.allocator.free(raw);
+            i += 1;
         }
+        self.deferred_requests.clearRetainingCapacity();
     }
 
     /// State shared with a tools/call worker thread. Lives on the dispatching
@@ -629,10 +654,12 @@ pub const Server = struct {
             return;
         };
 
-        // Received frames are not freed here: their ownership follows the same
-        // (transport-defined) contract as the inline messageLoop, which also does
-        // not free them. Only the worker_data dup, which this function owns, is
-        // freed (above).
+        // While the cancellable tool runs on a worker thread, this loop stays the
+        // sole transport reader. Each received frame is caller-owned (the
+        // transport returns owned memory): a cancel-match is read and freed
+        // immediately; any other frame is buffered for post-worker dispatch and
+        // freed after that dispatch below. Only worker_data (this function's own
+        // dupe) is freed above.
         var buffer: std.ArrayList([]const u8) = .empty;
         defer buffer.deinit(allocator);
         var reason_buf: [160]u8 = undefined;
@@ -648,8 +675,14 @@ pub const Server = struct {
             if (self.cancelReasonFor(allocator, frame, request_id, &reason_buf)) |reason_len| {
                 state.request(reason_buf[0..reason_len]);
                 cancelled = true;
+                allocator.free(frame);
             } else {
-                buffer.append(allocator, frame) catch {};
+                buffer.append(allocator, frame) catch {
+                    // OOM buffering: free the orphaned frame so it does not leak;
+                    // the client request is dropped (logged) rather than hung.
+                    allocator.free(frame);
+                    self.logError(io, "Buffered frame dropped on allocation failure");
+                };
             }
         }
 
@@ -667,8 +700,10 @@ pub const Server = struct {
         // handleMessage (a buffered cancellable call is therefore not itself
         // cancellable — an acceptable edge case, since buffering only happens
         // when a client sends frames while a prior worker is still running).
+        // Each frame is owned by `buffer`; free it once dispatched.
         for (buffer.items) |frame| {
             self.handleMessage(io, allocator, frame) catch self.logError(io, "Buffered frame handling failed");
+            allocator.free(frame);
         }
     }
 
@@ -865,10 +900,22 @@ pub const Server = struct {
                 if (obj.get("clientInfo")) |client_info_val| {
                     if (client_info_val == .object) {
                         const ci = client_info_val.object;
-                        self.client_info = .{
-                            .name = if (ci.get("name")) |n| if (n == .string) n.string else "unknown" else "unknown",
-                            .version = if (ci.get("version")) |v| if (v == .string) v.string else "0.0.0" else "0.0.0",
+                        // `request.params` is freed when `handleMessage` returns,
+                        // so the borrowed name/version strings must be copied into
+                        // the server-owned allocator before being stored; otherwise
+                        // `self.client_info` would dangle for the server's lifetime.
+                        const name_src = if (ci.get("name")) |n| if (n == .string) n.string else "unknown" else "unknown";
+                        const version_src = if (ci.get("version")) |v| if (v == .string) v.string else "0.0.0" else "0.0.0";
+                        const name_owned = try self.allocator.dupe(u8, name_src);
+                        const version_owned = self.allocator.dupe(u8, version_src) catch {
+                            self.allocator.free(name_owned);
+                            return error.OutOfMemory;
                         };
+                        if (self.client_info) |prev| {
+                            self.allocator.free(prev.name);
+                            self.allocator.free(prev.version);
+                        }
+                        self.client_info = .{ .name = name_owned, .version = version_owned };
                     }
                 }
                 if (obj.get("capabilities")) |capabilities_val| {
@@ -1695,6 +1742,13 @@ pub const Server = struct {
     pub fn refreshClientRoots(self: *Self, io: std.Io, allocator: std.mem.Allocator) void {
         const sink = self.roots_sync orelse return;
         if (!self.supportsRoots() or self.transport == null) return;
+        // Re-entrancy guard: a `notifications/roots/list_changed` arriving while
+        // we are already mid-`roots/list` wait would nest a second wait on the
+        // serial transport and consume the outer reply, starving the outer call
+        // to its 3s timeout. Drop the re-entrant refresh instead.
+        if (self.roots_refresh_in_flight) return;
+        self.roots_refresh_in_flight = true;
+        defer self.roots_refresh_in_flight = false;
 
         const response = self.requestClientProtocol(io, allocator, .{
             .feature = .roots,

@@ -46,12 +46,12 @@ const ScriptTransport = struct {
     }
 
     /// Receives a JSON-RPC message through the transport vtable.
-    fn receiveVtable(ptr: *anyopaque, _: std.Io, _: std.mem.Allocator) mcp.transport.Transport.ReceiveError!?[]const u8 {
+    fn receiveVtable(ptr: *anyopaque, _: std.Io, allocator: std.mem.Allocator) mcp.transport.Transport.ReceiveError!?[]const u8 {
         const self: *ScriptTransport = @ptrCast(@alignCast(ptr));
         if (self.index >= self.messages.len) return error.EndOfStream;
         const message = self.messages[self.index];
         self.index += 1;
-        return message;
+        return allocator.dupe(u8, message) catch return error.OutOfMemory;
     }
 
     /// Closes the transport through the transport vtable.

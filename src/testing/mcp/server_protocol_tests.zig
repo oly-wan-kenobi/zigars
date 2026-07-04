@@ -40,12 +40,14 @@ const ScriptTransport = struct {
         };
     }
 
-    fn receiveVtable(ptr: *anyopaque, _: std.Io, _: std.mem.Allocator) mcp.transport.Transport.ReceiveError!?[]const u8 {
+    fn receiveVtable(ptr: *anyopaque, _: std.Io, allocator: std.mem.Allocator) mcp.transport.Transport.ReceiveError!?[]const u8 {
         const self: *ScriptTransport = @ptrCast(@alignCast(ptr));
         if (self.index >= self.messages.len) return error.EndOfStream;
         const message = self.messages[self.index];
         self.index += 1;
-        return message;
+        // Return caller-owned memory: the protocol wait loop frees each received
+        // frame, matching the production transport's ownership contract.
+        return allocator.dupe(u8, message) catch return error.OutOfMemory;
     }
 
     fn closeVtable(_: *anyopaque) void {}
@@ -224,12 +226,11 @@ const StreamingNonMatchingTransport = struct {
 
     fn sendVtable(_: *anyopaque, _: std.Io, _: std.mem.Allocator, _: []const u8) mcp.transport.Transport.SendError!void {}
 
-    fn receiveVtable(ptr: *anyopaque, _: std.Io, _: std.mem.Allocator) mcp.transport.Transport.ReceiveError!?[]const u8 {
+    fn receiveVtable(ptr: *anyopaque, _: std.Io, allocator: std.mem.Allocator) mcp.transport.Transport.ReceiveError!?[]const u8 {
         const self: *StreamingNonMatchingTransport = @ptrCast(@alignCast(ptr));
         self.receives += 1;
-        // Borrow the static frame (matching ScriptTransport's convention); the
-        // wait loop does not own/free received frames.
-        return self.frame;
+        // Return caller-owned memory: the wait loop frees each received frame.
+        return allocator.dupe(u8, self.frame) catch return error.OutOfMemory;
     }
 
     fn closeVtable(_: *anyopaque) void {}

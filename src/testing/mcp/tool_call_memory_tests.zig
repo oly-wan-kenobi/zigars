@@ -45,10 +45,10 @@ const CaptureTransport = struct {
     }
 
     /// Dequeues the next inbound JSON-RPC message.
-    fn receive(self: *CaptureTransport, _: std.Io, _: std.mem.Allocator) mcp.transport.Transport.ReceiveError!?[]const u8 {
+    fn receive(self: *CaptureTransport, _: std.Io, allocator: std.mem.Allocator) mcp.transport.Transport.ReceiveError!?[]const u8 {
         if (self.index >= self.messages.len) return error.EndOfStream;
         defer self.index += 1;
-        return self.messages[self.index];
+        return allocator.dupe(u8, self.messages[self.index]) catch return error.OutOfMemory;
     }
 
     /// Marks the scripted transport closed.

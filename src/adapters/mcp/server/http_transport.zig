@@ -23,10 +23,23 @@ pub const HttpRequestTransport = struct {
 
     /// Captures an owned copy of the serialized JSON-RPC response. Last write
     /// wins: a prior captured message is freed so only the final send becomes the
-    /// HTTP reply body.
+    /// HTTP reply body. Server→client *request* frames (e.g. an advisory
+    /// `roots/list` triggered by `notifications/initialized`) are dropped: the
+    /// one-shot HTTP transport cannot service a round trip, and capturing such a
+    /// frame as the HTTP body would corrupt the reply with a request payload.
     pub fn send(self: *Self, _: std.Io, allocator: std.mem.Allocator, message: []const u8) transport_mod.Transport.SendError!void {
         // Keep this logic centralized so callers observe one consistent behavior path.
         if (self.is_closed) return transport_mod.Transport.SendError.ConnectionClosed;
+
+        // Drop server→client *request* frames (e.g. an advisory `roots/list`
+        // triggered by `notifications/initialized`): the one-shot HTTP transport
+        // cannot service a round trip, and capturing such a frame as the HTTP
+        // body would corrupt the reply with a request payload. Responses,
+        // errors, and notifications are still captured.
+        if (mcp.jsonrpc.parseMessage(allocator, message)) |parsed| {
+            defer parsed.deinit();
+            if (parsed.message == .request) return;
+        } else |_| {}
 
         const owned = allocator.dupe(u8, message) catch return transport_mod.Transport.SendError.OutOfMemory;
         if (self.response_message) |old| {
