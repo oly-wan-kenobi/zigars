@@ -92,6 +92,20 @@ test("prints version to stderr only", async () => {
   assert.equal(result.stderr, `${packageJson.version}\n`);
 });
 
+test("ignores --help and --version when they are not the first argument", async () => {
+  const result = await captureRun(["--workspace", "/tmp/example", "--help"], {
+    installZigars: async () => "/cache/zigars",
+    spawn: () => createChild({ code: 7 }),
+    stdio: "pipe",
+  });
+
+  // The spawn proceeded (code 7 from the mock child) instead of exiting 0 with
+  // help text: that proves --help was ignored when not the first argument. We
+  // don't assert on stdout here because captureRun intercepts process.stdout,
+  // which under `node --test` also carries the test runner's own IPC frames.
+  assert.equal(result.code, 7);
+});
+
 test("bin entrypoint runs the CLI wrapper", () => {
   const result = spawnSync(process.execPath, [
     path.join(process.cwd(), "bin", "zigars-mcp.js"),

@@ -1,5 +1,29 @@
+const VALUE_TAKING_FLAGS: ReadonlySet<string> = new Set([
+  "--workspace",
+  "--cache-dir",
+  "--zig-path",
+  "--zls-path",
+  "--zls-timeout-ms",
+  "--zwanzig-path",
+  "--zflame-path",
+  "--diff-folded-path",
+  "--host",
+  "--port",
+  "--timeout-ms",
+]);
+
 export function hasTransport(args: string[]): boolean {
-  return args.some((arg) => arg === "--transport" || arg.startsWith("--transport="));
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (VALUE_TAKING_FLAGS.has(arg)) {
+      i++;
+      continue;
+    }
+    if (arg === "--transport" || arg.startsWith("--transport=")) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function normalizeZigarsArgs(args: unknown): string[] {

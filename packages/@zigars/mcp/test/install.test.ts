@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { sha256 } from "../src/checksums";
-import { assertContainedRegularFile, installZigars, isContainedWithin, verifiedCachedExecutable } from "../src/install";
+import { assertContainedRegularFile, installZigars, isContainedWithin, userCacheRoot, verifiedCachedExecutable } from "../src/install";
 import { resolveHostTarget } from "../src/targets";
 
 const target = resolveHostTarget({ platform: "linux", arch: "x64" });
@@ -112,6 +112,130 @@ test("downloads, verifies, extracts, and caches executable", async () => {
       "https://github.com/oly-wan-kenobi/zigars/releases/download/v0.2.0/zigars-x86_64-linux-musl.tar.gz",
     ]);
     assert.equal(await fs.promises.readFile(executablePath, "utf8"), "executable");
+  });
+});
+
+test("second install reuses the freshly written cache without invoking fetch", async () => {
+  await withTempDir(async (cacheRoot) => {
+    const archive = Buffer.from("archive bytes");
+    let fetchCount = 0;
+    const fetchImpl = async (url: string) => {
+      fetchCount += 1;
+      if (url.endsWith("zigars-checksums.txt")) {
+        return response(`${sha256(archive)}  ${target.archiveName}\n`);
+      }
+      return response(archive);
+    };
+    const spawnSync = (command: string, args: string[]) => {
+      assert.equal(command, "tar");
+      const destination = args[3];
+      fs.mkdirSync(destination, { recursive: true });
+      fs.writeFileSync(path.join(destination, "zigars"), "executable");
+      return { status: 0, stderr: "" };
+    };
+
+    const first = await installZigars(target, {
+      version: "0.2.0",
+      cacheRoot,
+      fetch: fetchImpl,
+      spawnSync,
+    });
+    assert.equal(fetchCount, 2);
+    assert.equal(await fs.promises.readFile(first, "utf8"), "executable");
+
+    const second = await installZigars(target, {
+      version: "0.2.0",
+      cacheRoot,
+      fetch: fetchImpl,
+      spawnSync,
+    });
+    assert.equal(fetchCount, 2);
+    assert.equal(second, first);
+  });
+});
+
+test("marker written by install stores the executable sha256 (not the archive sha256)", async () => {
+  await withTempDir(async (cacheRoot) => {
+    const archive = Buffer.from("archive bytes");
+    const executableBytes = Buffer.from("executable");
+    const executablePath = await installZigars(target, {
+      version: "0.2.0",
+      cacheRoot,
+      fetch: async (url) => {
+        if (url.endsWith("zigars-checksums.txt")) {
+          return response(`${sha256(archive)}  ${target.archiveName}\n`);
+        }
+        return response(archive);
+      },
+      spawnSync: (command, args) => {
+        const destination = args[3];
+        fs.mkdirSync(destination, { recursive: true });
+        fs.writeFileSync(path.join(destination, "zigars"), executableBytes);
+        return { status: 0, stderr: "" };
+      },
+    });
+
+    const installDir = path.dirname(executablePath);
+    const marker = JSON.parse(await fs.promises.readFile(path.join(installDir, "install.json"), "utf8")) as { sha256: string };
+    assert.equal(marker.sha256, sha256(executableBytes));
+    assert.notEqual(marker.sha256, sha256(archive));
+  });
+});
+
+test("retries transient 5xx failures and surfaces 404 without retry", async () => {
+  await withTempDir(async (cacheRoot) => {
+    const archive = Buffer.from("archive bytes");
+    let checksumAttempts = 0;
+    let archiveAttempts = 0;
+
+    await installZigars(target, {
+      version: "0.2.0",
+      cacheRoot,
+      fetch: async (url) => {
+        if (url.endsWith("zigars-checksums.txt")) {
+          checksumAttempts += 1;
+          if (checksumAttempts === 1) {
+            return response("server exploding", { ok: false, status: 503 });
+          }
+          return response(`${sha256(archive)}  ${target.archiveName}\n`);
+        }
+        archiveAttempts += 1;
+        if (archiveAttempts === 1) {
+          return response("gateway hiccup", { ok: false, status: 502 });
+        }
+        return response(archive);
+      },
+      spawnSync: (command, args) => {
+        const destination = args[3];
+        fs.mkdirSync(destination, { recursive: true });
+        fs.writeFileSync(path.join(destination, "zigars"), "executable");
+        return { status: 0, stderr: "" };
+      },
+    });
+
+    assert.equal(checksumAttempts, 2);
+    assert.equal(archiveAttempts, 2);
+  });
+});
+
+test("does not retry a 404 and propagates the download error", async () => {
+  await withTempDir(async (cacheRoot) => {
+    let checksumAttempts = 0;
+    await assert.rejects(
+      () => installZigars(target, {
+        version: "0.2.0",
+        cacheRoot,
+        fetch: async (url) => {
+          if (url.endsWith("zigars-checksums.txt")) {
+            checksumAttempts += 1;
+            return response("not found", { ok: false, status: 404 });
+          }
+          throw new Error("archive fetch should not be reached");
+        },
+      }),
+      { name: "InstallError", code: "ERR_ZIGARS_DOWNLOAD" },
+    );
+    assert.equal(checksumAttempts, 1);
   });
 });
 
@@ -286,4 +410,27 @@ test("re-downloads when a cached binary is byte-tampered despite a matching mark
     // The tampered bytes are gone; the cache now holds the freshly verified executable.
     assert.equal(await fs.promises.readFile(executablePath, "utf8"), "fresh executable");
   });
+});
+
+test("userCacheRoot accepts absolute cache env paths", () => {
+  assert.equal(
+    userCacheRoot({ ZIGARS_MCP_CACHE_DIR: "/custom/cache" }, "linux"),
+    "/custom/cache",
+  );
+  assert.equal(
+    userCacheRoot({ XDG_CACHE_HOME: "/custom/xdg" }, "linux"),
+    path.join("/custom/xdg", "zigars-mcp"),
+  );
+});
+
+test("userCacheRoot ignores relative cache env paths and warns on stderr", () => {
+  const warnings: string[] = [];
+  const stderr = { write: (chunk: string | Uint8Array) => { warnings.push(chunk.toString()); return true; } };
+
+  const linuxDefault = path.join(os.homedir(), ".cache", "zigars-mcp");
+  assert.equal(userCacheRoot({ ZIGARS_MCP_CACHE_DIR: "relative/cache" }, "linux", stderr), linuxDefault);
+  assert.equal(userCacheRoot({ XDG_CACHE_HOME: "relative/xdg" }, "linux", stderr), linuxDefault);
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[0], /ZIGARS_MCP_CACHE_DIR must be an absolute path/);
+  assert.match(warnings[1], /XDG_CACHE_HOME must be an absolute path/);
 });

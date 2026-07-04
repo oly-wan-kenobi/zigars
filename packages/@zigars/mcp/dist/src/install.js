@@ -61,9 +61,12 @@ class InstallError extends Error {
     }
 }
 exports.InstallError = InstallError;
-function userCacheRoot(env = process.env, platform = process.platform) {
+function userCacheRoot(env = process.env, platform = process.platform, stderr) {
     if (env.ZIGARS_MCP_CACHE_DIR) {
-        return env.ZIGARS_MCP_CACHE_DIR;
+        if (node_path_1.default.isAbsolute(env.ZIGARS_MCP_CACHE_DIR)) {
+            return env.ZIGARS_MCP_CACHE_DIR;
+        }
+        stderr?.write("zigars-mcp: ZIGARS_MCP_CACHE_DIR must be an absolute path; ignoring it and using the default cache location.\n");
     }
     if (platform === "win32") {
         return node_path_1.default.join(env.LOCALAPPDATA ?? env.APPDATA ?? node_path_1.default.join(node_os_1.default.homedir(), "AppData", "Local"), "zigars-mcp");
@@ -71,7 +74,13 @@ function userCacheRoot(env = process.env, platform = process.platform) {
     if (platform === "darwin") {
         return node_path_1.default.join(node_os_1.default.homedir(), "Library", "Caches", "zigars-mcp");
     }
-    return node_path_1.default.join(env.XDG_CACHE_HOME ?? node_path_1.default.join(node_os_1.default.homedir(), ".cache"), "zigars-mcp");
+    if (env.XDG_CACHE_HOME) {
+        if (node_path_1.default.isAbsolute(env.XDG_CACHE_HOME)) {
+            return node_path_1.default.join(env.XDG_CACHE_HOME, "zigars-mcp");
+        }
+        stderr?.write("zigars-mcp: XDG_CACHE_HOME must be an absolute path; ignoring it and using the default cache location.\n");
+    }
+    return node_path_1.default.join(node_os_1.default.homedir(), ".cache", "zigars-mcp");
 }
 function installDirFor(cacheRoot, version, target) {
     return node_path_1.default.join(cacheRoot, version, `${target.platform}-${target.arch}`);
@@ -85,7 +94,7 @@ function markerPath(installDir) {
 // file between this check and the spawn in cli.ts. The cache dir is therefore a trust
 // boundary equivalent to any local binary on PATH; defending it further is out of scope
 // for a shim that ultimately execs a file from disk.
-async function verifiedCachedExecutable(installDir, version, target, fsp = node_fs_1.default.promises) {
+async function verifiedCachedExecutable(installDir, version, target, fsp = node_fs_1.default.promises, stderr) {
     const executablePath = node_path_1.default.join(installDir, target.executableName);
     try {
         const [markerText, executableStat, executableBytes] = await Promise.all([
@@ -98,33 +107,90 @@ async function verifiedCachedExecutable(installDir, version, target, fsp = node_
             && marker.version === version
             && marker.archiveName === target.archiveName
             && marker.executableName === target.executableName
-            && typeof marker.sha256 === "string"
-            && (0, checksums_1.sha256Equals)((0, checksums_1.sha256)(executableBytes), marker.sha256)) {
-            return executablePath;
+            && typeof marker.sha256 === "string") {
+            if ((0, checksums_1.sha256Equals)((0, checksums_1.sha256)(executableBytes), marker.sha256)) {
+                return executablePath;
+            }
+            stderr?.write(`zigars-mcp: cached executable at ${executablePath} did not match its install marker; re-downloading.\n`);
         }
     }
-    catch {
+    catch (error) {
+        stderr?.write(`zigars-mcp: cached install marker at ${markerPath(installDir)} was unreadable (${error instanceof Error ? error.message : String(error)}); re-downloading.\n`);
         return null;
     }
     return null;
 }
-async function fetchText(url, fetchImpl) {
-    const response = await fetchImpl(url);
-    if (!response.ok) {
+const MAX_FETCH_ATTEMPTS = 3;
+const FETCH_BACKOFF_BASE_MS = 200;
+const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
+function isRetriableStatus(status) {
+    return status === 429 || status >= 500;
+}
+function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+function parseContentLength(value) {
+    if (typeof value !== "string" || value.length === 0) {
+        return null;
+    }
+    const normalized = value.trim();
+    if (!/^\d+$/.test(normalized)) {
+        return null;
+    }
+    const parsed = Number(normalized);
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+async function readResponse(url, fetchImpl, read) {
+    let lastError;
+    for (let attempt = 1; attempt <= MAX_FETCH_ATTEMPTS; attempt++) {
+        let response;
+        try {
+            response = await fetchImpl(url);
+        }
+        catch (error) {
+            lastError = error;
+            if (attempt < MAX_FETCH_ATTEMPTS) {
+                await sleep(FETCH_BACKOFF_BASE_MS * 2 ** (attempt - 1));
+                continue;
+            }
+            break;
+        }
+        if (response.ok) {
+            return await read(response);
+        }
+        if (isRetriableStatus(response.status)) {
+            lastError = new InstallError(`Failed to download ${url}: HTTP ${response.status}`, {
+                code: "ERR_ZIGARS_DOWNLOAD",
+            });
+            if (attempt < MAX_FETCH_ATTEMPTS) {
+                await sleep(FETCH_BACKOFF_BASE_MS * 2 ** (attempt - 1));
+                continue;
+            }
+            break;
+        }
         throw new InstallError(`Failed to download ${url}: HTTP ${response.status}`, {
             code: "ERR_ZIGARS_DOWNLOAD",
         });
     }
-    return response.text();
+    throw lastError instanceof InstallError
+        ? lastError
+        : new InstallError(`Failed to download ${url}: ${lastError instanceof Error ? lastError.message : String(lastError)}`, { code: "ERR_ZIGARS_DOWNLOAD", cause: lastError });
+}
+async function fetchText(url, fetchImpl) {
+    return readResponse(url, fetchImpl, (response) => response.text());
 }
 async function fetchBuffer(url, fetchImpl) {
-    const response = await fetchImpl(url);
-    if (!response.ok) {
-        throw new InstallError(`Failed to download ${url}: HTTP ${response.status}`, {
-            code: "ERR_ZIGARS_DOWNLOAD",
-        });
-    }
-    return Buffer.from(await response.arrayBuffer());
+    return readResponse(url, fetchImpl, async (response) => {
+        const declaredLength = parseContentLength(response.headers?.get("content-length"));
+        if (declaredLength !== null && declaredLength > MAX_ARCHIVE_BYTES) {
+            throw new InstallError(`Archive at ${url} reports ${declaredLength} bytes, exceeding the ${MAX_ARCHIVE_BYTES}-byte cap`, { code: "ERR_ZIGARS_DOWNLOAD_TOO_LARGE" });
+        }
+        const buffer = Buffer.from(await response.arrayBuffer());
+        if (buffer.length > MAX_ARCHIVE_BYTES) {
+            throw new InstallError(`Archive at ${url} is ${buffer.length} bytes, exceeding the ${MAX_ARCHIVE_BYTES}-byte cap`, { code: "ERR_ZIGARS_DOWNLOAD_TOO_LARGE" });
+        }
+        return buffer;
+    });
 }
 async function findExecutable(root, executableName, fsp = node_fs_1.default.promises) {
     const entries = await fsp.readdir(root, { withFileTypes: true });
@@ -164,6 +230,13 @@ async function assertContainedRegularFile(candidate, containerDir, fsp = node_fs
         });
     }
 }
+function scrubArchivePath(stderrText, sensitivePath) {
+    if (!sensitivePath || !stderrText.includes(sensitivePath)) {
+        return stderrText;
+    }
+    const escaped = sensitivePath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return stderrText.replace(new RegExp(escaped, "g"), "<cachedir>");
+}
 function extractArchive(archivePath, destination, spawnSyncImpl = childProcess.spawnSync) {
     const result = spawnSyncImpl("tar", ["-xzf", archivePath, "-C", destination], {
         shell: false,
@@ -178,11 +251,30 @@ function extractArchive(archivePath, destination, spawnSyncImpl = childProcess.s
     }
     if (result.status !== 0) {
         const stderr = result.stderr?.toString();
-        const detail = stderr ? `: ${stderr.trim()}` : "";
+        const detail = stderr ? `: ${scrubArchivePath(stderr.trim(), destination)}` : "";
         throw new InstallError(`Failed to extract zigars archive${detail}`, {
             code: "ERR_ZIGARS_EXTRACT",
         });
     }
+}
+async function replaceDir(src, dest, fsp) {
+    try {
+        await fsp.rename(src, dest);
+        return;
+    }
+    catch {
+        // dest exists and is non-empty, or is held open on Windows. Retire it.
+    }
+    const retired = `${dest}.old-${Date.now()}-${process.pid}`;
+    await fsp.rename(dest, retired);
+    try {
+        await fsp.rename(src, dest);
+    }
+    catch (error) {
+        await fsp.rename(retired, dest).catch(() => { });
+        throw error;
+    }
+    await fsp.rm(retired, { recursive: true, force: true }).catch(() => { });
 }
 async function installZigars(target, options = {}) {
     const version = options.version;
@@ -196,9 +288,10 @@ async function installZigars(target, options = {}) {
         });
     }
     const fetchImpl = options.fetch ?? ((url) => globalThis.fetch(url));
-    const cacheRoot = options.cacheRoot ?? userCacheRoot(options.env ?? process.env, options.platform ?? process.platform);
+    const stderrSink = options.stderr ?? process.stderr;
+    const cacheRoot = options.cacheRoot ?? userCacheRoot(options.env ?? process.env, options.platform ?? process.platform, stderrSink);
     const installDir = installDirFor(cacheRoot, version, target);
-    const cached = await verifiedCachedExecutable(installDir, version, target, fsp);
+    const cached = await verifiedCachedExecutable(installDir, version, target, fsp, stderrSink);
     if (cached) {
         return cached;
     }
@@ -206,7 +299,7 @@ async function installZigars(target, options = {}) {
     const checksumsText = await fetchText((0, releases_1.checksumUrl)(version), fetchImpl);
     const expectedChecksum = (0, checksums_1.checksumForArchive)((0, checksums_1.parseChecksums)(checksumsText), target.archiveName);
     const archiveBuffer = await fetchBuffer((0, releases_1.releaseAssetUrl)(version, target.archiveName), fetchImpl);
-    const actualChecksum = (0, checksums_1.verifySha256)(archiveBuffer, expectedChecksum, target.archiveName);
+    (0, checksums_1.verifySha256)(archiveBuffer, expectedChecksum, target.archiveName);
     const tempRoot = await fsp.mkdtemp(node_path_1.default.join(cacheRoot, ".install-"));
     const extractedDir = node_path_1.default.join(tempRoot, "extracted");
     const stagedDir = node_path_1.default.join(tempRoot, "staged");
@@ -228,15 +321,15 @@ async function installZigars(target, options = {}) {
         if (target.platform !== "win32") {
             await fsp.chmod(stagedExecutable, 0o755);
         }
+        const executableSha = (0, checksums_1.sha256)(await fsp.readFile(stagedExecutable));
         await fsp.writeFile(markerPath(stagedDir), `${JSON.stringify({
             version,
             archiveName: target.archiveName,
             executableName: target.executableName,
-            sha256: actualChecksum,
+            sha256: executableSha,
         }, null, 2)}\n`);
         await fsp.mkdir(node_path_1.default.dirname(installDir), { recursive: true });
-        await fsp.rm(installDir, { recursive: true, force: true });
-        await fsp.rename(stagedDir, installDir);
+        await replaceDir(stagedDir, installDir, fsp);
         return node_path_1.default.join(installDir, target.executableName);
     }
     finally {

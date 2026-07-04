@@ -52,13 +52,14 @@ export interface RunOptions extends InstallOptions {
 export async function run(argv: unknown, options: RunOptions = {}): Promise<number> {
   const stderr = options.stderr ?? process.stderr;
   const args = Array.isArray(argv) ? argv : [];
+  const first = args[0];
 
-  if (args.includes("--help") || args.includes("-h")) {
+  if (first === "--help" || first === "-h") {
     stderr.write(`${formatUsage()}\n`);
     return 0;
   }
 
-  if (args.includes("--version")) {
+  if (first === "--version") {
     stderr.write(`${packageJson.version}\n`);
     return 0;
   }
@@ -77,6 +78,7 @@ export async function run(argv: unknown, options: RunOptions = {}): Promise<numb
       fsPromises: options.fsPromises,
       platform: options.platform,
       spawnSync: options.spawnSync,
+      stderr,
     });
     const child = (options.spawn ?? childProcess.spawn)(executablePath, zigarsArgs, {
       shell: false,

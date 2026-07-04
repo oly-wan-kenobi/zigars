@@ -16,6 +16,20 @@ test("preserves explicit transport flag and forwards args unchanged", () => {
   assert.deepEqual(normalizeZigarsArgs(args), args);
 });
 
+test("does not mistake a value of a value-taking flag for --transport", () => {
+  assert.equal(hasTransport(["--workspace", "--transport"]), false);
+  assert.equal(hasTransport(["--zig-path", "--transport", "--cache-dir", "/x"]), false);
+  assert.equal(hasTransport(["--workspace", "/tmp", "--transport=stdio"]), true);
+  assert.equal(hasTransport(["--workspace", "/path", "--transport", "stdio"]), true);
+});
+
+test("normalizes to stdio when a path value collides with the transport flag name", () => {
+  assert.deepEqual(
+    normalizeZigarsArgs(["--workspace", "--transport"]),
+    ["--transport", "stdio", "--workspace", "--transport"],
+  );
+});
+
 test("preserves explicit transport assignment", () => {
   const args = ["--transport=stdio", "--workspace", "/tmp/example"];
 

@@ -73,11 +73,12 @@ function waitForChild(child) {
 async function run(argv, options = {}) {
     const stderr = options.stderr ?? process.stderr;
     const args = Array.isArray(argv) ? argv : [];
-    if (args.includes("--help") || args.includes("-h")) {
+    const first = args[0];
+    if (first === "--help" || first === "-h") {
         stderr.write(`${formatUsage()}\n`);
         return 0;
     }
-    if (args.includes("--version")) {
+    if (first === "--version") {
         stderr.write(`${package_json_1.default.version}\n`);
         return 0;
     }
@@ -95,6 +96,7 @@ async function run(argv, options = {}) {
             fsPromises: options.fsPromises,
             platform: options.platform,
             spawnSync: options.spawnSync,
+            stderr,
         });
         const child = (options.spawn ?? childProcess.spawn)(executablePath, zigarsArgs, {
             shell: false,

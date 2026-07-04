@@ -2,8 +2,31 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.hasTransport = hasTransport;
 exports.normalizeZigarsArgs = normalizeZigarsArgs;
+const VALUE_TAKING_FLAGS = new Set([
+    "--workspace",
+    "--cache-dir",
+    "--zig-path",
+    "--zls-path",
+    "--zls-timeout-ms",
+    "--zwanzig-path",
+    "--zflame-path",
+    "--diff-folded-path",
+    "--host",
+    "--port",
+    "--timeout-ms",
+]);
 function hasTransport(args) {
-    return args.some((arg) => arg === "--transport" || arg.startsWith("--transport="));
+    for (let i = 0; i < args.length; i++) {
+        const arg = args[i];
+        if (VALUE_TAKING_FLAGS.has(arg)) {
+            i++;
+            continue;
+        }
+        if (arg === "--transport" || arg.startsWith("--transport=")) {
+            return true;
+        }
+    }
+    return false;
 }
 function normalizeZigarsArgs(args) {
     if (!Array.isArray(args)) {
