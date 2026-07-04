@@ -55,6 +55,7 @@ test "duplicate LSP response replaces pending response buffer" {
     defer alloc.destroy(removed);
     defer if (removed.response) |response| alloc.free(response);
     try std.testing.expect(std.mem.indexOf(u8, removed.response.?, "second") != null);
+    try std.testing.expect(!removed.response_oom);
 }
 
 test "setLogger swaps logger and disabled sink remains quiet" {
@@ -90,7 +91,41 @@ test "storePendingResponseLocked handles allocation failure and signals waiter" 
 
     client.allocator = alloc;
     try std.testing.expect(pending.response == null);
+    try std.testing.expect(pending.response_oom);
     try pending.event.waitTimeout(io, .{ .duration = .{ .raw = std.Io.Duration.fromMilliseconds(1), .clock = .awake } });
+}
+
+test "storePendingResponseLocked clears response_oom after a recovering successful store" {
+    const alloc = std.testing.allocator;
+    const io = testIo();
+    var client = LspClient.init(alloc, io);
+    defer {
+        client.allocator = alloc;
+        client.deinit();
+    }
+    client.setLogger(logging.Logger.disabled());
+
+    const pending = try alloc.create(PendingRequest);
+    pending.* = .{ .allocator = alloc };
+    try client.pending.put(alloc, 41, pending);
+
+    // First store fails the dupe, leaving response null and the OOM marker set.
+    var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = 0 });
+    client.allocator = failing.allocator();
+    client.pending_mutex.lock();
+    access.storePendingResponseLocked(&client, 41, "{\"jsonrpc\":\"2.0\",\"id\":41,\"result\":true}");
+    client.pending_mutex.unlock();
+    client.allocator = alloc;
+    try std.testing.expect(pending.response == null);
+    try std.testing.expect(pending.response_oom);
+
+    // A subsequent successful store must clear the marker so the waiter does
+    // not mistake a recovered response for an OOM.
+    client.pending_mutex.lock();
+    access.storePendingResponseLocked(&client, 41, "{\"jsonrpc\":\"2.0\",\"id\":41,\"result\":true}");
+    client.pending_mutex.unlock();
+    try std.testing.expect(pending.response != null);
+    try std.testing.expect(!pending.response_oom);
 }
 
 test "signalAllPending wakes every outstanding request" {

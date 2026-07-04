@@ -38,6 +38,7 @@ pub const ZlsProcess = struct {
             .stdout = .pipe,
             .stderr = .pipe,
         });
+        errdefer self.child = null;
         _ = &child;
         self.child = child;
     }

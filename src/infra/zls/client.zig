@@ -23,6 +23,9 @@ const PendingRequest = struct {
     response: ?[]const u8 = null,
     event: std.Io.Event = .unset,
     allocator: std.mem.Allocator,
+    /// Set when the response dupe allocation failed so the waiter can surface
+    /// error.OutOfMemory instead of the misleading error.NoResponse.
+    response_oom: bool = false,
 };
 
 /// LSP Client: manages request/response correlation with the ZLS child process.
@@ -250,6 +253,7 @@ pub const LspClient = struct {
         const removed = self.takePending(id) orelse return error.NoResponse;
         defer self.allocator.destroy(removed);
         const response = removed.response orelse {
+            if (removed.response_oom) return error.OutOfMemory;
             return error.NoResponse;
         };
 
@@ -424,9 +428,13 @@ pub const LspClient = struct {
                 p.response = null;
             }
             p.response = self.allocator.dupe(u8, data) catch blk: {
+                // Mark the slot so the waiter surfaces error.OutOfMemory rather
+                // than the misleading error.NoResponse on a null response.
+                p.response_oom = true;
                 self.rememberLastError("OutOfMemory");
                 break :blk null;
             };
+            if (p.response != null) p.response_oom = false;
             p.event.set(self.io);
         }
     }

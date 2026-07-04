@@ -127,8 +127,12 @@ pub fn start(state: *State, slots: Slots, config: Config) !void {
     defer config.allocator.free(workspace_uri);
     const response = try required_slots.client.*.?.initialize(config.allocator, workspace_uri);
     defer config.allocator.free(response);
+    // Dupe into a local first so a dupe OOM cannot leave initialize_response
+    // pointing at already-freed memory (state.deinit would then double-free it).
+    const copied = try config.allocator.dupe(u8, response);
+    errdefer config.allocator.free(copied);
     if (state.initialize_response) |old| config.allocator.free(old);
-    state.initialize_response = try config.allocator.dupe(u8, response);
+    state.initialize_response = copied;
 
     const replay_existing_documents = required_slots.documents.* != null;
     if (required_slots.documents.* == null) {
@@ -144,7 +148,10 @@ pub fn start(state: *State, slots: Slots, config: Config) !void {
     recordStatus(state, config);
 
     if (replay_existing_documents) {
-        _ = required_slots.documents.*.?.reopenAll(&(required_slots.client.*.?));
+        const reopen_summary = required_slots.documents.*.?.reopenAll(&(required_slots.client.*.?));
+        if (reopen_summary.failed > 0 or reopen_summary.skipped > 0) {
+            config.logger.warn("session", "document reopen replay had failures: {d} attempted, {d} failed, {d} skipped", .{ reopen_summary.attempted, reopen_summary.failed, reopen_summary.skipped });
+        }
     }
 }
 
