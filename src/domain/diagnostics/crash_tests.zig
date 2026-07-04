@@ -26,3 +26,15 @@ test "failure classifier and panic message preserve historic labels" {
     try std.testing.expect(crash.containsAny("hello sanitizer", &.{ "none", "sanitizer" }));
     try std.testing.expect(!crash.containsAny("hello", &.{ "asan", "ubsan" }));
 }
+
+test "failure classifier anchors panic and leak markers" {
+    try std.testing.expectEqual(crash.FailureKind.unknown, crash.classifyFailure("don't panic: everything is fine"));
+    try std.testing.expectEqual(crash.FailureKind.unknown, crash.classifyFailure("no leak detected"));
+    try std.testing.expectEqual(crash.FailureKind.panic, crash.classifyFailure("panic: reached unreachable code"));
+    try std.testing.expectEqual(crash.FailureKind.panic, crash.classifyFailure("  panic: overflow"));
+    try std.testing.expectEqual(crash.FailureKind.leak, crash.classifyFailure("Direct leak: 1234 bytes"));
+    try std.testing.expectEqual(crash.FailureKind.leak, crash.classifyFailure("detected memory leak of 8 bytes"));
+    try std.testing.expect(crash.panicMessage("don't panic: nope") == null);
+    try std.testing.expectEqualStrings("overflow", crash.panicMessage("panic: overflow\n").?);
+    try std.testing.expectEqualStrings("indented overflow", crash.panicMessage("  panic: indented overflow\n").?);
+}

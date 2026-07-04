@@ -31,3 +31,21 @@ test "classifies generated cache artifact and vendor paths as blocked" {
         try std.testing.expect(!policy.direct_edit_allowed);
     }
 }
+
+test "vendor paths with dot-slash prefixes are blocked" {
+    const cases = [_][]const u8{
+        "./vendor/lib/file.zig",
+        "./third_party/pkg/a.zig",
+        "./deps/external/src.zig",
+        "vendor/lib/file.zig",
+        "src/nested/vendor/lib/file.zig",
+        "src/nested/third_party/lib.zig",
+        "src/nested/deps/lib.zig",
+    };
+    for (cases) |path| {
+        const policy = path_policy.classify(path);
+        try std.testing.expectEqualStrings("vendor", policy.classification);
+        try std.testing.expectEqualStrings("vendored_dependency_path", policy.reason);
+        try std.testing.expect(!policy.direct_edit_allowed);
+    }
+}

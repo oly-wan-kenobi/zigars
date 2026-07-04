@@ -65,6 +65,26 @@ test "workspace skip policy remains cache and artifact oriented" {
     try std.testing.expect(!analysis.skipWorkspacePath("src/main.zig"));
 }
 
+test "parseSourceSummary frees partial toOwnedSlice results on allocation failure" {
+    const source =
+        \\const std = @import("std");
+        \\pub fn foo() void {}
+        \\test "basic" {}
+        \\
+    ;
+    var fail_index: usize = 0;
+    while (fail_index < 80) : (fail_index += 1) {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index });
+        const allocator = failing.allocator();
+        if (analysis.parseSourceSummary(allocator, "fixture.zig", source)) |result| {
+            var owned = result;
+            owned.deinit(allocator);
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+        }
+    }
+}
+
 // KCOV_EXCL_START
 /// Test helper: returns whether declaration evidence contains a named declaration.
 fn hasDeclaration(items: []const analysis.Declaration, name: []const u8) bool {

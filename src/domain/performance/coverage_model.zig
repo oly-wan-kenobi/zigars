@@ -109,7 +109,9 @@ fn parseLcov(allocator: std.mem.Allocator, bytes: []const u8, source_kind: []con
             total += 1;
             const payload = line["DA:".len..];
             if (std.mem.indexOfScalar(u8, payload, ',')) |comma| {
-                const hits_text = std.mem.trim(u8, payload[comma + 1 ..], " \t");
+                const rest = payload[comma + 1 ..];
+                const hits_end = std.mem.indexOfScalar(u8, rest, ',') orelse rest.len;
+                const hits_text = std.mem.trim(u8, rest[0..hits_end], " \t");
                 const hits = std.fmt.parseInt(i64, hits_text, 10) catch 0;
                 if (hits > 0) covered += 1;
             }

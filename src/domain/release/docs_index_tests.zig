@@ -312,3 +312,88 @@ test "docs index domain cleans partial allocations on builder failures" {
         }
     }
 }
+
+test "docs index builders avoid double-free and leaks under testing allocator" {
+    const builtin_source =
+        \\pub const list = list: {
+        \\    break :list std.StaticStringMap(BuiltinFn).initComptime([_]struct { []const u8, BuiltinFn }{
+        \\        .{ "@import", .{ .param_count = 1 } },
+        \\    });
+        \\};
+    ;
+    const std_files = [_]docs_index.TextFile{
+        .{ .path = "mem.zig", .bytes = "pub const needle = 1;\npub fn Allocator() void {}\n" },
+        .{ .path = "other.zig", .bytes = "pub const needle = 2;\n" },
+    };
+    const docs_files = [_]docs_index.TextFile{
+        .{ .path = "README.md", .bytes = "# Title\nneedle\n" },
+        .{ .path = "src/lib.zig", .bytes = "pub fn needle() void {}\n" },
+    };
+    const html =
+        \\<h2 id="Needle">Needle</h2>
+        \\<p>Needle docs.</p>
+    ;
+
+    var fail_index: usize = 0;
+    while (fail_index < 96) : (fail_index += 1) {
+        {
+            var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index });
+            const allocator = failing.allocator();
+            if (docs_index.stdSearch(allocator, "/zig/lib/std", "needle", std_files[0..], .{}, 1)) |result| {
+                var owned = result;
+                owned.deinit(allocator);
+            } else |err| {
+                try std.testing.expectEqual(error.OutOfMemory, err);
+            }
+        }
+        {
+            var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index });
+            const allocator = failing.allocator();
+            if (docs_index.stdItem(allocator, "/zig/lib/std", "std.mem.Allocator", std_files[0..], .{}, 2)) |result| {
+                var owned = result;
+                owned.deinit(allocator);
+            } else |err| {
+                try std.testing.expectEqual(error.OutOfMemory, err);
+            }
+        }
+        {
+            var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index });
+            const allocator = failing.allocator();
+            if (docs_index.langrefInstalled(allocator, "/zig/doc/langref.html", html, "needle", 2, .{})) |result| {
+                var owned = result;
+                owned.deinit(allocator);
+            } else |err| {
+                try std.testing.expectEqual(error.OutOfMemory, err);
+            }
+        }
+        {
+            var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index });
+            const allocator = failing.allocator();
+            if (docs_index.docsIndex(allocator, "all", docs_files[0..], 0, 2)) |result| {
+                var owned = result;
+                owned.deinit(allocator);
+            } else |err| {
+                try std.testing.expectEqual(error.OutOfMemory, err);
+            }
+        }
+        {
+            var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index });
+            const allocator = failing.allocator();
+            if (docs_index.docsQuery(allocator, "needle", "all", docs_files[0..], "needle autodoc", 0, 3)) |result| {
+                var owned = result;
+                owned.deinit(allocator);
+            } else |err| {
+                try std.testing.expectEqual(error.OutOfMemory, err);
+            }
+        }
+        {
+            var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index });
+            const allocator = failing.allocator();
+            if (docs_index.buildBuiltinIndexInput(allocator, "0.16.0", "/zig/std/zig/BuiltinFn.zig", builtin_source)) |input| {
+                docs_index.deinitBuiltinIndexInput(input, allocator);
+            } else |err| {
+                try std.testing.expectEqual(error.OutOfMemory, err);
+            }
+        }
+    }
+}

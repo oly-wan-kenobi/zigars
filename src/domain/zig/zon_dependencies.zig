@@ -100,10 +100,17 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8) !Model {
 
     const block = findDependenciesBlock(text) orelse {
         try appendDiagnostic(allocator, &diagnostics, "missing_dependencies", "manifest has no .dependencies = .{ ... } block", 1);
+        const owned_entries = try entries.toOwnedSlice(allocator);
+        errdefer allocator.free(owned_entries);
+        const owned_diagnostics = try diagnostics.toOwnedSlice(allocator);
+        errdefer {
+            for (owned_diagnostics) |diag| diag.deinit(allocator);
+            allocator.free(owned_diagnostics);
+        }
         return .{
             .text = text,
-            .entries = try entries.toOwnedSlice(allocator),
-            .diagnostics = try diagnostics.toOwnedSlice(allocator),
+            .entries = owned_entries,
+            .diagnostics = owned_diagnostics,
         };
     };
 
@@ -164,12 +171,19 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8) !Model {
         cursor = entry_end;
     }
 
+    const owned_entries = try entries.toOwnedSlice(allocator);
+    errdefer allocator.free(owned_entries);
+    const owned_diagnostics = try diagnostics.toOwnedSlice(allocator);
+    errdefer {
+        for (owned_diagnostics) |diag| diag.deinit(allocator);
+        allocator.free(owned_diagnostics);
+    }
     return .{
         .text = text,
         .dependencies_start = block.open_brace,
         .dependencies_end = block.close_brace,
-        .entries = try entries.toOwnedSlice(allocator),
-        .diagnostics = try diagnostics.toOwnedSlice(allocator),
+        .entries = owned_entries,
+        .diagnostics = owned_diagnostics,
     };
 }
 
@@ -271,21 +285,30 @@ const ParsedName = struct {
 };
 
 fn findDependenciesBlock(text: []const u8) ?Block {
-    var search_start: usize = 0;
-    while (std.mem.indexOfPos(u8, text, search_start, ".dependencies")) |idx| {
-        var cursor = idx + ".dependencies".len;
-        cursor = skipHorizontal(text, cursor, text.len);
-        if (cursor < text.len and text[cursor] == '=') {
-            cursor = skipHorizontal(text, cursor + 1, text.len);
-            // Require `.{ ` immediately after `=`; bare struct literal `.{` means
-            // the dependencies value is an anonymous struct literal as expected.
-            if (cursor + 1 < text.len and text[cursor] == '.' and text[cursor + 1] == '{') {
-                const open = cursor + 1;
-                if (findMatchingBrace(text, open)) |close| return .{ .open_brace = open, .close_brace = close };
-                return null;
-            }
+    var cursor: usize = 0;
+    while (cursor < text.len) {
+        const skipped = skipStringOrComment(text, cursor);
+        if (skipped != cursor) {
+            cursor = skipped;
+            continue;
         }
-        search_start = idx + ".dependencies".len;
+        if (text[cursor] == '.' and std.mem.startsWith(u8, text[cursor..], ".dependencies")) {
+            var scan = cursor + ".dependencies".len;
+            scan = skipHorizontal(text, scan, text.len);
+            if (scan < text.len and text[scan] == '=') {
+                scan = skipHorizontal(text, scan + 1, text.len);
+                // Require `.{ ` immediately after `=`; bare struct literal `.{` means
+                // the dependencies value is an anonymous struct literal as expected.
+                if (scan + 1 < text.len and text[scan] == '.' and text[scan + 1] == '{') {
+                    const open = scan + 1;
+                    if (findMatchingBrace(text, open)) |close| return .{ .open_brace = open, .close_brace = close };
+                    return null;
+                }
+            }
+            cursor += ".dependencies".len;
+            continue;
+        }
+        cursor += 1;
     }
     return null;
 }
@@ -332,31 +355,13 @@ fn fieldInEntry(_: []const u8, entry_start: usize, entry_text: []const u8, field
 fn findFieldToken(entry_text: []const u8, field_name: []const u8) ?usize {
     var cursor: usize = 0;
     var depth: usize = 0;
-    var in_string = false;
-    var escaping = false;
     while (cursor < entry_text.len) {
+        const skipped = skipStringOrComment(entry_text, cursor);
+        if (skipped != cursor) {
+            cursor = skipped;
+            continue;
+        }
         const c = entry_text[cursor];
-        if (in_string) {
-            if (escaping) {
-                escaping = false;
-            } else if (c == '\\') {
-                escaping = true;
-            } else if (c == '"') {
-                in_string = false;
-            }
-            cursor += 1;
-            continue;
-        }
-        if (c == '"') {
-            in_string = true;
-            cursor += 1;
-            continue;
-        }
-        if (c == '/' and cursor + 1 < entry_text.len and entry_text[cursor + 1] == '/') {
-            cursor += 2;
-            while (cursor < entry_text.len and entry_text[cursor] != '\n') : (cursor += 1) {}
-            continue;
-        }
         if (c == '{') {
             depth += 1;
             cursor += 1;
@@ -409,32 +414,50 @@ fn findMatchingBrace(text: []const u8, open: usize) ?usize {
     if (open >= text.len or text[open] != '{') return null;
     var depth: usize = 0;
     var cursor = open;
-    var in_string = false;
-    var escaping = false;
-    while (cursor < text.len) : (cursor += 1) {
+    while (cursor < text.len) {
+        const skipped = skipStringOrComment(text, cursor);
+        if (skipped != cursor) {
+            cursor = skipped;
+            continue;
+        }
         const c = text[cursor];
-        if (in_string) {
-            if (escaping) {
-                escaping = false;
-            } else if (c == '\\') {
-                escaping = true;
-            } else if (c == '"') {
-                in_string = false;
-            }
-            continue;
-        }
-        if (c == '"') {
-            in_string = true;
-            continue;
-        }
         if (c == '{') {
             depth += 1;
         } else if (c == '}') {
             depth -= 1;
             if (depth == 0) return cursor;
         }
+        cursor += 1;
     }
     return null;
+}
+
+fn skipStringOrComment(text: []const u8, cursor: usize) usize {
+    if (cursor >= text.len) return cursor;
+    const c = text[cursor];
+    if (c == '"') {
+        var i = cursor + 1;
+        var escaping = false;
+        while (i < text.len) : (i += 1) {
+            const ch = text[i];
+            if (escaping) {
+                escaping = false;
+                continue;
+            }
+            if (ch == '\\') {
+                escaping = true;
+                continue;
+            }
+            if (ch == '"') return i + 1;
+        }
+        return i;
+    }
+    if (c == '/' and cursor + 1 < text.len and text[cursor + 1] == '/') {
+        var i = cursor + 2;
+        while (i < text.len and text[i] != '\n') : (i += 1) {}
+        return i;
+    }
+    return cursor;
 }
 
 fn skipHorizontal(text: []const u8, start: usize, end: usize) usize {
@@ -528,9 +551,16 @@ fn insertRange(allocator: std.mem.Allocator, text: []const u8, at: usize, fragme
 }
 
 fn appendDiagnostic(allocator: std.mem.Allocator, diagnostics: *std.ArrayList(Diagnostic), code: []const u8, message: []const u8, line: usize) !void {
+    // Build the owned fields before appending: if the list-grow fails, a bare
+    // `diagnostics.append(allocator, .{ .code = try dupe(...), ... })` orphans
+    // the already-duped strings. Bind each with an errdefer instead.
+    const owned_code = try allocator.dupe(u8, code);
+    errdefer allocator.free(owned_code);
+    const owned_message = try allocator.dupe(u8, message);
+    errdefer allocator.free(owned_message);
     try diagnostics.append(allocator, .{
-        .code = try allocator.dupe(u8, code),
-        .message = try allocator.dupe(u8, message),
+        .code = owned_code,
+        .message = owned_message,
         .line = line,
     });
 }

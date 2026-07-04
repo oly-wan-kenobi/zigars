@@ -99,6 +99,7 @@ fn isZigarsArtifactPath(path: []const u8) bool {
 /// Captures common vendored dependency locations that should not be edited in place.
 fn isVendorPath(path: []const u8) bool {
     return startsPath(path, "zig-pkg") or startsPath(path, "vendor") or startsPath(path, "third_party") or startsPath(path, "deps") or
+        startsPath(path, "./vendor") or startsPath(path, "./third_party") or startsPath(path, "./deps") or
         std.mem.indexOf(u8, path, "/vendor/") != null or std.mem.indexOf(u8, path, "/third_party/") != null or std.mem.indexOf(u8, path, "/deps/") != null;
 }
 

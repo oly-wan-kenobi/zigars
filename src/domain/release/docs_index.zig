@@ -316,6 +316,7 @@ fn fillBuiltinDrift(allocator: std.mem.Allocator, source: []const u8, drift: *Bu
         }
     }
     drift.missing_names = try missing.toOwnedSlice(allocator);
+    errdefer allocator.free(drift.missing_names);
     drift.extra_names_sample = try extra.toOwnedSlice(allocator);
     drift.status = if (drift.curated_missing_count == 0) "curated_subset_matches_active_builtin_source" else "curated_entries_missing_from_active_builtin_source";
 }
@@ -450,13 +451,13 @@ pub fn stdSearch(allocator: std.mem.Allocator, std_dir: []const u8, query: []con
     const matches = try allocator.alloc(StdSourceMatch, result_count);
     errdefer allocator.free(matches);
     @memcpy(matches, collected.items[0..result_count]);
-    if (result_count < collected.items.len) {
-        for (collected.items[result_count..]) |item| item.deinit(allocator);
-    }
     const owned_std_dir = try allocator.dupe(u8, std_dir);
     errdefer allocator.free(owned_std_dir);
     const owned_query = try allocator.dupe(u8, query);
     errdefer allocator.free(owned_query);
+    if (result_count < collected.items.len) {
+        for (collected.items[result_count..]) |item| item.deinit(allocator);
+    }
     collected.deinit(allocator);
     return .{
         .std_dir = owned_std_dir,
@@ -572,9 +573,6 @@ pub fn stdItem(allocator: std.mem.Allocator, std_dir: []const u8, name: []const 
     const matches = try allocator.alloc(StdItemMatch, result_count);
     errdefer allocator.free(matches);
     @memcpy(matches, collected.items[0..result_count]);
-    if (result_count < collected.items.len) {
-        for (collected.items[result_count..]) |item| item.deinit(allocator);
-    }
     const total_match_count = collected.items.len;
     const owned_std_dir = try allocator.dupe(u8, std_dir);
     errdefer allocator.free(owned_std_dir);
@@ -582,6 +580,9 @@ pub fn stdItem(allocator: std.mem.Allocator, std_dir: []const u8, name: []const 
     errdefer allocator.free(owned_name);
     const owned_decl_name = try allocator.dupe(u8, item_name);
     errdefer allocator.free(owned_decl_name);
+    if (result_count < collected.items.len) {
+        for (collected.items[result_count..]) |item| item.deinit(allocator);
+    }
     collected.deinit(allocator);
     return .{
         .std_dir = owned_std_dir,
@@ -937,14 +938,24 @@ pub fn langrefInstalled(allocator: std.mem.Allocator, path: []const u8, html: []
         if (matches.items.len >= normalized_limit) continue;
         const snippet = snippetForQuery(text, lower_text, lower_query);
         const summary = boundedSummary(text);
+        const owned_title = try allocator.dupe(u8, title);
+        errdefer allocator.free(owned_title);
+        const owned_anchor = try allocator.dupe(u8, heading.anchor);
+        errdefer allocator.free(owned_anchor);
+        const owned_summary = try allocator.dupe(u8, summary);
+        errdefer allocator.free(owned_summary);
+        const owned_snippet = try allocator.dupe(u8, std.mem.trim(u8, snippet, " \t\r\n"));
+        errdefer allocator.free(owned_snippet);
+        const owned_source_path = try allocator.dupe(u8, path);
+        errdefer allocator.free(owned_source_path);
         try matches.append(allocator, .{
             .rank = matches.items.len + 1,
-            .title = try allocator.dupe(u8, title),
-            .anchor = try allocator.dupe(u8, heading.anchor),
-            .summary = try allocator.dupe(u8, summary),
-            .snippet = try allocator.dupe(u8, std.mem.trim(u8, snippet, " \t\r\n")),
+            .title = owned_title,
+            .anchor = owned_anchor,
+            .summary = owned_summary,
+            .snippet = owned_snippet,
             .match_pass = "html_section",
-            .source_path = try allocator.dupe(u8, path),
+            .source_path = owned_source_path,
         });
     }
 
@@ -952,8 +963,15 @@ pub fn langrefInstalled(allocator: std.mem.Allocator, path: []const u8, html: []
     errdefer allocator.free(source_path);
     const metadata_source_path = try allocator.dupe(u8, path);
     errdefer allocator.free(metadata_source_path);
+    const owned_query = try allocator.dupe(u8, query);
+    errdefer allocator.free(owned_query);
+    const owned_matches = try matches.toOwnedSlice(allocator);
+    errdefer {
+        for (owned_matches) |match| match.deinit(allocator);
+        allocator.free(owned_matches);
+    }
     return .{
-        .query = try allocator.dupe(u8, query),
+        .query = owned_query,
         .limit = normalized_limit,
         .source = installedLangrefSource(source_path, null),
         .metadata = .{
@@ -968,7 +986,7 @@ pub fn langrefInstalled(allocator: std.mem.Allocator, path: []const u8, html: []
             .rejected_candidate_count = probe.rejected_candidates,
             .unreadable_candidate_count = probe.unreadable_candidates,
         },
-        .matches = try matches.toOwnedSlice(allocator),
+        .matches = owned_matches,
     };
 }
 
@@ -1227,13 +1245,27 @@ pub fn docsIndex(allocator: std.mem.Allocator, scope: []const u8, files: []const
         if (entries.items.len >= normalized_limit) break;
         if (!isDocsScopePath(scope, file.path)) continue;
         files_scanned += 1;
-        try entries.append(allocator, try docsEntrySummary(allocator, file.path, file.bytes));
+        // Build the entry before appending: if the list-grow fails, the entry's
+        // owned slices must be freed rather than orphaned (a bare
+        // `entries.append(allocator, try docsEntrySummary(...))` leaks on OOM).
+        const entry = try docsEntrySummary(allocator, file.path, file.bytes);
+        entries.append(allocator, entry) catch {
+            entry.deinit(allocator);
+            return error.OutOfMemory;
+        };
+    }
+    const owned_scope = try allocator.dupe(u8, scope);
+    errdefer allocator.free(owned_scope);
+    const owned_entries = try entries.toOwnedSlice(allocator);
+    errdefer {
+        for (owned_entries) |entry| entry.deinit(allocator);
+        allocator.free(owned_entries);
     }
     return .{
-        .scope = try allocator.dupe(u8, scope),
+        .scope = owned_scope,
         .files_scanned = files_scanned,
         .skipped_files = skipped_files,
-        .entries = try entries.toOwnedSlice(allocator),
+        .entries = owned_entries,
     };
 }
 
@@ -1256,22 +1288,42 @@ pub fn docsQuery(allocator: std.mem.Allocator, query: []const u8, scope: []const
         const lower = try asciiLowerAlloc(allocator, file.bytes);
         defer allocator.free(lower);
         const hit = std.mem.indexOf(u8, lower, lower_query) orelse continue;
-        try matches.append(allocator, try docsMatch(allocator, file.path, file.bytes, hit, "workspace_text"));
+        // See docsIndex: build before append so an OOM list-grow frees the match.
+        const match = try docsMatch(allocator, file.path, file.bytes, hit, "workspace_text");
+        matches.append(allocator, match) catch {
+            match.deinit(allocator);
+            return error.OutOfMemory;
+        };
     }
     if (autodoc_text) |text| {
         if (matches.items.len < normalized_limit) {
             const lower_text = try asciiLowerAlloc(allocator, text);
             defer allocator.free(lower_text);
             const hit = std.mem.indexOf(u8, lower_text, lower_query);
-            if (hit) |index| try matches.append(allocator, try docsMatch(allocator, "inline_autodoc", text, index, "autodoc"));
+            if (hit) |index| {
+            const match = try docsMatch(allocator, "inline_autodoc", text, index, "autodoc");
+            matches.append(allocator, match) catch {
+                match.deinit(allocator);
+                return error.OutOfMemory;
+            };
+        }
         }
     }
+    const owned_query = try allocator.dupe(u8, query);
+    errdefer allocator.free(owned_query);
+    const owned_scope = try allocator.dupe(u8, scope);
+    errdefer allocator.free(owned_scope);
+    const owned_matches = try matches.toOwnedSlice(allocator);
+    errdefer {
+        for (owned_matches) |match| match.deinit(allocator);
+        allocator.free(owned_matches);
+    }
     return .{
-        .query = try allocator.dupe(u8, query),
-        .scope = try allocator.dupe(u8, scope),
+        .query = owned_query,
+        .scope = owned_scope,
         .files_scanned = files_scanned,
         .skipped_files = skipped_files,
-        .matches = try matches.toOwnedSlice(allocator),
+        .matches = owned_matches,
     };
 }
 
@@ -1292,21 +1344,27 @@ pub fn isDocsScopePath(scope: []const u8, path: []const u8) bool {
 
 /// Builds an owned docs entry summary for a workspace documentation file.
 fn docsEntrySummary(allocator: std.mem.Allocator, path: []const u8, bytes: []const u8) !DocsEntry {
+    const owned_path = try allocator.dupe(u8, path);
+    errdefer allocator.free(owned_path);
+    const owned_heading: ?[]const u8 = if (firstMarkdownHeading(bytes)) |heading| try allocator.dupe(u8, heading) else null;
     return .{
-        .path = try allocator.dupe(u8, path),
+        .path = owned_path,
         .source_family = if (std.mem.endsWith(u8, path, ".zig")) "source_comments" else "project_docs",
         .bytes = bytes.len,
-        .first_heading = if (firstMarkdownHeading(bytes)) |heading| try allocator.dupe(u8, heading) else null,
+        .first_heading = owned_heading,
     };
 }
 
 /// Builds one owned docs match from a byte offset.
 pub fn docsMatch(allocator: std.mem.Allocator, path: []const u8, bytes: []const u8, hit: usize, source: []const u8) !DocsMatch {
+    const owned_path = try allocator.dupe(u8, path);
+    errdefer allocator.free(owned_path);
+    const owned_snippet = try allocator.dupe(u8, lineAt(bytes, hit));
     return .{
-        .path = try allocator.dupe(u8, path),
+        .path = owned_path,
         .source_family = source,
         .line = lineNumber(bytes, hit),
-        .snippet = try allocator.dupe(u8, lineAt(bytes, hit)),
+        .snippet = owned_snippet,
     };
 }
 

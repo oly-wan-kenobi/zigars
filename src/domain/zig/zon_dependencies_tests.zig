@@ -134,3 +134,83 @@ test "zon dependency model reports unsupported or missing shapes as diagnostics"
     try std.testing.expect(malformed.diagnostics.len >= 1);
     try std.testing.expectEqualStrings("unsupported_dependency_value", malformed.diagnostics[0].code);
 }
+
+test "zon dependency braces and block skip braces inside comments and strings" {
+    const commented_closing =
+        \\.{
+        \\    .dependencies = .{
+        \\        .alpha = .{
+        \\            .url = "https://example.invalid/alpha.tar.gz",
+        \\            // the next brace } is inside a comment
+        \\            .hash = "realhash",
+        \\        },
+        \\    },
+        \\}
+        \\
+    ;
+
+    var model = try zon.parse(std.testing.allocator, commented_closing);
+    defer model.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 1), model.entries.len);
+    const alpha = model.find("alpha").?;
+    try std.testing.expectEqualStrings("https://example.invalid/alpha.tar.gz", alpha.url.?.value);
+    try std.testing.expectEqualStrings("realhash", alpha.hash.?.value);
+
+    const string_closing =
+        \\.{
+        \\    .dependencies = .{
+        \\        .alpha = .{
+        \\            .url = "https://example.invalid/}alpha{}.tar.gz",
+        \\            .hash = "realhash",
+        \\        },
+        \\    },
+        \\}
+        \\
+    ;
+    var str_model = try zon.parse(std.testing.allocator, string_closing);
+    defer str_model.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 1), str_model.entries.len);
+    try std.testing.expectEqualStrings("https://example.invalid/}alpha{}.tar.gz", str_model.find("alpha").?.url.?.value);
+
+    const deps_in_string =
+        \\.{
+        \\    .fingerprint = ".dependencies = .{ .fake = .{ .url = \"x\" } }",
+        \\    .dependencies = .{
+        \\        .real = .{ .url = "https://example.invalid/real.tar.gz" },
+        \\    },
+        \\}
+        \\
+    ;
+    var fake_model = try zon.parse(std.testing.allocator, deps_in_string);
+    defer fake_model.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 1), fake_model.entries.len);
+    try std.testing.expect(fake_model.find("real") != null);
+    try std.testing.expect(fake_model.find("fake") == null);
+}
+
+test "zon dependency parse frees partial toOwnedSlice results on allocation failure" {
+    var fail_index: usize = 0;
+    while (fail_index < 48) : (fail_index += 1) {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index });
+        const allocator = failing.allocator();
+        if (zon.parse(allocator, manifest)) |model| {
+            var owned = model;
+            owned.deinit(allocator);
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+        }
+    }
+
+    const no_deps = ".{ .name = .fixture }\n";
+    var fail_index2: usize = 0;
+    while (fail_index2 < 16) : (fail_index2 += 1) {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index2 });
+        const allocator = failing.allocator();
+        if (zon.parse(allocator, no_deps)) |model| {
+            var owned = model;
+            owned.deinit(allocator);
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+        }
+    }
+}

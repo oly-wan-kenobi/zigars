@@ -30,6 +30,21 @@ test "coverage parser normalizes LCOV and merge totals" {
     try std.testing.expectEqual(@as(usize, 6666), coverage_model.rateBp(merged.covered, merged.total));
 }
 
+test "coverage parser handles DA checksum field" {
+    const allocator = std.testing.allocator;
+    var set = try coverage_model.parse(allocator,
+        \\SF:src/a.zig
+        \\DA:5,3,ABC
+        \\DA:6,0,DEF
+        \\end_of_record
+        \\
+    , "fixture", "auto");
+    defer set.deinit(allocator);
+
+    try std.testing.expectEqual(@as(usize, 2), set.total);
+    try std.testing.expectEqual(@as(usize, 1), set.covered);
+}
+
 test "coverage parser accepts zigars coverage JSON" {
     const allocator = std.testing.allocator;
     var set = try coverage_model.parse(allocator,

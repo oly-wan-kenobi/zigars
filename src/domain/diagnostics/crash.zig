@@ -51,8 +51,8 @@ pub fn classifyFailure(text: []const u8) FailureKind {
     if (containsAny(text, &.{ "heap-use-after-free", "use after free" })) return .use_after_free;
     if (containsAny(text, &.{ "stack-buffer-overflow", "heap-buffer-overflow", "index out of bounds" })) return .bounds;
     if (containsAny(text, &.{ "data race", "ThreadSanitizer" })) return .data_race;
-    if (containsAny(text, &.{ "panic:", "thread panic", "reached unreachable" })) return .panic;
-    if (containsAny(text, &.{ "leak", "definitely lost" })) return .leak;
+    if (panicAtLineStart(text) or containsAny(text, &.{ "thread panic", "reached unreachable" })) return .panic;
+    if (hasLeakMarker(text)) return .leak;
     if (containsAny(text, &.{ "SIGSEGV", "segmentation fault", "access violation" })) return .segfault;
     return .unknown;
 }
@@ -65,10 +65,28 @@ pub fn panicMessage(text: []const u8) ?[]const u8 {
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| {
         const line = std.mem.trim(u8, raw, " \t\r");
-        if (std.mem.indexOf(u8, line, "panic:")) |idx| return std.mem.trim(u8, line[idx + "panic:".len ..], " \t");
-        if (std.mem.indexOf(u8, line, "thread") != null and std.mem.indexOf(u8, line, "panic") != null) return line;
+        if (std.mem.startsWith(u8, line, "panic:")) return std.mem.trim(u8, line["panic:".len..], " \t");
+        if (std.mem.startsWith(u8, line, "thread")) {
+            if (std.mem.indexOf(u8, line, "panic:")) |idx| return std.mem.trim(u8, line[idx + "panic:".len ..], " \t");
+        }
     }
     return null;
+}
+
+fn panicAtLineStart(text: []const u8) bool {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (std.mem.startsWith(u8, line, "panic:")) return true;
+    }
+    return false;
+}
+
+fn hasLeakMarker(text: []const u8) bool {
+    if (std.mem.indexOf(u8, text, "leak:") != null) return true;
+    if (std.mem.indexOf(u8, text, "definitely lost") != null) return true;
+    const detected_idx = std.mem.indexOf(u8, text, "detected") orelse return false;
+    return std.mem.indexOf(u8, text[detected_idx..], "leak") != null;
 }
 
 /// Returns whether any marker appears in the supplied text.

@@ -129,11 +129,26 @@ pub fn parseSourceSummary(allocator: std.mem.Allocator, file: []const u8, conten
     try appendAstImports(allocator, file, &tree, &imports);
     try appendAstTests(allocator, file, &tree, &tests);
 
+    const owned_declarations = try declarations.toOwnedSlice(allocator);
+    errdefer {
+        deinitDeclarations(allocator, owned_declarations);
+        allocator.free(owned_declarations);
+    }
+    const owned_imports = try imports.toOwnedSlice(allocator);
+    errdefer {
+        deinitImports(allocator, owned_imports);
+        allocator.free(owned_imports);
+    }
+    const owned_tests = try tests.toOwnedSlice(allocator);
+    errdefer {
+        deinitTests(allocator, owned_tests);
+        allocator.free(owned_tests);
+    }
     return .{
         .parse = parseMetadata(tree),
-        .declarations = try declarations.toOwnedSlice(allocator),
-        .imports = try imports.toOwnedSlice(allocator),
-        .tests = try tests.toOwnedSlice(allocator),
+        .declarations = owned_declarations,
+        .imports = owned_imports,
+        .tests = owned_tests,
     };
 }
 
