@@ -1,7 +1,7 @@
 //! Named tool-surface profiles: curated subsets of `ToolGroup` selectable at
 //! process startup (via `--profile`) to shrink the registered tool catalog.
 //! `full` registers every group and is the default, preserving the complete
-//! ~317-tool surface byte-for-byte; `core` registers a curated essential subset
+//! tool surface byte-for-byte; `core` registers a curated essential subset
 //! for clients that want a smaller, lower-noise `tools/list`.
 const std = @import("std");
 const types = @import("types.zig");

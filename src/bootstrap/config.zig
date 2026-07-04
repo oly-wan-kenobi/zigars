@@ -138,6 +138,9 @@ pub fn parse(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const
             const value = try dupeNext(allocator, raw_args, &i);
             defer allocator.free(value);
             result.port = std.fmt.parseInt(u16, value, 10) catch return ParseError.InvalidPort;
+            // Port 0 asks the OS for an ephemeral port, which is non-deterministic
+            // and breaks any client that needs to reconnect to a fixed port.
+            if (result.port == 0) return ParseError.InvalidPort;
         } else if (std.mem.eql(u8, arg, "--timeout-ms")) {
             const value = try dupeNext(allocator, raw_args, &i);
             defer allocator.free(value);
