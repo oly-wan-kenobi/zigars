@@ -66,7 +66,6 @@ pub fn buildOutputSchema(allocator: std.mem.Allocator, spec: tooling.OutputSchem
 
     schema_owned = false;
     return .{
-        .@"$schema" = "https://json-schema.org/draft/2020-12/schema",
         .properties = .{ .object = properties },
         .required = required_slice,
     };

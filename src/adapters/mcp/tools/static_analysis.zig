@@ -915,7 +915,14 @@ fn staticStructuredValue(
     // Keep this logic centralized so callers observe one consistent behavior path.
     var mutable = value;
     switch (mutable) {
-        .object => |*obj| try putMetadata(scratch, obj, tool_name),
+        .object => |*obj| {
+            // The `analysis_result` outputSchema declares `kind` as required; the
+            // text path sets it centrally (staticTextResult). Stamp it here too so
+            // every JSON-path result — including zig_import_graph, whose builder
+            // historically omitted it — satisfies the declared contract.
+            if (obj.get("kind") == null) try obj.put(scratch, "kind", .{ .string = tool_name });
+            try putMetadata(scratch, obj, tool_name);
+        },
         else => {},
     }
     return mcp_result.structured(allocator, mutable);

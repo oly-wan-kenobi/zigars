@@ -37,7 +37,9 @@ test "input schema includes enum hints" {
 test "output schema projects shared envelope shapes" {
     var s = try schema.buildOutputSchema(std.testing.allocator, tooling.outputSchema(.artifact));
     defer deinitOutputSchema(&s);
-    try std.testing.expectEqualStrings("https://json-schema.org/draft/2020-12/schema", s.@"$schema".?);
+    // Strict MCP clients (e.g. opencode) reject a top-level `$schema` keyword
+    // inside outputSchema; it must not be projected.
+    try std.testing.expect(s.@"$schema" == null);
     const props = s.properties.?.object;
     try std.testing.expectEqualStrings("object", s.type);
     try std.testing.expect(props.get("kind") != null);
