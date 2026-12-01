@@ -64,7 +64,7 @@
     {"intent": "plan embedded and flash workflows", "prefer": "zig_embedded_detect, zig_microzig_plan, zig_board_profile, zig_flash_plan", "keywords": ["embedded", "microzig", "board", "firmware", "flash", "probe-rs", "openocd"]},
     {"intent": "inspect generated evidence artifacts", "prefer": "zigars_artifact_index, zigars_artifact_read", "keywords": ["artifact", "registry", "provenance", "sha256", "evidence"]},
     {"intent": "inspect persisted workflow sessions", "prefer": "zigars_session_view", "keywords": ["session", "jsonl", "workflow session", "dependency migration", "bench regression gate", "inspect only"]},
-    {"intent": "inspect zigars runtime health", "prefer": "zigars_metrics_v2, zigars_tool_latency", "keywords": ["metrics", "observability", "latency", "backend health", "zls timeline"]},
+    {"intent": "inspect zigars runtime health", "prefer": "zigars_metrics, zigars_tool_latency", "keywords": ["metrics", "observability", "latency", "backend health", "zls timeline"]},
     {"intent": "explain zigars safety posture", "prefer": "zigars_trust_report, zigars_risk_audit", "keywords": ["trust", "safety", "risk", "command provenance", "clean tree"]},
     {"intent": "choose compact or deep output", "prefer": "zigars_result_shape, zigars_output_budget_plan", "keywords": ["result shape", "compact", "deep", "omitted sections", "token budget"]},
     {"intent": "check docs and release drift", "prefer": "zigars_docs_drift_check, zigars_tool_index_check", "keywords": ["docs drift", "release claims", "tool index", "release-check"]},

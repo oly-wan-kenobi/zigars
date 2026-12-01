@@ -76,7 +76,7 @@ Keywords: `artifact`, `registry`, `provenance`, `sha256`, `evidence`, `generated
 
 ### observability
 
-Tools: `zigars_metrics_v2`, `zigars_backend_health_history`, `zigars_zls_timeline`, `zigars_tool_latency`
+Tools: `zigars_backend_health_history`, `zigars_zls_timeline`, `zigars_tool_latency`
 
 Keywords: `metrics`, `observability`, `latency`, `backend health`, `zls timeline`, `tool errors`, `runtime counters`
 
@@ -200,7 +200,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - plan embedded and flash workflows: prefer `zig_embedded_detect, zig_microzig_plan, zig_board_profile, zig_flash_plan`
 - inspect generated evidence artifacts: prefer `zigars_artifact_index, zigars_artifact_read`
 - inspect persisted workflow sessions: prefer `zigars_session_view`
-- inspect zigars runtime health: prefer `zigars_metrics_v2, zigars_tool_latency`
+- inspect zigars runtime health: prefer `zigars_metrics, zigars_tool_latency`
 - explain zigars safety posture: prefer `zigars_trust_report, zigars_risk_audit`
 - choose compact or deep output: prefer `zigars_result_shape, zigars_output_budget_plan`
 - check docs and release drift: prefer `zigars_docs_drift_check, zigars_tool_index_check`
@@ -422,6 +422,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_job_result`: required `job_id: string`; optional `cursor: string`, `limit: integer`, `mode: string`
 - `zigars_job_start`: required `command: string`; optional `file: string`, `args: string`, `timeout_ms: integer`, `mode: string`, `include_events: boolean`
 - `zigars_job_status`: required `job_id: string`
+- `zigars_metrics`: optional `view: string`
 - `zigars_next_action`: required `goal: string`; optional `mode: string`, `changed_files: string`, `last_error: string`, `limit: integer`
 - `zigars_output_budget_plan`: optional `mode: string`, `token_budget: integer`, `tool: string`
 - `zigars_patch_guard`: optional `files: string`, `patch: string`
@@ -685,7 +686,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_job_start`: `dynamic_command` runtime-dependent backend plan
 - `zigars_job_status`: `pure_analysis` read-only analysis
 - `zigars_metrics`: `pure_analysis` read-only analysis
-- `zigars_metrics_v2`: `pure_analysis` read-only analysis
 - `zigars_next_action`: `pure_analysis` read-only analysis
 - `zigars_output_budget_plan`: `pure_analysis` read-only analysis
 - `zigars_patch_guard`: `pure_analysis` read-only analysis

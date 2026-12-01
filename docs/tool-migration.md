@@ -9,7 +9,7 @@ the message names the replacement call and `error.data` carries it as
 `retired_tool`, `replacement`, `replacement_arguments`, and `note`, so a client
 can retry without reading this page.
 
-The registered tool count drops from 304 to 265. Use the table below to
+The registered tool count drops from 304 to 264. Use the table below to
 rewrite each old call. Arguments not listed in the "Replacement call" column
 keep their old names and meaning. Every merged tool validates its selector
 argument and rejects unknown values with an argument error that names the
@@ -74,6 +74,7 @@ arguments.
 | `zig_std_signature` `{name, limit}` | `zig_std_item` `{"mode":"signature", name, limit}` | Same evidence envelope (`name`, `signature`, `source`, `confidence`, `limitations`), now with `kind: "zig_std_item"` and `mode: "signature"`. |
 | `zig_langref_item` `{query, limit}` | `zig_lang_ref_search` `{"mode":"item", query, limit}` | Same evidence envelope (`query`, `item`, `confidence`, `limitations`) and the same smaller default limit, now with `kind: "zig_lang_ref_search"` and `mode: "item"`. |
 | `zig_project_docs_query` `{query, scope, autodoc, limit}` | `zig_docs_query` `{query, scope, autodoc, limit}` | It called the `zig_docs_query` handler under another name; only `kind` changes. |
+| `zigars_metrics_v2` `{}` | `zigars_metrics` `{"view":"full"}` | Same report (counters, observed calls, artifact registry, backend health history, ZLS timeline, startup timings, latency, command durations), now with `kind: "zigars_metrics"` and `view: "full"`. The default `view: "summary"` is the former `zigars_metrics` payload. |
 | `zigars_tool_index` `{}` | `zigars_capabilities` `{"view":"index"}` (the default) | All three catalog tools returned the same full catalog. The index view keeps the catalog identity, groups with their tools and keywords, common intents, and safety notes, and leaves out the per-tool `registry_*` maps and `backend_setup`. Results add `kind: "zigars_capabilities"` and `view`. |
 | `zigars_schema` `{}` | `zigars_capabilities` `{"view":"full"}` | Same full catalog payload plus `kind: "zigars_capabilities"` and `view: "full"`. Use `view: "arguments"`, `"planning"`, or `"contracts"` for one registry map. |
 | `zigars_capability_match` `{goal, error, diff, limit}` | `zigars_next_action` `{"mode":"match", goal, limit}` | Same ranked `matches`, `confidence`, and `limitations`, now with `kind: "zigars_next_action"` and `mode: "match"`. `goal` is required: pass error or diff text as `goal` (the old tool used `error` or `diff` only when `goal` was absent). |
@@ -127,6 +128,10 @@ return a different result:
   `backend_setup` (the former payload was about 420 KB). Pass
   `view: "full"` for the previous payload. Every view adds
   `kind: "zigars_capabilities"` and `view`.
+- `zigars_metrics` results add `kind: "zigars_metrics"` and `view`. The
+  `analysis_cache.signature` and `semantic_index_cache.signature` fields are
+  now 16 hex digits instead of an integer: the old integer encoding aborted
+  the call whenever the cache hash exceeded the signed 64-bit range.
 - `zigars_setup_guidance` `topic` is now an enum (`setup`, `profile`,
   `backend`) that selects the question set: `backend` asks only the backend
   questions and `profile` only the profile and toolchain-pin questions, where

@@ -133,7 +133,6 @@ pub fn handlerFor(id: manifest.ToolId) HandlerRef {
         .zigars_artifact_read => .{ .module = .artifacts, .name = "zigarsArtifactRead" },
         .zigars_session_view => .{ .module = .artifacts, .name = "zigarsSessionView" },
         .zigars_artifact_prune => .{ .module = .artifacts, .name = "zigarsArtifactPrune" },
-        .zigars_metrics_v2 => .{ .module = .observability, .name = "zigarsMetricsV2" },
         .zigars_backend_health_history => .{ .module = .observability, .name = "zigarsBackendHealthHistory" },
         .zigars_zls_timeline => .{ .module = .observability, .name = "zigarsZlsTimeline" },
         .zigars_tool_latency => .{ .module = .observability, .name = "zigarsToolLatency" },

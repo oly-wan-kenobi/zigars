@@ -218,8 +218,9 @@ mode or higher bounded limit.
 
 ## Observability
 
-`zigars_metrics_v2` reports in-memory runtime counters for the current server
-process: command calls, ZLS requests, runtime tool errors, observed tool
+`zigars_metrics` with `view: "full"` reports in-memory runtime counters for the
+current server process (the default `view: "summary"` returns only the
+counters, ZLS session, and cache state): command calls, ZLS requests, runtime tool errors, observed tool
 dispatch calls/errors, analysis-cache state, artifact registry counts, bounded
 artifact scan counts, backend health history, ZLS timeline, tool latency, and
 observed command durations. `zigars_backend_health_history`,

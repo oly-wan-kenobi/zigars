@@ -15,16 +15,16 @@ const read_model = @import("../../../app/usecases/observability/workflows.zig");
 const mcp_result = @import("../result.zig");
 const values = @import("runtime_metrics_values.zig");
 
-/// Returns the full metrics v2 object assembled from runtime counters.
+/// Returns the `zigars_metrics` view=full report assembled from runtime
+/// counters and the bounded observability rings.
 ///
 /// The report and every nested JSON value are built in a scratch arena; only
 /// the final structured result is copied onto `allocator`, so the arena is
 /// freed on return. Snapshotting the report once keeps all sub-views internally
 /// consistent for this single response.
-pub fn zigarsMetricsV2(
+pub fn metricsFullReport(
     allocator: std.mem.Allocator,
     context: app_context.ObservabilityContext,
-    _: ?std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var arena = std.heap.ArenaAllocator.init(allocator);
@@ -76,14 +76,15 @@ pub fn zigarsToolLatency(
     return mcp_result.structured(allocator, toolLatencyValue(scratch, report.observed) catch return error.OutOfMemory);
 }
 
-/// Builds the top-level zigars_metrics_v2 JSON object.
+/// Builds the `zigars_metrics` view=full JSON object.
 fn metricsV2Value(allocator: std.mem.Allocator, report: read_model.MetricsReport) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const base = report.base;
     const observed = report.observed;
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zigars_metrics_v2" });
+    try obj.put(allocator, "kind", .{ .string = "zigars_metrics" });
+    try obj.put(allocator, "view", .{ .string = "full" });
     try obj.put(allocator, "schema_version", .{ .integer = 2 });
     try obj.put(allocator, "ok", .{ .bool = true });
     try obj.put(allocator, "evidence_source", .{ .string = "runtime_counters_and_bounded_observability_rings" });

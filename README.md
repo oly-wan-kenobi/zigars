@@ -649,7 +649,8 @@ optional-backend support is claimed only from a release evidence artifact.
   `zigars_artifact_prune` expose workspace-local generated artifacts, bounded
   hashes, provenance records, and apply-gated registry cleanup. Pruning removes
   stale registry entries only; it does not delete generated files.
-- Observability: `zigars_metrics_v2`, `zigars_backend_health_history`,
+- Observability: `zigars_metrics` (`view: "full"`),
+  `zigars_backend_health_history`,
   `zigars_zls_timeline`, and `zigars_tool_latency` report in-process counters,
   backend probe history, ZLS status transitions, artifact counts, command
   durations observed by shared helpers, and per-tool dispatch latency.

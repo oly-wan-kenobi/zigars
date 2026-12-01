@@ -602,6 +602,9 @@ test "status read models expose backend workspace metrics and HTTP fields" {
     try std.testing.expectEqual(@as(i64, 3), metrics.object.get("zls_requests").?.integer);
     try std.testing.expectEqual(@as(i64, 2), metrics.object.get("tool_errors").?.integer);
     try std.testing.expectEqual(@as(i64, 4), metrics.object.get("analysis_cache").?.object.get("hits").?.integer);
+    try std.testing.expectEqualStrings("zigars_metrics", metrics.object.get("kind").?.string);
+    try std.testing.expectEqualStrings("summary", metrics.object.get("view").?.string);
+    try std.testing.expectEqualStrings("000000000000002a", metrics.object.get("analysis_cache").?.object.get("signature").?.string);
 
     const http = try workflows.httpStatusValue(arena.allocator(), context);
     try std.testing.expectEqualStrings("http", http.object.get("configured_transport").?.string);

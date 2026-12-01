@@ -1,6 +1,6 @@
 //! Tool definitions for the foundation groups: artifact registry lifecycle
-//! (index, read, prune, session view), runtime observability (metrics, backend
-//! health history, ZLS timeline, tool latency), trust/safety auditing (trust
+//! (index, read, prune, session view), runtime observability (backend health
+//! history, ZLS timeline, tool latency), trust/safety auditing (trust
 //! report, command provenance, risk audit, clean-tree gate), result-shape
 //! contracts, and release-drift checks. Only artifact_prune mutates state and
 //! requires apply=true; all others are pure-analysis or bounded reads.
@@ -57,14 +57,6 @@ pub const zigars_artifact_prune = tool(.{
     .plan = .{ .apply_gated_mutation = "Prunes .zigars-cache artifact registry metadata only when apply=true; preview includes preimage identity." },
 });
 
-/// Return v2 runtime metrics, backend health history, ZLS timeline, and tool latency counters.
-pub const zigars_metrics_v2 = tool(.{
-    .description = "Return v2 runtime metrics, backend health history, ZLS timeline, and tool latency counters.",
-    .input_schema = schema(&.{}),
-    .read_only = true,
-    .group = .observability,
-    .plan = .{ .pure_analysis = "Reads in-memory runtime counters and bounded observability rings." },
-});
 /// Return bounded backend probe history and current probe cache state.
 pub const zigars_backend_health_history = tool(.{
     .description = "Return bounded backend probe history and current probe cache state.",

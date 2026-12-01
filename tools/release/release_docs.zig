@@ -188,7 +188,7 @@ pub fn checkFoundationContractDocs(allocator: Allocator, io: Io) !bool {
         "zigars_artifact_index",
         "result_shape",
         "omitted_sections",
-        "zigars_metrics_v2",
+        "zigars_metrics",
         "zigars_docs_drift_check",
     })) and ok;
     ok = (try checkDocNeedles(allocator, io, "docs/trust.md", &.{
@@ -204,7 +204,7 @@ pub fn checkFoundationContractDocs(allocator: Allocator, io: Io) !bool {
     })) and ok;
     ok = (try checkDocNeedles(allocator, io, "docs/tool-index.generated.md", &.{
         "zigars_artifact_index",
-        "zigars_metrics_v2",
+        "zigars_metrics",
         "zigars_trust_report",
         "zigars_result_shape",
         "zigars_docs_drift_check",

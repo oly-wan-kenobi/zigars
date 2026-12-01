@@ -268,6 +268,8 @@ pub fn metricsValue(allocator: std.mem.Allocator, context: app_context.Context) 
     var obj = std.json.ObjectMap.empty;
     var obj_owned = true;
     defer if (obj_owned) obj.deinit(allocator);
+    try obj.put(allocator, "kind", .{ .string = "zigars_metrics" });
+    try obj.put(allocator, "view", .{ .string = "summary" });
     try obj.put(allocator, "command_calls", .{ .integer = if (context.counters.command_calls) |counter| @intCast(counter.*) else 0 });
     try obj.put(allocator, "zls_requests", .{ .integer = if (context.counters.zls_requests) |counter| @intCast(counter.*) else 0 });
     try obj.put(allocator, "tool_errors", .{ .integer = if (context.counters.tool_errors) |counter| @intCast(counter.*) else 0 });
@@ -1070,7 +1072,10 @@ fn cacheStatusValue(allocator: std.mem.Allocator, cache: app_context.CacheSnapsh
     var obj_owned = true;
     defer if (obj_owned) obj.deinit(allocator);
     try obj.put(allocator, "cached", .{ .bool = cache.cached });
-    try obj.put(allocator, "signature", .{ .integer = @intCast(cache.signature) });
+    // The signature is an opaque u64 hash; half of all values exceed the i64
+    // JSON integer range (and JavaScript's exact-integer range), so it is
+    // reported as 16 lowercase hex digits.
+    try obj.put(allocator, "signature", .{ .string = try std.fmt.allocPrint(allocator, "{x:0>16}", .{cache.signature}) });
     try obj.put(allocator, "hits", .{ .integer = @intCast(cache.hits) });
     try obj.put(allocator, "refreshes", .{ .integer = @intCast(cache.refreshes) });
     try obj.put(allocator, "bytes", .{ .integer = @intCast(cache.bytes) });

@@ -48,13 +48,16 @@ pub const zigars_workspace_info = tool(.{
     .group = .discovery,
     .plan = .{ .pure_analysis = "Manifest/catalog lookup; does not execute backends or mutate workspace state." },
 });
-/// Return zigars process counters and backend health.
+/// Return zigars process counters and backend health (view=summary), or the
+/// full runtime metrics report with observability rings (view=full).
 pub const zigars_metrics = tool(.{
-    .description = "Return zigars process counters and backend health.",
-    .input_schema = schema(&.{}),
+    .description = "Return in-memory runtime metrics for the current zigars process. view=summary (default): command, ZLS request, and tool error counters, ZLS session status, backend probe cache, and analysis/semantic-index cache state. view=full: the complete report with observed tool and MCP request counts, artifact registry counts, backend health history, ZLS timeline, startup timings, audit and cancellation status, MCP method and tool latency, and command durations.",
+    .input_schema = schemaWithHints(&.{.{ "view", "string", false }}, &.{
+        fieldHint("view", .{ .description = "Report: \"summary\" (default) counters, ZLS session, and cache state; \"full\" the complete runtime metrics report with bounded observability rings.", .default_string = "summary", .enum_values = &.{ "summary", "full" } }),
+    }),
     .read_only = true,
     .group = .discovery,
-    .plan = .{ .pure_analysis = "Manifest/catalog lookup; does not execute backends or mutate workspace state." },
+    .plan = .{ .pure_analysis = "Reads in-memory runtime counters and bounded observability rings; does not execute backends or mutate workspace state." },
 });
 /// Report HTTP transport support and configured endpoint.
 pub const zigars_http_status = tool(.{

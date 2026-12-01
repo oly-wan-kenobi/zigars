@@ -48,7 +48,7 @@ concurrent tool execution.
 
 ## Startup And Latency Metrics
 
-`zigars_metrics_v2` includes startup phase timings, audit status, cancellation
+`zigars_metrics` with `view: "full"` includes startup phase timings, audit status, cancellation
 counters, MCP method latency, tool latency, command duration samples, and
 bounded percentile summaries. Percentiles are withheld until enough samples are
 retained, and all samples are bounded process-local rings.

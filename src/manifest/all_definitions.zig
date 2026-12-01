@@ -36,7 +36,6 @@ pub const definitions = struct {
     pub const zigars_artifact_read = foundation.zigars_artifact_read;
     pub const zigars_session_view = foundation.zigars_session_view;
     pub const zigars_artifact_prune = foundation.zigars_artifact_prune;
-    pub const zigars_metrics_v2 = foundation.zigars_metrics_v2;
     pub const zigars_backend_health_history = foundation.zigars_backend_health_history;
     pub const zigars_zls_timeline = foundation.zigars_zls_timeline;
     pub const zigars_tool_latency = foundation.zigars_tool_latency;

@@ -1,5 +1,5 @@
 //! Tests for the runtime_metrics MCP tool adapter.
-//! Pins the structured output shape for zigars_metrics_v2, backend health
+//! Pins the structured output shape for the zigars_metrics full report, backend health
 //! history, tool latency, and ZLS timeline projections.
 //! Uses in-process vtable fakes so no external backends are required.
 
@@ -115,11 +115,12 @@ test "metrics v2 adapter exposes observed latency and backend history" {
         .observability_reader = .{ .ptr = &token, .vtable = &TestContext.observability_vtable },
     };
 
-    const result = try runtime_metrics.zigarsMetricsV2(std.testing.allocator, context, null);
+    const result = try runtime_metrics.metricsFullReport(std.testing.allocator, context);
     defer mcp_result.deinitToolResult(std.testing.allocator, result);
 
     const root = result.structuredContent.?.object;
-    try std.testing.expectEqualStrings("zigars_metrics_v2", root.get("kind").?.string);
+    try std.testing.expectEqualStrings("zigars_metrics", root.get("kind").?.string);
+    try std.testing.expectEqualStrings("full", root.get("view").?.string);
     try std.testing.expectEqual(@as(i64, 2), root.get("observed_tool_calls").?.integer);
     try std.testing.expectEqual(@as(i64, 1), root.get("observed_tool_errors").?.integer);
     try std.testing.expect(root.get("tool_latency").?.object.get("tools").?.array.items.len >= 2);

@@ -55,7 +55,7 @@ pub fn runWorkflowAssertions(
     try assertToolPaths(allocator, io, port, 25, "zigars_validate_patch", "{\"mode\":\"quick\",\"changed_files\":\"src/main.zig\",\"stop_on_failure\":true}", expected, "validate_patch_paths", scenarios);
     try assertToolPaths(allocator, io, port, 50, "zigars_result_shape", "{\"mode\":\"compact\"}", expected, "result_shape_paths", scenarios);
     try assertToolPaths(allocator, io, port, 51, "zigars_output_budget_plan", "{\"mode\":\"deep\",\"token_budget\":12,\"tool\":\"zig_check\"}", expected, "output_budget_paths", scenarios);
-    try assertToolPaths(allocator, io, port, 52, "zigars_metrics_v2", "{}", expected, "metrics_v2_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 52, "zigars_metrics", "{\"view\":\"full\"}", expected, "metrics_v2_paths", scenarios);
     try assertToolPaths(allocator, io, port, 53, "zigars_command_provenance", "{\"tool\":\"zigars_artifact_prune\"}", expected, "command_provenance_paths", scenarios);
     try assertToolPaths(allocator, io, port, 54, "zigars_risk_audit", "{\"include_none\":false}", expected, "risk_audit_paths", scenarios);
     try assertToolPaths(allocator, io, port, 55, "zigars_docs_drift_check", "{\"mode\":\"compact\"}", expected, "docs_drift_paths", scenarios);

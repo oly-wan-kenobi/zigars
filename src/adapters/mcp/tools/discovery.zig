@@ -9,6 +9,7 @@ const discovery = @import("../../../app/usecases/discovery/workflows.zig");
 const mcp_errors = @import("../errors.zig");
 const mcp_result = @import("../result.zig");
 const args_mod = @import("discovery_args.zig");
+const runtime_metrics = @import("runtime_metrics.zig");
 
 const argString = args_mod.argString;
 const argBool = args_mod.argBool;
@@ -40,8 +41,15 @@ pub fn workspaceInfo(allocator: std.mem.Allocator, context: app_context.Context,
     return structured(allocator, discovery.workspaceInfoValue(allocator, context) catch return error.OutOfMemory);
 }
 
-/// Handles MCP `zigars_metrics` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsMetrics(allocator: std.mem.Allocator, context: app_context.Context, _: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
+/// Handles MCP `zigars_metrics` requests: view=summary (default) returns the
+/// counter and cache summary, view=full the observability report.
+pub fn zigarsMetrics(allocator: std.mem.Allocator, context: app_context.Context, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
+    const view = argString(args, "view") orelse "summary";
+    if (std.mem.eql(u8, view, "full")) {
+        const observability = context.observability() catch |err| return portToolError(allocator, "zigars_metrics", "build_app_context", err);
+        return runtime_metrics.metricsFullReport(allocator, observability);
+    }
+    if (!std.mem.eql(u8, view, "summary")) return mcp_errors.invalidArgument(allocator, "zigars_metrics", "view", "one of summary, full", view, "Set view to summary (counters and cache state) or full (complete runtime metrics report), or omit it.");
     return structured(allocator, discovery.metricsValue(allocator, context) catch return error.OutOfMemory);
 }
 
