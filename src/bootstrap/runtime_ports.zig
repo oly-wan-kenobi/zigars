@@ -19,6 +19,12 @@ pub const Options = struct {
     record_command_observability: bool = false,
 };
 
+/// Environment for zigars-managed child processes (null inherits the parent).
+fn managedEnviron(app: *const runtime_mod.App) ?*const std.process.Environ.Map {
+    const env = app.childEnv() orelse return null;
+    return env.forManagedCommands();
+}
+
 /// Owns concrete infra adapters and projects them into the app PortSet contract.
 /// The pointed-to App owns the underlying state and must outlive this value.
 pub const RuntimePorts = struct {
@@ -56,7 +62,7 @@ pub const RuntimePorts = struct {
                 .count_command_calls = options.count_command_calls,
                 .non_exited_exit_code = options.non_exited_exit_code,
                 .record_observability = options.record_command_observability,
-                .environ_map = app.environ_map,
+                .child_env = app.childEnv(),
             }),
             .workspace_store = infra.workspace.filesystem.Store.init(&app.workspace, app.io, .{
                 .default_read_limit = options.default_read_limit,
@@ -68,7 +74,7 @@ pub const RuntimePorts = struct {
             .backend_probe = undefined,
             .analysis_cache = infra.backends.static_cache.Cache.init(app.allocator, &app.analysis_cache),
             .semantic_index_cache = infra.backends.static_cache.Cache.init(app.allocator, &app.semantic_index_cache),
-            .toolchain_env = infra.toolchain.env.Env.init(app.io, app.workspace.root, app.config.zig_path, app.config.timeout_ms),
+            .toolchain_env = infra.toolchain.env.Env.init(app.io, app.workspace.root, app.config.zig_path, app.config.timeout_ms, managedEnviron(app)),
             .release_docs_scanner = infra.release.docs_scanner.Scanner.init(&app.workspace, app.io),
             .observability_reader = infra.observability.metrics.Reader.init(&app.observability),
             .clock_and_ids = infra.clock.clock_and_ids.RuntimeClockAndIds.init(app.io, &app.temp_counter),
@@ -91,6 +97,7 @@ pub const RuntimePorts = struct {
                     .zls_timeout_ms = app.config.zls_timeout_ms,
                     .logger = app.logger,
                     .observability = &app.observability,
+                    .environ_map = managedEnviron(app),
                 },
                 .request_counter = &app.zls_requests,
                 .cancellation_token = app.active_cancellation,

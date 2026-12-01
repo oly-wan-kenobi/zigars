@@ -34,6 +34,10 @@ pub const Config = struct {
     /// Tool-surface profile; `full` (default) registers every tool, `core`
     /// registers a curated subset. Plain enum — no allocation, untouched by deinit.
     profile: ToolProfile = .full,
+    /// When true (`--inherit-env`), zigars-managed commands inherit the full
+    /// server environment instead of the allowlist in src/domain/process_env.zig.
+    /// Agent-chosen commands (zig_profile_run) stay on the allowlist regardless.
+    inherit_env: bool = false,
 
     /// Frees every owned string captured by parse or ownedDefaults.
     pub fn deinit(self: *Config, allocator: std.mem.Allocator) void {
@@ -120,6 +124,8 @@ pub fn parse(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const
             const value = try dupeNext(allocator, raw_args, &i);
             defer allocator.free(value);
             result.audit_log_mode = audit.parseMode(value) orelse return ParseError.InvalidAuditLogMode;
+        } else if (std.mem.eql(u8, arg, "--inherit-env")) {
+            result.inherit_env = true;
         } else if (std.mem.eql(u8, arg, "--profile")) {
             const value = try dupeNext(allocator, raw_args, &i);
             defer allocator.free(value);
@@ -234,11 +240,14 @@ pub fn usage() []const u8 {
     \\        [--transport stdio|http] [--host 127.0.0.1|localhost|::1] [--port 8080]
     \\        [--cache-dir <path>] [--timeout-ms <n>] [--zls-timeout-ms <n>]
     \\        [--audit-log <workspace-path>] [--audit-log-mode metadata|redacted|full]
-    \\        [--profile full|core]
+    \\        [--profile full|core] [--inherit-env]
     \\  zigars cli workspace-info --workspace <path> --json
     \\  zigars cli doctor --workspace <path> --probe-backends=false --json
     \\
     \\stdio is the safest default for Codex. http is local-only and must bind loopback.
+    \\Spawned commands get an allowlisted environment (PATH, HOME, locale, temp and
+    \\cache dirs, ZIG_*, ...); --inherit-env passes the full environment to
+    \\zigars-managed commands. zig_profile_run always uses the allowlist.
     \\Audit logging is off by default. Full audit mode records raw MCP payloads and should
     \\only be used intentionally for local forensic debugging.
     \\stdout is reserved for MCP JSON-RPC in server mode. In explicit cli mode,

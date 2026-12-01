@@ -45,6 +45,16 @@ test "parse explicit options" {
     try std.testing.expectEqualStrings(".zigars-cache/audit.jsonl", cfg.audit_log_path.?);
     try std.testing.expectEqual(.redacted, cfg.audit_log_mode);
 }
+test "parse defaults to allowlisted child environments and accepts --inherit-env" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const defaults = try parse(arena.allocator(), std.testing.io, &.{"zigars"});
+    try std.testing.expect(!defaults.inherit_env);
+    const inherited = try parse(arena.allocator(), std.testing.io, &.{ "zigars", "--inherit-env" });
+    try std.testing.expect(inherited.inherit_env);
+    try std.testing.expectError(ParseError.UnknownArgument, parse(arena.allocator(), std.testing.io, &.{ "zigars", "--inherit-env=true" }));
+    try std.testing.expect(std.mem.indexOf(u8, usage(), "--inherit-env") != null);
+}
 test "parse result can be deinitialized with general allocator" {
     var cfg = try parse(std.testing.allocator, std.testing.io, &.{
         "zigars",

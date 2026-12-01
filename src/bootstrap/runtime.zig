@@ -2,6 +2,7 @@
 const std = @import("std");
 
 const config_mod = @import("config.zig");
+const child_env_mod = @import("../infra/process/child_env.zig");
 const audit = @import("../infra/observability/audit.zig");
 const cli_adapter = @import("../adapters/cli/root.zig");
 const command_mod = @import("../infra/process/command.zig");
@@ -68,9 +69,9 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
         .logger = logger,
         .config = cfg,
         .workspace = ws,
-        // Borrow the parent environment so allowlist-policy commands (e.g.
-        // zig_profile_run) can scrub the child env instead of inheriting secrets.
-        .environ_map = init.environ_map,
+        // Spawned commands get the allowlisted environment (or, with
+        // --inherit-env, the full one for zigars-managed commands only).
+        .child_env = try child_env_mod.ChildEnv.init(allocator, init.environ_map, if (cfg.inherit_env) .inherit else .allowlist),
         .zls_slots = .{
             .process = &zls_proc,
             .client = &lsp_client,
@@ -111,6 +112,7 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
         .zls_timeout_ms = runtime.config.zls_timeout_ms,
         .logger = runtime.logger,
         .observability = &runtime.observability,
+        .environ_map = if (runtime.childEnv()) |env| env.forManagedCommands() else null,
     }) catch |err| {
         runtime.zls.status = @errorName(err);
         runtime.zls.last_failure = @errorName(err);
@@ -194,6 +196,7 @@ fn runCli(init: std.process.Init, args: []const []const u8) !cli_adapter.ExitCod
         .logger = logging.Logger.disabled(),
         .config = cfg,
         .workspace = ws,
+        .child_env = try child_env_mod.ChildEnv.init(allocator, init.environ_map, if (cfg.inherit_env) .inherit else .allowlist),
     };
     cfg_owned = false;
     defer runtime.deinit();
@@ -336,7 +339,7 @@ fn warnOnZigVersionPreflight(runtime: *App) void {
     defer runtime.allocator.free(build_zon);
     const required_minimum = doctor_usecase.minimumZigVersionFromBuildZon(build_zon) orelse return;
 
-    var result = command_mod.runWithOutputLimit(
+    var result = command_mod.runWithOutputLimitCancellableEnv(
         runtime.allocator,
         runtime.io,
         runtime.workspace.root,
@@ -344,6 +347,8 @@ fn warnOnZigVersionPreflight(runtime: *App) void {
         @min(runtime.config.timeout_ms, 5000),
         64 * 1024,
         64 * 1024,
+        null,
+        if (runtime.childEnv()) |env| env.forManagedCommands() else null,
     ) catch |err| {
         const preflight = doctor_usecase.zigVersionPreflight(runtime.allocator, .{
             .zig_path = runtime.config.zig_path,

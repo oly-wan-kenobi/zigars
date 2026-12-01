@@ -118,15 +118,18 @@ pub const max_observability_startup_phases = 24;
 /// Maximum cancellation event rows returned by a bounded observability snapshot.
 pub const max_observability_cancellation_events = 32;
 
-/// Environment policy for a spawned child process.
-/// `inherit` keeps the parent process environment unchanged (the default for
-/// trusted internal commands). `allowlist` starts from an empty environment and
-/// copies only the named variables from the parent, dropping everything else so
-/// that secrets in the server's environment never reach the child. Names absent
-/// from the parent are simply skipped.
-pub const EnvPolicy = union(enum) {
-    inherit,
-    allowlist: []const []const u8,
+/// Environment policy for a spawned child process. Every command starts from
+/// the shared allowlist in src/domain/process_env.zig (PATH, HOME, locale,
+/// temp/cache dirs, ZIG_*, ...) instead of the server's full environment, so
+/// secrets in the server environment are not passed on.
+pub const EnvPolicy = enum {
+    /// zigars-managed command (toolchain, backends, project build/test): the
+    /// allowlisted environment, or the full parent environment when the
+    /// operator started zigars with --inherit-env.
+    managed,
+    /// Agent-chosen command (zig_profile_run): always the allowlisted
+    /// environment, even under --inherit-env.
+    untrusted,
 };
 
 /// Command invocation requested by app use cases.
@@ -138,10 +141,9 @@ pub const CommandRequest = struct {
     max_stdout_bytes: ?usize = null,
     max_stderr_bytes: ?usize = null,
     provenance: []const u8 = "",
-    /// Child-process environment policy. Defaults to full inheritance so every
-    /// existing internal command caller is unchanged; only callers running an
-    /// untrusted user command opt into an allowlist scrub.
-    env: EnvPolicy = .inherit,
+    /// Child-process environment policy. Defaults to the managed-command
+    /// policy; callers running an agent-chosen command use `.untrusted`.
+    env: EnvPolicy = .managed,
 };
 
 /// Normalized process termination kind.

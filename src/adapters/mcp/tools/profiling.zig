@@ -12,6 +12,7 @@ const mcp = @import("mcp");
 const app_context = @import("../../../app/context.zig");
 const ports = @import("../../../app/ports.zig");
 const flamegraph_model = @import("../../../domain/profiling/flamegraph.zig");
+const process_env = @import("../../../domain/process_env.zig");
 const flamegraph_usecase = @import("../../../app/usecases/profiling/flamegraph.zig");
 const flamegraph_diff_usecase = @import("../../../app/usecases/profiling/flamegraph_diff.zig");
 const plan_usecase = @import("../../../app/usecases/profiling/plan.zig");
@@ -632,18 +633,19 @@ fn commandPreviewValue(allocator: std.mem.Allocator, argv: []const []const u8, c
     try obj.put(allocator, "cwd", .{ .string = cwd });
     try obj.put(allocator, "timeout_ms", .{ .integer = timeout_ms });
     try obj.put(allocator, "env_policy", .{ .string = "allowlist" });
-    try obj.put(allocator, "env_allowlist", try envAllowlistValue(allocator));
-    try obj.put(allocator, "warning", .{ .string = "Runs an arbitrary user-supplied command. Re-invoke with apply=true to execute. The child environment is scrubbed to the listed variables; all others (tokens, credentials, agent vars) are dropped." });
+    try obj.put(allocator, "env_allowlist", try stringArrayValue(allocator, &process_env.allowed_names));
+    try obj.put(allocator, "env_allowlist_prefixes", try stringArrayValue(allocator, &process_env.allowed_prefixes));
+    try obj.put(allocator, "warning", .{ .string = "Runs an arbitrary user-supplied command. Re-invoke with apply=true to execute. The child environment is scrubbed to the listed variables and prefixes, even when zigars runs with --inherit-env; all others (tokens, credentials, agent vars) are dropped." });
     try obj.put(allocator, "resolution", .{ .string = "Re-run zig_profile_run with apply=true to execute the previewed command." });
     obj_owned = false;
     return .{ .object = obj };
 }
 
-/// Returns an allocator-owned JSON array of the profiler env allowlist names.
-fn envAllowlistValue(allocator: std.mem.Allocator) !std.json.Value {
+/// Returns an allocator-owned JSON array borrowing the given static strings.
+fn stringArrayValue(allocator: std.mem.Allocator, items: []const []const u8) !std.json.Value {
     var arr = std.json.Array.init(allocator);
     errdefer arr.deinit();
-    for (run_usecase.profiler_env_allowlist) |name| try arr.append(.{ .string = name });
+    for (items) |item| try arr.append(.{ .string = item });
     return .{ .array = arr };
 }
 
@@ -1126,7 +1128,11 @@ test "profiling adapter previews profiler command without apply and never execut
     const argv = structured.get("argv").?.array;
     try std.testing.expectEqual(@as(usize, 3), argv.items.len);
     try std.testing.expectEqualStrings("perf", argv.items[0].string);
-    try std.testing.expect(structured.get("env_allowlist").?.array.items.len > 0);
+    const env_allowlist = structured.get("env_allowlist").?.array;
+    try std.testing.expectEqual(process_env.allowed_names.len, env_allowlist.items.len);
+    try std.testing.expectEqualStrings("PATH", env_allowlist.items[0].string);
+    const env_prefixes = structured.get("env_allowlist_prefixes").?.array;
+    try std.testing.expectEqual(process_env.allowed_prefixes.len, env_prefixes.items.len);
 
     // apply=false is explicit-equivalent to omitting it: still a preview.
     const explicit_false = try zigProfileRun(allocator, context, try profilingTestArgs(allocator, "{\"command\":\"perf stat true\",\"apply\":false}"));

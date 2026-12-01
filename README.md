@@ -398,10 +398,19 @@ Options:
 --cache-dir <path>
 --timeout-ms <n>
 --zls-timeout-ms <n>
+--inherit-env
 ```
 
 Use `--transport stdio` for local agent clients. `--transport http` is available
 only as a loopback endpoint for clients or wrappers that need local HTTP.
+
+Commands zigars spawns (Zig, ZLS, optional backends, project builds) receive an
+allowlisted environment: `PATH`, `HOME`, user/locale/terminal settings, temp
+and cache directories, `ZIG_*`, trace context, and the Windows system/profile
+variables. Other variables such as tokens, credentials, and proxy settings are
+dropped. Pass `--inherit-env` to give zigars-managed commands the full server
+environment; `zig_profile_run` always uses the allowlist. See
+[docs/security-model.md](docs/security-model.md).
 
 ## Agent Client Configuration
 

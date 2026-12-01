@@ -39,6 +39,13 @@ pub const Timeouts = struct {
     zls_ms: i64 = 30_000,
 };
 
+/// Child-process environment policy projected from bootstrap config.
+pub const ProcessEnvView = struct {
+    /// True when the operator started zigars with --inherit-env, so
+    /// zigars-managed commands receive the full server environment.
+    inherit_env: bool = false,
+};
+
 /// Borrowed audit-log configuration projected from bootstrap.
 pub const AuditLogView = struct {
     enabled: bool = false,
@@ -333,6 +340,7 @@ pub const TrustContext = struct {
     tool_paths: ToolPaths,
     timeouts: Timeouts,
     audit_log: AuditLogView = .{},
+    process_env: ProcessEnvView = .{},
     command_runner: ports.CommandRunner,
     workspace_store: ports.WorkspaceStore,
     tool_manifest: ports.ToolManifestCatalog,
@@ -423,6 +431,7 @@ pub const RuntimeUxContext = struct {
     tool_paths: ToolPaths,
     timeouts: Timeouts,
     audit_log: AuditLogView = .{},
+    process_env: ProcessEnvView = .{},
     zls_state: ZlsState,
     counters: CounterHandles = .{},
     caches: CacheState = .{},
@@ -503,6 +512,7 @@ pub const Context = struct {
     tool_paths: ToolPaths = .{},
     timeouts: Timeouts = .{},
     audit_log: AuditLogView = .{},
+    process_env: ProcessEnvView = .{},
     platform: PlatformView = .{},
     zls_state: ZlsState = .{},
     ports: PortSet = .{},
@@ -676,6 +686,7 @@ pub const Context = struct {
             .tool_paths = self.tool_paths,
             .timeouts = self.timeouts,
             .audit_log = self.audit_log,
+            .process_env = self.process_env,
             .command_runner = try self.requireCommandRunner(),
             .workspace_store = try self.requireWorkspace(),
             .tool_manifest = try self.requireToolManifest(),
@@ -785,6 +796,7 @@ pub const Context = struct {
             .tool_paths = self.tool_paths,
             .timeouts = self.timeouts,
             .audit_log = self.audit_log,
+            .process_env = self.process_env,
             .zls_state = self.zls_state,
             .counters = self.counters,
             .caches = self.caches,

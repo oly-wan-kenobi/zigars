@@ -29,6 +29,21 @@ The primary boundary is the configured workspace:
   path must be a file the OS itself will execute (on POSIX: it must have an
   execute bit).
 - Command timeouts are total wall-clock deadlines, not per-read idle timers.
+- Spawned commands do not inherit the server's full environment. Each child
+  (Zig, ZLS, optional backends, project build/test/run commands, profilers)
+  receives only an allowlist defined in `src/domain/process_env.zig`: `PATH`,
+  `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_*`, `TZ`, `TERM`, `TMPDIR`/`TMP`/`TEMP`,
+  `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `ZIG_*` (for example
+  `ZIG_GLOBAL_CACHE_DIR`, `ZIG_LOCAL_CACHE_DIR`, `ZIG_LIB_DIR`), `TRACEPARENT`,
+  `TRACESTATE`, and on Windows `SystemRoot`, `ComSpec`, `PATHEXT`,
+  `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `ProgramData`, and `WINDIR` (names
+  match case-insensitively on Windows). Everything else, such as API tokens,
+  cloud credentials, SSH agent sockets, and proxy settings, is dropped. The
+  operator opt-in `--inherit-env` restores full inheritance for
+  zigars-managed commands, for example when `zig fetch` needs `HTTPS_PROXY` or
+  a version manager needs its own variables. Agent-chosen commands
+  (`zig_profile_run`) always use the allowlist, even under `--inherit-env`. The
+  trust manifest reports the active policy under `child_environment`.
 - A command that times out, is cancelled, or exceeds its output limit is
   stopped together with everything it started. On POSIX each command leads its
   own process group; zigars sends the group SIGTERM, waits up to 2 seconds for
@@ -69,7 +84,7 @@ cleanup of owned tool, resource, and prompt results.
 | Workspace paths | Canonical path checks reject symlink escapes and writes outside `--workspace`. | Choose the intended workspace and inspect generated artifacts before trusting them. |
 | Source writes | Mutating tools are preview-first and require `apply=true`; patch sessions also check preimage hashes. | Agents and users decide whether a preview is correct before applying it, and rerun previews after unrelated edits. |
 | Generated/vendor paths | Policy tools classify generated, cache, artifact, and vendored paths and route them to source or regeneration steps. | Maintainers still own generator behavior, dependency policy, and review of regenerated diffs. |
-| Command execution | Commands use argv vectors without shell expansion and bounded output/timeouts; timeouts, cancellation, and output limits terminate the whole process tree. | `zig build`, profilers, and user-provided commands still execute local project code. |
+| Command execution | Commands use argv vectors without shell expansion, bounded output/timeouts, and an allowlisted environment; timeouts, cancellation, and output limits terminate the whole process tree. | `zig build`, profilers, and user-provided commands still execute local project code. |
 | MCP transport | stdio is local-process only; HTTP binds only loopback hosts. | Do not place the unauthenticated HTTP endpoint behind a remote proxy. |
 | Optional backends | Backend absence and unsupported capabilities are structured results. | Pin and validate backend versions when release or CI decisions depend on them. |
 

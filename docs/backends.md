@@ -447,7 +447,11 @@ registers existing trace files as workspace artifacts only when applied.
   `timeout_ms` for command-backed tools.
 - Backend starts by hand but fails through zigars: check whether your interactive
   shell sets PATH or version-manager environment that the MCP client process does
-  not inherit. Use absolute backend paths or wrapper scripts.
+  not inherit. Use absolute backend paths or wrapper scripts. zigars also passes
+  only an allowlisted environment to spawned commands (see
+  [security-model.md](security-model.md)); start zigars with `--inherit-env` if a
+  backend needs other variables, such as a version manager's own settings or
+  `HTTPS_PROXY`.
 - Backend output is empty or malformed: run `zigars_doctor` with
   `probe_backends=true`, then run the backend command by hand with the same input
   file and compare stdout/stderr.

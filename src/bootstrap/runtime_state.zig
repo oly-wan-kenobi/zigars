@@ -3,6 +3,7 @@
 const std = @import("std");
 
 const app_ports = @import("../app/ports.zig");
+const child_env_mod = @import("../infra/process/child_env.zig");
 const config_mod = @import("config.zig");
 const doctor = @import("../app/usecases/environment/doctor.zig");
 const logging = @import("../infra/observability/logging.zig");
@@ -44,10 +45,11 @@ pub const App = struct {
     runtime_ux: runtime_ux.State = .{},
     protocol_client: ?app_ports.ProtocolClient = null,
     active_cancellation: ?app_ports.CancellationToken = null,
-    /// Borrowed parent environment (from `std.process.Init`), used to build the
-    /// scrubbed child env for allowlist-policy commands. Null in tests that do
-    /// not wire it, where an allowlist policy then yields an empty child env.
-    environ_map: ?*const std.process.Environ.Map = null,
+    /// Owned child-process environments built at startup from the parent
+    /// environment and the shared allowlist (see src/domain/process_env.zig).
+    /// Null in tests that do not wire it: managed commands then inherit the
+    /// test process environment and untrusted commands get an empty one.
+    child_env: ?child_env_mod.ChildEnv = null,
     temp_counter: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
 
     /// Releases runtime-owned caches, ZLS state, and parsed configuration.
@@ -56,6 +58,12 @@ pub const App = struct {
         self.analysis_cache.deinit(self.allocator);
         self.semantic_index_cache.deinit(self.allocator);
         self.zls.deinit(self.allocator);
+        if (self.child_env) |*env| env.deinit();
         self.config.deinit(self.allocator);
+    }
+
+    /// Borrowed child environments for spawned commands, or null when unset.
+    pub fn childEnv(self: *const App) ?*const child_env_mod.ChildEnv {
+        return if (self.child_env) |*env| env else null;
     }
 };

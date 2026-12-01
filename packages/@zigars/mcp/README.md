@@ -186,6 +186,7 @@ Common server arguments:
 | `--cache-dir <path>` | zigars server cache directory. Different from the package launcher cache. |
 | `--timeout-ms <n>` | Command timeout. |
 | `--zls-timeout-ms <n>` | ZLS request timeout. |
+| `--inherit-env` | Pass the full environment to zigars-managed commands instead of the default allowlist (`PATH`, `HOME`, locale, temp/cache dirs, `ZIG_*`, ...). |
 
 Shim-only commands:
 

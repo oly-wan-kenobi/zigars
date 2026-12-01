@@ -12,6 +12,9 @@ pub const ZlsProcess = struct {
     zls_path: []const u8,
     restart_count: u32 = 0,
     max_restarts: u32 = 5,
+    /// Borrowed child environment (the allowlisted map built at startup);
+    /// null inherits the server environment.
+    environ_map: ?*const std.process.Environ.Map = null,
 
     /// Stores process configuration; `spawn` creates the child owned by `deinit`.
     pub fn init(allocator: std.mem.Allocator, io: std.Io, workspace_path: []const u8, zls_path: []const u8) ZlsProcess {
@@ -34,6 +37,7 @@ pub const ZlsProcess = struct {
         var child = try std.process.spawn(self.io, .{
             .argv = &.{self.zls_path},
             .cwd = .{ .path = self.workspace_path },
+            .environ_map = self.environ_map,
             .stdin = .pipe,
             .stdout = .pipe,
             .stderr = .pipe,
