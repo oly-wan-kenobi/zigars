@@ -177,6 +177,8 @@
     "zig_io_migration_scan": {
       "inputSchema.properties.path.type": "string",
       "inputSchema.properties.limit.type": "integer",
+      "inputSchema.properties.migration.enum.0": "0.15-0.16",
+      "inputSchema.properties.migration.enum.1": "0.16-0.17",
       "outputSchema.properties.kind.type": "string"
     },
     "zig_leak_triage": {
@@ -590,7 +592,11 @@
   },
   "io_migration_scan_paths": {
     "kind": "zig_io_migration_scan",
-    "capability_tier": "advisory_orientation"
+    "capability_tier": "advisory_orientation",
+    "migration": "0.16-0.17",
+    "migration_selection": "argument",
+    "from_version": "0.16",
+    "to_version": "0.17"
   },
   "leak_triage_paths": {
     "kind": "zig_leak_triage",

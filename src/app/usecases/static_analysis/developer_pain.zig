@@ -6,6 +6,7 @@ const command_timeouts = @import("../../../domain/command_timeouts.zig");
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
 const layout_probes = @import("layout_probes.zig");
+const migration_catalog = @import("../../../domain/zig/migration_catalog.zig");
 const toolchain_awareness = @import("toolchain_awareness.zig");
 const workspace_scans = @import("workspace_scans.zig");
 
@@ -59,61 +60,94 @@ const SourceSet = struct {
     }
 };
 
-const IoMapping = struct {
-    pattern: []const u8,
-    replacement: []const u8,
-    confidence: []const u8,
-    note: []const u8,
+/// Release migration scan request.
+pub const MigrationScanRequest = struct {
+    path: ?[]const u8 = null,
+    limit: usize = default_limit,
+    /// Explicit migration; null picks the one ending at the project's Zig release.
+    migration: ?migration_catalog.Migration = null,
 };
 
-/// Curated Zig 0.15 -> 0.16 std.io/std.Io migration table. Confidence is `exact`
-/// for pure renames, `likely` where the shape usually changes, and `manual_review`
-/// where buffer ownership or read/write strategy must be decided at the call site.
-const io_mappings = [_]IoMapping{
-    .{ .pattern = "std.io.getStdOut().writer()", .replacement = "std.fs.File.stdout().writer(&buffer)", .confidence = "likely", .note = "Zig 0.16 writer construction generally requires caller-owned buffers; verify the exact buffer lifetime." },
-    .{ .pattern = "std.io.getStdErr().writer()", .replacement = "std.fs.File.stderr().writer(&buffer)", .confidence = "likely", .note = "stderr writer APIs moved toward std.Io/file-backed writers with explicit buffers." },
-    .{ .pattern = "std.io.getStdIn().reader()", .replacement = "std.fs.File.stdin().reader(&buffer)", .confidence = "likely", .note = "stdin reader APIs moved toward std.Io/file-backed readers with explicit buffers." },
-    .{ .pattern = "std.io.bufferedWriter", .replacement = "std.Io.Writer buffered/file writer APIs", .confidence = "manual_review", .note = "Buffered IO changed shape; migrate with the compiler and tests because buffer ownership is call-site specific." },
-    .{ .pattern = "std.io.bufferedReader", .replacement = "std.Io.Reader buffered/file reader APIs", .confidence = "manual_review", .note = "Buffered reader migration depends on source lifetime and read strategy." },
-    .{ .pattern = "std.io.fixedBufferStream", .replacement = "std.Io.Reader/Writer fixed-buffer helpers", .confidence = "manual_review", .note = "Fixed-buffer stream replacements depend on whether the call site reads, writes, or seeks." },
-    .{ .pattern = "std.io.AnyWriter", .replacement = "std.Io.Writer", .confidence = "exact", .note = "The public type moved into the std.Io namespace." },
-    .{ .pattern = "std.io.AnyReader", .replacement = "std.Io.Reader", .confidence = "exact", .note = "The public type moved into the std.Io namespace." },
-    .{ .pattern = "std.io.Writer", .replacement = "std.Io.Writer", .confidence = "likely", .note = "Generic writer APIs changed; verify concrete aliases and buffer requirements." },
-    .{ .pattern = "std.io.Reader", .replacement = "std.Io.Reader", .confidence = "likely", .note = "Generic reader APIs changed; verify concrete aliases and buffer requirements." },
+/// Confidence tallies for migration findings.
+const ConfidenceCounts = struct {
+    exact: usize = 0,
+    likely: usize = 0,
+    manual_review: usize = 0,
+
+    fn add(self: *ConfidenceCounts, confidence: migration_catalog.Confidence) void {
+        switch (confidence) {
+            .exact => self.exact += 1,
+            .likely => self.likely += 1,
+            .manual_review => self.manual_review += 1,
+        }
+    }
 };
 
-/// Finds likely Zig 0.15 -> 0.16 IO migration sites without editing source.
-pub fn ioMigrationScanValue(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, request: SourceScanRequest) ports.PortError!std.json.Value {
+/// Finds likely Zig release migration sites without editing source. The
+/// migration table is the `migration` argument, else the one that ends at
+/// the project's Zig release (the cached `zig version` or build.zig.zon
+/// minimum; this pure-analysis tool never spawns): 0.15-0.16 std.io/std.Io
+/// for 0.16 projects, 0.16-0.17 language, std, and build changes for 0.17
+/// projects and when the version is unknown.
+pub fn ioMigrationScanValue(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, request: MigrationScanRequest) ports.PortError!std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    var sources = try loadSources(allocator, context, request, "static_analysis.io_migration_scan");
+    const project = try toolchain_awareness.cachedProjectVersionInfo(allocator, context);
+    const selection: migration_catalog.Selection = if (request.migration) |migration|
+        .{ .migration = migration, .reason = "argument" }
+    else
+        migration_catalog.defaultFor(project.version);
+    const migration = selection.migration;
+
+    var sources = try loadSources(allocator, context, .{ .path = request.path, .limit = request.limit }, "static_analysis.io_migration_scan");
     defer sources.deinit(allocator);
 
     var findings = std.json.Array.init(allocator);
-    var exact_count: usize = 0;
-    var likely_count: usize = 0;
-    var manual_count: usize = 0;
+    var counts: ConfidenceCounts = .{};
     for (sources.sources) |source| {
-        try appendIoFindings(allocator, &findings, source, request.limit, &exact_count, &likely_count, &manual_count);
+        try appendMigrationFindings(allocator, &findings, source, migration, request.limit, &counts);
         if (findings.items.len >= request.limit) break;
     }
 
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "kind", .{ .string = "zig_io_migration_scan" });
-    try obj.put(allocator, "from_version", .{ .string = "0.15" });
-    try obj.put(allocator, "to_version", .{ .string = "0.16" });
+    try obj.put(allocator, "migration", .{ .string = migration.text() });
+    try obj.put(allocator, "migration_selection", .{ .string = selection.reason });
+    try obj.put(allocator, "available_migrations", try stringArrayValue(allocator, &migration_catalog.migration_names));
+    try obj.put(allocator, "project_zig_version", if (project.version) |version| .{ .string = version } else .null);
+    try obj.put(allocator, "project_version_source", .{ .string = project.source });
+    try obj.put(allocator, "from_version", .{ .string = migration.fromVersion() });
+    try obj.put(allocator, "to_version", .{ .string = migration.toVersion() });
     try obj.put(allocator, "findings", .{ .array = findings });
     try obj.put(allocator, "finding_count", .{ .integer = @intCast(findings.items.len) });
-    try obj.put(allocator, "confidence_counts", try confidenceCountsValue(allocator, exact_count, likely_count, manual_count));
-    try obj.put(allocator, "evidence_basis", .{ .string = "curated std.io/std.Io mapping table plus comment/string-masked source scan" });
+    try obj.put(allocator, "confidence_counts", try confidenceCountsValue(allocator, counts.exact, counts.likely, counts.manual_review));
+    try obj.put(allocator, "rules", try migrationRulesValue(allocator, migration));
+    try obj.put(allocator, "notes", try stringArrayValue(allocator, migration_catalog.migrationNotes(migration)));
     const release_safe = try std.fmt.allocPrint(allocator, "zig build -Doptimize={s}", .{try toolchain_awareness.projectOptimizeModeName(allocator, context, .safe)});
-    try obj.put(allocator, "suggested_verification_commands", try stringArrayValue(allocator, &.{ "zig fmt --check .", "zig build test", release_safe }));
-    try obj.put(allocator, "limitations", try stringArrayValue(allocator, &.{
-        "This is a migration-site catalog, not an automatic rewrite.",
-        "Buffer ownership and concrete reader/writer types must be verified with compiler diagnostics.",
-    }));
+    const verification: []const []const u8 = switch (migration) {
+        .@"0.15-0.16" => &.{ "zig fmt --check .", "zig build test", release_safe },
+        .@"0.16-0.17" => &.{ "zig fmt --check .", "zig build test", release_safe, "zig build --help", "zig ast-check <file> for each ** or @cImport finding" },
+    };
+    try obj.put(allocator, "suggested_verification_commands", try stringArrayValue(allocator, verification));
     try obj.put(allocator, "skipped_file_count", .{ .integer = @intCast(sources.skipped_files) });
     try obj.put(allocator, "partial_file_count", .{ .integer = @intCast(sources.partial_files) });
     return .{ .object = obj };
+}
+
+/// The rule table of a migration, without the per-line matchers.
+fn migrationRulesValue(allocator: std.mem.Allocator, migration: migration_catalog.Migration) !std.json.Value {
+    var rules = std.json.Array.init(allocator);
+    for (migration.rules()) |rule| {
+        var item = std.json.ObjectMap.empty;
+        try item.put(allocator, "id", .{ .string = rule.id });
+        try item.put(allocator, "pattern", .{ .string = rule.pattern });
+        try item.put(allocator, "replacement", .{ .string = rule.replacement });
+        try item.put(allocator, "confidence", .{ .string = rule.confidence.text() });
+        try item.put(allocator, "change", .{ .string = rule.kind.text() });
+        try item.put(allocator, "verification_command", .{ .string = rule.verify_with });
+        try item.put(allocator, "fmt_auto_migrates", .{ .bool = rule.fmt_auto_migrates });
+        try rules.append(.{ .object = item });
+    }
+    return .{ .array = rules };
 }
 
 /// Parses GPA leak stderr and groups repeated allocation traces.
@@ -335,9 +369,18 @@ fn loadSources(allocator: std.mem.Allocator, context: app_context.StaticAnalysis
         sources.deinit(allocator);
     }
 
+    // The scanner reports paths relative to the scanned prefix directory;
+    // reads and findings need workspace-relative paths.
+    const prefix = std.mem.trimEnd(u8, request.path orelse "", "/");
     for (scan.files) |file| {
+        const rel_path = if (prefix.len == 0 or std.mem.eql(u8, prefix, "."))
+            try allocator.dupe(u8, file.path)
+        else
+            try std.fmt.allocPrint(allocator, "{s}/{s}", .{ prefix, file.path });
+        var rel_owned = true;
+        defer if (rel_owned) allocator.free(rel_path);
         const read = context.workspace_store.read(allocator, .{
-            .path = file.path,
+            .path = rel_path,
             .max_bytes = max_source_read,
             .provenance = provenance,
         }) catch {
@@ -345,10 +388,10 @@ fn loadSources(allocator: std.mem.Allocator, context: app_context.StaticAnalysis
             continue;
         };
         defer read.deinit(allocator);
-        try sources.append(allocator, .{
-            .file = try allocator.dupe(u8, file.path),
-            .bytes = try allocator.dupe(u8, read.bytes),
-        });
+        const bytes = try allocator.dupe(u8, read.bytes);
+        errdefer allocator.free(bytes);
+        try sources.append(allocator, .{ .file = rel_path, .bytes = bytes });
+        rel_owned = false;
     }
 
     return .{
@@ -358,27 +401,49 @@ fn loadSources(allocator: std.mem.Allocator, context: app_context.StaticAnalysis
     };
 }
 
-fn appendIoFindings(allocator: std.mem.Allocator, findings: *std.json.Array, source: SourceRecord, limit: usize, exact_count: *usize, likely_count: *usize, manual_count: *usize) !void {
+/// Appends one finding per matching rule per line (each rule at most once a
+/// line) until `limit` findings exist; finding strings are owned by `allocator`.
+fn appendMigrationFindings(
+    allocator: std.mem.Allocator,
+    findings: *std.json.Array,
+    source: SourceRecord,
+    migration: migration_catalog.Migration,
+    limit: usize,
+    counts: *ConfidenceCounts,
+) !void {
     // Append in deterministic order so completion and snapshot output remain stable.
+    var matches: std.ArrayList(migration_catalog.LineMatch) = .empty;
+    defer {
+        for (matches.items) |match| match.deinit(allocator);
+        matches.deinit(allocator);
+    }
     var lines = std.mem.splitScalar(u8, source.bytes, '\n');
     var line_no: usize = 1;
-    while (lines.next()) |line| : (line_no += 1) {
+    while (lines.next()) |raw_line| : (line_no += 1) {
         if (findings.items.len >= limit) return;
-        const sanitized = try sanitizeCodeLine(allocator, line);
-        defer allocator.free(sanitized);
-        for (io_mappings) |mapping| {
-            if (std.mem.indexOf(u8, sanitized, mapping.pattern) == null) continue;
-            if (std.mem.eql(u8, mapping.confidence, "exact")) exact_count.* += 1 else if (std.mem.eql(u8, mapping.confidence, "likely")) likely_count.* += 1 else manual_count.* += 1;
+        const line = std.mem.trimEnd(u8, raw_line, "\r");
+        for (matches.items) |match| match.deinit(allocator);
+        matches.clearRetainingCapacity();
+        try migration_catalog.matchLine(allocator, migration.rules(), line, &matches);
+        for (matches.items) |match| {
+            if (findings.items.len >= limit) return;
+            counts.add(match.confidence);
+            const rule = match.rule.*;
             var item = std.json.ObjectMap.empty;
             try item.put(allocator, "file", try ownedString(allocator, source.file));
             try item.put(allocator, "line", .{ .integer = @intCast(line_no) });
-            try item.put(allocator, "pattern", try ownedString(allocator, mapping.pattern));
-            try item.put(allocator, "suggested_replacement", try ownedString(allocator, mapping.replacement));
-            try item.put(allocator, "confidence", .{ .string = mapping.confidence });
-            try item.put(allocator, "note", .{ .string = mapping.note });
+            try item.put(allocator, "column", .{ .integer = @intCast(match.column) });
+            try item.put(allocator, "rule_id", .{ .string = rule.id });
+            try item.put(allocator, "change", .{ .string = rule.kind.text() });
+            try item.put(allocator, "pattern", .{ .string = rule.pattern });
+            try item.put(allocator, "matched", .{ .string = match.matched });
+            try item.put(allocator, "suggested_replacement", try ownedString(allocator, match.replacement));
+            try item.put(allocator, "confidence", .{ .string = match.confidence.text() });
+            try item.put(allocator, "note", .{ .string = rule.note });
+            try item.put(allocator, "verification_command", .{ .string = try migration_catalog.verificationCommand(allocator, rule, source.file) });
+            try item.put(allocator, "fmt_auto_migrates", .{ .bool = rule.fmt_auto_migrates });
             try item.put(allocator, "text", try ownedString(allocator, std.mem.trim(u8, line, " \t")));
             try findings.append(.{ .object = item });
-            break;
         }
     }
 }
@@ -717,9 +782,12 @@ test "io migration scan masks comments and strings" {
 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const value = try ioMigrationScanValue(arena.allocator(), ctx, .{ .limit = 10 });
+    const value = try ioMigrationScanValue(arena.allocator(), ctx, .{ .limit = 10, .migration = .@"0.15-0.16" });
     try std.testing.expectEqual(@as(i64, 1), value.object.get("finding_count").?.integer);
     try std.testing.expectEqualStrings("exact", value.object.get("findings").?.array.items[0].object.get("confidence").?.string);
+    try std.testing.expectEqualStrings("argument", value.object.get("migration_selection").?.string);
+    try std.testing.expectEqualStrings("0.15", value.object.get("from_version").?.string);
+    try std.testing.expectEqualStrings("io_any_writer", value.object.get("findings").?.array.items[0].object.get("rule_id").?.string);
     // Unknown project toolchain: the optimize spelling both Zig 0.16 and 0.17 accept.
     try std.testing.expectEqualStrings("zig build -Doptimize=ReleaseSafe", value.object.get("suggested_verification_commands").?.array.items[2].string);
 }
@@ -744,6 +812,130 @@ test "io migration verification command follows the project's Zig optimize spell
     try std.testing.expectEqualStrings("zig build -Doptimize=safe", value.object.get("suggested_verification_commands").?.array.items[2].string);
     // Pure analysis: the version comes from the cache, never a probe.
     try std.testing.expectEqual(@as(usize, 0), zig17.probe_calls);
+}
+
+test "migration scan defaults to the migration ending at the project's Zig release" {
+    var fake_scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer fake_scanner.deinit();
+    var fake_workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer fake_workspace.deinit();
+    var zig17: fakes.FakeToolchainVersion = .{ .version = "0.17.1" };
+    try fake_scanner.expectScan(.{ .path_prefix = "", .max_files = 10, .provenance = "static_analysis.io_migration_scan" }, &.{"src/legacy.zig"});
+    try fake_workspace.expectRead(.{ .path = "src/legacy.zig", .max_bytes = max_source_read, .provenance = "static_analysis.io_migration_scan" },
+        \\pub const zeros = [_]u8{0} ** 4;
+        \\const Writer = std.io.AnyWriter;
+        \\fn tag(e: E) u8 {
+        \\    return @intFromEnum(e);
+        \\}
+        \\// zig build --zig-lib-dir /tmp
+    );
+    const ctx = app_context.StaticAnalysisContext{
+        .workspace = .{ .root = "/workspace" },
+        .workspace_store = fake_workspace.port(),
+        .workspace_scanner = fake_scanner.port(),
+        .toolchain_version = zig17.port(),
+    };
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const value = try ioMigrationScanValue(arena.allocator(), ctx, .{ .limit = 10 });
+    const obj = value.object;
+    try std.testing.expectEqualStrings("0.16-0.17", obj.get("migration").?.string);
+    try std.testing.expectEqualStrings("project_toolchain", obj.get("migration_selection").?.string);
+    try std.testing.expectEqualStrings("0.17.1", obj.get("project_zig_version").?.string);
+    try std.testing.expectEqualStrings("zig_version", obj.get("project_version_source").?.string);
+    try std.testing.expectEqual(@as(i64, 2), obj.get("finding_count").?.integer);
+    const repetition = obj.get("findings").?.array.items[0].object;
+    try std.testing.expectEqualStrings("repetition_operator", repetition.get("rule_id").?.string);
+    try std.testing.expectEqualStrings("**", repetition.get("matched").?.string);
+    try std.testing.expectEqual(@as(i64, 1), repetition.get("line").?.integer);
+    try std.testing.expectEqual(@as(i64, 28), repetition.get("column").?.integer);
+    try std.testing.expectEqualStrings("@as([4]u8, @splat(0))", repetition.get("suggested_replacement").?.string);
+    try std.testing.expectEqualStrings("zig ast-check src/legacy.zig", repetition.get("verification_command").?.string);
+    const rename = obj.get("findings").?.array.items[1].object;
+    try std.testing.expectEqualStrings("int_from_enum", rename.get("rule_id").?.string);
+    try std.testing.expect(rename.get("fmt_auto_migrates").?.bool);
+    try std.testing.expectEqual(@as(i64, 1), obj.get("confidence_counts").?.object.get("exact").?.integer);
+    try std.testing.expectEqual(@as(usize, 17), obj.get("rules").?.array.items.len);
+    try std.testing.expectEqual(@as(usize, 2), obj.get("notes").?.array.items.len);
+    try std.testing.expectEqual(@as(usize, 0), zig17.probe_calls);
+}
+
+test "migration scan picks 0.15-0.16 for a 0.16 project and honors an explicit migration" {
+    var fake_scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer fake_scanner.deinit();
+    var fake_workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer fake_workspace.deinit();
+    var zig16: fakes.FakeToolchainVersion = .{ .version = "0.16.0" };
+    const source =
+        \\const Writer = std.io.AnyWriter;
+        \\pub const zeros = [_]u8{0} ** 4;
+    ;
+    for (0..2) |_| {
+        try fake_scanner.expectScan(.{ .path_prefix = "", .max_files = 10, .provenance = "static_analysis.io_migration_scan" }, &.{"src/a.zig"});
+        try fake_workspace.expectRead(.{ .path = "src/a.zig", .max_bytes = max_source_read, .provenance = "static_analysis.io_migration_scan" }, source);
+    }
+    const ctx = app_context.StaticAnalysisContext{
+        .workspace = .{ .root = "/workspace" },
+        .workspace_store = fake_workspace.port(),
+        .workspace_scanner = fake_scanner.port(),
+        .toolchain_version = zig16.port(),
+    };
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const by_project = try ioMigrationScanValue(arena.allocator(), ctx, .{ .limit = 10 });
+    try std.testing.expectEqualStrings("0.15-0.16", by_project.object.get("migration").?.string);
+    try std.testing.expectEqual(@as(i64, 1), by_project.object.get("finding_count").?.integer);
+    try std.testing.expectEqualStrings("io_any_writer", by_project.object.get("findings").?.array.items[0].object.get("rule_id").?.string);
+
+    const explicit = try ioMigrationScanValue(arena.allocator(), ctx, .{ .limit = 10, .migration = .@"0.16-0.17" });
+    try std.testing.expectEqualStrings("argument", explicit.object.get("migration_selection").?.string);
+    try std.testing.expectEqual(@as(i64, 1), explicit.object.get("finding_count").?.integer);
+    try std.testing.expectEqualStrings("repetition_operator", explicit.object.get("findings").?.array.items[0].object.get("rule_id").?.string);
+}
+
+test "directory scans read files relative to the workspace, not the scanned prefix" {
+    var fake_scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer fake_scanner.deinit();
+    var fake_workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer fake_workspace.deinit();
+    // The real scanner walks `src` and returns `legacy_repeat.zig`, not `src/legacy_repeat.zig`.
+    try fake_scanner.expectScan(.{ .path_prefix = "src/", .max_files = 10, .provenance = "static_analysis.io_migration_scan" }, &.{"legacy_repeat.zig"});
+    try fake_workspace.expectRead(.{ .path = "src/legacy_repeat.zig", .max_bytes = max_source_read, .provenance = "static_analysis.io_migration_scan" }, "pub const zeros = [_]u8{0} ** 4;\n");
+    const ctx = app_context.StaticAnalysisContext{
+        .workspace = .{ .root = "/workspace" },
+        .workspace_store = fake_workspace.port(),
+        .workspace_scanner = fake_scanner.port(),
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const value = try ioMigrationScanValue(arena.allocator(), ctx, .{ .path = "src/", .limit = 10, .migration = .@"0.16-0.17" });
+    try std.testing.expectEqual(@as(i64, 0), value.object.get("skipped_file_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 1), value.object.get("finding_count").?.integer);
+    const finding = value.object.get("findings").?.array.items[0].object;
+    try std.testing.expectEqualStrings("src/legacy_repeat.zig", finding.get("file").?.string);
+    try std.testing.expectEqualStrings("@as([4]u8, @splat(0))", finding.get("suggested_replacement").?.string);
+}
+
+test "migration scan without a known project version uses the newest migration" {
+    var fake_scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer fake_scanner.deinit();
+    var fake_workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer fake_workspace.deinit();
+    try fake_scanner.expectScan(.{ .path_prefix = "", .max_files = 10, .provenance = "static_analysis.io_migration_scan" }, &.{});
+    const ctx = app_context.StaticAnalysisContext{
+        .workspace = .{ .root = "/workspace" },
+        .workspace_store = fake_workspace.port(),
+        .workspace_scanner = fake_scanner.port(),
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const value = try ioMigrationScanValue(arena.allocator(), ctx, .{ .limit = 10 });
+    try std.testing.expectEqualStrings("0.16-0.17", value.object.get("migration").?.string);
+    try std.testing.expectEqualStrings("project_version_unknown", value.object.get("migration_selection").?.string);
+    try std.testing.expect(value.object.get("project_zig_version").? == .null);
+    try std.testing.expectEqualStrings("none", value.object.get("project_version_source").?.string);
 }
 
 test "leak triage groups GPA traces by first Zig frame" {

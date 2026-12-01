@@ -7,6 +7,7 @@ const app_context = @import("../../../app/context.zig");
 const ports = @import("../../../app/ports.zig");
 const analysis_contracts = @import("../../../domain/zig/static_analysis_contracts.zig");
 const backend_contracts = @import("../../../domain/zig/backend_contracts.zig");
+const migration_catalog = @import("../../../domain/zig/migration_catalog.zig");
 const agent_ergonomics = @import("../../../app/usecases/static_analysis/agent_ergonomics.zig");
 const developer_pain = @import("../../../app/usecases/static_analysis/developer_pain.zig");
 const lint_intelligence = @import("../../../app/usecases/static_analysis/lint_intelligence.zig");
@@ -264,9 +265,21 @@ pub fn zigIoMigrationScan(
     args: ?std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
+    const migration: ?migration_catalog.Migration = if (argString(args, "migration")) |raw|
+        migration_catalog.Migration.parse(raw) orelse return mcp_errors.invalidArgument(
+            allocator,
+            "zig_io_migration_scan",
+            "migration",
+            "one of 0.15-0.16, 0.16-0.17",
+            raw,
+            "Pass migration \"0.15-0.16\" (std.io to std.Io) or \"0.16-0.17\" (Zig 0.17 language, std, and build changes), or omit it to use the migration that ends at the project's Zig release.",
+        )
+    else
+        null;
     return staticValueResult(allocator, context, "zig_io_migration_scan", developer_pain.ioMigrationScanValue(allocator, context, .{
         .path = argString(args, "path"),
         .limit = argInt(args, "limit") orelse developer_pain.default_limit,
+        .migration = migration,
     }));
 }
 

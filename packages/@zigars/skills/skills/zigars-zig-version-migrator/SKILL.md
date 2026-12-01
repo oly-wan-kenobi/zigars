@@ -16,7 +16,20 @@ concerns route to their own skills so this one stays sharp.
 
 1. Establish current and target versions with `zig_version`, `zig_env`,
    `zigars_env_pack`, `zigars_profile_read`, or `zigars_profile_validate`.
-2. Route specialized concerns instead of duplicating their work:
+2. For a 0.16 to 0.17 bump, call `zig_io_migration_scan` with `migration` set
+   to `"0.16-0.17"`. It catalogs the removed `**` repetition operator,
+   `@intFromEnum`/`@enumFromInt` to `@backingInt`/`@fromBackingInt`, the
+   parallel-array reflection API (`std.meta.fields`, `.fields`, `.decls`,
+   `.params`), `Allocator.dupeZ`, `std.zig.Ast.parse` options, `b.args` to
+   `run.addPassthruArgs()`, `@cImport`, `std.builtin` to `std.lang`, and the
+   removed `zig build` flags. Run `zig fmt .` with Zig 0.17 first: it rewrites
+   the two builtin renames by itself. Then work through the remaining findings
+   by `confidence` and run each finding's `verification_command`.
+3. Check builtins against the project's release with `zig_builtin_list` and
+   `zig_builtin_doc`; their `index_metadata.selected_release` names the Zig
+   release the answer belongs to, and `other_release_matches` flags builtins
+   that exist only in the other release.
+4. Route specialized concerns instead of duplicating their work:
    - `std.Io`, `std.posix`, `std.net.Address`, `std.time` migration for
      0.15 to 0.16 — switch to `zigars-io-016-migration`;
    - pinning Zig, ZLS, and backends for reproducibility — switch to
@@ -24,17 +37,17 @@ concerns route to their own skills so this one stays sharp.
    - a specific compile error encountered during the bump — switch to
      `zigars-compile-error-triage`;
    - `build.zig.zon` hash mismatch — switch to `zigars-zon-hash-sync`.
-3. For `build.zig` API changes (build steps, options, package definitions,
+5. For `build.zig` API changes (build steps, options, package definitions,
    install/output declarations), check the active version's docs with
    `zig_lang_ref_search`, `zig_langref_item`, and `zig_std_signature`
    before editing.
-4. For non-IO stdlib re-paths (e.g. `std.fmt`, `std.heap`, `std.debug`
+6. For non-IO stdlib re-paths (e.g. `std.fmt`, `std.heap`, `std.debug`
    reorganizations across releases), use `zig_std_search` and
    `zig_std_item` to confirm the new path before updating call sites.
-5. For README, snippet, and docs example drift after a version bump,
+7. For README, snippet, and docs example drift after a version bump,
    validate with `zig_doc_example_check`, `zig_snippet_check`, and
    `zig_readme_command_check`.
-6. Validate on the intended Zig version (and a target/CI matrix when relevant)
+8. Validate on the intended Zig version (and a target/CI matrix when relevant)
    with `zigars-incremental-validation` rather than only the local default
    toolchain.
 

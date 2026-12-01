@@ -562,6 +562,28 @@ which both releases accept, when the version is unknown. Zig 0.17 also replaced
 `--zig-lib-dir` with `--zig-lib=`; forwarded build and compiler arguments
 reject both because either would swap the configured toolchain's library.
 
+`zig_io_migration_scan` keeps its name but now covers two migrations, chosen
+with `migration`: `0.15-0.16` (std.io to std.Io) or `0.16-0.17`. Without the
+argument it uses the migration that ends at the project's Zig release, read
+from the version cache or build.zig.zon without spawning: `0.15-0.16` for a
+0.16 project, and `0.16-0.17` for a 0.17 project or an unknown version.
+`migration_selection` says which applied. The 0.16-0.17 table covers the
+removed `**` repetition operator (a one-element `[_]T{x} ** N` becomes
+`@as([N]T, @splat(x))`), `@intFromEnum` to `@backingInt`, `@enumFromInt` to
+`@fromBackingInt(@intCast(x))`, `std.meta.fields` and the parallel-array type
+info (`field_names`, `field_types`, `decl_names`, `param_types`,
+`param_attrs`), `std.meta.declarations` returning names, the removed
+`std.builtin.Type` helper structs, `Allocator.dupeZ` to `dupeSentinel`,
+`std.zig.Ast.parse` options, `b.args` to `run.addPassthruArgs()`, `@cImport`
+to a build.zig translate-c module, `std.builtin` to `std.lang`, and the removed
+`zig build` flags `--zig-lib-dir`, `--global-cache-dir`, and
+`--build-runner`. Every finding has `rule_id`, `line`, `column`, `pattern`,
+`suggested_replacement`, `confidence` (`exact`, `likely`, `manual_review`), a
+per-file `verification_command`, and `fmt_auto_migrates`; the result lists the
+whole `rules` table. Zig 0.17 `zig fmt` migrates the two builtin renames by
+itself. Matching is line based on comment- and string-masked source, so flag
+rules only see `.zig` files and multi-line constructs can be missed.
+
 The semantic
 index cache records declarations, imports, tests, source locations, cache hits,
 refreshes, and evidence sources; `zig_code_index_export` and `zig_scip_export`

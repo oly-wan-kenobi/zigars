@@ -308,7 +308,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_import_graph`: optional `limit: integer`, `output_format: string`
 - `zig_import_resolve`: required `import: string`; optional `from: string`
 - `zig_insertion_sites`: required `topic: string`; optional `path: string`, `limit: integer`
-- `zig_io_migration_scan`: optional `path: string`, `limit: integer`
+- `zig_io_migration_scan`: optional `path: string`, `limit: integer`, `migration: string`
 - `zig_junit`: optional `file: string`, `filter: string`, `args: string`, `timeout_ms: integer`
 - `zig_lang_ref_search`: required `query: string`; optional `limit: integer`, `output_format: string`
 - `zig_langref_item`: required `query: string`; optional `limit: integer`
@@ -826,7 +826,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_import_graph`: tier `advisory_orientation`, confidence `medium`, class `orientation_only`, kind `heuristic_import_scan`; cross-check `zig_ast_imports`
 - `zig_import_resolve`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `heuristic_import_resolution`; cross-check `zig build test`
 - `zig_insertion_sites`: tier `advisory_orientation`, confidence `medium`, class `orientation_only`, kind `project_local_insertion_site_ranking`; cross-check `code review`
-- `zig_io_migration_scan`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `zig_016_io_migration_catalog`; cross-check `zig fmt --check .`
+- `zig_io_migration_scan`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `zig_release_migration_catalog`; cross-check `zig fmt --check .`
 - `zig_leak_triage`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `gpa_leak_stderr_grouping`; cross-check `rerun failing test with GPA leak detection`
 - `zig_lint`: tier `zwanzig_backed`, confidence `high`, class `release_gating_candidate`, kind `optional_zwanzig_lint_json`; cross-check `configured zwanzig --help`
 - `zig_lint_baseline`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `lint_baseline_comparison`; cross-check `zig_lint_gate`

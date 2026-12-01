@@ -209,6 +209,28 @@ pub fn projectOptimizeModeChoices(allocator: std.mem.Allocator, context: app_con
     return parser_toolchain.optimizeModeChoices(try cachedProjectVersion(arena.allocator(), context));
 }
 
+/// A project Zig version and where it came from.
+pub const ProjectVersion = struct {
+    /// Owned by the caller's allocator when non-null.
+    version: ?[]const u8,
+    /// `zig_version`, `build_zon_minimum`, or `none` (static).
+    source: []const u8,
+};
+
+/// Project Zig version from the version cache or build.zig.zon, with its
+/// source. Never spawns; the version string is copied into `allocator`.
+pub fn cachedProjectVersionInfo(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext) error{OutOfMemory}!ProjectVersion {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    var deps = fromStatic(context);
+    deps.allow_spawn = false;
+    const assessment = (try detect(arena.allocator(), deps)).assessment;
+    return .{
+        .version = if (assessment.project_version) |version| try allocator.dupe(u8, version) else null,
+        .source = parser_toolchain.sourceName(assessment.source),
+    };
+}
+
 /// Project Zig release from the version cache or build.zig.zon, without spawning.
 fn cachedProjectVersion(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext) error{OutOfMemory}!?[]const u8 {
     var deps = fromStatic(context);

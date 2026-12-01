@@ -94,8 +94,9 @@ directories. They are not run by this package automatically.
   provenance, license, SBOM, scanner evidence, and lock state (hash repair
   belongs to `zigars-zon-hash-sync`).
 - `zigars-zig-version-migrator`: handle the non-IO parts of a Zig version bump
-  (`build.zig` API, package metadata, non-IO stdlib re-paths, version-scoped
-  docs) and route specialized concerns to their dedicated skills.
+  (the 0.16 to 0.17 migration scan, `build.zig` API, package metadata, non-IO
+  stdlib re-paths, version-scoped docs) and route specialized concerns to their
+  dedicated skills.
 - `zigars-ci-forensics`: interpret CI logs, annotations, JUnit, SARIF, and matrix
   failures without replacing raw artifact authority.
 - `zigars-release-claim-auditor`: keep release notes, semver decisions, backend

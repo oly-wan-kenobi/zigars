@@ -57,7 +57,7 @@ backend, or CI evidence as described in [docs/evidence-tiers.md](evidence-tiers.
 | `zigars-dependency-steward` | Adding, removing, upgrading, or auditing dependencies for provenance, license, SBOM, OSV/ZAT, lock state, or cache health. |
 | `zigars-zon-hash-sync` | `build.zig.zon` emits a hash mismatch or you are stuck in the "bogus hash, build, copy hash, rerun" loop. |
 | `zigars-toolchain-pin-and-doctor` | Pinning Zig/ZLS versions, repairing `.zigars/profile.json`, or conforming optional backends. |
-| `zigars-zig-version-migrator` | Bumping a project across toolchain versions for non-`std.Io` changes (build.zig, re-paths, langref drift). |
+| `zigars-zig-version-migrator` | Bumping a project across toolchain versions for non-`std.Io` changes (the 0.16 → 0.17 `zig_io_migration_scan` table, build.zig, re-paths, langref drift). |
 | `zigars-io-016-migration` | Migrating 0.15 → 0.16 `std.Io`/`std.net`/`std.time`/`std.fs`/`std.posix` call sites. |
 
 ### CI, docs, and release

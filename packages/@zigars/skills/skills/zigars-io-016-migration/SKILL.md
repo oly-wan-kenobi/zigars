@@ -9,17 +9,21 @@ description: Use when migrating a Zig project from 0.15 to 0.16, when std.io.Rea
 
 Use this skill to audit and migrate `std.io.*`, `std.net.Address`, `std.time`,
 `std.fs`, and `std.posix` call sites to Zig 0.16's `std.Io` interface. The skill
-keeps the audit parser-backed and the rewrites preview-gated so a multi-file
-migration is reviewable batch by batch.
+keeps the audit catalog-backed and the rewrites preview-gated so a multi-file
+migration is reviewable batch by batch. For the later 0.16 to 0.17 bump, use
+`zigars-zig-version-migrator`.
 
 ## Workflow
 
 1. Confirm the target Zig version with `zig_zls_match_check` and
-   `zigars_workspace_info`; the migration is scoped to 0.15 to 0.16 unless an
-   explicit `from_version` or `to_version` is supplied.
-2. Call `zig_io_migration_scan` over the workspace. Read each finding's `file`,
-   `line`, `pattern`, `recommended_replacement`, and `mapping_confidence`
-   (`exact`, `likely`, or `manual_review`).
+   `zigars_workspace_info`.
+2. Call `zig_io_migration_scan` with `migration` set to `"0.15-0.16"`. Without
+   it the scan picks the migration that ends at the project's Zig release,
+   which is only `0.15-0.16` for a 0.16 project; check `migration` and
+   `migration_selection` in the result. Read each finding's `file`, `line`,
+   `column`, `rule_id`, `pattern`, `suggested_replacement`,
+   `verification_command`, and `confidence` (`exact`, `likely`, or
+   `manual_review`).
 3. Prioritize files by unmigrated call count; group `exact` findings into the
    first batch and split `likely` and `manual_review` into separate review
    passes.
@@ -39,8 +43,9 @@ migration is reviewable batch by batch.
 
 - `exact` mappings are mechanical replacements; `likely` mappings still need a
   human read for semantic equivalence (e.g. proactor versus reactor semantics).
-- The scan is parser-backed; runtime behavior of `std.Io` differs from
-  `std.io` in ways AST evidence cannot prove.
+- The scan is a line-based catalog over comment- and string-masked source;
+  runtime behavior of `std.Io` differs from `std.io` in ways that source
+  matching cannot prove.
 - Migration is complete only when `zig build test` passes against the 0.16
   toolchain, not when the scan returns no findings.
 
@@ -49,6 +54,6 @@ migration is reviewable batch by batch.
 Report:
 
 - files migrated and files remaining;
-- counts by `mapping_confidence`;
+- counts by `confidence`;
 - patch sessions applied;
 - post-batch validation status and any `manual_review` entries deferred.

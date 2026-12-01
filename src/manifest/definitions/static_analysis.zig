@@ -5,6 +5,7 @@
 //! workspace perspective unless noted (measure=true writes probe files to
 //! .zigars-cache). Confidence limits and tier labels are embedded in results.
 const types = @import("../types.zig");
+const migration_catalog = @import("../../domain/zig/migration_catalog.zig");
 
 const schema = types.schema;
 const schemaWithHints = types.schemaWithHints;
@@ -232,14 +233,16 @@ pub const zig_insertion_sites = tool(.{
     .plan = .{ .pure_analysis = "Recommendation-oriented static ranking; reads workspace source and remains architecture-neutral." },
     .static_analysis_tier = .advisory_orientation,
 });
-/// Scan for Zig 0.15 to 0.16 IO migration sites without editing source.
+/// Scan for Zig release migration sites (0.15 to 0.16 std.io, 0.16 to 0.17 language/std/build) without editing source.
 pub const zig_io_migration_scan = tool(.{
-    .description = "Scan for Zig 0.15 to 0.16 IO migration sites using a curated std.io/std.Io mapping table, confidence labels, and verification commands.",
-    .input_schema = schema(&.{ .{ "path", "string", false }, .{ "limit", "integer", false } }),
+    .description = "Scan for Zig release migration sites without editing source: 0.15-0.16 std.io to std.Io, or 0.16-0.17 removed ** repetition, @intFromEnum/@enumFromInt renames, reflection, Allocator, Ast, std.Build, and zig build flag changes. Each finding has a replacement, confidence label, and verification command.",
+    .input_schema = schemaWithHints(&.{ .{ "path", "string", false }, .{ "limit", "integer", false }, .{ "migration", "string", false } }, &.{
+        fieldHint("migration", .{ .description = "Migration table to apply. Defaults to the migration that ends at the project's Zig release (cached zig version, else build.zig.zon minimum_zig_version): 0.15-0.16 for a 0.16 project, 0.16-0.17 for a 0.17 project or an unknown version.", .enum_values = &migration_catalog.migration_names }),
+    }),
     .output_schema = outputSchema(.analysis_result),
     .read_only = true,
     .group = .static_analysis,
-    .plan = .{ .pure_analysis = "Parser-backed and comment/string-masked source scan; returns migration findings and verification commands without editing source." },
+    .plan = .{ .pure_analysis = "Line-based, comment/string-masked source scan against a versioned migration table; reads the cached project Zig version without spawning and returns findings and verification commands without editing source." },
     .static_analysis_tier = .advisory_orientation,
 });
 /// Triage GeneralPurposeAllocator leak stderr into grouped allocation traces.

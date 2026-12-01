@@ -101,6 +101,12 @@ const cases = [_]Case{
     \\{"path":"src/unsafe.zig"}
     },
     .{ .id = .zig_io_migration_scan, .args =
+    \\{"path":"src/unsafe.zig","migration":"0.16-0.17"}
+    },
+    .{ .id = .zig_io_migration_scan, .args =
+    \\{"path":"src/unsafe.zig","migration":"0.14-0.15"}
+    , .expect = .tool_error },
+    .{ .id = .zig_io_migration_scan, .args =
     \\{"path":"missing.zig"}
     , .expect = .tool_error },
     .{ .id = .zig_leak_triage, .args =
