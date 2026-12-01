@@ -26,6 +26,8 @@
     "stage:bun": "bun run src/build.ts --target all --stage-only",
     "validate": "npm run run:node -- --target all --validate-only",
     "validate:bun": "bun run src/build.ts --target all --validate-only",
+    "manifest": "npm run run:node -- --target all --print-manifest",
+    "manifest:bun": "bun run src/build.ts --target all --print-manifest",
     "pack": "npm run run:node -- --target all --pack --info --sha256",
     "pack:bun": "bun run src/build.ts --target all --pack --info --sha256",
     "sign:dev": "npm run run:node -- --target all --pack --sign-dev --info --sha256",

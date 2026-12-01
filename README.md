@@ -198,9 +198,17 @@ zigars-windows-x64.mcpb
 ```
 
 The MCPB path bundles the zigars server binary directly and runs it with
-`--transport stdio --workspace <configured directory>`. It still requires Zig
-`0.16.0` on `PATH`; optional backends such as ZLS can be configured through the
-npm shim or a direct binary setup when needed.
+`--transport stdio --workspace <dir> --zig-path <zig> --profile <profile>`.
+The install dialog asks for:
+
+| Setting | Default | Notes |
+|---|---|---|
+| Zig workspace | none (required) | Pick the Zig project directory itself. zigars refuses to start on your home directory, a directory that contains it, or a drive root. |
+| Zig executable | `zig` | Zig `0.16.0`. Claude Desktop launched from the Dock, Finder, or Start menu usually does not see your shell `PATH`, so pick the zig binary (for example `/opt/homebrew/bin/zig` or `C:\zig\zig.exe`) unless zig is on the `PATH` Claude Desktop sees. |
+| Tool profile | `core` | `core` registers the everyday build, test, format, ZLS, docs, and agent workflow tools; `full` registers every tool. |
+
+Optional backends such as ZLS can be configured through the npm shim or a
+direct binary setup when needed.
 
 ## Status
 
