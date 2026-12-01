@@ -163,6 +163,25 @@ test "every rule carries a pattern, replacement, confidence, and verification co
     try std.testing.expectEqualStrings("zig ast-check src/legacy.zig", command);
 }
 
+test "verification commands quote file names from the checkout" {
+    const ast_check = migration_catalog.rules_0_16_0_17[0];
+    try std.testing.expect(std.mem.indexOf(u8, ast_check.verify_with, "{file}") != null);
+    const cases = [_]struct { file: []const u8, expected: []const u8 }{
+        .{ .file = "x$(touch pwned).zig", .expected = "'x$(touch pwned).zig'" },
+        .{ .file = "src/my file.zig", .expected = "'src/my file.zig'" },
+        .{ .file = "it's.zig", .expected = "'it'\\''s.zig'" },
+        .{ .file = "a b/it's $(id)`x`;y.zig", .expected = "'a b/it'\\''s $(id)`x`;y.zig'" },
+        .{ .file = "-femit-bin=x.zig", .expected = "./-femit-bin=x.zig" },
+    };
+    for (cases) |case| {
+        const command = try migration_catalog.verificationCommand(std.testing.allocator, ast_check, case.file);
+        defer std.testing.allocator.free(command);
+        const prefix = ast_check.verify_with[0..std.mem.indexOf(u8, ast_check.verify_with, "{file}").?];
+        try std.testing.expect(std.mem.startsWith(u8, command, prefix));
+        try std.testing.expectEqualStrings(case.expected, command[prefix.len..]);
+    }
+}
+
 test "default migration ends at the project's release" {
     try std.testing.expectEqual(migration_catalog.Migration.@"0.16-0.17", migration_catalog.defaultFor("0.17.1").migration);
     try std.testing.expectEqualStrings("project_toolchain", migration_catalog.defaultFor("0.17.1").reason);

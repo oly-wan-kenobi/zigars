@@ -15,6 +15,8 @@
 //! (`\\`) count as string content, and command-line flags are matched
 //! anywhere outside comments because they live in string literals.
 const std = @import("std");
+
+const shell_words = @import("../shell_words.zig");
 const parser_toolchain = @import("parser_toolchain.zig");
 
 /// A supported migration between two adjacent Zig releases.
@@ -438,9 +440,14 @@ pub fn matchLine(allocator: std.mem.Allocator, rules: []const Rule, line: []cons
     }
 }
 
-/// Builds the caller-owned verification command for a rule and file.
+/// Builds the caller-owned verification command for a rule and file. The
+/// file name comes from the scanned checkout, so it is substituted as one
+/// quoted shell word (see shell_words.quotePathOperand): a file named
+/// `x$(touch pwned).zig` yields `zig fmt --check 'x$(touch pwned).zig'`.
 pub fn verificationCommand(allocator: std.mem.Allocator, rule: Rule, file: []const u8) ![]u8 {
-    return std.mem.replaceOwned(u8, allocator, rule.verify_with, "{file}", file);
+    const operand = try shell_words.quotePathOperand(allocator, file);
+    defer allocator.free(operand);
+    return std.mem.replaceOwned(u8, allocator, rule.verify_with, "{file}", operand);
 }
 
 const Hit = struct { offset: usize, needle: []const u8 };

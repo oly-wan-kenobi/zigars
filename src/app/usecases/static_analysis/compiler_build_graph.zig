@@ -21,6 +21,7 @@ const ports = @import("../../ports.zig");
 const project_values = @import("project_values.zig");
 const build_configuration = @import("../../../domain/zig/build_configuration.zig");
 const parser_toolchain = @import("../../../domain/zig/parser_toolchain.zig");
+const shell_words = @import("../../../domain/shell_words.zig");
 
 const Allocator = std.mem.Allocator;
 const Configuration = build_configuration.Configuration;
@@ -542,23 +543,10 @@ fn putOwner(arena: Allocator, obj: *std.json.ObjectMap, owner: build_configurati
 
 /// `zig build <step>`, single-quoting names a shell would split or expand.
 pub fn stepCommand(arena: Allocator, name: []const u8) Allocator.Error![]const u8 {
-    if (isPlainWord(name)) return std.fmt.allocPrint(arena, "zig build {s}", .{name});
-    var quoted: std.ArrayList(u8) = .empty;
-    try quoted.appendSlice(arena, "zig build '");
-    for (name) |c| {
-        if (c == '\'') try quoted.appendSlice(arena, "'\\''") else try quoted.append(arena, c);
-    }
-    try quoted.append(arena, '\'');
-    return quoted.items;
-}
-
-/// True for a non-empty word a POSIX shell passes through unchanged.
-fn isPlainWord(name: []const u8) bool {
-    if (name.len == 0) return false;
-    for (name) |c| {
-        if (!(std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "_-.:/+=@%,", c) != null)) return false;
-    }
-    return true;
+    var command: std.ArrayList(u8) = .empty;
+    try command.appendSlice(arena, "zig build ");
+    try shell_words.appendQuoted(arena, &command, name);
+    return command.items;
 }
 
 fn configHasOption(config: Configuration, name: []const u8) bool {
