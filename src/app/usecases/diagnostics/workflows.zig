@@ -95,7 +95,7 @@ pub fn zigDebugPlan(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value
     try obj.put(scratch, "core", stringOrNull(argString(args, "core")));
     try obj.put(scratch, "target", stringOrNull(argString(args, "target")));
     try obj.put(scratch, "repro_command", stringOrNull(argString(args, "command")));
-    try obj.put(scratch, "recommended_tools", try stringArrayValue(scratch, &.{ "zig_lldb_backtrace", "zig_core_inspect", "zig_debug_frame_summary", "zig_panic_trace_analyze", "zig_sanitizer_fusion" }));
+    try obj.put(scratch, "recommended_tools", try stringArrayValue(scratch, &.{ "zig_lldb_backtrace", "zig_core_inspect", "zig_panic_trace_analyze" }));
     try obj.put(scratch, "steps", try stringArrayValue(scratch, &.{
         "Build the failing target with debug info and without stripping.",
         "Capture the exact command, environment, target triple, crash log, and binary identity.",
@@ -120,17 +120,34 @@ pub fn zigCoreInspect(a: *App, allocator: std.mem.Allocator, args: ?std.json.Val
     return lldbCapture(a, allocator, args, "zig_core_inspect", binary, core, "thread backtrace all", "LLDB core inspection preview");
 }
 
-/// Executes the zig debug frame summary workflow and returns an allocator-owned structured result.
-pub fn zigDebugFrameSummary(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
+/// Tool id of the merged crash-evidence analyzer; every mode reports it as
+/// `kind` and uses it as the evidence-read provenance.
+const crash_tool = "zig_panic_trace_analyze";
+
+/// Executes `zig_panic_trace_analyze`: mode=panic (default) analyzes a Zig
+/// panic trace, mode=sanitizer fuses sanitizer or crash logs, and mode=frames
+/// summarizes debugger or symbolized stack frames. Unknown modes are
+/// structured argument errors. Returns an allocator-owned structured result.
+pub fn zigPanicTraceAnalyze(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
+    const mode = argString(args, "mode") orelse "panic";
+    if (std.mem.eql(u8, mode, "panic")) return panicTrace(a, allocator, args);
+    if (std.mem.eql(u8, mode, "sanitizer")) return sanitizerFusion(a, allocator, args);
+    if (std.mem.eql(u8, mode, "frames")) return frameSummary(a, allocator, args);
+    return invalidArgumentResult(allocator, crash_tool, "mode", "one of panic, sanitizer, frames", mode, "Set mode to panic (Zig panic trace), sanitizer (sanitizer or crash log), or frames (debugger stack frames), or omit it.");
+}
+
+/// mode=frames: summarizes debugger or symbolized stack frames.
+fn frameSummary(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    var input = readEvidenceInput(a, allocator, args, "zig_debug_frame_summary", "text", "path", "content", true) catch |err| return evidenceInputError(a, allocator, "zig_debug_frame_summary", args, "text", err);
+    var input = readEvidenceInput(a, allocator, args, crash_tool, "text", "path", "content", true) catch |err| return evidenceInputError(a, allocator, crash_tool, args, "text", err);
     defer input.deinit(allocator);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    var obj = try baseValue(scratch, a, "zig_debug_frame_summary", "Debugger frame text summary", "medium", &.{
+    var obj = try baseValue(scratch, a, crash_tool, "Debugger frame text summary", "medium", &.{
         "Frame parsing is textual and should be cross-checked against the original debugger output.",
     });
+    try obj.put(scratch, "mode", .{ .string = "frames" });
     var summary = try crash_evidence.summarizeFrames(scratch, .{
         .bytes = input.bytes,
         .source_kind = input.source_kind,
@@ -144,17 +161,18 @@ pub fn zigDebugFrameSummary(a: *App, allocator: std.mem.Allocator, args: ?std.js
     return structured(allocator, .{ .object = obj });
 }
 
-/// Executes the zig sanitizer fusion workflow and returns an allocator-owned structured result.
-pub fn zigSanitizerFusion(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
+/// mode=sanitizer: fuses sanitizer or crash logs into one failure summary.
+fn sanitizerFusion(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    var input = readEvidenceInput(a, allocator, args, "zig_sanitizer_fusion", "text", "path", "content", true) catch |err| return evidenceInputError(a, allocator, "zig_sanitizer_fusion", args, "text", err);
+    var input = readEvidenceInput(a, allocator, args, crash_tool, "text", "path", "content", true) catch |err| return evidenceInputError(a, allocator, crash_tool, args, "text", err);
     defer input.deinit(allocator);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    var obj = try baseValue(scratch, a, "zig_sanitizer_fusion", "Sanitizer and crash log fusion", "medium", &.{
+    var obj = try baseValue(scratch, a, crash_tool, "Sanitizer and crash log fusion", "medium", &.{
         "Sanitizer output identifies a failing symptom; source-level root cause still needs code review and a repro.",
     });
+    try obj.put(scratch, "mode", .{ .string = "sanitizer" });
     var fusion = try crash_evidence.fuseSanitizer(scratch, .{
         .bytes = input.bytes,
         .source_kind = input.source_kind,
@@ -172,17 +190,18 @@ pub fn zigSanitizerFusion(a: *App, allocator: std.mem.Allocator, args: ?std.json
     return structured(allocator, .{ .object = obj });
 }
 
-/// Executes the zig panic trace analyze workflow and returns an allocator-owned structured result.
-pub fn zigPanicTraceAnalyze(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
+/// mode=panic: extracts the Zig panic message, failure kind, and frames.
+fn panicTrace(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    var input = readEvidenceInput(a, allocator, args, "zig_panic_trace_analyze", "text", "path", "content", true) catch |err| return evidenceInputError(a, allocator, "zig_panic_trace_analyze", args, "text", err);
+    var input = readEvidenceInput(a, allocator, args, crash_tool, "text", "path", "content", true) catch |err| return evidenceInputError(a, allocator, crash_tool, args, "text", err);
     defer input.deinit(allocator);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    var obj = try baseValue(scratch, a, "zig_panic_trace_analyze", "Zig panic trace analysis", "medium", &.{
+    var obj = try baseValue(scratch, a, crash_tool, "Zig panic trace analysis", "medium", &.{
         "Panic traces show the observed failure path and may omit optimized frames.",
     });
+    try obj.put(scratch, "mode", .{ .string = "panic" });
     var panic = try crash_evidence.analyzePanicTrace(scratch, .{
         .bytes = input.bytes,
         .source_kind = input.source_kind,
@@ -337,7 +356,7 @@ pub fn zigFuzzPlan(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value)
     });
     try obj.put(scratch, "target", stringOrNull(argString(args, "target")));
     try obj.put(scratch, "command", stringOrNull(argString(args, "command")));
-    try obj.put(scratch, "recommended_tools", try stringArrayValue(scratch, &.{ "zig_afl_run", "zig_libfuzzer_run", "zig_fuzz_corpus_summary", "zig_fuzz_crash_minimize", "zig_sanitizer_fusion" }));
+    try obj.put(scratch, "recommended_tools", try stringArrayValue(scratch, &.{ "zig_afl_run", "zig_libfuzzer_run", "zig_fuzz_corpus_summary", "zig_fuzz_crash_minimize", "zig_panic_trace_analyze" }));
     try obj.put(scratch, "steps", try stringArrayValue(scratch, &.{
         "Define a deterministic harness with bounded input size and reproducible seed corpus.",
         "Run a short smoke campaign before long-running CI or local fuzzing jobs.",
@@ -1579,17 +1598,19 @@ test "diagnostics evidence readers cover inline path missing and summary parsers
     var app = diagnosticsTestApp(result_allocator, workspace.port(), scanner.port(), commands.port(), null, null, .{});
 
     const frame_args = try parseTestArgs(result_allocator,
-        \\{"text":"frame #0: 0x0001 app`main at src/main.zig:4\nframe #1: start","limit":2}
+        \\{"mode":"frames","text":"frame #0: 0x0001 app`main at src/main.zig:4\nframe #1: start","limit":2}
     );
-    const frames = try zigDebugFrameSummary(&app, result_allocator, frame_args.value);
-    try expectKind(frames, "zig_debug_frame_summary");
+    const frames = try zigPanicTraceAnalyze(&app, result_allocator, frame_args.value);
+    try expectKind(frames, "zig_panic_trace_analyze");
+    try expectStringField(frames, "mode", "frames");
     try std.testing.expectEqual(@as(i64, 2), frames.value.object.get("frame_count").?.integer);
 
     const sanitizer_args = try parseTestArgs(result_allocator,
-        \\{"path":"asan.log","command":"zig test"}
+        \\{"mode":"sanitizer","path":"asan.log","command":"zig test"}
     );
-    const sanitizer = try zigSanitizerFusion(&app, result_allocator, sanitizer_args.value);
-    try expectKind(sanitizer, "zig_sanitizer_fusion");
+    const sanitizer = try zigPanicTraceAnalyze(&app, result_allocator, sanitizer_args.value);
+    try expectKind(sanitizer, "zig_panic_trace_analyze");
+    try expectStringField(sanitizer, "mode", "sanitizer");
     try expectStringField(sanitizer, "source_kind", "workspace_file");
 
     const missing_args = try parseTestArgs(result_allocator, "{}");
@@ -1945,9 +1966,9 @@ test "diagnostics evidence errors report workspace read failures from path-like 
 
     var app = diagnosticsTestApp(result_allocator, workspace.port(), scanner.port(), commands.port(), null, null, .{});
     const args = try parseTestArgs(result_allocator,
-        \\{"text":"logs/asan.txt"}
+        \\{"mode":"sanitizer","text":"logs/asan.txt"}
     );
-    const result = try zigSanitizerFusion(&app, result_allocator, args.value);
+    const result = try zigPanicTraceAnalyze(&app, result_allocator, args.value);
     try std.testing.expect(result.is_error);
     try expectKind(result, "workspace_path_error");
 

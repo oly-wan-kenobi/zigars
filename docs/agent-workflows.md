@@ -84,9 +84,10 @@ running anything. It returns exact LLDB-oriented argv plans and optional backend
 probe status. `zig_lldb_backtrace` and `zig_core_inspect` execute only with
 `apply=true`; preview mode reports skipped backend execution.
 
-For supplied crash logs, start with `zig_sanitizer_fusion`,
-`zig_panic_trace_analyze`, or `zig_crash_repro_plan`. These tools parse
-sanitizer and panic evidence, extract frames, assign stable crash identities, and
+For supplied crash logs, start with `zig_panic_trace_analyze` (`mode: "panic"`
+for Zig panic traces, `"sanitizer"` for sanitizer or crash logs, `"frames"` for
+debugger stack frames) or `zig_crash_repro_plan`. These tools parse sanitizer
+and panic evidence, extract frames, assign stable crash identities, and
 recommend follow-up verification without invoking external tools.
 
 Use memory, fuzzing, binary, cross-target, and embedded tools when runtime
@@ -225,8 +226,9 @@ evidence reproducible.
   zig_bench_compare -> zig_perf_budget_check -> zig_profile_regression`, then
   `zig_samply_record` or `zig_tracy_capture` only when an apply-gated profiler
   capture is appropriate.
-- Runtime crash routing: `zig_crash_repro_plan -> zig_sanitizer_fusion ->
-  zig_debug_plan -> zig_lldb_backtrace`, using `apply=true` only when the
+- Runtime crash routing: `zig_crash_repro_plan -> zig_panic_trace_analyze`
+  (`mode: "sanitizer"` for sanitizer logs) `-> zig_debug_plan ->
+  zig_lldb_backtrace`, using `apply=true` only when the
   debugger capture should run.
 - Cross-target and embedded routing: `zig_target_runtime_plan ->
   zig_cross_smoke -> zig_qemu_test`, or `zig_embedded_detect ->

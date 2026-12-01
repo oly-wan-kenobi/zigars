@@ -631,8 +631,8 @@ optional-backend support is claimed only from a release evidence artifact.
   project code or external profiler commands, always without a shell and with
   preview-first artifact writes.
 - Runtime diagnostics: `zig_debug_plan`, `zig_lldb_backtrace`,
-  `zig_core_inspect`, `zig_debug_frame_summary`, `zig_sanitizer_fusion`,
-  `zig_panic_trace_analyze`, `zig_crash_repro_plan`, `zig_heaptrack_run`,
+  `zig_core_inspect`, `zig_panic_trace_analyze`, `zig_crash_repro_plan`,
+  `zig_heaptrack_run`,
   `zig_heaptrack_summary`, `zig_valgrind_memcheck`, `zig_callgrind_report`,
   `zig_fuzz_plan`, `zig_afl_run`, `zig_libfuzzer_run`,
   `zig_fuzz_crash_minimize`, `zig_fuzz_corpus_summary`, `zig_binary_size`,

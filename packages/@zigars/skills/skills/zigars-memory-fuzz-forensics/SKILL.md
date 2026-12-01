@@ -24,8 +24,9 @@ raw findings, corpus identity, and backend execution limits.
    `zig_libfuzzer_run` only with explicit apply-gated execution; summarize
    corpus state with `zig_fuzz_corpus_summary`.
 5. Minimize and classify fuzz crashes with `zig_fuzz_crash_minimize`,
-   `zig_sanitizer_fusion`, `zig_panic_trace_analyze`, and
-   `zig_crash_repro_plan` when available.
+   `zig_panic_trace_analyze` (`mode: "sanitizer"` for sanitizer logs,
+   `mode: "panic"` for Zig panics), and `zig_crash_repro_plan` when
+   available.
 6. Convert each fixed issue into a regression test, corpus artifact, or validation
    command when the project allows it.
 

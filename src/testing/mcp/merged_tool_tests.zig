@@ -229,6 +229,25 @@ const cases = [_]Case{
     .{ .id = .zig_std_item, .args = "{\"name\":\"std.mem.eql\",\"mode\":\"bogus\"}", .expect_error = true, .checks = &.{
         .{ "field", "mode" },
     } },
+    .{ .id = .zig_panic_trace_analyze, .args = "{\"content\":\"thread 1 panic: reached unreachable code\\n#0 0x1 in main src/main.zig:1\\n\"}", .checks = &.{
+        .{ "kind", "zig_panic_trace_analyze" },
+        .{ "mode", "panic" },
+        .{ "failure_kind", "panic" },
+        .{ "panic_message", "reached unreachable code" },
+    } },
+    .{ .id = .zig_panic_trace_analyze, .args = "{\"mode\":\"sanitizer\",\"content\":\"==1==ERROR: AddressSanitizer: heap-use-after-free\\n#0 0x1 in main src/main.zig:1\\n\"}", .checks = &.{
+        .{ "kind", "zig_panic_trace_analyze" },
+        .{ "mode", "sanitizer" },
+        .{ "sanitizer", "asan" },
+        .{ "failure_kind", "use_after_free" },
+    } },
+    .{ .id = .zig_panic_trace_analyze, .args = "{\"mode\":\"frames\",\"text\":\"frame #0: 0x0001 app`main at src/main.zig:4\\nframe #1: start\"}", .checks = &.{
+        .{ "kind", "zig_panic_trace_analyze" },
+        .{ "mode", "frames" },
+    } },
+    .{ .id = .zig_panic_trace_analyze, .args = "{\"mode\":\"lldb\",\"text\":\"x\"}", .expect_error = true, .checks = &.{
+        .{ "field", "mode" },
+    } },
     // The fixture has no Zig toolchain, so the std and langref lookups
     // themselves are covered by release_tests with fake scanners; only the
     // selector validation runs here.
@@ -307,6 +326,7 @@ test "merged tool selector arguments are advertised enums" {
         .{ .zigars_next_action, "mode", "route" },
         .{ .zig_std_item, "mode", "matches" },
         .{ .zig_lang_ref_search, "mode", "search" },
+        .{ .zig_panic_trace_analyze, "mode", "panic" },
     };
     for (selectors) |selector| {
         const meta = manifest.entryFor(selector[0]).meta;

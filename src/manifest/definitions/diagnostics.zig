@@ -32,13 +32,15 @@ pub const zig_debug_plan = tool(.{ .description = "Plan an LLDB-oriented debug s
 pub const zig_lldb_backtrace = tool(.{ .description = "Preview or capture an LLDB backtrace for a workspace binary or core dump.", .input_schema = debug_schema, .read_only = false, .group = group, .risk = backend_apply_risk, .plan = .{ .apply_gated_mutation = "Runs LLDB only with apply=true." } });
 /// Inspect a core dump with LLDB planning metadata or an apply-gated LLDB summary.
 pub const zig_core_inspect = tool(.{ .description = "Inspect a core dump with LLDB planning metadata or an apply-gated LLDB summary.", .input_schema = debug_schema, .read_only = false, .group = group, .risk = backend_apply_risk, .plan = .{ .apply_gated_mutation = "Runs LLDB against a core dump only with apply=true." } });
-/// Summarize debugger, sanitizer, or symbolized stack frames from supplied text.
-pub const zig_debug_frame_summary = tool(.{ .description = "Summarize debugger, sanitizer, or symbolized stack frames from supplied text.", .input_schema = evidence_schema, .group = group, .plan = .{ .pure_analysis = "Parses supplied frame text without invoking a debugger." } });
-
-/// Fuse sanitizer logs, crash output, and symbolized frames into one runtime failure summary.
-pub const zig_sanitizer_fusion = tool(.{ .description = "Fuse sanitizer logs, crash output, and symbolized frames into one runtime failure summary.", .input_schema = evidence_schema, .group = group, .plan = .{ .pure_analysis = "Parses supplied sanitizer or crash evidence." } });
-/// Analyze Zig panic traces and extract panic message, frames, and repro guidance.
-pub const zig_panic_trace_analyze = tool(.{ .description = "Analyze Zig panic traces and extract panic message, frames, and repro guidance.", .input_schema = evidence_schema, .group = group, .plan = .{ .pure_analysis = "Parses supplied Zig panic output." } });
+/// Analyze supplied crash evidence (text, content, or a workspace path):
+/// Zig panic traces (mode=panic), sanitizer and crash logs (mode=sanitizer),
+/// or debugger/symbolized stack frames (mode=frames).
+pub const zig_panic_trace_analyze = tool(.{
+    .description = "Analyze supplied crash evidence (text, content, or a workspace log path) without running anything. mode=panic (default) extracts the Zig panic message, failure kind, crash identity, and frames; mode=sanitizer fuses ASan/UBSan/TSan/MSan or crash logs into the sanitizer, failure kind, crash identity, and frames; mode=frames summarizes debugger or symbolized stack frames and the top frame.",
+    .input_schema = schemas.crash_evidence_schema,
+    .group = group,
+    .plan = .{ .pure_analysis = "Parses supplied panic, sanitizer, crash, or debugger frame evidence without invoking a debugger." },
+});
 /// Build a crash reproduction plan from command, target, binary, and crash evidence.
 pub const zig_crash_repro_plan = tool(.{ .description = "Build a crash reproduction plan from command, target, binary, and crash evidence.", .input_schema = evidence_schema, .group = group, .plan = .{ .pure_analysis = "Builds a repro plan from supplied crash evidence and command text." } });
 

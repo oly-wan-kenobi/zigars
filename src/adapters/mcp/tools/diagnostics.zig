@@ -26,17 +26,8 @@ pub fn zigCoreInspect(allocator: std.mem.Allocator, context: app_context.Diagnos
     return invoke(allocator, context, args, "zig_core_inspect", workflows.zigCoreInspect);
 }
 
-/// Handles MCP `zig_debug_frame_summary` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigDebugFrameSummary(allocator: std.mem.Allocator, context: app_context.DiagnosticsContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return invoke(allocator, context, args, "zig_debug_frame_summary", workflows.zigDebugFrameSummary);
-}
-
-/// Handles MCP `zig_sanitizer_fusion` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigSanitizerFusion(allocator: std.mem.Allocator, context: app_context.DiagnosticsContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return invoke(allocator, context, args, "zig_sanitizer_fusion", workflows.zigSanitizerFusion);
-}
-
-/// Handles MCP `zig_panic_trace_analyze` requests by delegating to app logic and shaping owned results/errors.
+/// Handles MCP `zig_panic_trace_analyze` requests: mode=panic (default),
+/// sanitizer, or frames picks the evidence parser.
 pub fn zigPanicTraceAnalyze(allocator: std.mem.Allocator, context: app_context.DiagnosticsContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
     return invoke(allocator, context, args, "zig_panic_trace_analyze", workflows.zigPanicTraceAnalyze);
 }

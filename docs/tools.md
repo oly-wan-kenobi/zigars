@@ -281,14 +281,14 @@ debuggers, fuzzers, emulators, or project commands.
 Debugging tools plan and capture LLDB-oriented evidence. `zig_debug_plan`
 returns a debugger workflow and optional LLDB probe. `zig_lldb_backtrace` and
 `zig_core_inspect` preview LLDB argv and run only with `apply=true`, with
-explicit unavailable or unsupported-platform results. `zig_debug_frame_summary`
-parses supplied debugger, sanitizer, or symbolized frames without invoking a
-backend.
+explicit unavailable or unsupported-platform results.
 
-Crash fusion tools are read-only parsers for supplied evidence.
-`zig_sanitizer_fusion`, `zig_panic_trace_analyze`, and `zig_crash_repro_plan`
-classify sanitizer, panic, and crash text, extract frames, return stable crash
-identity fields, and list follow-up verification steps.
+Crash evidence tools are read-only parsers for supplied evidence.
+`zig_panic_trace_analyze` classifies Zig panic traces (`mode: "panic"`, the
+default), fuses sanitizer and crash logs (`mode: "sanitizer"`), or summarizes
+debugger and symbolized stack frames (`mode: "frames"`); with
+`zig_crash_repro_plan` it extracts frames, returns stable crash identity
+fields, and lists follow-up verification steps without invoking a backend.
 
 Memory and fuzzing tools never install optional backends. `zig_heaptrack_run`,
 `zig_valgrind_memcheck`, `zig_callgrind_report`, `zig_afl_run`, and

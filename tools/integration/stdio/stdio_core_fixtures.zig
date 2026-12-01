@@ -27,6 +27,7 @@ pub fn run(client: anytype, workspace: []const u8) !void {
     const panic_trace = try client.callTool("zig_panic_trace_analyze", "{\"content\":\"thread 1 panic: reached unreachable code\\n#0 0x1 in main src/main.zig:1\\n\"}");
     defer client.allocator.free(panic_trace);
     try client.expectPathString(panic_trace, "kind", "zig_panic_trace_analyze");
+    try client.expectPathString(panic_trace, "mode", "panic");
     try client.expectPathString(panic_trace, "failure_kind", "panic");
 
     const binary_size = try client.callTool("zig_binary_size", "{\"path\":\"src/main.zig\"}");

@@ -136,7 +136,7 @@ Keywords: `coverage`, `coverage baseline`, `coverage budget`, `benchmark`, `benc
 
 ### runtime_diagnostics
 
-Tools: `zig_debug_plan`, `zig_lldb_backtrace`, `zig_core_inspect`, `zig_debug_frame_summary`, `zig_sanitizer_fusion`, `zig_panic_trace_analyze`, `zig_crash_repro_plan`, `zig_heaptrack_run`, `zig_heaptrack_summary`, `zig_valgrind_memcheck`, `zig_callgrind_report`, `zig_fuzz_plan`, `zig_afl_run`, `zig_libfuzzer_run`, `zig_fuzz_crash_minimize`, `zig_fuzz_corpus_summary`, `zig_binary_size`, `zig_binary_size_diff`, `zig_objdump_summary`, `zig_dwarfdump_check`, `zig_symbolize`, `zig_qemu_test`, `zig_cross_smoke`, `zig_target_runtime_plan`, `zig_embedded_detect`, `zig_microzig_plan`, `zig_board_profile`, `zig_flash_plan`
+Tools: `zig_debug_plan`, `zig_lldb_backtrace`, `zig_core_inspect`, `zig_panic_trace_analyze`, `zig_crash_repro_plan`, `zig_heaptrack_run`, `zig_heaptrack_summary`, `zig_valgrind_memcheck`, `zig_callgrind_report`, `zig_fuzz_plan`, `zig_afl_run`, `zig_libfuzzer_run`, `zig_fuzz_crash_minimize`, `zig_fuzz_corpus_summary`, `zig_binary_size`, `zig_binary_size_diff`, `zig_objdump_summary`, `zig_dwarfdump_check`, `zig_symbolize`, `zig_qemu_test`, `zig_cross_smoke`, `zig_target_runtime_plan`, `zig_embedded_detect`, `zig_microzig_plan`, `zig_board_profile`, `zig_flash_plan`
 
 Keywords: `debug`, `lldb`, `core dump`, `sanitizer`, `panic trace`, `crash repro`, `heaptrack`, `valgrind`, `callgrind`, `fuzz`, `afl`, `libfuzzer`, `binary size`, `objdump`, `dwarf`, `symbolize`, `qemu`, `cross target`, `embedded`, `microzig`, `board`, `flash`
 
@@ -194,7 +194,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - normalize coverage evidence: prefer `zig_coverage`
 - run and compare benchmarks: prefer `zig_bench_discover, zig_bench_run, zig_bench_compare, zig_bench_regression_gate, zig_perf_budget_check`
 - record profiler evidence: prefer `zig_samply_record, zig_tracy_capture, zig_perf_evidence_pack`
-- debug runtime crashes: prefer `zig_debug_plan, zig_lldb_backtrace, zig_core_inspect, zig_sanitizer_fusion, zig_panic_trace_analyze, zig_crash_repro_plan`
+- debug runtime crashes: prefer `zig_debug_plan, zig_lldb_backtrace, zig_core_inspect, zig_panic_trace_analyze, zig_crash_repro_plan`
 - run memory and fuzz diagnostics: prefer `zig_heaptrack_run, zig_valgrind_memcheck, zig_callgrind_report, zig_fuzz_plan, zig_afl_run, zig_libfuzzer_run`
 - inspect binary and cross-target runtime artifacts: prefer `zig_binary_size, zig_binary_size_diff, zig_objdump_summary, zig_dwarfdump_check, zig_symbolize, zig_qemu_test, zig_cross_smoke`
 - plan embedded and flash workflows: prefer `zig_embedded_detect, zig_microzig_plan, zig_board_profile, zig_flash_plan`
@@ -255,7 +255,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_crash_repro_plan`: optional `text: string`, `content: string`, `path: string`, `command: string`, `target: string`, `limit: integer`
 - `zig_cross_smoke`: optional `target: string`, `targets: string`, `command: string`, `binary: string`, `qemu_path: string`, `apply: boolean`, `timeout_ms: integer`
 - `zig_dead_decl_candidates`: required `file: string`
-- `zig_debug_frame_summary`: optional `text: string`, `content: string`, `path: string`, `command: string`, `target: string`, `limit: integer`
 - `zig_debug_plan`: optional `binary: string`, `core: string`, `command: string`, `target: string`, `lldb_path: string`, `apply: boolean`, `timeout_ms: integer`, `probe_backend: boolean`
 - `zig_decl_summary`: required `file: string`; optional `engine: string`, `public_only: boolean`, `output_format: string`
 - `zig_definition`: required `file: string`, `line: integer`, `character: integer`; optional `content: string`
@@ -323,7 +322,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_organize_imports`: required `file: string`; optional `apply: boolean`
 - `zig_osv_scan`: optional `path: string`, `content: string`
 - `zig_package_cache_doctor`: optional `timeout_ms: integer`
-- `zig_panic_trace_analyze`: optional `text: string`, `content: string`, `path: string`, `command: string`, `target: string`, `limit: integer`
+- `zig_panic_trace_analyze`: optional `mode: string`, `text: string`, `content: string`, `path: string`, `command: string`, `target: string`, `limit: integer`
 - `zig_patch_preview`: required `file: string`, `content: string`; optional `apply: boolean`
 - `zig_perf_budget_check`: optional `comparison: string`, `results: string`, `max_regression_pct: integer`
 - `zig_perf_evidence_pack`: optional `coverage: string`, `benchmarks: string`, `samply: string`, `tracy: string`, `flamegraph: string`, `validation: string`, `output: string`, `apply: boolean`
@@ -343,7 +342,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_samply_import`: optional `command: string`, `path: string`, `content: string`, `output: string`, `apply: boolean`, `timeout_ms: integer`, `samply_path: string`, `tracy_capture_path: string`, `probe_backend: boolean`, `address: string`, `port: integer`, `seconds: integer`, `limit: integer`
 - `zig_samply_record`: required `command: string`; optional `output: string`, `apply: boolean`, `timeout_ms: integer`, `samply_path: string`
 - `zig_samply_summary`: optional `path: string`, `content: string`, `profile: string`, `limit: integer`
-- `zig_sanitizer_fusion`: optional `text: string`, `content: string`, `path: string`, `command: string`, `target: string`, `limit: integer`
 - `zig_sbom`: optional `manifest: string`, `output: string`, `apply: boolean`
 - `zig_scip_export`: optional `output: string`, `apply: boolean`, `limit: integer`, `refresh: boolean`
 - `zig_semantic_callers`: required `symbol: string`; optional `limit: integer`, `timeout_ms: integer`
@@ -512,7 +510,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_crash_repro_plan`: `pure_analysis` read-only analysis
 - `zig_cross_smoke`: `pure_analysis` read-only analysis
 - `zig_dead_decl_candidates`: `pure_analysis` read-only analysis
-- `zig_debug_frame_summary`: `pure_analysis` read-only analysis
 - `zig_debug_plan`: `dynamic_command` runtime-dependent backend plan
 - `zig_decl_summary`: `dynamic_command` runtime-dependent backend plan
 - `zig_definition`: `zls_request` `textDocument/definition`
@@ -603,7 +600,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_samply_import`: `apply_gated_mutation` preview/apply mutation
 - `zig_samply_record`: `apply_gated_mutation` preview/apply mutation
 - `zig_samply_summary`: `pure_analysis` read-only analysis
-- `zig_sanitizer_fusion`: `pure_analysis` read-only analysis
 - `zig_sbom`: `workspace_artifact` explicit workspace artifact
 - `zig_scip_export`: `workspace_artifact` explicit workspace artifact
 - `zig_semantic_callers`: `pure_analysis` read-only analysis

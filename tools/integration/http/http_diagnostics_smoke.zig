@@ -24,6 +24,10 @@ pub fn run(allocator: std.mem.Allocator, io: Io, port: u16, expected: JsonValue,
     const callgrind = "events: Ir Dr\\nfn=parse\\n10 42\\n";
     const crash_args = try std.fmt.allocPrint(allocator, "{{\"content\":\"{s}\",\"command\":\"zig build test\",\"limit\":5}}", .{crash});
     defer allocator.free(crash_args);
+    const frames_args = try std.fmt.allocPrint(allocator, "{{\"mode\":\"frames\",\"content\":\"{s}\",\"command\":\"zig build test\",\"limit\":5}}", .{crash});
+    defer allocator.free(frames_args);
+    const sanitizer_args = try std.fmt.allocPrint(allocator, "{{\"mode\":\"sanitizer\",\"content\":\"{s}\",\"command\":\"zig build test\",\"limit\":5}}", .{crash});
+    defer allocator.free(sanitizer_args);
     const heaptrack_args = try std.fmt.allocPrint(allocator, "{{\"content\":\"{s}\"}}", .{heaptrack});
     defer allocator.free(heaptrack_args);
     const valgrind_args = try std.fmt.allocPrint(allocator, "{{\"content\":\"{s}\"}}", .{valgrind});
@@ -38,8 +42,8 @@ pub fn run(allocator: std.mem.Allocator, io: Io, port: u16, expected: JsonValue,
     const core_inspect_key = if (builtin.os.tag == .windows) "core_inspect_paths_windows" else "core_inspect_paths";
     try assertToolPaths(allocator, io, port, 195, "zig_lldb_backtrace", "{\"binary\":\"build.zig\",\"apply\":false}", expected, lldb_backtrace_key, scenarios);
     try assertToolPaths(allocator, io, port, 196, "zig_core_inspect", "{\"binary\":\"build.zig\",\"core\":\"build.zig\",\"apply\":false}", expected, core_inspect_key, scenarios);
-    try assertToolPaths(allocator, io, port, 197, "zig_debug_frame_summary", crash_args, expected, "debug_frame_paths", scenarios);
-    try assertToolPaths(allocator, io, port, 198, "zig_sanitizer_fusion", crash_args, expected, "sanitizer_fusion_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 197, "zig_panic_trace_analyze", frames_args, expected, "debug_frame_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 198, "zig_panic_trace_analyze", sanitizer_args, expected, "sanitizer_fusion_paths", scenarios);
     try assertToolPaths(allocator, io, port, 199, "zig_panic_trace_analyze", crash_args, expected, "panic_trace_paths", scenarios);
     try assertToolPaths(allocator, io, port, 200, "zig_crash_repro_plan", crash_args, expected, "crash_repro_paths", scenarios);
     try assertToolPaths(allocator, io, port, 201, "zig_heaptrack_run", "{\"command\":\"zig --version\",\"apply\":false}", expected, "heaptrack_run_paths", scenarios);

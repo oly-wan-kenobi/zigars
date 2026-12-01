@@ -15,9 +15,10 @@ classify it with zigars, and produce the smallest trustworthy reproduction path.
 1. Preserve the raw run context: command, cwd, target triple, optimize mode,
    toolchain, stdout/stderr, panic text, sanitizer log, binary path and hash,
    core path and hash, and input files.
-2. Start with non-invasive classification:
-   `zig_sanitizer_fusion`, `zig_panic_trace_analyze`,
-   `zig_debug_frame_summary`, and `zig_crash_repro_plan`.
+2. Start with non-invasive classification: `zig_panic_trace_analyze` with
+   `mode: "panic"` (Zig panic traces), `mode: "sanitizer"` (sanitizer or
+   crash logs), or `mode: "frames"` (debugger stack frames), and
+   `zig_crash_repro_plan`.
 3. If debugger or core evidence is needed, preview `zig_debug_plan`,
    `zig_lldb_backtrace`, or `zig_core_inspect`. Execute backend commands only
    when the zigars tool requires and receives `apply=true`.

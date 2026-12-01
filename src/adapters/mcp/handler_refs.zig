@@ -66,8 +66,6 @@ pub fn handlerFor(id: manifest.ToolId) HandlerRef {
         .zig_debug_plan => .{ .module = .diagnostics, .name = "zigDebugPlan" },
         .zig_lldb_backtrace => .{ .module = .diagnostics, .name = "zigLldbBacktrace" },
         .zig_core_inspect => .{ .module = .diagnostics, .name = "zigCoreInspect" },
-        .zig_debug_frame_summary => .{ .module = .diagnostics, .name = "zigDebugFrameSummary" },
-        .zig_sanitizer_fusion => .{ .module = .diagnostics, .name = "zigSanitizerFusion" },
         .zig_panic_trace_analyze => .{ .module = .diagnostics, .name = "zigPanicTraceAnalyze" },
         .zig_crash_repro_plan => .{ .module = .diagnostics, .name = "zigCrashReproPlan" },
         .zig_heaptrack_run => .{ .module = .diagnostics, .name = "zigHeaptrackRun" },

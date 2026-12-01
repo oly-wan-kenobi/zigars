@@ -36,6 +36,19 @@ pub const evidence_schema = schema(&.{
     .{ "target", "string", false },
     .{ "limit", "integer", false },
 });
+/// Input schema for zig_panic_trace_analyze: the shared evidence fields plus
+/// the `mode` selector that picks the panic, sanitizer, or frame parser.
+pub const crash_evidence_schema = schemaWithHints(&.{
+    .{ "mode", "string", false },
+    .{ "text", "string", false },
+    .{ "content", "string", false },
+    .{ "path", "string", false },
+    .{ "command", "string", false },
+    .{ "target", "string", false },
+    .{ "limit", "integer", false },
+}, &.{
+    fieldHint("mode", .{ .description = "Evidence parser: \"panic\" (default) Zig panic trace; \"sanitizer\" sanitizer or crash log fusion; \"frames\" debugger or symbolized stack frames.", .default_string = "panic", .enum_values = &.{ "panic", "sanitizer", "frames" } }),
+});
 /// Input schema for LLDB-backed debug tools: binary and core identify the debug
 /// target; lldb_path must equal the server-configured LLDB (it cannot choose a
 /// different executable); probe_backend runs an availability check before planning.
