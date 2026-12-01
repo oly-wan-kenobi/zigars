@@ -118,7 +118,15 @@ A 2026-07-28 request may use `server/discover`, `subscriptions/listen`,
 `completion/complete`. Everything else, including `ping`, `logging/setLevel`,
 `resources/subscribe`, and `resources/unsubscribe` (removed in 2026-07-28),
 and the tasks methods, is method-not-found (-32601) for that request while it
-keeps working for a handshake session.
+keeps working for a handshake session. An unknown version, or a handshake-era
+version sent in `_meta`, gets `UnsupportedProtocolVersionError` (-32022)
+listing every supported version; a missing or malformed required `_meta` field
+gets -32602. A 2026-07-28 request never receives a server-to-client request,
+so the elicitation feature below takes its deterministic fallback for it.
+Dual-era clients find all this through `server/discover`; the TypeScript SDK
+v2 client (`@modelcontextprotocol/client` 2.4.0) negotiates only with
+`versionNegotiation: { mode: "auto" }`. The HTTP transport still requires the
+`initialize` session described below.
 
 `subscriptions/listen` over stdio opens a stream: zigars sends
 `notifications/subscriptions/acknowledged` with
@@ -146,16 +154,16 @@ session restarts and document-sync failures), at or above that level and
 before its response. Lines from background threads, such as ZLS's own
 stderr, belong to no request and go only to a 2025-era session. A request
 without the key never receives one, whatever level a 2025-era session on the
-same process set. Logging is
-deprecated in 2026-07-28 and zigars always writes its diagnostics to stderr,
-so this is a convenience, not the place to look for errors. An unknown version, or a handshake-era
-version sent in `_meta`, gets `UnsupportedProtocolVersionError` (-32022)
-listing every supported version; a missing or malformed required `_meta` field
-gets -32602. A 2026-07-28 request never receives a server-to-client request,
-so the elicitation feature below takes its deterministic fallback for it. Dual-era clients find all this through `server/discover`; the
-TypeScript SDK v2 client (`@modelcontextprotocol/client` 2.4.0) negotiates
-only with `versionNegotiation: { mode: "auto" }`. The HTTP transport still requires the
-`initialize` session described below.
+same process set. Logging is deprecated in 2026-07-28 and zigars always
+writes its diagnostics to stderr, so this is a convenience, not the place to
+look for errors.
+
+zigars does not implement the `io.modelcontextprotocol/tasks` extension:
+`server/discover` lists no extensions and `tasks/*` is method-not-found for a
+2026-07-28 request. Long-running commands are ordinary `tools/call` requests
+that report `notifications/progress` when given a progress token and stop on
+`notifications/cancelled`; `zigars_job_start` also keeps the result under a
+job id for `zigars_job_status` and `zigars_job_result`.
 
 ## Protocol Feature Fallbacks
 

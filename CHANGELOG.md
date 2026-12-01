@@ -218,6 +218,11 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   response; a request without it never receives `notifications/message`, and
   a modern request never feeds the 2025-era session's `logging/setLevel`
   stream. `server/discover` advertises `logging` where these are delivered.
+- The `io.modelcontextprotocol/tasks` extension is not implemented: no
+  extension is advertised and `tasks/*` stays method-not-found for
+  2026-07-28 requests. Long-running commands remain tool calls with progress
+  and cancellation, plus the `zigars_job_*` tools; 2025-era sessions keep the
+  experimental `tasks/*` methods.
 - 2026-07-28 results carry `resultType: "complete"` and
   `_meta["io.modelcontextprotocol/serverInfo"]`; `tools/list` drops
   `execution`; `tools/list`, `prompts/list`, and `resources/templates/list`

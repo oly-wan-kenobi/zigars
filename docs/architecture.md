@@ -214,6 +214,22 @@ task `createdAt`/`lastUpdatedAt` are RFC 3339 UTC timestamps. The `tasks`
 capability advertises `list` and `cancel` only; task-augmented `tools/call` is
 not claimed because no tool declares `execution.taskSupport`.
 
+These experimental methods stay for 2025-era sessions only. MCP 2026-07-28
+moved tasks into the `io.modelcontextprotocol/tasks` extension (Beta):
+server-chosen task handles for `tools/call`, `tasks/get` polling, input through
+`tasks/update`, and no `tasks/list`. zigars does not implement it, so
+`server/discover` lists no extension and every `tasks/*` method is
+method-not-found for a 2026-07-28 request. Long-running work stays explicit
+tools in both eras: a command-backed `tools/call` runs on the tool worker,
+reports `notifications/progress` when the request carries a progress token,
+and stops on `notifications/cancelled`; `zigars_job_start` additionally keeps
+the command's result under a job id that `zigars_job_status` and
+`zigars_job_result` read later. Supporting the extension would mean answering
+those calls with a `CreateTaskResult`, running them detached from their
+request, and keeping each full `CallToolResult` for `tasks/get`, a change to
+the dispatcher's one-call-per-worker model that is not worth making until the
+extension is stable and clients ship it.
+
 Every advertised capability is one the server honors on that transport
 (`Server.deliversNotifications`). Registries are fixed at startup, so every
 `listChanged` is `false` and no `*/list_changed` notification exists. Over
