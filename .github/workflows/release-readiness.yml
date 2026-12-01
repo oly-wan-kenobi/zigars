@@ -46,11 +46,27 @@ jobs:
         # actions/checkout@v4
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
 
-      - name: Setup Zig
+      - name: Setup Zig 0.16.0 for pinned backend source builds
+        # The pinned zflame/diff-folded sources in
+        # tools/release/real_backend_pins.json still build with Zig 0.16.0.
+        # zigars itself builds with the Zig 0.17.1 toolchain set up next, which
+        # is first on PATH afterwards.
+        if: ${{ inputs.pinned_backend_setup }}
         # mlugg/setup-zig@v2
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
         with:
           version: 0.16.0
+          use-cache: false
+
+      - name: Record backend Zig path
+        if: ${{ inputs.pinned_backend_setup }}
+        run: printf 'ZIGARS_BACKEND_ZIG_PATH=%s\n' "$(command -v zig)" >>"$GITHUB_ENV"
+
+      - name: Setup Zig
+        # mlugg/setup-zig@v2
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.17.1
 
       - name: Install kcov
         run: bash .github/scripts/install-kcov.sh

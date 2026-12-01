@@ -168,7 +168,7 @@ test "retention metrics report capacity drops and truncated identifiers" {
         const name = try std.fmt.bufPrint(buffer, "tool_{d}", .{index});
         state.recordToolCall(name, 1, false);
     }
-    const long_request_id: [observability.max_request_id_value_len + 8]u8 = [_]u8{'r'} ** (observability.max_request_id_value_len + 8);
+    const long_request_id: [observability.max_request_id_value_len + 8]u8 = @splat('r');
     state.recordToolCallWithCorrelation("tool_0", 2, false, .{
         .mcp_request_id_type = "string",
         .mcp_request_id_value = long_request_id[0..],
@@ -177,7 +177,7 @@ test "retention metrics report capacity drops and truncated identifiers" {
         .tool_call_id = "tool-call-id-longer-than-twenty-two",
     });
 
-    const long_method: [80]u8 = [_]u8{'m'} ** 80;
+    const long_method: [80]u8 = @splat('m');
     state.recordMcpRequest(long_method[0..], 1, false);
     var method_names: [observability.max_method_stats][20]u8 = undefined;
     for (method_names[0..], 0..) |*buffer, index| {

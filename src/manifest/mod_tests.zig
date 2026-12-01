@@ -39,7 +39,7 @@ const idempotentHintFor = subject.idempotentHintFor;
 const destructiveHintFor = subject.destructiveHintFor;
 
 test "manifest declares one entry for each tool id" {
-    try std.testing.expectEqual(@typeInfo(ToolId).@"enum".fields.len, entries.len);
+    try std.testing.expectEqual(@typeInfo(ToolId).@"enum".field_names.len, entries.len);
     try std.testing.expectEqual(entries.len, specs.len);
 }
 test "tool names are unique" {

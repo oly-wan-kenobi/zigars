@@ -17,7 +17,7 @@ pub const max_sessions: usize = 64;
 /// default value and `deinit(*Lifecycle, std.mem.Allocator)`.
 pub fn Table(comptime Lifecycle: type) type {
     return struct {
-        slots: [max_sessions]?Session = [_]?Session{null} ** max_sessions,
+        slots: [max_sessions]?Session = @splat(null),
         /// Monotonic use counter backing least-recently-used eviction.
         tick: u64 = 0,
 

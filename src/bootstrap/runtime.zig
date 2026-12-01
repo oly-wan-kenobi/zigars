@@ -334,7 +334,7 @@ const StartupTimeline = struct {
     io: std.Io,
     started_ns: i128,
     // Fixed-size ring; phases beyond the limit are silently dropped.
-    phases: [16]Phase = [_]Phase{.{}} ** 16,
+    phases: [16]Phase = @splat(.{}),
     phase_count: usize = 0,
     last_start_ms: u64 = 0,
     last_duration_ms: u64 = 0,

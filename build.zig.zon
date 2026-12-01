@@ -2,7 +2,7 @@
     .name = .zigars,
     .version = "0.2.0",
     .fingerprint = 0xb4b8cf67d3e6c8a6, // Changing this has security and trust implications.
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.0",
     .dependencies = .{},
     .paths = .{
         "build.zig",

@@ -122,7 +122,7 @@ fn find(name: []const u8) ?aggregate.ToolMeta {
 
 /// Returns the manifest group assigned to a tool id.
 fn groupFor(id: aggregate.ToolId) @import("types.zig").ToolGroup {
-    return aggregate.entries[@intFromEnum(id)].group;
+    return aggregate.entries[@backingInt(id)].group;
 }
 
 /// Returns the serialized manifest group name.

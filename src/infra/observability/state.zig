@@ -34,7 +34,7 @@ pub const max_cancellation_events = 32;
 /// recorded the ring overwrites the oldest entry.  `sample_count` continues
 /// to increment beyond the ring capacity so callers can detect eviction.
 pub const LatencySamples = struct {
-    samples: [max_latency_samples]u64 = [_]u64{0} ** max_latency_samples,
+    samples: [max_latency_samples]u64 = @splat(0),
     sample_count: u64 = 0,
 
     /// Appends a latency sample to the bounded ring.
@@ -68,7 +68,7 @@ pub const ToolStats = struct {
 /// The method name is stored inline in a fixed-length buffer; names longer than
 /// 64 bytes are truncated and `name_truncated` is set.
 pub const MethodStats = struct {
-    name: [64]u8 = [_]u8{0} ** 64,
+    name: [64]u8 = @splat(0),
     name_len: usize = 0,
     name_truncated: bool = false,
     calls: u64 = 0,
@@ -106,13 +106,13 @@ pub const ToolCallCorrelation = struct {
     tool_name: []const u8 = "",
     is_error: bool = false,
     mcp_request_id_type: []const u8 = "null",
-    mcp_request_id_value: [max_request_id_value_len]u8 = [_]u8{0} ** max_request_id_value_len,
+    mcp_request_id_value: [max_request_id_value_len]u8 = @splat(0),
     mcp_request_id_value_len: usize = 0,
     mcp_request_id_truncated: bool = false,
-    trace_id: [32]u8 = [_]u8{'0'} ** 32,
-    span_id: [16]u8 = [_]u8{'0'} ** 16,
+    trace_id: [32]u8 = @splat('0'),
+    span_id: [16]u8 = @splat('0'),
     parent_span_id: ?[16]u8 = null,
-    tool_call_id: [22]u8 = [_]u8{0} ** 22,
+    tool_call_id: [22]u8 = @splat(0),
     tool_call_id_len: usize = 0,
     tool_call_id_truncated: bool = false,
 
@@ -183,10 +183,10 @@ pub const CancellationEvent = struct {
     sequence: u64 = 0,
     status: []const u8 = "",
     mcp_request_id_type: []const u8 = "null",
-    mcp_request_id_value: [max_request_id_value_len]u8 = [_]u8{0} ** max_request_id_value_len,
+    mcp_request_id_value: [max_request_id_value_len]u8 = @splat(0),
     mcp_request_id_value_len: usize = 0,
     mcp_request_id_truncated: bool = false,
-    method: [64]u8 = [_]u8{0} ** 64,
+    method: [64]u8 = @splat(0),
     method_len: usize = 0,
     method_truncated: bool = false,
 
@@ -211,14 +211,14 @@ pub const CancellationEvent = struct {
 pub const State = struct {
     /// Guards every field below for writers and `snapshot()`.
     mutex: std.atomic.Mutex = .unlocked,
-    tool_stats: [max_tool_stats]ToolStats = [_]ToolStats{.{}} ** max_tool_stats,
-    method_stats: [max_method_stats]MethodStats = [_]MethodStats{.{}} ** max_method_stats,
-    tool_call_correlations: [max_tool_call_correlations]ToolCallCorrelation = [_]ToolCallCorrelation{.{}} ** max_tool_call_correlations,
-    command_events: [max_command_events]CommandEvent = [_]CommandEvent{.{}} ** max_command_events,
-    backend_events: [max_backend_events]BackendEvent = [_]BackendEvent{.{}} ** max_backend_events,
-    zls_events: [max_zls_events]ZlsEvent = [_]ZlsEvent{.{}} ** max_zls_events,
-    startup_phases: [max_startup_phases]StartupPhase = [_]StartupPhase{.{}} ** max_startup_phases,
-    cancellation_events: [max_cancellation_events]CancellationEvent = [_]CancellationEvent{.{}} ** max_cancellation_events,
+    tool_stats: [max_tool_stats]ToolStats = @splat(.{}),
+    method_stats: [max_method_stats]MethodStats = @splat(.{}),
+    tool_call_correlations: [max_tool_call_correlations]ToolCallCorrelation = @splat(.{}),
+    command_events: [max_command_events]CommandEvent = @splat(.{}),
+    backend_events: [max_backend_events]BackendEvent = @splat(.{}),
+    zls_events: [max_zls_events]ZlsEvent = @splat(.{}),
+    startup_phases: [max_startup_phases]StartupPhase = @splat(.{}),
+    cancellation_events: [max_cancellation_events]CancellationEvent = @splat(.{}),
     tool_stat_count: usize = 0,
     method_stat_count: usize = 0,
     tool_call_correlation_count: u64 = 0,
@@ -341,7 +341,7 @@ pub const State = struct {
         copyFixed(event.trace_id[0..], fields.trace_id, '0');
         copyFixed(event.span_id[0..], fields.span_id, '0');
         if (fields.parent_span_id) |parent| {
-            var parent_copy: [16]u8 = [_]u8{'0'} ** 16;
+            var parent_copy: [16]u8 = @splat('0');
             copyFixed(parent_copy[0..], parent, '0');
             event.parent_span_id = parent_copy;
         }

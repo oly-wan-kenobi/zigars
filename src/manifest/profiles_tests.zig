@@ -9,8 +9,8 @@ const ToolGroup = manifest.ToolGroup;
 const ToolProfile = profiles.ToolProfile;
 
 test "full profile admits every tool group" {
-    inline for (std.meta.fields(ToolGroup)) |field| {
-        const group = @field(ToolGroup, field.name);
+    inline for (comptime std.meta.fieldNames(ToolGroup)) |field_name| {
+        const group = @field(ToolGroup, field_name);
         try std.testing.expect(profiles.groupInProfile(group, .full));
     }
 }

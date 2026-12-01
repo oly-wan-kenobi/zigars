@@ -1523,8 +1523,8 @@ pub const DocExampleCheckResult = struct {
 /// The result owns `label`; `content` is borrowed only during the call.
 pub fn snippetCheck(allocator: std.mem.Allocator, label: []const u8, content: []const u8) !SnippetCheck {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const source = try allocator.dupeZ(u8, content);
-    var tree = try std.zig.Ast.parse(allocator, source, .zig);
+    const source = try allocator.dupeSentinel(u8, content, 0);
+    var tree = try std.zig.Ast.parse(allocator, source, .{ .mode = .zig });
     defer {
         const parsed_source = tree.source;
         tree.deinit(allocator);

@@ -79,7 +79,7 @@ pub const BlockingHook = struct {
 pub const State = struct {
     requested: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     // 160 bytes covers typical MCP cancellation reason strings without heap allocation.
-    reason_buf: [160]u8 = [_]u8{0} ** 160,
+    reason_buf: [160]u8 = @splat(0),
     reason_len: usize = 0,
     /// Set by the owner before the token is handed out; never changed afterwards.
     blocking_hook: ?BlockingHook = null,

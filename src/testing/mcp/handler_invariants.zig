@@ -22,9 +22,8 @@ test "manifest handler references stay resolvable by adapter compatibility modul
 }
 
 test "each declared handler module owns at least one public tool" {
-    const fields = @typeInfo(handler_refs.HandlerModule).@"enum".fields;
-    inline for (fields) |field| {
-        const module: handler_refs.HandlerModule = @enumFromInt(field.value);
+    inline for (comptime std.meta.fieldNames(handler_refs.HandlerModule)) |field_name| {
+        const module = @field(handler_refs.HandlerModule, field_name);
         var found = false;
         for (tool_manifest.entries) |entry| {
             if (handler_refs.handlerFor(entry.id).module == module) {

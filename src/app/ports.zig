@@ -1264,13 +1264,13 @@ pub const ObservabilityToolStats = struct {
     max_latency_ms: u64 = 0,
     last_latency_ms: u64 = 0,
     last_error: bool = false,
-    latency_samples: [max_observability_latency_samples]u64 = [_]u64{0} ** max_observability_latency_samples,
+    latency_samples: [max_observability_latency_samples]u64 = @splat(0),
     latency_sample_count: u64 = 0,
 };
 
 /// Aggregated MCP request method metrics for one method.
 pub const ObservabilityMethodStats = struct {
-    name: [64]u8 = [_]u8{0} ** 64,
+    name: [64]u8 = @splat(0),
     name_len: usize = 0,
     name_truncated: bool = false,
     calls: u64 = 0,
@@ -1279,7 +1279,7 @@ pub const ObservabilityMethodStats = struct {
     max_latency_ms: u64 = 0,
     last_latency_ms: u64 = 0,
     last_error: bool = false,
-    latency_samples: [max_observability_latency_samples]u64 = [_]u64{0} ** max_observability_latency_samples,
+    latency_samples: [max_observability_latency_samples]u64 = @splat(0),
     latency_sample_count: u64 = 0,
 
     /// Returns the retained method name.
@@ -1294,13 +1294,13 @@ pub const ObservabilityToolCallCorrelation = struct {
     tool_name: []const u8 = "",
     is_error: bool = false,
     mcp_request_id_type: []const u8 = "null",
-    mcp_request_id_value: [max_observability_request_id_value_len]u8 = [_]u8{0} ** max_observability_request_id_value_len,
+    mcp_request_id_value: [max_observability_request_id_value_len]u8 = @splat(0),
     mcp_request_id_value_len: usize = 0,
     mcp_request_id_truncated: bool = false,
-    trace_id: [32]u8 = [_]u8{'0'} ** 32,
-    span_id: [16]u8 = [_]u8{'0'} ** 16,
+    trace_id: [32]u8 = @splat('0'),
+    span_id: [16]u8 = @splat('0'),
     parent_span_id: ?[16]u8 = null,
-    tool_call_id: [22]u8 = [_]u8{0} ** 22,
+    tool_call_id: [22]u8 = @splat(0),
     tool_call_id_len: usize = 0,
 
     /// Returns the retained request-id value, or null when the request had no id.
@@ -1370,10 +1370,10 @@ pub const ObservabilityCancellationEvent = struct {
     sequence: u64 = 0,
     status: []const u8 = "",
     mcp_request_id_type: []const u8 = "null",
-    mcp_request_id_value: [max_observability_request_id_value_len]u8 = [_]u8{0} ** max_observability_request_id_value_len,
+    mcp_request_id_value: [max_observability_request_id_value_len]u8 = @splat(0),
     mcp_request_id_value_len: usize = 0,
     mcp_request_id_truncated: bool = false,
-    method: [64]u8 = [_]u8{0} ** 64,
+    method: [64]u8 = @splat(0),
     method_len: usize = 0,
     method_truncated: bool = false,
 
@@ -1404,7 +1404,7 @@ pub const ObservabilitySnapshot = struct {
     total_mcp_requests: u64 = 0,
     total_mcp_request_errors: u64 = 0,
     total_command_duration_ms: u64 = 0,
-    command_latency_samples: [max_observability_latency_samples]u64 = [_]u64{0} ** max_observability_latency_samples,
+    command_latency_samples: [max_observability_latency_samples]u64 = @splat(0),
     command_latency_sample_count: u64 = 0,
     tool_call_correlation_count: u64 = 0,
     command_event_count: u64 = 0,

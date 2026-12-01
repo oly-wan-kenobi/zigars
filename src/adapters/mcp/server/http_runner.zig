@@ -157,7 +157,7 @@ pub fn Runner(comptime ServerPtr: type) type {
         table_mutex: std.Io.Mutex = .init,
         /// Signaled when a slot frees or serving stops (waited on under `table_mutex`).
         slot_freed: std.Io.Condition = .init,
-        slots: [max_connections]Slot = [_]Slot{.{}} ** max_connections,
+        slots: [max_connections]Slot = @splat(.{}),
         stopping: bool = false,
 
         const Self = @This();

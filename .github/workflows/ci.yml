@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   zig:
-    name: Zig 0.16.0
+    name: Zig 0.17.1
     runs-on: ubuntu-latest
 
     steps:
@@ -22,7 +22,7 @@ jobs:
         # mlugg/setup-zig@v2
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       - name: Install kcov
         run: bash .github/scripts/install-kcov.sh
@@ -60,7 +60,7 @@ jobs:
         # mlugg/setup-zig@v2
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       - name: Install kcov
         run: bash .github/scripts/install-kcov.sh
@@ -89,7 +89,7 @@ jobs:
         # mlugg/setup-zig@v2
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       - name: Check formatting
         run: zig build fmt-check
@@ -122,7 +122,7 @@ jobs:
         # mlugg/setup-zig@v2
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       - name: Contract and docs gates
         run: zig build fmt-check docs-check json-check backend-contract-scenarios public-contracts

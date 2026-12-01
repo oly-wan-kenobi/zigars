@@ -55,7 +55,7 @@ test "metrics v2 adapter exposes observed latency and backend history" {
         }
 
         fn requestIdValue(comptime value: []const u8) [ports.max_observability_request_id_value_len]u8 {
-            var out = [_]u8{0} ** ports.max_observability_request_id_value_len;
+            var out: [ports.max_observability_request_id_value_len]u8 = @splat(0);
             @memcpy(out[0..value.len], value);
             return out;
         }

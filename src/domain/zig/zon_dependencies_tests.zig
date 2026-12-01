@@ -4,6 +4,16 @@ const std = @import("std");
 
 const zon = @import("zon_dependencies.zig");
 
+/// Comptime string repetition (the `**` operator was removed in Zig 0.17).
+fn repeated(comptime pattern: []const u8, comptime count: usize) *const [pattern.len * count]u8 {
+    return comptime blk: {
+        var out: [pattern.len * count]u8 = undefined;
+        for (0..count) |index| @memcpy(out[index * pattern.len ..][0..pattern.len], pattern);
+        const final = out;
+        break :blk &final;
+    };
+}
+
 const manifest =
     \\.{
     \\    .name = .fixture,
@@ -282,7 +292,7 @@ test "fetchedHashFromOutput reads the bare hash zig fetch prints" {
         ).?,
     );
     // Pre-0.14 multihash output.
-    const multihash = "1220" ++ "0123456789abcdef" ** 4;
+    const multihash = "1220" ++ comptime repeated("0123456789abcdef", 4);
     try std.testing.expectEqualStrings(multihash, zon.fetchedHashFromOutput(multihash ++ "\n", "").?);
 }
 
@@ -306,6 +316,6 @@ test "fetchedHashFromOutput keeps the labelled forms and rejects everything else
     try std.testing.expect(zon.fetchedHashFromOutput("foo-1.0.0-AmyDTowAAABb720_VYJS_nSk2fHn88pC2O6US1ro\"eFT\n", "") == null);
     try std.testing.expect(zon.fetchedHashFromOutput("hash: \n", "") == null);
     try std.testing.expect(zon.fetchedHashFromOutput("hash: a\"b\n", "") == null);
-    try std.testing.expect(!zon.isPackageHash("1220" ++ "zz" ** 32));
-    try std.testing.expect(!zon.isPackageHash("x" ** 300));
+    try std.testing.expect(!zon.isPackageHash("1220" ++ comptime repeated("zz", 32)));
+    try std.testing.expect(!zon.isPackageHash(comptime repeated("x", 300)));
 }

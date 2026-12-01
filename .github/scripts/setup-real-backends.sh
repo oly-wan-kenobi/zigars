@@ -19,7 +19,10 @@ Provision repo-pinned optional release-validation backends into:
 
 Environment:
   ZIGARS_REAL_BACKENDS_DIR  Override the cache/output directory.
-  ZIGARS_ZIG_PATH           Zig executable used for source builds; must be 0.16.0.
+  ZIGARS_BACKEND_ZIG_PATH   Zig executable used for backend source builds; must be
+                            0.16.0 (the pinned backends have not moved to Zig 0.17).
+                            Defaults to ZIGARS_ZIG_PATH, then zig on PATH.
+  ZIGARS_ZIG_PATH           Fallback for ZIGARS_BACKEND_ZIG_PATH.
 EOF
 }
 
@@ -107,7 +110,7 @@ detect_platform() {
 }
 
 resolve_zig() {
-  local configured="${ZIGARS_ZIG_PATH:-zig}"
+  local configured="${ZIGARS_BACKEND_ZIG_PATH:-${ZIGARS_ZIG_PATH:-zig}}"
   local resolved
   resolved="$(command -v "$configured" 2>/dev/null || true)"
   [[ -n "$resolved" ]] || die "could not resolve Zig executable '$configured'"

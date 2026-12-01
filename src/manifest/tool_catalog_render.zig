@@ -310,7 +310,7 @@ fn find(name: []const u8) ?ToolMeta {
 
 /// Returns the registry entry for a tool id.
 fn entryFor(id: aggregate.ToolId) ToolEntry {
-    return aggregate.entries[@intFromEnum(id)];
+    return aggregate.entries[@backingInt(id)];
 }
 
 /// Returns the manifest group assigned to a tool id.

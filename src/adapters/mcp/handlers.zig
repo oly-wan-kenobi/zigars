@@ -99,7 +99,7 @@ fn adapterHandler(
 ) registry.ToolHandler(RuntimePtr) {
     const adapter_fn = @field(module, name);
     const info = @typeInfo(@TypeOf(adapter_fn)).@"fn";
-    if (info.params.len == 2) {
+    if (info.param_types.len == 2) {
         return struct {
             /// Bridges the typed helper into the callback signature expected by the MCP adapter.
             fn call(_: RuntimePtr, allocator: std.mem.Allocator, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
@@ -109,7 +109,7 @@ fn adapterHandler(
     }
 
     // Three-parameter adapters receive a typed app context synthesized from runtime ports.
-    const ContextType = info.params[1].type.?;
+    const ContextType = info.param_types[1].?;
     const runtime_options = comptime withToolTimeout(RuntimePortOptions, options, tool_name);
     return struct {
         /// Bridges the typed helper into the callback signature expected by the MCP adapter.

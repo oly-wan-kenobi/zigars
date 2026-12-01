@@ -11,7 +11,7 @@ not a generic MCP failure.
 ## Compatibility Rules
 
 - Use a Zig toolchain that matches this repository's supported Zig version. The
-  build and CI gates currently use Zig `0.16.0`.
+  build and CI gates currently use Zig `0.17.1`.
 - Keep ZLS on the same Zig release line as `zig`. A mismatched ZLS can start but
   fail later on syntax, builtin, or standard-library changes.
 - Treat ZLint, zwanzig, zflame, diff-folded, Samply, Tracy, LLDB, heaptrack,
@@ -63,10 +63,13 @@ commit and patch checksum before building, and fails if the patch no longer
 applies. The Bash setup path currently supports macOS arm64 and Linux x86_64;
 the manifest records other upstream assets when they exist.
 
-Run the pinned optional backend setup with Zig `0.16.0` available:
+Run the pinned optional backend setup with Zig `0.16.0` available. The pinned
+zflame sources have not moved to Zig 0.17, so point `ZIGARS_BACKEND_ZIG_PATH`
+at a Zig `0.16.0` binary when `zig` on `PATH` is the newer toolchain zigars
+builds with (the script falls back to `ZIGARS_ZIG_PATH`, then `zig`):
 
 ```sh
-bash .github/scripts/setup-real-backends.sh
+ZIGARS_BACKEND_ZIG_PATH=/path/to/zig-0.16.0/zig bash .github/scripts/setup-real-backends.sh
 . .zigars-cache/real-backends/env.sh
 ```
 

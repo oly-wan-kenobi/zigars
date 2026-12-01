@@ -66,16 +66,16 @@ fn buildEntries() [definition_count]ToolEntry {
     var result: [definition_count]ToolEntry = undefined;
     comptime var index: usize = 0;
     inline for (definition_groups) |group| {
-        inline for (std.meta.declarations(group)) |decl| {
+        inline for (std.meta.declarations(group)) |decl_name| {
             const entry_index = index;
             index += 1;
-            const id = @field(ToolId, decl.name);
-            const definition = @field(group, decl.name);
-            comptime validateDefinition(decl.name, definition);
+            const id = @field(ToolId, decl_name);
+            const definition = @field(group, decl_name);
+            comptime validateDefinition(decl_name, definition);
             const timeout_class = comptime types.timeoutClassOf(definition);
             const meta = ToolMeta{
                 .id = id,
-                .name = decl.name,
+                .name = decl_name,
                 .description = definition.description,
                 // Long-running tools advertise their default timeout in the schema.
                 .input_schema = comptime types.tooling.withTimeoutClass(definition.input_schema, timeout_class),
@@ -84,7 +84,7 @@ fn buildEntries() [definition_count]ToolEntry {
             };
             result[entry_index] = .{
                 .id = id,
-                .name = decl.name,
+                .name = decl_name,
                 .meta = meta,
                 .group = definition.group,
                 .risk = definition.risk,
@@ -241,8 +241,8 @@ fn buildToolId() type {
     comptime var values: [definition_count]IntTag = undefined;
     comptime var index: usize = 0;
     inline for (definition_groups) |group| {
-        inline for (std.meta.declarations(group)) |decl| {
-            names[index] = decl.name;
+        inline for (std.meta.declarations(group)) |decl_name| {
+            names[index] = decl_name;
             values[index] = @intCast(index);
             index += 1;
         }

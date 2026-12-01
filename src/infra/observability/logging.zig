@@ -125,7 +125,7 @@ pub const Logger = struct {
     /// Reports whether messages at this level should be emitted.
     fn enabled(self: Logger, level: Level) bool {
         if (self.min_level == .off) return false;
-        return @intFromEnum(level) >= @intFromEnum(self.min_level);
+        return @backingInt(level) >= @backingInt(self.min_level);
     }
 };
 

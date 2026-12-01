@@ -10,16 +10,16 @@ const runtimeFieldConcern = subject.runtimeFieldConcern;
 const fromRuntime = subject.fromRuntime;
 
 test "runtime field inventory covers current App fields" {
-    const fields = @typeInfo(runtime_mod.App).@"struct".fields;
-    try std.testing.expectEqual(fields.len, runtime_field_inventory.len);
+    const field_names = comptime std.meta.fieldNames(runtime_mod.App);
+    try std.testing.expectEqual(field_names.len, runtime_field_inventory.len);
 
-    inline for (fields) |field| {
-        try std.testing.expect(runtimeFieldConcern(field.name) != null);
+    inline for (field_names) |field_name| {
+        try std.testing.expect(runtimeFieldConcern(field_name) != null);
     }
     for (runtime_field_inventory) |record| {
         var found = false;
-        inline for (fields) |field| {
-            if (std.mem.eql(u8, record.name, field.name)) found = true;
+        inline for (field_names) |field_name| {
+            if (std.mem.eql(u8, record.name, field_name)) found = true;
         }
         try std.testing.expect(found);
         try std.testing.expect(record.migration_note.len > 0);

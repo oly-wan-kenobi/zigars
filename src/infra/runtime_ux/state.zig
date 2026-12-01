@@ -132,10 +132,10 @@ pub const State = struct {
     subscription_count: usize = 0,
     root_count: usize = 0,
     selected_root: usize = 0,
-    jobs: [max_jobs]JobRecord = [_]JobRecord{.{}} ** max_jobs,
-    events: [max_events]EventRecord = [_]EventRecord{.{}} ** max_events,
-    subscriptions: [max_subscriptions]Subscription = [_]Subscription{.{}} ** max_subscriptions,
-    roots: [max_roots]WorkspaceRoot = [_]WorkspaceRoot{.{}} ** max_roots,
+    jobs: [max_jobs]JobRecord = @splat(.{}),
+    events: [max_events]EventRecord = @splat(.{}),
+    subscriptions: [max_subscriptions]Subscription = @splat(.{}),
+    roots: [max_roots]WorkspaceRoot = @splat(.{}),
 
     /// Ensures at least one selected root exists, using the process workspace root.
     pub fn ensureDefaultRoot(self: *State, workspace_root: []const u8) void {
@@ -359,7 +359,7 @@ pub fn ringIndex(sequence: u64, comptime capacity: usize) usize {
 /// represents an empty string with no truncation.
 pub fn FixedString(comptime n: usize) type {
     return struct {
-        bytes: [n]u8 = [_]u8{0} ** n,
+        bytes: [n]u8 = @splat(0),
         len: usize = 0,
         truncated: bool = false,
 

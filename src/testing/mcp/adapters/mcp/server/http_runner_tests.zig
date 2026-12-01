@@ -98,7 +98,7 @@ test "session ids must be visible ascii within the length bound" {
     try std.testing.expect(!http_policy.sessionIdWellFormed("has space"));
     try std.testing.expect(!http_policy.sessionIdWellFormed("tab\there"));
     try std.testing.expect(!http_policy.sessionIdWellFormed("caf\xc3\xa9"));
-    const too_long = [_]u8{'a'} ** (http_policy.max_session_id_len + 1);
+    const too_long: [http_policy.max_session_id_len + 1]u8 = @splat('a');
     try std.testing.expect(!http_policy.sessionIdWellFormed(&too_long));
 }
 
@@ -120,6 +120,7 @@ fn receivedHeadServer() http.Server {
             .state = .received_head,
             .interface = undefined,
             .max_head_len = 4096,
+            .side = .request,
         },
         .out = undefined,
     };
@@ -175,7 +176,7 @@ test "header collection copies session and protocol version values" {
         try std.testing.expectEqualStrings("2025-11-25", headers.protocol_version.get().?);
     }
     {
-        const long_id = "Mcp-Session-Id: " ++ ([_]u8{'x'} ** (http_policy.max_session_id_len + 1));
+        const long_id = "Mcp-Session-Id: " ++ @as([http_policy.max_session_id_len + 1]u8, @splat('x'));
         const request = requestFromHeadBytes(&server, "POST / HTTP/1.1\r\n" ++ long_id ++ "\r\n\r\n");
         const headers = http_policy.collect(&request, 8080);
         try std.testing.expect(headers.session_id.present);

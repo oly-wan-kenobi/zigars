@@ -99,7 +99,7 @@ pub fn build(b: *std.Build) void {
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| run_cmd.addArgs(args);
+    run_cmd.addPassthruArgs();
 
     const run_step = b.step("run", "Run zigars");
     run_step.dependOn(&run_cmd.step);
@@ -215,7 +215,7 @@ pub fn build(b: *std.Build) void {
 
     const hex_architecture_inventory_cmd = b.addRunArtifact(tools_exe);
     hex_architecture_inventory_cmd.addArg("hex-architecture-inventory");
-    if (b.args) |args| hex_architecture_inventory_cmd.addArgs(args);
+    hex_architecture_inventory_cmd.addPassthruArgs();
     const hex_architecture_inventory_step = b.step("hex-architecture-inventory", "Inventory hexagonal architecture migration anchors without architecture_guard");
     hex_architecture_inventory_step.dependOn(&hex_architecture_inventory_cmd.step);
 

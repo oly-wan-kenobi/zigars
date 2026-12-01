@@ -151,7 +151,7 @@ pub const Server = struct {
     /// `notifications/cancelled` be classified as `completed_late` rather than
     /// `unknown`; oldest entries are overwritten once full. Guarded by the
     /// dispatch bookkeeping lock because a worker completes requests too.
-    completed_requests: [64]CompletedRequest = [_]CompletedRequest{.{}} ** 64,
+    completed_requests: [64]CompletedRequest = @splat(.{}),
     completed_request_count: u64 = 0,
     startup_started_ns: ?i128 = null,
     /// Guards the one-shot `first_initialize` startup-phase record so only the
@@ -224,9 +224,9 @@ pub const Server = struct {
     /// Recently completed request id retained to classify late cancellation notifications.
     const CompletedRequest = struct {
         request_id: correlation.RequestId = .{},
-        request_id_string: [128]u8 = [_]u8{0} ** 128,
+        request_id_string: [128]u8 = @splat(0),
         request_id_string_len: usize = 0,
-        method: [64]u8 = [_]u8{0} ** 64,
+        method: [64]u8 = @splat(0),
         method_len: usize = 0,
     };
 
@@ -1477,7 +1477,7 @@ pub const Server = struct {
     /// Sends a log notification when it meets the configured level threshold.
     pub fn sendLogMessage(self: *Self, io: std.Io, allocator: std.mem.Allocator, level: protocol.LogLevel, message: []const u8) !void {
         // Keep this logic centralized so callers observe one consistent behavior path.
-        if (@intFromEnum(level) < @intFromEnum(@atomicLoad(protocol.LogLevel, &self.log_level, .monotonic))) return;
+        if (@backingInt(level) < @backingInt(@atomicLoad(protocol.LogLevel, &self.log_level, .monotonic))) return;
 
         var response_arena = std.heap.ArenaAllocator.init(allocator);
         defer response_arena.deinit();

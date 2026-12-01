@@ -183,12 +183,12 @@ test "public api diff text snapshots are not advertised as input paths" {
     try std.testing.expect(tooling.hintFor(entry.meta.input_schema, after).path_kind == null);
 }
 test "tool group keyword metadata covers each group once" {
-    const fields = @typeInfo(manifest.ToolGroup).@"enum".fields;
-    try std.testing.expectEqual(fields.len, manifest.group_specs.len);
-    inline for (fields) |field| {
+    const field_names = comptime std.meta.fieldNames(manifest.ToolGroup);
+    try std.testing.expectEqual(field_names.len, manifest.group_specs.len);
+    inline for (field_names) |field_name| {
         var count: usize = 0;
         for (manifest.group_specs) |spec| {
-            if (std.mem.eql(u8, manifest.groupName(spec.group), field.name)) {
+            if (std.mem.eql(u8, manifest.groupName(spec.group), field_name)) {
                 count += 1;
                 try std.testing.expect(spec.keywords.len > 0);
             }

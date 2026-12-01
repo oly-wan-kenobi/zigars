@@ -340,10 +340,10 @@ test "cli parser rejects non-json and mutating-looking commands" {
 }
 
 test "cli exit codes are stable" {
-    try std.testing.expectEqual(@as(u8, 0), @intFromEnum(ExitCode.success));
-    try std.testing.expectEqual(@as(u8, 2), @intFromEnum(ExitCode.invalid_args));
-    try std.testing.expectEqual(@as(u8, 3), @intFromEnum(ExitCode.workspace_error));
-    try std.testing.expectEqual(@as(u8, 70), @intFromEnum(ExitCode.fatal_internal));
+    try std.testing.expectEqual(@as(u8, 0), @backingInt(ExitCode.success));
+    try std.testing.expectEqual(@as(u8, 2), @backingInt(ExitCode.invalid_args));
+    try std.testing.expectEqual(@as(u8, 3), @backingInt(ExitCode.workspace_error));
+    try std.testing.expectEqual(@as(u8, 70), @backingInt(ExitCode.fatal_internal));
     try std.testing.expectEqual(ExitCode.invalid_args, parseErrorExitCode(ParseError.MissingJsonFlag));
 }
 

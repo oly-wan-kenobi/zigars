@@ -75,7 +75,7 @@ pub const ProcessTree = struct {
         }
         if (native_os == .wasi) return try self.wait(io);
         const pid = self.child.id orelse return null;
-        var status: if (builtin.link_libc) c_int else u32 = undefined;
+        var status: if (builtin.link_libc) c_int else i32 = undefined;
         while (true) {
             const rc = std.posix.system.waitpid(pid, &status, std.posix.W.NOHANG);
             switch (std.posix.errno(rc)) {
@@ -148,7 +148,7 @@ fn signalGroup(pid: std.posix.pid_t, sig: std.posix.SIG) void {
 /// Reaps `pid` with waitpid. Returns true once the child has been reaped (or
 /// is no longer waitable); with `block == false` returns false while it runs.
 fn reap(pid: std.posix.pid_t, comptime block: bool) bool {
-    var status: if (builtin.link_libc) c_int else u32 = undefined;
+    var status: if (builtin.link_libc) c_int else i32 = undefined;
     const flags = if (block) 0 else std.posix.W.NOHANG;
     while (true) {
         const rc = std.posix.system.waitpid(pid, &status, flags);

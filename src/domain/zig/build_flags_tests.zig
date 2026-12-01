@@ -153,10 +153,10 @@ test "mode selection follows the zig subcommand" {
 }
 
 test "every reason has an expected shape and a resolution" {
-    inline for (std.meta.fields(build_flags.Reason)) |field| {
-        const reason: build_flags.Reason = @enumFromInt(field.value);
+    inline for (comptime std.meta.fieldNames(build_flags.Reason)) |field_name| {
+        const reason = @field(build_flags.Reason, field_name);
         try std.testing.expect(reason.expected().len > 0);
         try std.testing.expect(reason.resolution().len > 0);
-        try std.testing.expectEqualStrings(field.name, reason.code());
+        try std.testing.expectEqualStrings(field_name, reason.code());
     }
 }

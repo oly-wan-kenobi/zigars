@@ -199,7 +199,7 @@ test "docs scanner reports walker errors and stops scanning" {
 
     try tmp.dir.createDirPath(io, "root/blocked");
     try tmp.dir.writeFile(io, .{ .sub_path = "root/blocked/hidden.zig", .data = "hidden" });
-    try tmp.dir.setFilePermissions(io, "root/blocked", @enumFromInt(0), .{});
+    try tmp.dir.setFilePermissions(io, "root/blocked", @fromBackingInt(0), .{});
     defer tmp.dir.setFilePermissions(io, "root/blocked", .default_dir, .{}) catch {};
 
     const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..], "root" });
