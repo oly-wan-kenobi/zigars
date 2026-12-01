@@ -206,7 +206,6 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
     server.enableCompletions();
     server.enableResourceSubscriptions();
     server.enableTasks(&runtime.runtime_ux);
-    server.enableRootsSync(&runtime.runtime_ux, runtime.workspace.root);
     var log_bridge: ServerLogBridge = .{ .server = &server, .io = init.io };
     log_forwarder.attach(log_bridge.target());
     // Runs before `server.deinit` (defers unwind in reverse).

@@ -305,7 +305,7 @@ Scheduling rules while a worker runs:
 | `tools/call` for a read-only tool, with nothing queued and a side slot free | Started at once on a side worker. |
 | Other `tools/call`, `shutdown` | Queued FIFO and started when the running calls (main and side) finish. |
 | `notifications/cancelled` | Flips the running call's token, or drops a still-queued call without a response; a cancel that arrives after completion is recorded as `completed_late`. |
-| Client responses | Routed to the worker awaiting that id (elicitation, sampling, roots), else cleared from pending bookkeeping. |
+| Client responses | Routed to the worker awaiting that id (elicitation, the only server-to-client request), else cleared from pending bookkeeping. |
 
 Tool calls that write, run commands, or talk to ZLS are serialized: the
 handlers share the ZLS session and the runtime job/event rings, which are not

@@ -123,11 +123,11 @@ pub const zigars_resource_unsubscribe = tool(.{
     .plan = .{ .not_plannable = "Mutates process-local subscription state only." },
 });
 
-/// Preview or apply client workspace roots to process-local zigars runtime state.
+/// Preview or apply workspace roots, passed in the roots argument, to process-local zigars runtime state.
 pub const zigars_roots_sync = tool(.{
-    .description = "Preview or apply client workspace roots to process-local zigars runtime state.",
+    .description = "Preview or apply workspace roots, passed in the roots argument, to process-local zigars runtime state.",
     .input_schema = types.schemaWithHints(&.{ .{ "roots", "string", false }, .{ "apply", "boolean", false } }, &.{
-        types.fieldHint("roots", .{ .description = "Client workspace roots as newline-separated paths or file:// URIs; defaults to the server workspace." }),
+        types.fieldHint("roots", .{ .description = "Workspace roots as newline-separated paths or file:// URIs; defaults to the server workspace." }),
     }),
     .read_only = false,
     .group = .runtime_ux,

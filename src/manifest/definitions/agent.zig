@@ -71,9 +71,8 @@ pub const zigars_validate_patch = tool(.{
 pub const zigars_failure_fusion = tool(.{
     .title = "Failure Fusion",
     .description = "Fuse compiler/test output, primary failure data, impact hints, and suggested zigars tools.",
-    .input_schema = schemaWithHints(&.{ .{ "text", "string", false }, .{ "command", "string", false }, .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false }, .{ "summarize", "boolean", false } }, &.{
+    .input_schema = schemaWithHints(&.{ .{ "text", "string", false }, .{ "command", "string", false }, .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
         fieldHint("command", .{ .description = "Focused Zig command mode.", .enum_values = &.{ "check", "test", "build", "build-test", "fmt-check" } }),
-        fieldHint("summarize", .{ .description = "When true and the client supports MCP sampling, request a client-generated summary alongside deterministic evidence.", .default_bool = false }),
         types.fieldHint("text", .{ .description = "Captured compiler or test output to fuse instead of running command." }),
         types.fieldHint("filter", .{ .description = "command=test: test name filter passed as --test-filter." }),
     }),

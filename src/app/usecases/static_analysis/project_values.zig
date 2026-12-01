@@ -1227,7 +1227,6 @@ pub fn publicApiDiffValue(allocator: std.mem.Allocator, file: ?[]const u8, befor
     try obj.put(allocator, "removed", .{ .array = removed });
     try obj.put(allocator, "changed", .{ .array = changed });
     try obj.put(allocator, "breaking_change_risk", .{ .bool = removed.items.len > 0 or changed.items.len > 0 });
-    try support.putSamplingUnavailable(allocator, &obj, "MCP sampling is not invoked by this deterministic public API diff; raw added, removed, and changed declarations are returned directly.");
     return .{ .object = obj };
 }
 

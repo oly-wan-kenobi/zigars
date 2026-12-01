@@ -174,6 +174,23 @@ return a different result:
   `analysis_cache.signature` and `semantic_index_cache.signature` fields are
   now 16 hex digits instead of an integer: the old integer encoding aborted
   the call whenever the cache hash exceeded the signed 64-bit range.
+- `zigars_failure_fusion` no longer accepts `summarize` and never sends
+  `sampling/createMessage` (MCP sampling is deprecated in 2026-07-28 and a
+  client-sampled summary is not deterministic evidence). A call that passes
+  `summarize` now fails argument validation as an unknown argument; drop the
+  argument. Its results no longer carry `sampling_used`, `sampling_status`,
+  `sampled_summary`, or `summary_unavailable_reason`, and neither do the
+  deterministic summaries of `zig_zlint` (both formats), `zig_zlint_fix`,
+  `zig_lint_compare`, `zig_samply_summary`, `zig_samply_import`,
+  `zig_api_check`, and `zig_panic_trace_analyze`, which only ever reported
+  `sampling_used: false`.
+  The `analysis_result` output schema drops those four fields.
+- `zigars_roots_sync` is unchanged (it always took roots as its `roots`
+  argument), but zigars no longer sends `roots/list` to clients that declare
+  `roots`, after the handshake or on `notifications/roots/list_changed`, so
+  client roots never reach `zigars://workspace/roots` or `zigars_workspace_map`
+  on their own. Pass them to `zigars_roots_sync` instead; `--workspace` stays
+  the enforced boundary either way.
 - `zigars_setup_guidance` `topic` is now an enum (`setup`, `profile`,
   `backend`) that selects the question set: `backend` asks only the backend
   questions and `profile` only the profile and toolchain-pin questions, where

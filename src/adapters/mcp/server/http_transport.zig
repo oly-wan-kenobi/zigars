@@ -25,9 +25,9 @@ pub const HttpRequestTransport = struct {
     /// wins: a prior captured message is freed so only the final send becomes the
     /// HTTP reply body. Server→client requests and notifications are dropped:
     /// a JSON (non-SSE) reply carries exactly one response, the one-shot
-    /// transport cannot service a round trip (e.g. an advisory `roots/list`
-    /// triggered by `notifications/initialized`), and a progress or log
-    /// notification sent before or after the response must never replace it.
+    /// transport cannot service a round trip (e.g. an `elicitation/create`),
+    /// and a progress or log notification sent before or after the response
+    /// must never replace it.
     pub fn send(self: *Self, _: std.Io, allocator: std.mem.Allocator, message: []const u8) transport_mod.Transport.SendError!void {
         // Keep this logic centralized so callers observe one consistent behavior path.
         if (self.is_closed) return transport_mod.Transport.SendError.ConnectionClosed;

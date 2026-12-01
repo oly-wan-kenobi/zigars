@@ -14,3 +14,9 @@ const zigars_patch_guard = subject.zigars_patch_guard;
 test "agent definitions expose workflow metadata" {
     try @import("std").testing.expect(zigars_context_pack.description.len > 0);
 }
+
+test "zigars_failure_fusion takes no summarize argument (no MCP sampling)" {
+    for (zigars_failure_fusion.input_schema.fields) |field| {
+        try std.testing.expect(!std.mem.eql(u8, field[0], "summarize"));
+    }
+}

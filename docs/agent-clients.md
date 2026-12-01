@@ -122,8 +122,7 @@ working for a handshake session. An unknown version, or a handshake-era
 version sent in `_meta`, gets `UnsupportedProtocolVersionError` (-32022)
 listing every supported version; a missing or malformed required `_meta` field
 gets -32602. A 2026-07-28 request never receives a server-to-client request,
-so the elicitation and sampling features below take their deterministic
-fallback for it. Dual-era clients find all this through `server/discover`; the
+so the elicitation feature below takes its deterministic fallback for it. Dual-era clients find all this through `server/discover`; the
 TypeScript SDK v2 client (`@modelcontextprotocol/client` 2.4.0) negotiates
 only with `versionNegotiation: { mode: "auto" }`. The HTTP transport still requires the
 `initialize` session described below.
@@ -139,11 +138,12 @@ the existing `apply=true` argument, workspace guard, generated/vendor policy,
 and stale-preimage checks remain mandatory. Clients without elicitation support
 keep the older apply-gated behavior.
 
-`zigars_failure_fusion` can request `sampling/createMessage` when called with
-`summarize=true` and the client advertises sampling support. If sampling is
-unsupported, declined, or times out, zigars returns deterministic failure
-evidence and structured fallback fields instead of treating summarization as a
-hard dependency.
+zigars never sends `sampling/createMessage` or `roots/list`, in either era.
+MCP 2026-07-28 deprecates sampling and roots: sampled summaries would make
+results non-deterministic, so `zigars_failure_fusion` returns the fused
+evidence only, and the workspace is the `--workspace` directory, with paths
+passed as tool arguments. A client may still declare `sampling` or `roots`;
+zigars ignores both, and `notifications/roots/list_changed` changes nothing.
 
 ## Codex
 

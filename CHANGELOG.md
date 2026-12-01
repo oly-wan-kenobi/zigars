@@ -65,6 +65,14 @@ zigars, and several security defaults, so read the upgrade notes first.
   top-level `zigars` field to `_meta["dev.zigars/trustManifest"]`. Resource
   and template `name`s are identifiers (`trust-manifest`, `jobs`, ...) with
   the old display names as `title`. Every `listChanged` flag is `false`.
+- **No MCP sampling or roots.** Both are deprecated in MCP 2026-07-28.
+  `zigars_failure_fusion` drops its `summarize` argument (passing it is now
+  an unknown-argument error) and never sends `sampling/createMessage`;
+  `sampling_used`, `sampling_status`, `sampled_summary`, and
+  `summary_unavailable_reason` are gone from results and from the
+  `analysis_result` output schema. zigars no longer sends `roots/list` after
+  the handshake or on `notifications/roots/list_changed`: the workspace is
+  `--workspace`, and `zigars_roots_sync` takes roots as its `roots` argument.
 
 ### Before this cycle's integration branch (20 commits on `main`)
 
@@ -204,8 +212,8 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
 - `ping`, `logging/setLevel`, resource subscriptions, and `tasks/*` are
   method-not-found for 2026-07-28 requests and unchanged for 2025-era
   sessions; a 2026-07-28 request never gets a server-to-client request
-  (elicitation and sampling fall back deterministically). The HTTP transport
-  still serves only 2025-era sessions.
+  (elicitation falls back deterministically). The HTTP transport still
+  serves only 2025-era sessions.
 
 ### Distribution and CI
 

@@ -6,6 +6,11 @@
 //! requests), which zigars does not implement, so a helper called while a
 //! modern request runs reports `unsupported` and the tool takes its
 //! deterministic fallback.
+//!
+//! Elicitation (`elicitation/create`) is the only helper. zigars never sends
+//! `sampling/createMessage` or `roots/list`: both features are deprecated in
+//! 2026-07-28, sampling contradicts its deterministic results, and the
+//! workspace comes from `--workspace` and tool arguments.
 const std = @import("std");
 const mcp = @import("mcp");
 
@@ -19,12 +24,12 @@ const types = mcp.types;
 /// Default deadline applied to a server→client protocol request when the caller
 /// leaves `timeout_ms` unset. The serial transport means a silent or streaming
 /// client would otherwise wedge the whole server (MEDIUM-2); this bounds the
-/// wait. 30s is generous for an interactive elicitation/sampling reply.
+/// wait. 30s is generous for an interactive elicitation reply.
 pub const default_timeout_ms: u64 = 30_000;
 
 /// Stable classifications for protocol-helper peer responses.
 pub const ResponseStatus = enum {
-    /// Client affirmatively answered (elicitation accept / sampling content).
+    /// Client affirmatively answered (elicitation accept).
     accepted,
     /// Client refused, or accepted an elicitation with `confirm: false`.
     declined,
@@ -60,15 +65,6 @@ pub fn classifyElicitationResponse(response: ?std.json.Value) ResponseStatus {
     return .malformed;
 }
 
-/// Classifies a sampling/createMessage response without mutating server state.
-pub fn classifySamplingResponse(response: ?std.json.Value) ResponseStatus {
-    const value = response orelse return .timeout;
-    if (value != .object) return .malformed;
-    if (value.object.get("content")) |_| return .accepted;
-    if (value.object.get("message")) |_| return .accepted;
-    return .malformed;
-}
-
 /// Returns whether the initialized client advertised elicitation support
 /// (always false for a modern request; see the module comment).
 pub fn supportsElicitation(server: anytype) bool {
@@ -76,33 +72,8 @@ pub fn supportsElicitation(server: anytype) bool {
     return server.client_capabilities != null and server.client_capabilities.?.elicitation != null;
 }
 
-/// Returns whether the initialized client advertised sampling support
-/// (always false for a modern request).
-pub fn supportsSampling(server: anytype) bool {
-    if (server.requestEra() == .modern) return false;
-    return server.client_capabilities != null and server.client_capabilities.?.sampling != null;
-}
-
-/// Returns whether the initialized client advertised roots support
-/// (always false for a modern request).
-pub fn supportsRoots(server: anytype) bool {
-    if (server.requestEra() == .modern) return false;
-    return server.client_capabilities != null and server.client_capabilities.?.roots != null;
-}
-
 /// Why a helper is unavailable to a modern request.
 pub const modern_unsupported_reason = "MCP 2026-07-28 requests receive no server-to-client requests and zigars does not implement input_required results; continue with the deterministic fallback";
-
-/// Classifies a roots/list response without mutating server state. Accepted iff
-/// the result carries a `roots` array (possibly empty, which is a valid "no
-/// roots" answer); anything else is malformed, and a null result is a timeout.
-pub fn classifyRootsResponse(response: ?std.json.Value) ResponseStatus {
-    const value = response orelse return .timeout;
-    if (value != .object) return .malformed;
-    const roots = value.object.get("roots") orelse return .malformed;
-    if (roots != .array) return .malformed;
-    return .accepted;
-}
 
 /// Fire-and-return-handle elicitation/create. When the client advertised
 /// elicitation, sends the request and returns a descriptor with the outbound
@@ -114,15 +85,6 @@ pub fn tryElicitationCreate(server: anytype, io: std.Io, allocator: std.mem.Allo
         return fallbackValue(allocator, "elicitation", "elicitation/create", fallbackResolution(server));
     }
     return sendClientRequestValue(server, io, allocator, "elicitation", "elicitation/create", params);
-}
-
-/// Fire-and-return-handle sampling/createMessage; see `tryElicitationCreate`.
-/// Returns a request descriptor when supported, else an "unsupported" fallback.
-pub fn trySamplingCreateMessage(server: anytype, io: std.Io, allocator: std.mem.Allocator, params: std.json.Value) !std.json.Value {
-    if (!supportsSampling(server)) {
-        return fallbackValue(allocator, "sampling", "sampling/createMessage", fallbackResolution(server));
-    }
-    return sendClientRequestValue(server, io, allocator, "sampling", "sampling/createMessage", params);
 }
 
 /// Sends a server→client protocol helper request and blocks for its matching
@@ -277,9 +239,8 @@ pub fn requestClientProtocol(server: anytype, io: std.Io, allocator: std.mem.All
                 // frame for replay by the message loop once this wait returns.
                 // This preserves full-duplex JSON-RPC for clients (e.g. opencode)
                 // that pipeline inbound requests such as `tools/list` while we
-                // await an advisory `roots/list` reply; previously such frames
-                // were rejected with INVALID_REQUEST, which those clients treat
-                // as a hard failure to enumerate tools.
+                // await a client reply; rejecting such frames with
+                // INVALID_REQUEST would fail those clients' tool enumeration.
                 const buffered = try server.allocator.dupe(u8, data);
                 server.deferred_requests.append(server.allocator, buffered) catch {
                     server.allocator.free(buffered);
@@ -362,16 +323,12 @@ pub fn Adapter(comptime ServerType: type) type {
 fn supportsProtocolFeature(server: anytype, feature: app_ports.ProtocolFeature) bool {
     return switch (feature) {
         .elicitation => supportsElicitation(server),
-        .sampling => supportsSampling(server),
-        .roots => supportsRoots(server),
     };
 }
 
 fn classifyProtocolResponse(feature: app_ports.ProtocolFeature, response: ?std.json.Value) ResponseStatus {
     return switch (feature) {
         .elicitation => classifyElicitationResponse(response),
-        .sampling => classifySamplingResponse(response),
-        .roots => classifyRootsResponse(response),
     };
 }
 
@@ -389,8 +346,6 @@ fn protocolStatus(status: ResponseStatus) app_ports.ProtocolResponseStatus {
 fn unsupportedProtocolReason(feature: app_ports.ProtocolFeature) []const u8 {
     return switch (feature) {
         .elicitation => "client did not advertise MCP elicitation support",
-        .sampling => "client did not advertise MCP sampling support",
-        .roots => "client did not advertise MCP roots support",
     };
 }
 

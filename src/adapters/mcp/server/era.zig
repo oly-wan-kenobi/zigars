@@ -197,8 +197,8 @@ pub fn unsupportedVersionData(allocator: std.mem.Allocator, requested: []const u
 
 /// `data` of a `MissingRequiredClientCapabilityError`: the client
 /// capabilities the request needs, as a `ClientCapabilities` object.
-/// No zigars request needs one today: elicitation and sampling are optional
-/// enhancements with a deterministic fallback.
+/// No zigars request needs one today: elicitation is an optional enhancement
+/// with a deterministic fallback.
 pub fn missingCapabilityData(allocator: std.mem.Allocator, required_capabilities: std.json.Value) !std.json.Value {
     var data: std.json.ObjectMap = .empty;
     try data.put(allocator, "requiredCapabilities", required_capabilities);
@@ -281,14 +281,13 @@ pub fn putCacheHint(allocator: std.mem.Allocator, result: *std.json.ObjectMap, h
     try result.put(allocator, "cacheScope", .{ .string = @tagName(hint.scope) });
 }
 
-/// Parses the client capability subset zigars reads (roots, sampling,
-/// elicitation) without retaining borrowed JSON.
+/// Parses the one client capability zigars reads, elicitation, without
+/// retaining borrowed JSON. Declared `roots` and `sampling` are ignored: both
+/// are deprecated in 2026-07-28 and zigars never requests them.
 pub fn parseClientCapabilities(value: std.json.Value) types.ClientCapabilities {
     if (value != .object) return .{};
     const obj = value.object;
     return .{
-        .roots = if (obj.get("roots")) |roots| parseRootsCapability(roots) else null,
-        .sampling = if (obj.get("sampling")) |sampling| parseSamplingCapability(sampling) else null,
         .elicitation = if (obj.get("elicitation")) |elicitation| parseElicitationCapability(elicitation) else null,
     };
 }
@@ -321,22 +320,6 @@ fn parseClientInfo(value: std.json.Value) ?ClientInfo {
     const version = value.object.get("version") orelse return null;
     if (name != .string or version != .string) return null;
     return .{ .name = name.string, .version = version.string };
-}
-
-/// Parses roots/listChanged support without retaining borrowed JSON.
-fn parseRootsCapability(value: std.json.Value) ?types.RootsCapability {
-    if (value != .object) return .{};
-    return .{ .listChanged = if (value.object.get("listChanged")) |list_changed| list_changed == .bool and list_changed.bool else false };
-}
-
-/// Parses sampling support without retaining borrowed JSON.
-fn parseSamplingCapability(value: std.json.Value) ?types.SamplingCapability {
-    if (value != .object) return .{};
-    const obj = value.object;
-    return .{
-        .context = if (obj.get("context")) |_| .{} else null,
-        .tools = if (obj.get("tools")) |_| .{} else null,
-    };
 }
 
 /// Parses elicitation support without retaining borrowed JSON.

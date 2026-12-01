@@ -46,11 +46,13 @@ pub const PortError = error{
     OutOfMemory,
 };
 
-/// Protocol helper feature requested by an app use case through the MCP adapter.
+/// Protocol helper feature requested by an app use case through the MCP
+/// adapter. Elicitation is the only one: sampling and roots are deprecated in
+/// MCP 2026-07-28 and zigars never asks a client for them (it takes the
+/// workspace from `--workspace` and tool arguments and summarizes evidence
+/// deterministically).
 pub const ProtocolFeature = enum {
     elicitation,
-    sampling,
-    roots,
 };
 
 /// Normalized response status for server-to-client protocol helper requests.

@@ -78,7 +78,7 @@ pub fn checkAgentWorkflowDocs(allocator: Allocator, io: Io) !bool {
         "heuristic text/import scan",
         "zigars_setup_guidance",
         "elicitation/create",
-        "summarize=true",
+        "deterministic evidence only",
         "zigars_context_pack -> zigars_next_action",
     });
 }
@@ -233,7 +233,7 @@ pub fn checkPublicAdoptionDocs(allocator: Allocator, io: Io) !bool {
         "zigars_conformance_report",
         "Protocol Feature Fallbacks",
         "outputSchema",
-        "sampling/createMessage",
+        "never sends `sampling/createMessage` or `roots/list`",
     })) and ok;
     return ok;
 }

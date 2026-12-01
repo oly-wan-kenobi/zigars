@@ -83,11 +83,11 @@ changes in Zig workspaces. Source writes require explicit `apply=true`.
 | Release and adoption | `zigars_capabilities`, `zigars_doctor`, `zigars_client_config_generate`, `zigars_release_claim_check`, `zigars_smoke_plan` | Helps clients discover capabilities and package setup evidence. |
 
 Protocol features are additive. Clients that understand `outputSchema`,
-`resource_link`, MCP elicitation, or MCP sampling get richer integration.
-Clients that do not still receive normal text plus `structuredContent` results.
-Patch-session writes remain `apply=true` and stale-preimage gated, and
-`zigars_failure_fusion summarize=true` falls back to deterministic evidence when
-sampling is unavailable.
+`resource_link`, or MCP elicitation get richer integration. Clients that do not
+still receive normal text plus `structuredContent` results. Patch-session
+writes remain `apply=true` and stale-preimage gated. zigars never requests MCP
+sampling or roots, both deprecated in MCP 2026-07-28: results are
+deterministic evidence and the workspace is the `--workspace` directory.
 
 <details>
 <summary>Tool group table</summary>

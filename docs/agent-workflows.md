@@ -59,10 +59,10 @@ heuristic fields as routing advice until a compiler-backed command or
 
 Use `zigars_failure_fusion` to combine compiler diagnostics and test failures into
 a primary failure, rerun command, likely scope, and suggested follow-up tools.
-Pass `summarize=true` only when a client-supported MCP sampling summary would be
-useful; unsupported clients still receive the deterministic evidence and
-fallback metadata. Lower-level command results also expose a `failure_summary`
-field.
+The result is deterministic evidence only: zigars never asks the client to
+sample a summary (MCP sampling is deprecated in 2026-07-28), so the agent
+writes its own summary from the fused fields. Lower-level command results also
+expose a `failure_summary` field.
 
 Use `zig_build_events` and `zig_test_events` for captured stdout/stderr when a
 client already ran a Zig command. They extract diagnostic, build-step, test, and

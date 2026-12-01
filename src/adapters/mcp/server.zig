@@ -17,7 +17,6 @@ const era = @import("server/era.zig");
 const modern_ext = @import("server/modern.zig");
 const http_runner = @import("server/http_runner.zig");
 const json_helpers = @import("server/json_helpers.zig");
-const mcp_result = @import("result.zig");
 const pagination = @import("server/pagination.zig");
 const protocol_client = @import("server/protocol_client.zig");
 const resource_subscriptions = @import("server/resource_subscriptions.zig");
@@ -159,9 +158,6 @@ pub const Server = struct {
     dynamic_resource_deinit: ?ResourceContentDeinit = null,
     dynamic_resource_user_data: ?*anyopaque = null,
     task_state: ?tasks_ext.State = null,
-    /// Sink that ingests client-declared roots into the runtime roots snapshot.
-    /// Wired by `enableRootsSync`; null leaves the roots query inert.
-    roots_sync: ?RootsSync = null,
     capabilities: types.ServerCapabilities = .{},
     client_info: ?types.Implementation = null,
     client_capabilities: ?types.ClientCapabilities = null,
@@ -176,10 +172,6 @@ pub const Server = struct {
     /// Inbound request executing on the dispatcher (or HTTP) thread, carrying its
     /// cancellation token. A tool worker keeps its own in `dispatch.Worker`.
     active_request: ?ActiveRequest = null,
-    /// Re-entrancy guard for `refreshClientRoots`: prevents a
-    /// `notifications/roots/list_changed` from nesting a second `roots/list`
-    /// wait inside one already in flight on the dispatcher thread.
-    roots_refresh_in_flight: bool = false,
     /// Reader task, tool worker, queues, and the locks that make them safe; see
     /// server/dispatch.zig.
     dispatch: dispatch_mod.State = .{},
@@ -196,18 +188,18 @@ pub const Server = struct {
     audit_sink: ?app_ports.AuditSink = null,
     observability: ?app_ports.ObservabilityRecorder = null,
     transport_name: []const u8 = "unknown",
-    /// Monotonic id allocator for server-initiated (outbound) JSON-RPC requests,
-    /// e.g. elicitation/sampling protocol helpers. Inbound request ids come from
-    /// the client and are never assigned here.
+    /// Monotonic id allocator for server-initiated (outbound) JSON-RPC requests
+    /// (the elicitation protocol helper). Inbound request ids come from the
+    /// client and are never assigned here.
     next_request_id: i64 = 1,
     /// Outbound requests awaiting a peer response, keyed by integer id. Cleared
     /// when the matching response/error arrives so late replies are ignored.
     /// Guarded, with `next_request_id`, by the dispatch bookkeeping lock.
     pending_requests: std.AutoHashMapUnmanaged(i64, PendingRequest) = .empty,
     /// Raw inbound client frames that arrived while the dispatcher thread was
-    /// blocked awaiting a server→client protocol reply (elicitation/sampling/
-    /// roots). Re-entrant dispatch during that wait is unsafe, so such frames
-    /// are duped here and replayed by the message loop once the wait returns.
+    /// blocked awaiting a server→client protocol reply (elicitation).
+    /// Re-entrant dispatch during that wait is unsafe, so such frames are
+    /// duped here and replayed by the message loop once the wait returns.
     /// Owned by `allocator`.
     deferred_requests: std.ArrayListUnmanaged([]u8),
     /// Minimum level for `notifications/message`; read and written atomically
@@ -291,16 +283,6 @@ pub const Server = struct {
         return protocol_client.classifyElicitationResponse(response);
     }
 
-    /// Classifies a sampling/createMessage response without mutating server state.
-    pub fn classifySamplingResponse(response: ?std.json.Value) ProtocolResponseStatus {
-        return protocol_client.classifySamplingResponse(response);
-    }
-
-    /// Classifies a roots/list response without mutating server state.
-    pub fn classifyRootsResponse(response: ?std.json.Value) ProtocolResponseStatus {
-        return protocol_client.classifyRootsResponse(response);
-    }
-
     /// Initialize a new MCP Server
     pub fn init(allocator: std.mem.Allocator, config: ServerConfig) Self {
         // Capture all required dependencies up front so later calls can stay predictable.
@@ -343,8 +325,6 @@ pub const Server = struct {
         }
         for (self.deferred_requests.items) |raw| self.allocator.free(raw);
         self.deferred_requests.deinit(self.allocator);
-        if (self.dispatch.pending_roots) |text| self.allocator.free(text);
-        self.dispatch.pending_roots = null;
     }
 
     /// Exchanges the server's per-client lifecycle fields with `other`; a second
@@ -468,48 +448,6 @@ pub const Server = struct {
             .list = .{},
             .cancel = .{},
         };
-    }
-
-    /// Runtime-owned sink that ingests client-declared roots into the roots
-    /// snapshot. Mirrors the `task_state` bridge: the backing state stays
-    /// runtime-owned and is reached only through this duck-typed callback, so
-    /// the adapter never imports the concrete infra state.
-    pub const RootsSync = struct {
-        ptr: *anyopaque,
-        /// Workspace root passed through as the fallback when the client reports
-        /// no roots; borrowed for the process lifetime.
-        workspace_root: []const u8,
-        sync_fn: *const fn (*anyopaque, workspace_root: []const u8, roots_text: []const u8) void,
-
-        /// Wraps a runtime roots store exposing `syncRoots(workspace_root, text, apply)`.
-        pub fn init(backing: anytype, workspace_root: []const u8) RootsSync {
-            const BackingPtr = @TypeOf(backing);
-            return .{
-                .ptr = backing,
-                .workspace_root = workspace_root,
-                .sync_fn = struct {
-                    /// Bridges the typed runtime call into the type-erased callback.
-                    fn call(ptr: *anyopaque, root: []const u8, text: []const u8) void {
-                        const state: BackingPtr = @ptrCast(@alignCast(ptr));
-                        state.syncRoots(root, text, true);
-                    }
-                }.call,
-            };
-        }
-
-        /// Replaces the runtime roots snapshot with the supplied newline-joined
-        /// text. Callers hold the runtime lock.
-        pub fn sync(self: RootsSync, roots_text: []const u8) void {
-            self.sync_fn(self.ptr, self.workspace_root, roots_text);
-        }
-    };
-
-    /// Wires the runtime roots store so `roots/list` results can be ingested.
-    /// Without this, `refreshClientRoots` is inert even when the client supports
-    /// roots. `workspace_root` is the configured `--workspace` path used as the
-    /// fallback when the client reports no roots.
-    pub fn enableRootsSync(self: *Self, state: anytype, workspace_root: []const u8) void {
-        self.roots_sync = RootsSync.init(state, workspace_root);
     }
 
     /// Register a fallback resource handler for template-backed dynamic URIs.
@@ -1024,8 +962,8 @@ pub const Server = struct {
     /// Sends `MissingRequiredClientCapabilityError` (-32021) for a modern
     /// request that needs a client capability it did not declare;
     /// `required_capabilities` is a `ClientCapabilities` object. No zigars
-    /// request needs one today (elicitation and sampling fall back
-    /// deterministically); this keeps the error shape in one place.
+    /// request needs one today (elicitation falls back deterministically);
+    /// this keeps the error shape in one place.
     pub fn sendMissingClientCapability(self: *Self, io: std.Io, allocator: std.mem.Allocator, id: types.RequestId, required_capabilities: std.json.Value) !void {
         return modern_ext.sendMissingClientCapability(self, io, allocator, id, required_capabilities);
     }
@@ -1571,9 +1509,9 @@ pub const Server = struct {
             .payload = raw_payload,
         });
         const modern = era.notificationIsModern(notification.params);
-        if (modern and (std.mem.eql(u8, notification.method, "notifications/initialized") or std.mem.eql(u8, notification.method, "notifications/roots/list_changed"))) {
-            // Neither exists in 2026-07-28; a modern-tagged one must not drive
-            // the legacy handshake or a roots/list round trip.
+        if (modern and std.mem.eql(u8, notification.method, "notifications/initialized")) {
+            // 2026-07-28 has no handshake; a modern-tagged one must not drive
+            // the legacy lifecycle.
             self.logWithCorrelation(io, &notification_correlation, "Ignoring legacy-only notification tagged with MCP 2026-07-28 _meta");
         } else if (std.mem.eql(u8, notification.method, "notifications/initialized")) {
             // Honor the lifecycle transition only from .initializing (LOW-2). A
@@ -1584,9 +1522,6 @@ pub const Server = struct {
                 self.state = .ready;
                 if (self.notification_stream and self.loggingAdvertised()) self.log_forwarding.store(true, .release);
                 self.logWithCorrelation(io, &notification_correlation, "Server initialized and ready");
-                // Pull the client's declared roots once the handshake completes so
-                // the runtime snapshot reflects them from the start (advisory only).
-                self.refreshClientRoots(io, self.allocator);
             } else {
                 self.logWithCorrelation(io, &notification_correlation, "Ignoring notifications/initialized outside initializing state");
             }
@@ -1594,10 +1529,9 @@ pub const Server = struct {
             self.handleCancellationNotification(io, notification, &notification_correlation);
             self.logWithCorrelation(io, &notification_correlation, "Cancellation notification received");
         } else if (std.mem.eql(u8, notification.method, "notifications/roots/list_changed")) {
-            self.logWithCorrelation(io, &notification_correlation, "Roots list changed");
-            // React to the change by re-querying the client's roots instead of
-            // only logging, keeping the runtime snapshot current.
-            self.refreshClientRoots(io, self.allocator);
+            // Roots are deprecated (2026-07-28): zigars never asks for them;
+            // the workspace is `--workspace` and paths are tool arguments.
+            self.logWithCorrelation(io, &notification_correlation, "Ignoring notifications/roots/list_changed: zigars does not use client roots");
         }
     }
 
@@ -1669,105 +1603,14 @@ pub const Server = struct {
         return protocol_client.supportsElicitation(self);
     }
 
-    /// Returns whether the initialized client advertised sampling support.
-    pub fn supportsSampling(self: *Self) bool {
-        return protocol_client.supportsSampling(self);
-    }
-
     /// Sends elicitation/create when supported; otherwise returns a structured fallback.
     pub fn tryElicitationCreate(self: *Self, io: std.Io, allocator: std.mem.Allocator, params: std.json.Value) !std.json.Value {
         return protocol_client.tryElicitationCreate(self, io, allocator, params);
     }
 
-    /// Sends sampling/createMessage when supported; otherwise returns a structured fallback.
-    pub fn trySamplingCreateMessage(self: *Self, io: std.Io, allocator: std.mem.Allocator, params: std.json.Value) !std.json.Value {
-        return protocol_client.trySamplingCreateMessage(self, io, allocator, params);
-    }
-
     /// Sends a protocol helper request to the active client and waits for its matching JSON-RPC response.
     pub fn requestClientProtocol(self: *Self, io: std.Io, allocator: std.mem.Allocator, request: app_ports.ProtocolRequest) !app_ports.ProtocolResponse {
         return protocol_client.requestClientProtocol(self, io, allocator, request);
-    }
-
-    /// Returns whether the initialized client advertised roots support.
-    pub fn supportsRoots(self: *Self) bool {
-        return protocol_client.supportsRoots(self);
-    }
-
-    /// Bounded deadline for the advisory roots/list query. Kept short so the
-    /// startup pull cannot stall the serial loop the way the 30s helper default
-    /// would; roots are advisory, so a slow client simply yields no roots.
-    const roots_query_timeout_ms: u64 = 3_000;
-
-    /// Queries the client's declared roots via `roots/list` and feeds them into
-    /// the runtime roots snapshot so zigars surfaces the client's actual roots
-    /// (in the `zigars://workspace/roots` resource and `zigars_workspace_map`).
-    /// Advisory only: the `--workspace` path stays the sole enforced file
-    /// boundary; client roots never widen or narrow path access. No-op when the
-    /// client did not advertise roots, no transport is attached, or no roots
-    /// sink was wired via `enableRootsSync`.
-    pub fn refreshClientRoots(self: *Self, io: std.Io, allocator: std.mem.Allocator) void {
-        const sink = self.roots_sync orelse return;
-        if (!self.supportsRoots() or self.transport == null) return;
-        // Re-entrancy guard: a `notifications/roots/list_changed` arriving while
-        // we are already mid-`roots/list` wait would nest a second wait on the
-        // serial transport and consume the outer reply, starving the outer call
-        // to its 3s timeout. Drop the re-entrant refresh instead.
-        if (self.roots_refresh_in_flight) return;
-        self.roots_refresh_in_flight = true;
-        defer self.roots_refresh_in_flight = false;
-
-        const response = self.requestClientProtocol(io, allocator, .{
-            .feature = .roots,
-            .method = "roots/list",
-            .params = .{ .object = .empty },
-            .timeout_ms = roots_query_timeout_ms,
-        }) catch return; // Advisory refresh: an OOM here is skipped, not fatal.
-        defer if (response.owns_result) {
-            if (response.result) |result| mcp_result.deinitOwnedValue(allocator, result);
-        };
-
-        if (response.status != .accepted) {
-            self.logError(io, "Client roots/list request returned no roots");
-            return;
-        }
-        const text = clientRootsText(allocator, response.result) catch return;
-        defer allocator.free(text);
-        // The roots snapshot is runtime state. A tool worker may hold the runtime
-        // lock; rather than stall this thread, park the text for the dispatcher
-        // to apply once the lock frees.
-        if (dispatch_mod.tryLockRuntime(self, io)) |guard| {
-            defer guard.release();
-            sink.sync(text);
-        } else if (self.allocator.dupe(u8, text)) |owned| {
-            dispatch_mod.deferRoots(self, owned);
-        } else |_| {}
-    }
-
-    /// Builds a newline-joined list of client root URIs from a roots/list result.
-    /// Non-object entries and entries without a string `uri` are skipped. The
-    /// runtime root sink strips any `file://` prefix when ingesting the text.
-    fn clientRootsText(allocator: std.mem.Allocator, result: ?std.json.Value) ![]const u8 {
-        // Always returns an allocator-owned slice (empty when there are no usable
-        // roots) so the caller can free it unconditionally.
-        var buf: std.ArrayList(u8) = .empty;
-        errdefer buf.deinit(allocator);
-        if (result) |value| {
-            if (value == .object) {
-                if (value.object.get("roots")) |roots| {
-                    if (roots == .array) {
-                        for (roots.array.items) |item| {
-                            if (item != .object) continue;
-                            const uri = item.object.get("uri") orelse continue;
-                            if (uri != .string) continue;
-                            if (buf.items.len > 0) try buf.append(allocator, '\n');
-                            try buf.appendSlice(allocator, uri.string);
-                        }
-                    }
-                }
-            }
-        }
-        return buf.toOwnedSlice(allocator);
     }
 
     /// Emits the resource updated notification through the active transport.

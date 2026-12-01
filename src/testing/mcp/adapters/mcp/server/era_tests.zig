@@ -55,7 +55,8 @@ test "a valid modern request yields a per-request context" {
     try std.testing.expectEqual(@as([*]const u8, era.modern_versions[0].ptr), context.protocol_version.ptr);
     try std.testing.expect(context.client_capabilities.elicitation.?.form != null);
     try std.testing.expect(context.client_capabilities.elicitation.?.url == null);
-    try std.testing.expect(context.client_capabilities.roots.?.listChanged);
+    // Deprecated roots (and sampling) declarations are not recorded.
+    try std.testing.expect(context.client_capabilities.roots == null);
     try std.testing.expect(context.client_capabilities.sampling == null);
     try std.testing.expectEqualStrings("probe", context.client_info.?.name);
     try std.testing.expectEqualStrings("9.1", context.client_info.?.version);

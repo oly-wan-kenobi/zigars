@@ -53,8 +53,8 @@ pub const State = struct {
     /// Spin lock for short bookkeeping sections: outbound request ids and
     /// `pending_requests`, the completed-request ring, and `waiter`.
     protocol_mutex: std.atomic.Mutex = .unlocked,
-    /// Runtime lock. Held while a tool handler, a `resources/read` or `tasks/*`
-    /// handler, or a client-roots sync touches shared runtime state.
+    /// Runtime lock. Held while a tool handler or a `resources/read`,
+    /// `tasks/*`, or subscription handler touches shared runtime state.
     runtime_mutex: std.Io.Mutex = .init,
     /// Inbox of the running stdio loop; null in serial mode, HTTP mode, and tests
     /// that call handlers directly. Set before any worker starts and cleared only
@@ -72,9 +72,6 @@ pub const State = struct {
     tool_queue: std.ArrayListUnmanaged([]const u8) = .empty,
     /// Runtime-touching frames waiting for the runtime lock (FIFO, dispatcher-owned).
     runtime_queue: std.ArrayListUnmanaged([]const u8) = .empty,
-    /// Client roots text that arrived while the runtime lock was busy. Owned by
-    /// the server allocator; applied by the loop once the lock frees.
-    pending_roots: ?[]const u8 = null,
     /// Forces the serial loop (no reader task, no worker). Tests use it to pin
     /// the fallback taken when the Io implementation cannot run tasks concurrently.
     serial: bool = false,
@@ -115,8 +112,8 @@ pub const Worker = struct {
     thread: std.Thread = undefined,
 };
 
-/// One worker-side client round trip (elicitation, sampling, roots) waiting for
-/// the dispatcher to route the matching response.
+/// One worker-side client round trip (elicitation) waiting for the dispatcher
+/// to route the matching response.
 pub const Waiter = struct {
     id: i64,
     /// Owned copy of the response frame, set by the dispatcher.
@@ -408,15 +405,6 @@ fn serviceQueues(server: anytype, io: std.Io, allocator: std.mem.Allocator) !boo
         slot.* = null;
         destroyWorker(worker, allocator);
         return true;
-    }
-    if (d.pending_roots) |text| {
-        if (tryLockRuntime(server, io)) |guard| {
-            defer guard.release();
-            d.pending_roots = null;
-            defer server.allocator.free(text);
-            if (server.roots_sync) |sink| sink.sync(text);
-            return true;
-        }
     }
     if (d.runtime_queue.items.len > 0) {
         const maybe_guard = if (!anyWorker(d)) lockRuntime(server, io) else tryLockRuntime(server, io);
@@ -782,8 +770,6 @@ fn stopAll(server: anytype, io: std.Io, allocator: std.mem.Allocator) void {
     for (d.runtime_queue.items) |frame| allocator.free(frame);
     d.runtime_queue.deinit(allocator);
     d.runtime_queue = .empty;
-    if (d.pending_roots) |text| server.allocator.free(text);
-    d.pending_roots = null;
 }
 
 /// Applies `notifications/cancelled` to the running worker or drops a queued
@@ -835,12 +821,6 @@ fn queuedRequestMatches(allocator: std.mem.Allocator, frame: []const u8, target:
         else => return false,
     };
     return correlation.RequestId.from(request.id).eql(target);
-}
-
-/// Parks client roots text until the runtime lock frees (takes ownership).
-pub fn deferRoots(server: anytype, text: []const u8) void {
-    if (server.dispatch.pending_roots) |previous| server.allocator.free(previous);
-    server.dispatch.pending_roots = text;
 }
 
 /// Next inbound frame for a client round trip running on the dispatcher thread.

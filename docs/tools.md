@@ -465,9 +465,10 @@ elicitation support; accepted responses still must pass the existing
 `apply=true`, workspace, generated/vendor, and stale-preimage checks. Declined,
 cancelled, malformed, or timed-out elicitation responses block the write.
 Clients without elicitation support continue to use the existing apply-gated
-path. `zigars_failure_fusion` accepts `summarize=true` and may issue
-`sampling/createMessage` when the client supports sampling; unsupported clients
-receive the deterministic failure evidence plus structured fallback metadata.
+path. zigars never sends `sampling/createMessage` or `roots/list`: both are
+deprecated in MCP 2026-07-28, `zigars_failure_fusion` returns deterministic
+failure evidence only, and the workspace comes from `--workspace` and tool
+arguments (`zigars_roots_sync` takes roots as its `roots` argument).
 
 ## Validation Workflow State
 

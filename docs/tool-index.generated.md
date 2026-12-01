@@ -471,7 +471,7 @@ Profile: `full`
 - `zigars_edit_policy_check`: optional `files: array`, `patch: string`
 - `zigars_env_export`: optional `output: string`, `apply: boolean`, `probe_backends: boolean`, `include_hashes: boolean`, `timeout_ms: integer`
 - `zigars_env_pack`: optional `probe_backends: boolean`, `include_hashes: boolean`, `timeout_ms: integer`
-- `zigars_failure_fusion`: optional `text: string`, `command: string`, `file: string`, `filter: string`, `args: string`, `timeout_ms: integer`, `summarize: boolean`
+- `zigars_failure_fusion`: optional `text: string`, `command: string`, `file: string`, `filter: string`, `args: string`, `timeout_ms: integer`
 - `zigars_generated_route`: required `path: string`; optional `goal: string`
 - `zigars_impact`: optional `mode: string`, `files: array`, `symbols: array`, `diff: string`, `limit: integer`
 - `zigars_job_cancel`: required `job_id: string`; optional `reason: string`

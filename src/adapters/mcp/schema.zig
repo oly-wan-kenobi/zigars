@@ -297,10 +297,6 @@ pub fn outputFields(shape: tooling.OutputSchemaShape) []const OutputField {
             .{ .name = "elicitation_used", .type = "boolean", .required = false, .description = "Whether MCP elicitation/create contributed to the result." },
             .{ .name = "elicitation_status", .type = "string", .required = false, .description = "Normalized elicitation/create status when a workflow attempted or reported elicitation." },
             .{ .name = "elicitation_unavailable_reason", .type = "string", .required = false, .description = "Why elicitation was not used when the workflow could otherwise ask for confirmation." },
-            .{ .name = "sampling_used", .type = "boolean", .required = false, .description = "Whether MCP sampling contributed to the result summary." },
-            .{ .name = "sampling_status", .type = "string", .required = false, .description = "Normalized sampling/createMessage status when a workflow attempted or reported sampling." },
-            .{ .name = "sampled_summary", .type = "string", .required = false, .description = "Client-sampled summary text when sampling/createMessage succeeds." },
-            .{ .name = "summary_unavailable_reason", .type = "string", .required = false, .description = "Why protocol sampling did not provide a summary." },
         },
         .patch_session => &.{
             .{ .name = "kind", .type = "string", .required = true, .description = "Stable patch/session result kind." },

@@ -1,8 +1,10 @@
-//! Tests for server-side client-protocol request helpers (elicitation, sampling).
-//! Pins the contracts for: capability-gated fallback when the client does not
-//! advertise the feature; timeout termination when no matching response arrives;
-//! nested inbound request rejection while waiting for a response; and
-//! classifiers for accepted/declined/malformed/timeout response shapes.
+//! Tests for server-side client-protocol request helpers (elicitation, the
+//! only one). Pins the contracts for: capability-gated fallback when the
+//! client does not advertise the feature; timeout termination when no
+//! matching response arrives; nested inbound request rejection while waiting
+//! for a response; classifiers for accepted/declined/malformed/timeout
+//! response shapes; and that declared sampling or roots never make the server
+//! send `sampling/createMessage` or `roots/list`.
 
 const std = @import("std");
 const mcp = @import("mcp");
@@ -73,10 +75,7 @@ test "protocol helper scaffolds are capability aware" {
     try std.testing.expectEqualStrings("protocol_helper_fallback", fallback.object.get("kind").?.string);
     try std.testing.expect(!fallback.object.get("supported").?.bool);
 
-    server.client_capabilities = .{
-        .elicitation = .{ .form = .{} },
-        .sampling = .{ .context = .{} },
-    };
+    server.client_capabilities = .{ .elicitation = .{ .form = .{} } };
     var transport = ScriptTransport{ .messages = &.{} };
     defer transport.deinit(allocator);
     server.transport = transport.transport();
@@ -87,15 +86,8 @@ test "protocol helper scaffolds are capability aware" {
     try std.testing.expect(elicit.object.get("supported").?.bool);
     try std.testing.expect(server.pending_requests.contains(elicit.object.get("request_id").?.integer));
 
-    var sampling_params = std.json.ObjectMap.empty;
-    try sampling_params.put(allocator, "maxTokens", .{ .integer = 16 });
-    const sampling = try server.trySamplingCreateMessage(std.testing.io, allocator, .{ .object = sampling_params });
-    try std.testing.expect(sampling.object.get("supported").?.bool);
-    try std.testing.expect(server.pending_requests.contains(sampling.object.get("request_id").?.integer));
-
     const sent = try joinedSent(allocator, &transport);
     try std.testing.expect(std.mem.indexOf(u8, sent, "elicitation/create") != null);
-    try std.testing.expect(std.mem.indexOf(u8, sent, "sampling/createMessage") != null);
 }
 
 test "protocol helper response classifiers cover declined malformed and timeout responses" {
@@ -114,13 +106,6 @@ test "protocol helper response classifiers cover declined malformed and timeout 
     defer malformed.deinit(std.testing.allocator);
     try std.testing.expectEqual(Server.ProtocolResponseStatus.malformed, Server.classifyElicitationResponse(.{ .object = malformed }));
     try std.testing.expectEqual(Server.ProtocolResponseStatus.timeout, Server.classifyElicitationResponse(null));
-
-    var sampled = std.json.ObjectMap.empty;
-    try sampled.put(std.testing.allocator, "content", .{ .string = "summary" });
-    defer sampled.deinit(std.testing.allocator);
-    try std.testing.expectEqual(Server.ProtocolResponseStatus.accepted, Server.classifySamplingResponse(.{ .object = sampled }));
-    try std.testing.expectEqual(Server.ProtocolResponseStatus.timeout, Server.classifySamplingResponse(null));
-    try std.testing.expectEqual(Server.ProtocolResponseStatus.malformed, Server.classifySamplingResponse(.{ .object = .empty }));
 }
 
 test "client protocol request waits for matching elicitation response" {
@@ -283,18 +268,15 @@ test "client protocol request returns unsupported and transport timeout metadata
     try std.testing.expect(!unsupported.supported);
     try std.testing.expectEqual(app_ports.ProtocolResponseStatus.unsupported, unsupported.status);
 
-    server.client_capabilities = .{ .sampling = .{ .context = .{} } };
+    server.client_capabilities = .{ .elicitation = .{ .form = .{} } };
     const messages = [_][]const u8{};
     var transport = ScriptTransport{ .messages = &messages };
     defer transport.deinit(allocator);
     server.transport = transport.transport();
-    var sampling_params = std.json.ObjectMap.empty;
-    try sampling_params.put(allocator, "maxTokens", .{ .integer = 8 });
-    defer sampling_params.deinit(allocator);
     const timeout = try server.requestClientProtocol(std.testing.io, allocator, .{
-        .feature = .sampling,
-        .method = "sampling/createMessage",
-        .params = .{ .object = sampling_params },
+        .feature = .elicitation,
+        .method = "elicitation/create",
+        .params = .{ .object = params },
     });
     try std.testing.expect(timeout.supported);
     try std.testing.expect(!timeout.used);
@@ -302,101 +284,31 @@ test "client protocol request returns unsupported and transport timeout metadata
     try std.testing.expectEqual(@as(usize, 0), server.pending_requests.count());
 }
 
-/// Records the most recent roots text handed to the runtime roots sink so a test
-/// can assert what `refreshClientRoots` ingested. Duck-typed to the `syncRoots`
-/// shape the real runtime_ux state exposes.
-const FakeRootsState = struct {
-    buf: [256]u8 = undefined,
-    len: usize = 0,
-    calls: usize = 0,
-
-    pub fn syncRoots(self: *FakeRootsState, workspace_root: []const u8, roots_text: []const u8, apply: bool) void {
-        _ = workspace_root;
-        _ = apply;
-        self.calls += 1;
-        const n = @min(roots_text.len, self.buf.len);
-        @memcpy(self.buf[0..n], roots_text[0..n]);
-        self.len = n;
-    }
-
-    fn text(self: *const FakeRootsState) []const u8 {
-        return self.buf[0..self.len];
-    }
-};
-
-test "roots response classifier and capability gating" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
-    // An empty roots array is a valid "no roots" answer.
-    var empty_roots = std.json.ObjectMap.empty;
-    try empty_roots.put(allocator, "roots", .{ .array = std.json.Array.init(allocator) });
-    try std.testing.expectEqual(Server.ProtocolResponseStatus.accepted, Server.classifyRootsResponse(.{ .object = empty_roots }));
-
-    // Missing roots, or a non-array roots, is malformed; a null result is a timeout.
-    try std.testing.expectEqual(Server.ProtocolResponseStatus.malformed, Server.classifyRootsResponse(.{ .object = std.json.ObjectMap.empty }));
-    var bad = std.json.ObjectMap.empty;
-    try bad.put(allocator, "roots", .{ .string = "nope" });
-    try std.testing.expectEqual(Server.ProtocolResponseStatus.malformed, Server.classifyRootsResponse(.{ .object = bad }));
-    try std.testing.expectEqual(Server.ProtocolResponseStatus.timeout, Server.classifyRootsResponse(null));
-
-    var server = Server.init(allocator, .{ .name = "roots", .version = "1" });
-    defer server.deinit();
-    try std.testing.expect(!server.supportsRoots());
-    server.client_capabilities = .{ .roots = .{ .listChanged = true } };
-    try std.testing.expect(server.supportsRoots());
-}
-
-test "refreshClientRoots queries the client and ingests declared roots" {
+test "declared sampling and roots never trigger sampling/createMessage or roots/list" {
     const allocator = std.testing.allocator;
-    var server = Server.init(allocator, .{ .name = "roots", .version = "1" });
+    var server = Server.init(allocator, .{ .name = "deprecated", .version = "1" });
     defer server.deinit();
-    server.state = .ready;
-    server.client_capabilities = .{ .roots = .{ .listChanged = true } };
-
-    var fake = FakeRootsState{};
-    server.enableRootsSync(&fake, "/workspace");
-
-    const messages = [_][]const u8{
-        \\{"jsonrpc":"2.0","id":1,"result":{"roots":[{"uri":"file:///client/a","name":"A"},{"uri":"file:///client/b","name":"B"}]}}
-        ,
-    };
-    var transport = ScriptTransport{ .messages = &messages };
-    defer transport.deinit(allocator);
-    server.transport = transport.transport();
-
-    server.refreshClientRoots(std.testing.io, allocator);
-
-    // The client's roots were pulled and handed to the runtime sink verbatim
-    // (the sink strips file:// itself); the outbound roots/list was sent.
-    try std.testing.expectEqual(@as(usize, 1), fake.calls);
-    try std.testing.expectEqualStrings("file:///client/a\nfile:///client/b", fake.text());
-    const sent = try joinedSent(allocator, &transport);
-    defer allocator.free(sent);
-    try std.testing.expect(std.mem.indexOf(u8, sent, "roots/list") != null);
-    try std.testing.expectEqual(@as(usize, 0), server.pending_requests.count());
-}
-
-test "refreshClientRoots is inert when the client does not advertise roots" {
-    const allocator = std.testing.allocator;
-    var server = Server.init(allocator, .{ .name = "roots", .version = "1" });
-    defer server.deinit();
-    server.state = .ready;
-    // No client_capabilities.roots advertised.
-
-    var fake = FakeRootsState{};
-    server.enableRootsSync(&fake, "/workspace");
-
     const messages = [_][]const u8{};
     var transport = ScriptTransport{ .messages = &messages };
     defer transport.deinit(allocator);
     server.transport = transport.transport();
 
-    server.refreshClientRoots(std.testing.io, allocator);
+    // The client declares both deprecated features in the handshake.
+    try server.handleMessage(std.testing.io, allocator,
+        \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"sampling":{},"roots":{"listChanged":true}},"clientInfo":{"name":"c","version":"1"}}}
+    );
+    try server.handleMessage(std.testing.io, allocator, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+    try server.handleMessage(std.testing.io, allocator, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/roots/list_changed\"}");
+    try std.testing.expectEqual(server_mod.ServerState.ready, server.state);
 
-    try std.testing.expectEqual(@as(usize, 0), fake.calls);
+    // Only the initialize response went out: no server-to-client request.
+    try std.testing.expectEqual(@as(usize, 1), transport.sent.items.len);
     const sent = try joinedSent(allocator, &transport);
     defer allocator.free(sent);
     try std.testing.expect(std.mem.indexOf(u8, sent, "roots/list") == null);
+    try std.testing.expect(std.mem.indexOf(u8, sent, "sampling/createMessage") == null);
+    try std.testing.expectEqual(@as(usize, 0), server.pending_requests.count());
+    // The declarations are not even recorded; elicitation is all zigars reads.
+    try std.testing.expect(server.client_capabilities.?.sampling == null);
+    try std.testing.expect(server.client_capabilities.?.roots == null);
 }
