@@ -600,6 +600,7 @@ pub const workflow_permission_rules = [_]WorkflowPermissionRule{
         .required = &.{
             "permissions:",
             "contents: read",
+            "persist-credentials: false",
         },
     },
     .{
@@ -607,6 +608,7 @@ pub const workflow_permission_rules = [_]WorkflowPermissionRule{
         .required = &.{
             "permissions:",
             "contents: read",
+            "persist-credentials: false",
         },
     },
     .{
@@ -614,6 +616,7 @@ pub const workflow_permission_rules = [_]WorkflowPermissionRule{
         .required = &.{
             "permissions:",
             "contents: read",
+            "persist-credentials: false",
         },
     },
     .{
@@ -621,6 +624,30 @@ pub const workflow_permission_rules = [_]WorkflowPermissionRule{
         .required = &.{
             "permissions:",
             "contents: read",
+            "persist-credentials: false",
+        },
+    },
+    .{
+        // Code scanning for the npm/TypeScript sources and the workflows.
+        .path = ".github/workflows/codeql.yml",
+        .required = &.{
+            "permissions: {}",
+            "contents: read",
+            "security-events: write",
+            "persist-credentials: false",
+            "javascript-typescript",
+        },
+    },
+    .{
+        // OpenSSF Scorecard: publishing requires no workflow-level write
+        // permissions and id-token only in the Scorecard job.
+        .path = ".github/workflows/scorecard.yml",
+        .required = &.{
+            "permissions: {}",
+            "security-events: write",
+            "id-token: write",
+            "persist-credentials: false",
+            "publish_results: true",
         },
     },
     .{

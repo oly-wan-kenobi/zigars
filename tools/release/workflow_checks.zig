@@ -78,7 +78,7 @@ pub fn checkWorkflowActionPins(allocator: Allocator, io: Io) !bool {
             line_no += 1;
             const reference = usesReference(line) orelse continue;
             if (isPinnedReference(reference)) continue;
-            try stderrPrint(io, "workflow pin check: {s}:{d} uses `{s}`; pin a full 40-character commit SHA and note the version in a comment\n", .{ path, line_no, reference });
+            try stderrPrint(io, "workflow pin check: {s}:{d} uses `{s}`; pin a full 40-character commit SHA with a trailing `# vX.Y.Z` comment\n", .{ path, line_no, reference });
             ok = false;
         }
     }

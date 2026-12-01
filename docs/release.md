@@ -305,9 +305,10 @@ The tag workflow (`.github/workflows/release.yml`) runs four jobs:
    GitHub release exists, so release assets exist before any npm version
    becomes installable.
 
-GitHub Actions are pinned to full commit SHAs with the version in an adjacent
-comment, and `zig build artifact-hygiene` rejects an unpinned `uses:`.
-Update the comment when bumping an action; Dependabot proposes the bumps.
+GitHub Actions are pinned to full commit SHAs with the version in a trailing
+`# vX.Y.Z` comment on the same line, and `zig build artifact-hygiene` rejects an
+unpinned `uses:`. Dependabot (`.github/dependabot.yml`) proposes weekly bumps
+and updates the SHA and the comment together.
 
 After the npm packages are public, publish the MCP Registry entry by hand with
 the `mcp-publisher` steps in

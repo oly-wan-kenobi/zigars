@@ -43,8 +43,9 @@ jobs:
 
     steps:
       - name: Checkout
-        # actions/checkout@v4
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
 
       - name: Setup Zig 0.16.0 for pinned backend source builds
         # The pinned zflame/diff-folded sources in
@@ -52,8 +53,7 @@ jobs:
         # zigars itself builds with the Zig 0.17.1 toolchain set up next, which
         # is first on PATH afterwards.
         if: ${{ inputs.pinned_backend_setup }}
-        # mlugg/setup-zig@v2
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.16.0
           use-cache: false
@@ -63,8 +63,7 @@ jobs:
         run: printf 'ZIGARS_BACKEND_ZIG_PATH=%s\n' "$(command -v zig)" >>"$GITHUB_ENV"
 
       - name: Setup Zig
-        # mlugg/setup-zig@v2
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
 
@@ -93,8 +92,7 @@ jobs:
 
       - name: Upload release readiness evidence
         if: always()
-        # actions/upload-artifact@v4
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: zigars-release-readiness
           path: release-readiness
