@@ -106,7 +106,7 @@ Keywords: `profile v2`, `project profile`, `bootstrap`, `environment pack`, `too
 
 ### runtime_ux
 
-Tools: `zigars_job_start`, `zigars_job_status`, `zigars_job_result`, `zigars_job_cancel`, `zigars_cancel_status`, `zigars_run_stream`, `zigars_run_events`, `zigars_resource_query`, `zigars_resource_subscribe`, `zigars_resource_unsubscribe`, `zigars_roots_sync`, `zigars_workspace_map`, `zigars_workspace_select`, `zigars_agent_guide_v2`, `zigars_client_guide`, `zigars_prompt_pack`
+Tools: `zigars_job_start`, `zigars_job_status`, `zigars_job_result`, `zigars_job_cancel`, `zigars_cancel_status`, `zigars_run_events`, `zigars_resource_query`, `zigars_resource_subscribe`, `zigars_resource_unsubscribe`, `zigars_roots_sync`, `zigars_workspace_map`, `zigars_workspace_select`, `zigars_agent_guide_v2`, `zigars_client_guide`, `zigars_prompt_pack`
 
 Keywords: `job`, `task`, `run stream`, `events`, `cancellation`, `resource query`, `subscription`, `completion`, `roots`, `workspace map`, `prompt pack`, `client guide`
 
@@ -429,7 +429,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_impact`: optional `mode: string`, `files: string`, `symbols: string`, `diff: string`, `limit: integer`
 - `zigars_job_cancel`: required `job_id: string`; optional `reason: string`
 - `zigars_job_result`: required `job_id: string`; optional `cursor: string`, `limit: integer`, `mode: string`
-- `zigars_job_start`: required `command: string`; optional `file: string`, `args: string`, `timeout_ms: integer`, `mode: string`
+- `zigars_job_start`: required `command: string`; optional `file: string`, `args: string`, `timeout_ms: integer`, `mode: string`, `include_events: boolean`
 - `zigars_job_status`: required `job_id: string`
 - `zigars_next_action`: required `goal: string`; optional `changed_files: string`, `last_error: string`
 - `zigars_output_budget_plan`: optional `mode: string`, `token_budget: integer`, `tool: string`
@@ -458,7 +458,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_risk_audit`: optional `include_none: boolean`
 - `zigars_roots_sync`: optional `roots: string`, `apply: boolean`
 - `zigars_run_events`: optional `job_id: string`, `cursor: string`, `limit: integer`
-- `zigars_run_stream`: required `command: string`; optional `file: string`, `args: string`, `timeout_ms: integer`, `mode: string`
 - `zigars_session_snapshot`: optional `goal: string`, `changed_files: string`, `diff: string`, `validation: string`, `last_error: string`
 - `zigars_session_view`: required `kind: string`, `id: string`
 - `zigars_setup_guidance`: optional `topic: string`, `mode: string`
@@ -736,7 +735,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_risk_audit`: `pure_analysis` read-only analysis
 - `zigars_roots_sync`: `apply_gated_mutation` preview/apply mutation
 - `zigars_run_events`: `pure_analysis` read-only analysis
-- `zigars_run_stream`: `dynamic_command` runtime-dependent backend plan
 - `zigars_schema`: `pure_analysis` read-only analysis
 - `zigars_session_snapshot`: `pure_analysis` read-only analysis
 - `zigars_session_view`: `pure_analysis` read-only analysis

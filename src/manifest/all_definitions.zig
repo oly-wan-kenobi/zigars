@@ -86,7 +86,6 @@ pub const definitions = struct {
     pub const zigars_job_result = runtime_ux.zigars_job_result;
     pub const zigars_job_cancel = runtime_ux.zigars_job_cancel;
     pub const zigars_cancel_status = runtime_ux.zigars_cancel_status;
-    pub const zigars_run_stream = runtime_ux.zigars_run_stream;
     pub const zigars_run_events = runtime_ux.zigars_run_events;
     pub const zigars_resource_query = runtime_ux.zigars_resource_query;
     pub const zigars_resource_subscribe = runtime_ux.zigars_resource_subscribe;

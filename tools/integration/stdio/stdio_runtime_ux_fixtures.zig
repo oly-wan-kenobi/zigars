@@ -72,10 +72,11 @@ pub fn run(client: anytype) !void {
     defer client.allocator.free(client_guide);
     try client.expectPathString(client_guide, "kind", "zigars_client_guide");
 
-    const run_stream = try client.callTool("zigars_run_stream", "{\"command\":\"check\",\"file\":\"src/tests.zig\",\"timeout_ms\":10000}");
+    const run_stream = try client.callTool("zigars_job_start", "{\"command\":\"check\",\"file\":\"src/tests.zig\",\"timeout_ms\":10000,\"include_events\":true}");
     defer client.allocator.free(run_stream);
-    try client.expectPathString(run_stream, "kind", "zigars_run_stream");
+    try client.expectPathString(run_stream, "kind", "zigars_job_start");
     try client.expectPathString(run_stream, "status", "completed");
+    try client.expectPathJson(run_stream, "include_events", .{ .bool = true });
     const job_result = try client.callTool("zigars_job_result", "{\"job_id\":\"job-1\",\"limit\":5}");
     defer client.allocator.free(job_result);
     try client.expectPathString(job_result, "kind", "zigars_job_result");

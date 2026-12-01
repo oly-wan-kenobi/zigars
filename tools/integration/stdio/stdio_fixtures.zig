@@ -281,7 +281,6 @@ const StdioClient = struct {
         try self.expectTool(tools, "zigars_env_pack");
         try self.expectTool(tools, "zigars_backend_conformance");
         try self.expectTool(tools, "zigars_job_start");
-        try self.expectTool(tools, "zigars_run_stream");
         try self.expectTool(tools, "zigars_resource_query");
         try self.expectTool(tools, "zigars_workspace_map");
         try self.expectTool(tools, "zigars_prompt_pack");

@@ -7,7 +7,6 @@ const zigars_job_status = subject.zigars_job_status;
 const zigars_job_result = subject.zigars_job_result;
 const zigars_job_cancel = subject.zigars_job_cancel;
 const zigars_cancel_status = subject.zigars_cancel_status;
-const zigars_run_stream = subject.zigars_run_stream;
 const zigars_run_events = subject.zigars_run_events;
 const zigars_resource_query = subject.zigars_resource_query;
 const zigars_resource_subscribe = subject.zigars_resource_subscribe;

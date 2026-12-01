@@ -219,7 +219,6 @@ pub fn handlerFor(id: manifest.ToolId) HandlerRef {
         .zigars_job_result => .{ .module = .runtime_ux, .name = "zigarsJobResult" },
         .zigars_job_cancel => .{ .module = .runtime_ux, .name = "zigarsJobCancel" },
         .zigars_cancel_status => .{ .module = .runtime_ux, .name = "zigarsCancelStatus" },
-        .zigars_run_stream => .{ .module = .runtime_ux, .name = "zigarsRunStream" },
         .zigars_run_events => .{ .module = .runtime_ux, .name = "zigarsRunEvents" },
         .zigars_resource_query => .{ .module = .runtime_ux, .name = "zigarsResourceQuery" },
         .zigars_resource_subscribe => .{ .module = .runtime_ux, .name = "zigarsResourceSubscribe" },

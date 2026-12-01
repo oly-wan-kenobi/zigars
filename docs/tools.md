@@ -315,10 +315,10 @@ and target guidance. `zig_flash_plan` may probe a selected flash tool with
 ## Runtime Jobs, Resources, And Client Guides
 
 Runtime UX tools expose process-local state for clients that want richer MCP
-interaction without weakening the workspace guard. `zigars_job_start` and
-`zigars_run_stream` run allow-listed Zig commands (`build`, `build-test`,
-`test`, `check`, and `fmt-check`) without a shell, retain a bounded job record,
-and return output tails, event cursors, and a job id. `zigars_job_status`,
+interaction without weakening the workspace guard. `zigars_job_start` runs
+allow-listed Zig commands (`build`, `build-test`, `test`, `check`, and
+`fmt-check`) without a shell, retains a bounded job record, and returns output
+tails and a job id; `include_events: true` adds the first page of run events. `zigars_job_status`,
 `zigars_job_result`, `zigars_run_events`, `zigars_job_cancel`, and
 `zigars_cancel_status` read or update that retained state. Jobs and events are
 bounded, process-local, and not persisted across server restarts; cancellation
@@ -333,8 +333,7 @@ retained zigars job records as the tools above, so task ids are job ids. Task
 and on each status change. zigars does not advertise task-augmented
 `tools/call` (`tasks.requests.tools.call`): no tool declares
 `execution.taskSupport`, so `tools/call` always answers synchronously and
-retained jobs are started explicitly with `zigars_job_start` or
-`zigars_run_stream`.
+retained jobs are started explicitly with `zigars_job_start`.
 
 `zigars_resource_query` reads registered runtime resources and dynamic file
 resources. The server exposes `zigars://trust/manifest` for the connection-time

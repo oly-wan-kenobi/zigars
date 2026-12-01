@@ -99,6 +99,7 @@ pub fn runJobValue(allocator: std.mem.Allocator, context: app_context.RuntimeUxC
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = request.tool_name });
+    try obj.put(allocator, "include_events", .{ .bool = request.include_events });
     try obj.put(allocator, "ok", .{ .bool = finished.ok });
     try obj.put(allocator, "job_id", .{ .string = finished.id });
     try obj.put(allocator, "status", .{ .string = finished.status.text() });
@@ -318,12 +319,12 @@ pub fn agentGuideV2Value(allocator: std.mem.Allocator, client: []const u8, task:
     try obj.put(allocator, "principles", try stringArrayValue(allocator, &.{
         "discover with zigars_capabilities, zigars_tool_index, and zigars_workspace_map before choosing tools",
         "use profile, backend, and toolchain setup tools before claiming an environment is ready",
-        "prefer zigars_job_start or zigars_run_stream for bounded build and test evidence",
+        "prefer zigars_job_start (include_events=true for the run events) for bounded build and test evidence",
         "use zigars_resource_query and MCP resources for symbols, imports, diagnostics, jobs, events, and roots",
         "treat apply=true as the only write gate for generated setup, profile, artifact, and edit operations",
     }));
     try obj.put(allocator, "core_sequences", try workflowSummariesValue(allocator));
-    try obj.put(allocator, "next_tools", try stringArrayValue(allocator, &.{ "zigars_workspace_map", "zigars_prompt_pack", "zigars_client_guide", "zigars_run_stream" }));
+    try obj.put(allocator, "next_tools", try stringArrayValue(allocator, &.{ "zigars_workspace_map", "zigars_prompt_pack", "zigars_client_guide", "zigars_job_start" }));
     try obj.put(allocator, "workflow_contract", try workflowContractValue(allocator, "workspace/tool/profile/runtime discovery", "deterministic tool sequence guidance", "medium", "guidance is not evidence that commands passed", "collect job or tool evidence before reporting success", "stop when requested evidence exists or a structured tool_error blocks progress", &.{ "zigars_job_result", "zigars_run_events" }));
     return .{ .object = obj };
 }
@@ -574,7 +575,7 @@ pub fn profilePromptText() []const u8 {
 
 /// Implements workflow prompt text workflow logic using caller-owned inputs.
 pub fn workflowPromptText(name: []const u8) []const u8 {
-    if (std.mem.eql(u8, name, "zigars_compile_error_workflow")) return "Use zigars_run_stream or zig_check evidence, then zig_compile_error_index, zig_explain_errors, and zigars_failure_fusion before proposing the smallest fix.";
+    if (std.mem.eql(u8, name, "zigars_compile_error_workflow")) return "Use zigars_job_start (include_events=true) or zig_check evidence, then zig_compile_error_index, zig_explain_errors, and zigars_failure_fusion before proposing the smallest fix.";
     if (std.mem.eql(u8, name, "zigars_refactor_workflow")) return "Use owner, symbol, import, impact, public API, and changed-file tools before editing; validate with format, check, tests, and patch guard evidence.";
     if (std.mem.eql(u8, name, "zigars_api_change_workflow")) return "Snapshot public API, compare API changes, inspect references and import edges, then validate with bounded build and test evidence.";
     if (std.mem.eql(u8, name, "zigars_release_workflow")) return "Check profile, toolchain, backend conformance, docs drift, release claims, JSON fixtures, smoke fixtures, and release-check evidence before reporting release readiness.";
@@ -655,6 +656,7 @@ fn commandErrorJobValue(allocator: std.mem.Allocator, context: app_context.Runti
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = tool_name });
+    try obj.put(allocator, "include_events", .{ .bool = include_events });
     try obj.put(allocator, "ok", .{ .bool = false });
     try obj.put(allocator, "job_id", .{ .string = job.id });
     try obj.put(allocator, "status", .{ .string = failed.status.text() });
@@ -880,11 +882,11 @@ const WorkflowDef = struct {
 };
 
 const workflow_defs = [_]WorkflowDef{
-    .{ .name = "zigars_compile_error_workflow", .title = "Compile Error Workflow", .prompt = "Use build or check evidence, index compiler errors, inspect context around the primary diagnostic, then validate the smallest fix with a bounded rerun.", .tools = &.{ "zigars_run_stream", "zig_compile_error_index", "zig_explain_errors", "zigars_failure_fusion", "zigars_job_result" } },
-    .{ .name = "zigars_test_workflow", .title = "Test Workflow", .prompt = "Discover relevant tests, run the narrowest bounded test command, triage failures, and broaden only after local evidence is clean.", .tools = &.{ "zig_test_discover", "zig_test_select", "zigars_run_stream", "zig_test_failure_triage", "zigars_job_result" } },
+    .{ .name = "zigars_compile_error_workflow", .title = "Compile Error Workflow", .prompt = "Use build or check evidence, index compiler errors, inspect context around the primary diagnostic, then validate the smallest fix with a bounded rerun.", .tools = &.{ "zigars_job_start", "zig_compile_error_index", "zig_explain_errors", "zigars_failure_fusion", "zigars_job_result" } },
+    .{ .name = "zigars_test_workflow", .title = "Test Workflow", .prompt = "Discover relevant tests, run the narrowest bounded test command, triage failures, and broaden only after local evidence is clean.", .tools = &.{ "zig_test_discover", "zig_test_select", "zigars_job_start", "zig_test_failure_triage", "zigars_job_result" } },
     .{ .name = "zigars_refactor_workflow", .title = "Refactor Workflow", .prompt = "Map owners, imports, symbols, public API, and changed files before editing; validate with format, check, tests, and patch guard evidence.", .tools = &.{ "zig_file_owner", "zigars_resource_query", "zig_changed_files_plan", "zig_api_check", "zigars_validate_patch" } },
     .{ .name = "zigars_structure_planning_workflow", .title = "Structure Planning Workflow", .prompt = "Inspect cycles, module surfaces, symbol dossiers, safety sites, test candidates, and insertion-site rankings before broad structural edits; keep all findings architecture-neutral and advisory until validation passes.", .tools = &.{ "zig_import_cycles", "zig_module_surface", "zig_symbol_dossier", "zigars_impact", "zig_insertion_sites", "zig_test_select", "zig_safety_site_catalog" } },
-    .{ .name = "zigars_api_change_workflow", .title = "API Change Workflow", .prompt = "Snapshot public declarations, compare impact, inspect references/imports, and produce compatibility evidence before claiming an API change is safe.", .tools = &.{ "zig_decl_summary", "zig_api_check", "zig_references", "zigars_impact", "zigars_run_stream" } },
+    .{ .name = "zigars_api_change_workflow", .title = "API Change Workflow", .prompt = "Snapshot public declarations, compare impact, inspect references/imports, and produce compatibility evidence before claiming an API change is safe.", .tools = &.{ "zig_decl_summary", "zig_api_check", "zig_references", "zigars_impact", "zigars_job_start" } },
     .{ .name = "zigars_release_workflow", .title = "Release Workflow", .prompt = "Check profile, toolchain, backend conformance, docs drift, release claims, JSON fixtures, smoke fixtures, and final build/test evidence.", .tools = &.{ "zigars_profile_validate", "zig_toolchain_pin_check", "zigars_backend_conformance", "zigars_docs_drift_check", "zigars_release_claim_check" } },
     .{ .name = "zigars_perf_workflow", .title = "Performance Workflow", .prompt = "Plan a reproducible benchmark, run profiling tools with explicit commands, generate flamegraphs, compare captures, and keep profiler availability explicit.", .tools = &.{ "zig_profile_plan", "zig_profile_run", "zig_flamegraph", "zig_flamegraph_diff", "zigars_backend_verify" } },
 };
@@ -953,7 +955,7 @@ fn diagnosticsResourceValue(allocator: std.mem.Allocator, file: []const u8) !std
     try obj.put(allocator, "diagnostics", .{ .array = std.json.Array.init(allocator) });
     try obj.put(allocator, "diagnostic_count", .{ .integer = 0 });
     try obj.put(allocator, "confidence", .{ .string = "low" });
-    try obj.put(allocator, "recommended_cross_check", try stringArrayValue(allocator, &.{ "zig_diagnostics", "zig_check", "zigars_run_stream" }));
+    try obj.put(allocator, "recommended_cross_check", try stringArrayValue(allocator, &.{ "zig_diagnostics", "zig_check", "zigars_job_start" }));
     try obj.put(allocator, "note", .{ .string = "dynamic diagnostics resource is read-only and does not execute Zig or require ZLS; use compiler or ZLS tools for authoritative diagnostics" });
     return .{ .object = obj };
 }
@@ -1351,7 +1353,7 @@ test "runtime UX context values clean partial objects on allocation failure" {
             .argv = &.{ "/bin/zig", "build" },
             .cwd = "/repo",
             .timeout_ms = 1000,
-            .provenance = "zigars_run_stream",
+            .provenance = "zigars_job_start",
         }, error.RequestTimeout);
         try workspace.expectRead(.{ .path = "src/main.zig", .max_bytes = max_resource_read, .provenance = "runtime_ux.dynamic_resource" },
             \\const std = @import("std");
@@ -1366,7 +1368,7 @@ test "runtime UX context values clean partial objects on allocation failure" {
         try expectRuntimeWorkspaceMapExists(&workspace);
 
         if (runJobValue(allocator, context, .{ .tool_name = "zigars_job_start", .command = "build", .timeout_ms = 1000, .include_events = true })) |_| {} else |err| try expectRuntimeOom(err);
-        if (runJobValue(allocator, context, .{ .tool_name = "zigars_run_stream", .command = "build", .timeout_ms = 1000, .include_events = true })) |_| {} else |err| try expectRuntimeOom(err);
+        if (runJobValue(allocator, context, .{ .tool_name = "zigars_job_start", .command = "build", .timeout_ms = 1000, .include_events = true })) |_| {} else |err| try expectRuntimeOom(err);
         if (jobStatusValue(allocator, context, "job-1")) |_| {} else |err| try expectRuntimeOom(err);
         if (jobResultValue(allocator, context, .{ .job_id = "job-1", .limit = 1 })) |_| {} else |err| try expectRuntimeOom(err);
         if (jobCancelValue(allocator, context, "job-1", "stop")) |_| {} else |err| try expectRuntimeOom(err);

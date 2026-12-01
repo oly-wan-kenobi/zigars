@@ -63,8 +63,8 @@ The primary boundary is the configured workspace:
   that forwards `args` to `zig`: `zig_build`, `zig_test`,
   `zig_explain_errors`, `zig_compile_error_index`, `zig_translate_c`,
   `zig_junit`, `zig_matrix_check`, `zig_test_failure_triage`,
-  `zigars_failure_fusion`, `zig_build_events`, `zig_test_events`,
-  `zigars_job_start`, and `zigars_run_stream`. A rejected token returns an
+  `zigars_failure_fusion`, `zig_build_events`, `zig_test_events`, and
+  `zigars_job_start`. A rejected token returns an
   `argument_error` on the `args` field that names the token (`actual`), the
   denied flag, the policy reason, and the zig parse mode, and nothing runs.
   `zig_tool_plan` reports the same verdict under `args_policy`. Rejected, in every operand form (`--flag value`,

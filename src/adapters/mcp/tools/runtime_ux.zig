@@ -10,26 +10,22 @@ const runtime_ux = @import("../../../app/usecases/runtime_ux/workflows.zig");
 const mcp_errors = @import("../errors.zig");
 const mcp_result = @import("../result.zig");
 
-/// Starts a named runtime job and returns its handle without streaming events.
+/// Runs a named runtime job and returns its handle; include_events=true also
+/// returns the first page of the job's run events.
 pub fn zigarsJobStart(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return runJobTool(allocator, context, args, "zigars_job_start", false);
-}
-
-/// Starts a named runtime job and includes initial event-stream state.
-pub fn zigarsRunStream(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return runJobTool(allocator, context, args, "zigars_run_stream", true);
+    return runJobTool(allocator, context, args, "zigars_job_start", argBool(args, "include_events", false));
 }
 
 /// Reads a job status by the job_id returned from start/stream tools.
 pub fn zigarsJobStatus(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    const job_id = argString(args, "job_id") orelse return mcp_errors.missingArgument(allocator, "zigars_job_status", "job_id", "job id returned by zigars_job_start or zigars_run_stream");
+    const job_id = argString(args, "job_id") orelse return mcp_errors.missingArgument(allocator, "zigars_job_status", "job_id", "job id returned by zigars_job_start");
     return structuredUsecase(allocator, runtime_ux.jobStatusValue, context, job_id, "zigars_job_status");
 }
 
 /// Reads paginated job output/result details using cursor and limit args.
 pub fn zigarsJobResult(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const job_id = argString(args, "job_id") orelse return mcp_errors.missingArgument(allocator, "zigars_job_result", "job_id", "job id returned by zigars_job_start or zigars_run_stream");
+    const job_id = argString(args, "job_id") orelse return mcp_errors.missingArgument(allocator, "zigars_job_result", "job_id", "job id returned by zigars_job_start");
     const request = runtime_ux.JobResultRequest{
         .job_id = job_id,
         .cursor = parseCursor(argString(args, "cursor")),
@@ -41,7 +37,7 @@ pub fn zigarsJobResult(allocator: std.mem.Allocator, context: app_context.Runtim
 
 /// Requests cancellation of a running job; side effects are delegated to runtime state.
 pub fn zigarsJobCancel(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    const job_id = argString(args, "job_id") orelse return mcp_errors.missingArgument(allocator, "zigars_job_cancel", "job_id", "job id returned by zigars_job_start or zigars_run_stream");
+    const job_id = argString(args, "job_id") orelse return mcp_errors.missingArgument(allocator, "zigars_job_cancel", "job_id", "job id returned by zigars_job_start");
     const reason = argString(args, "reason") orelse "client requested cancellation";
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -267,7 +263,7 @@ fn runtimeError(allocator: std.mem.Allocator, context: app_context.RuntimeUxCont
 
 /// Returns a structured runtime UX response for an unknown job id.
 fn jobNotFound(allocator: std.mem.Allocator, tool_name: []const u8, job_id: []const u8) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return mcp_errors.invalidArgument(allocator, tool_name, "job_id", "retained zigars job id", job_id, "Use zigars_job_start, zigars_run_stream, zigars_run_events, or zigars://jobs to discover retained job ids.");
+    return mcp_errors.invalidArgument(allocator, tool_name, "job_id", "retained zigars job id", job_id, "Use zigars_job_start, zigars_run_events, or zigars://jobs to discover retained job ids.");
 }
 
 /// Reads a string argument when it is present with the expected type.
@@ -499,7 +495,8 @@ test "runtime UX adapter maps run job and resource query failures" {
     defer outside_args.deinit(allocator);
     try outside_args.put(allocator, "command", .{ .string = "check" });
     try outside_args.put(allocator, "file", .{ .string = "../escape.zig" });
-    const outside = try zigarsRunStream(allocator, context, .{ .object = outside_args });
+    try outside_args.put(allocator, "include_events", .{ .bool = true });
+    const outside = try zigarsJobStart(allocator, context, .{ .object = outside_args });
     defer mcp_result.deinitToolResult(allocator, outside);
     try std.testing.expectEqualStrings("workspace_path_error", outside.structuredContent.?.object.get("kind").?.string);
 

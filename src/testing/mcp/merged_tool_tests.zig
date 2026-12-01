@@ -168,6 +168,17 @@ const cases = [_]Case{
     .{ .id = .zigars_impact, .args = "{\"mode\":\"blast\"}", .expect_error = true, .checks = &.{
         .{ "field", "mode" },
     } },
+    // The fixture's zig path does not exist, so the job fails to spawn; the
+    // result still reports the job, the selector echo, and the events page.
+    .{ .id = .zigars_job_start, .args = "{\"command\":\"fmt-check\",\"file\":\"src/root.zig\",\"include_events\":true}", .checks = &.{
+        .{ "kind", "zigars_job_start" },
+        .{ "include_events", "true" },
+        .{ "events.retention", "bounded_ring" },
+    } },
+    .{ .id = .zigars_job_start, .args = "{\"command\":\"fmt-check\",\"file\":\"src/root.zig\"}", .checks = &.{
+        .{ "kind", "zigars_job_start" },
+        .{ "include_events", "false" },
+    } },
 };
 
 const bound_handlers = blk: {
@@ -202,7 +213,7 @@ test "merged tool selectors run the matching variant" {
                 std.debug.print("{s} {s}: missing {s}\n", .{ name, case.args, check[0] });
                 return error.MissingResultField;
             };
-            if (actual != .string or !std.mem.eql(u8, actual.string, check[1])) {
+            if (!matches(actual, check[1])) {
                 std.debug.print("{s} {s}: {s} expected {s}\n", .{ name, case.args, check[0], check[1] });
                 return error.UnexpectedResultField;
             }
@@ -244,6 +255,16 @@ test "merged tool selector arguments are advertised enums" {
         }
         try std.testing.expect(found);
     }
+}
+
+/// Compares a result value with an expected string; booleans match "true" or
+/// "false" so boolean selector echoes can be checked like string selectors.
+fn matches(actual: std.json.Value, expected: []const u8) bool {
+    return switch (actual) {
+        .string => |text| std.mem.eql(u8, text, expected),
+        .bool => |flag| std.mem.eql(u8, expected, if (flag) "true" else "false"),
+        else => false,
+    };
 }
 
 /// Returns the value at a dotted path; numeric segments index arrays.

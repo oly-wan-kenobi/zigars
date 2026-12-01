@@ -20,8 +20,9 @@ a client needs compact operating instructions, client-specific MCP guidance, or
 workflow prompt text for compile errors, tests, refactors, API changes,
 releases, and performance work.
 
-When a client wants retained build or test evidence, use `zigars_job_start` or
-`zigars_run_stream` instead of a direct one-shot command. Then read
+When a client wants retained build or test evidence, use `zigars_job_start`
+(with `include_events: true` to get the first page of run events inline)
+instead of a direct one-shot command. Then read
 `zigars_job_status`, `zigars_job_result`, `zigars_run_events`, or the MCP task
 methods for the retained job id. Job state is bounded and process-local, so
 long-term evidence should still be captured in normal CI or artifact outputs.
@@ -200,7 +201,7 @@ evidence reproducible.
 ## Examples
 
 - Compile error triage: `zigars_context_pack -> zigars_next_action ->
-  zigars_run_stream -> zig_compile_error_index -> zigars_failure_fusion ->
+  zigars_job_start -> zig_compile_error_index -> zigars_failure_fusion ->
   zigars_validate_patch`.
 - Changed Zig file validation: `zigars_patch_guard -> zigars_impact ->
   zig_test_select -> zigars_validation_plan -> zigars_validation_run`.

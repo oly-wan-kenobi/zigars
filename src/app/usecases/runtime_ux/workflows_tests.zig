@@ -94,7 +94,7 @@ test "runtime UX job lifecycle values come from runtime session port" {
         .argv = &.{ "/bin/zig", "build", "test" },
         .cwd = "/repo",
         .timeout_ms = 500,
-        .provenance = "zigars_run_stream",
+        .provenance = "zigars_job_start",
     }, .{
         .exit_code = 0,
         .term = .{ .exited = 0 },
@@ -107,7 +107,7 @@ test "runtime UX job lifecycle values come from runtime session port" {
     defer arena.deinit();
 
     _ = try workflows.runJobValue(arena.allocator(), context, .{
-        .tool_name = "zigars_run_stream",
+        .tool_name = "zigars_job_start",
         .command = "build-test",
         .timeout_ms = 500,
         .include_events = true,
@@ -380,7 +380,7 @@ test "runtime UX file command planning and command errors stay behind ports" {
         .argv = &.{ "/bin/zig", "ast-check", "/repo/src/bad.zig" },
         .cwd = "/repo",
         .timeout_ms = 300,
-        .provenance = "zigars_run_stream",
+        .provenance = "zigars_job_start",
     }, error.RequestTimeout);
 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -397,7 +397,7 @@ test "runtime UX file command planning and command errors stay behind ports" {
     try std.testing.expectEqualStrings("format drift\n", failed.object.get("stderr_tail").?.string);
 
     const command_error = try workflows.runJobValue(arena.allocator(), context, .{
-        .tool_name = "zigars_run_stream",
+        .tool_name = "zigars_job_start",
         .command = "check",
         .file = "src/bad.zig",
         .timeout_ms = 300,
@@ -457,7 +457,7 @@ test "runtime UX run plans pass resolved absolute files and reject unsafe zig ar
     const build_request: workflows.RunJobRequest = .{ .tool_name = "zigars_job_start", .command = "build", .extra_args = &.{ "--prefix", "/tmp/escape" }, .timeout_ms = 10 };
     try std.testing.expectEqualStrings("--prefix", workflows.runJobArgsRejection(build_request).?.arg);
     try std.testing.expectError(error.UnsafeBuildFlag, workflows.runJobValue(arena.allocator(), context, build_request));
-    const test_request: workflows.RunJobRequest = .{ .tool_name = "zigars_run_stream", .command = "test", .file = "src/main.zig", .extra_args = &.{"-Mevil=/tmp/evil.zig"}, .timeout_ms = 10 };
+    const test_request: workflows.RunJobRequest = .{ .tool_name = "zigars_job_start", .command = "test", .file = "src/main.zig", .extra_args = &.{"-Mevil=/tmp/evil.zig"}, .timeout_ms = 10 };
     try std.testing.expectEqualStrings("-Mevil=/tmp/evil.zig", workflows.runJobArgsRejection(test_request).?.arg);
     try std.testing.expectError(error.UnsafeBuildFlag, workflows.runJobValue(arena.allocator(), context, test_request));
     // Run-step arguments after `--` are not zig flags.

@@ -260,12 +260,12 @@ fn coreOptions(comptime RuntimePortOptions: type, comptime name: []const u8) Run
 }
 
 /// Enables runtime UX state ports for handlers that read jobs, events, or roots.
-/// Only the two handlers that actually launch background work (job start and run
-/// stream) record command observability; the rest just read process-local state.
+/// Only the job start handler actually launches work and records command
+/// observability; the rest just read process-local state.
 fn runtimeUxOptions(comptime RuntimePortOptions: type, comptime name: []const u8) RuntimePortOptions {
     return .{
         .workspace_read_resolution = .input,
-        .record_command_observability = std.mem.eql(u8, name, "zigarsJobStart") or std.mem.eql(u8, name, "zigarsRunStream"),
+        .record_command_observability = std.mem.eql(u8, name, "zigarsJobStart"),
     };
 }
 

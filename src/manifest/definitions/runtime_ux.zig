@@ -21,10 +21,16 @@ const resource_uri_hint = fieldHint("uri", .{ .description = "Registered or temp
 /// Completion hint for the shipped prompt identifiers registered as MCP prompts.
 const workflow_hint = fieldHint("workflow", .{ .description = "Shipped zigars workflow prompt identifier.", .enum_values = &.{ "zigars_compile_error_workflow", "zigars_test_workflow", "zigars_refactor_workflow", "zigars_api_change_workflow", "zigars_release_workflow", "zigars_perf_workflow" } });
 
-/// Start a bounded zigars-managed Zig job and retain status, result, and event tails in process-local state.
+/// Run one allow-listed Zig command as a bounded zigars-managed job, retain its
+/// status, result, and event tails in process-local state, and optionally
+/// return the first page of run events (include_events).
 pub const zigars_job_start = tool(.{
-    .description = "Start a bounded zigars-managed Zig job and retain status, result, and event tails in process-local state.",
-    .input_schema = schemaWithHints(&.{ .{ "command", "string", true }, .{ "file", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false }, .{ "mode", "string", false } }, &.{ command_hint, mode_hint }),
+    .description = "Run one allow-listed Zig command as a bounded zigars-managed job and retain its status, result, output tails, and events in process-local state under a returned job id. include_events=true also returns the first page of run events.",
+    .input_schema = schemaWithHints(&.{ .{ "command", "string", true }, .{ "file", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false }, .{ "mode", "string", false }, .{ "include_events", "boolean", false } }, &.{
+        command_hint,
+        mode_hint,
+        fieldHint("include_events", .{ .description = "Also return the first page (up to 50) of the job's run events in the result.", .default_bool = false }),
+    }),
     .read_only = false,
     .group = .runtime_ux,
     .risk = .{ .executes_project_code = true, .executes_backend = true },
@@ -65,16 +71,6 @@ pub const zigars_cancel_status = tool(.{
     .read_only = true,
     .group = .runtime_ux,
     .plan = .{ .pure_analysis = "Reads process-local cancellation state." },
-});
-
-/// Run an allow-listed Zig command and return bounded event records, output tails, and a retained job id.
-pub const zigars_run_stream = tool(.{
-    .description = "Run an allow-listed Zig command and return bounded event records, output tails, and a retained job id.",
-    .input_schema = schemaWithHints(&.{ .{ "command", "string", true }, .{ "file", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false }, .{ "mode", "string", false } }, &.{ command_hint, mode_hint }),
-    .read_only = false,
-    .group = .runtime_ux,
-    .risk = .{ .executes_project_code = true, .executes_backend = true },
-    .plan = .{ .dynamic_command = "Runs one allow-listed Zig command without a shell and returns bounded event evidence." },
 });
 
 /// Read paginated process-local run events across retained jobs or for one job.
