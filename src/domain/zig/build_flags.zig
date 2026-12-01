@@ -12,7 +12,9 @@
 //!   `--fork`, zig lib dir, test runner/command, `-M` module roots, dynamic
 //!   linker),
 //! - they re-root what a compile resolves against (sysroot, libc file, search
-//!   prefixes, system package dir, libc runtimes), or
+//!   prefixes, system package dir, libc runtimes),
+//! - they open a network listener (the `zig build` web interface, which
+//!   `--webui=<ip>` binds to any address), or
 //! - in direct compiler commands, they name a path outside the workspace
 //!   (absolute operands or `..` components).
 //!
@@ -48,6 +50,7 @@ pub const Reason = enum {
     dependency_override,
     test_executor,
     compiler_server,
+    network_listener,
     module_source,
     system_root,
     outside_path_operand,
@@ -69,6 +72,7 @@ pub const Reason = enum {
             .dependency_override => "zig arguments that resolve dependencies from build.zig.zon (no --fork)",
             .test_executor => "zig arguments that run tests with the default runner (no --test-runner, --test-cmd, or --test-cmd-bin)",
             .compiler_server => "zig arguments without the compiler server protocol (no --listen)",
+            .network_listener => "zig build arguments that do not start the build web interface (no --webui, --webui=<ip>, --fuzz without a limit, or --time-report)",
             .module_source => "zig arguments without -M module roots",
             .system_root => "zig arguments that keep the host system integration (no --sysroot, --libc, --search-prefix, --system, --libc-runtimes, or --dynamic-linker)",
             .outside_path_operand => "workspace-relative path operands without '..' components",
@@ -86,6 +90,7 @@ pub const Reason = enum {
             .dependency_override => "Drop --fork; declare local overrides as path dependencies inside the workspace build.zig.zon.",
             .test_executor => "Drop the flag; configure custom test runners or emulators in build.zig and run them with zig_test without a file.",
             .compiler_server => "Drop --listen; zigars captures compiler and build output itself.",
+            .network_listener => "Drop the flag. --webui starts an HTTP server (on any address given with --webui=<ip>), and --fuzz without a limit and --time-report both imply it. For bounded fuzzing pass --fuzz=<limit>, for example --fuzz=10K.",
             .module_source => "Drop -M; declare modules in build.zig and run zig_test without a file.",
             .system_root => "Drop the flag; configure system integration in build.zig or start zigars in an environment that already provides it.",
             .outside_path_operand => "Pass workspace-relative paths without '..' components; forwarded zig arguments may not name files outside the workspace.",
@@ -104,6 +109,8 @@ pub const Rejection = struct {
 
 /// How a rule matches a token.
 const Match = enum {
+    /// Only the bare `--flag`; `--flag=value` is a different, allowed form.
+    exact,
     /// `--flag` or `--flag=value` (operand space-separated or inline).
     exact_or_inline,
     /// Only `--flag=value`; the bare flag is harmless (for example
@@ -143,7 +150,10 @@ const Rule = struct {
 /// `--zig-lib=`, added `--fork <path>`, and gave `zig build` a `--listen=-`
 /// build server; both spellings are listed). The other 0.17 build options
 /// (`--print-configuration`, `--print-configuration-path`, `--cache-poison`)
-/// only print or tune configuration caching, so they pass through.
+/// only print or tune configuration caching, so they pass through. The build
+/// web interface is denied in both versions: `--webui[=ip]` serves HTTP on the
+/// given address, and a bare `--fuzz` or `--time-report` implies `--webui`
+/// and keeps the build runner serving until the tool timeout.
 const rules = [_]Rule{
     // Install output (`zig build -h`: "-p, --prefix [path]").
     .{ .flag = "--prefix", .match = .exact_or_inline, .reason = .install_output, .modes = build_only },
@@ -173,6 +183,14 @@ const rules = [_]Rule{
     // Compiler server protocol (stdio or a TCP listener), and the Zig 0.17
     // `zig build --listen=-` build server protocol on stdio.
     .{ .flag = "--listen", .match = .exact_or_inline, .reason = .compiler_server, .modes = both },
+    // The `zig build` web interface: an HTTP listener on loopback for a bare
+    // `--webui`, or on any address for `--webui=<ip>` (for example 0.0.0.0).
+    // `--fuzz` without `=<limit>` and `--time-report` imply `--webui`;
+    // `--fuzz=<limit>` does not and passes through. (`zig test --time-report`
+    // only reports to `--listen` clients, which compiler mode already denies.)
+    .{ .flag = "--webui", .match = .exact_or_inline, .reason = .network_listener, .modes = build_only },
+    .{ .flag = "--fuzz", .match = .exact, .reason = .network_listener, .modes = build_only },
+    .{ .flag = "--time-report", .match = .exact_or_inline, .reason = .network_listener, .modes = build_only },
     // Module roots at arbitrary paths (`-M[name][=src]`).
     .{ .flag = "-M", .match = .prefix, .reason = .module_source, .modes = compiler_only },
     // System integration that re-roots compilation, linking, or package lookup.
@@ -287,6 +305,7 @@ fn deniedRule(mode: Mode, arg: []const u8) ?Rule {
 fn matches(rule: Rule, arg: []const u8) bool {
     return switch (rule.match) {
         .prefix => std.mem.startsWith(u8, arg, rule.flag),
+        .exact => std.mem.eql(u8, arg, rule.flag),
         .exact_or_inline => std.mem.eql(u8, arg, rule.flag) or hasInlineValue(arg, rule.flag),
         .inline_only => hasInlineValue(arg, rule.flag),
     };

@@ -44,6 +44,14 @@ test "build mode rejects every workspace-escaping zig build flag in each operand
         // Zig 0.17 `zig build --listen=-` speaks the build server protocol.
         .{ .args = &.{"--listen=-"}, .reason = .compiler_server },
         .{ .args = &.{ "--listen", "-" }, .reason = .compiler_server },
+        // The build web interface (Zig 0.16 and 0.17): `--webui=<ip>` serves
+        // HTTP on any address, and a bare --fuzz or --time-report implies it.
+        .{ .args = &.{"--webui"}, .reason = .network_listener },
+        .{ .args = &.{"--webui=0.0.0.0"}, .reason = .network_listener },
+        .{ .args = &.{"--webui=::"}, .reason = .network_listener },
+        .{ .args = &.{"--webui=127.0.0.1"}, .reason = .network_listener },
+        .{ .args = &.{"--fuzz"}, .reason = .network_listener },
+        .{ .args = &.{"--time-report"}, .reason = .network_listener },
     };
     for (cases) |case| {
         try expectRejected(.build, case.args, case.args[0], case.reason);
@@ -70,12 +78,31 @@ test "build mode passes benign options and stops checking at the run-step separa
         &.{"-Dprefix-name=/opt/project"},
         &.{ "run", "--", "--prefix", "/tmp/arg-for-the-program" },
         &.{ "run", "--", "-p", "8080" },
+        // A fuzz limit does not start the web interface.
+        &.{ "test", "--fuzz=10K" },
+        &.{"--fuzz=500"},
+        &.{ "run", "--", "--webui=0.0.0.0" },
     };
     for (benign) |args| {
         try std.testing.expect(build_flags.check(.build, args) == null);
     }
     // Flags only the compiler understands are not build-runner flags.
     try std.testing.expect(build_flags.check(.build, &.{ "--test-cmd", "x" }) == null);
+}
+
+test "build web interface flags are denied wherever they appear before --" {
+    // A bounded --fuzz in front does not hide a later web interface flag.
+    try expectRejected(.build, &.{ "test", "--fuzz=1K", "--webui=0.0.0.0" }, "--webui=0.0.0.0", .network_listener);
+    try expectRejected(.build, &.{ "--summary", "all", "--fuzz", "test" }, "--fuzz", .network_listener);
+    const rejection = build_flags.check(.build, &.{"--time-report"}).?;
+    try std.testing.expectEqualStrings("--time-report", rejection.flag);
+    try std.testing.expect(std.mem.indexOf(u8, rejection.reason.expected(), "--webui") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rejection.reason.resolution(), "--fuzz=<limit>") != null);
+    try std.testing.expectEqualStrings("network_listener", rejection.reason.code());
+    // `zig test --time-report` only reports to --listen clients, which
+    // compiler mode already denies; -ffuzz is instrumentation, not a server.
+    try std.testing.expect(build_flags.check(.compiler, &.{"--time-report"}) == null);
+    try std.testing.expect(build_flags.check(.compiler, &.{"-ffuzz"}) == null);
 }
 
 test "compiler mode rejects executor, module, emit, cache, and system flags" {

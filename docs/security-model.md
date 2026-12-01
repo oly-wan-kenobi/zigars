@@ -81,7 +81,15 @@ The primary boundary is the configured workspace:
     build server), and for direct compiler commands `--test-runner`,
     `--test-cmd`, `--test-cmd-bin`, and `-M` module roots;
   - system roots: `--sysroot`, `--libc`, `--search-prefix`, `--system`,
-    `--libc-runtimes`/`--glibc-runtimes`, and `--dynamic-linker`.
+    `--libc-runtimes`/`--glibc-runtimes`, and `--dynamic-linker`;
+  - network listeners (`zig build` only): `--webui` and `--webui=<ip>`,
+    which start the build web interface as an HTTP server on loopback or on
+    any address given (for example `0.0.0.0`), plus a bare `--fuzz` and
+    `--time-report`, which imply `--webui` and keep the build runner
+    serving until the tool timeout. `--fuzz=<limit>` (for example
+    `--fuzz=10K`) does not start the web interface and passes through. This
+    keeps forwarded arguments from opening a listener that the loopback-only
+    HTTP transport policy would refuse.
 
   `zig build` stops checking at a standalone `--`, because the build runner
   hands everything after it to run steps. Direct compiler commands
@@ -90,8 +98,7 @@ The primary boundary is the configured workspace:
   operands of `-I`, `-isystem`, `-L`, `-l`, `-rpath`, `-T`, `--embed-dir`, and
   similar flags; workspace-relative operands such as `-I include` still pass.
   Options such as `-D...`, `-O`, `-target`, `--summary`, and step names are
-  forwarded unchanged. Flags that only open a listener, such as `--webui`, are
-  outside this policy.
+  forwarded unchanged.
 - File operands that zigars passes to `zig` are always the resolved absolute
   workspace path, never the caller's raw string, so a `file` such as
   `-femit-bin=/x` cannot be parsed as a flag. `zig_zon_dep_sync` accepts only

@@ -81,6 +81,8 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":45,\"method\":\"tools/call\",\"params\":{\"name\":\"zig_debug_plan\",\"arguments\":{\"probe_backend\":true,\"lldb_path\":\"/tmp/zigars-unconfigured-lldb\"}}}", "--backend-path lldb=<path>", &scenarios);
     // Forwarded zig args cannot redirect install output outside the workspace.
     try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":46,\"method\":\"tools/call\",\"params\":{\"name\":\"zig_build\",\"arguments\":{\"args\":\"--prefix /tmp/zigars-prefix-escape\"}}}", "install_output", &scenarios);
+    // ...nor start the build web interface, which --webui=<ip> binds to any address.
+    try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":47,\"method\":\"tools/call\",\"params\":{\"name\":\"zig_build\",\"arguments\":{\"args\":\"--webui=0.0.0.0\"}}}", "network_listener", &scenarios);
     try expectEscapedStringIdRoundTrip(allocator, io, port, &scenarios);
     try http_transport_smoke.run(allocator, io, port, expected.value, &scenarios);
 

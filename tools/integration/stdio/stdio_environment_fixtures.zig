@@ -65,6 +65,13 @@ pub fn run(client: anytype) !void {
     try client.expectPathString(build_prefix, "actual", "--prefix");
     try client.expectPathString(build_prefix, "policy_reason", "install_output");
 
+    // Forwarded zig args cannot start the build web interface on any address.
+    const build_webui = try client.callTool("zig_build", "{\"args\":\"test --webui=0.0.0.0\"}");
+    defer client.allocator.free(build_webui);
+    try client.expectPathString(build_webui, "kind", "argument_error");
+    try client.expectPathString(build_webui, "actual", "--webui=0.0.0.0");
+    try client.expectPathString(build_webui, "policy_reason", "network_listener");
+
     const zvm_switch = try client.callTool("zigars_zvm_switch_plan", "{\"version\":\"0.16.0\"}");
     defer client.allocator.free(zvm_switch);
     try client.expectPathJson(zvm_switch, "plan_only", .{ .bool = true });
