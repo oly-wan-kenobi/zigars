@@ -226,6 +226,7 @@ test "Zig 0.16 projects fall back to the heuristic scan without running build.zi
     try std.testing.expectEqualStrings("too_old", field(probe, "print_configuration_support").string);
     try std.testing.expect(!field(probe, "executed_build_script").bool);
     try std.testing.expect(std.mem.indexOf(u8, field(probe, "reason").string, "Zig 0.16.0 predates") != null);
+    try std.testing.expect(std.mem.indexOf(u8, field(value, "evidence_note").string, "build.zig was not executed") != null);
     try std.testing.expect(value.object.get("build_configuration") == null);
     try std.testing.expect(field(value, "build_zig") == .object);
 }
@@ -268,6 +269,22 @@ test "a failing configure run falls back and reports the stderr excerpt" {
     try std.testing.expect(field(probe, "executed_build_script").bool);
     try std.testing.expect(std.mem.indexOf(u8, field(probe, "stderr_excerpt").string, "expected type 'Build.LazyPath'") != null);
     try std.testing.expect(std.mem.indexOf(u8, field(probe, "reason").string, "exited with code 1") != null);
+    // build.zig was handed to zig build, so the note must not claim it never ran.
+    const note = field(value, "evidence_note").string;
+    try std.testing.expect(std.mem.indexOf(u8, note, "may have executed") != null);
+    try std.testing.expect(std.mem.indexOf(u8, note, "not executed") == null);
+    try std.testing.expect(std.mem.indexOf(u8, note, "not evaluated") == null);
+}
+
+test "evidence notes follow the probe outcome" {
+    const used: compiler_build_graph.Probe = .{ .status = .used, .reason = "", .executed_build_script = true, .configuration = .{} };
+    try std.testing.expect(std.mem.indexOf(u8, compiler_build_graph.evidenceNote(used), "which executed the project's build.zig") != null);
+    const skipped: compiler_build_graph.Probe = .{ .status = .skipped, .reason = "" };
+    try std.testing.expect(std.mem.indexOf(u8, compiler_build_graph.evidenceNote(skipped), "build.zig was not executed") != null);
+    // Every failure after the run started (exit, timeout, output limit,
+    // unreadable output) keeps executed_build_script and the hedged note.
+    const failed: compiler_build_graph.Probe = .{ .status = .failed, .reason = "", .executed_build_script = true, .timed_out = true };
+    try std.testing.expect(std.mem.indexOf(u8, compiler_build_graph.evidenceNote(failed), "may have executed") != null);
 }
 
 test "timeouts, output limits, and unreadable output fall back" {

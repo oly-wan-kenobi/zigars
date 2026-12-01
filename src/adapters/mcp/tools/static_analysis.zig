@@ -1756,6 +1756,74 @@ test "build graph adapters stamp the contract that matches evidence_source" {
     try store.verify();
 }
 
+/// True when any string in `items` contains `needle`.
+fn anyStringContains(items: []const std.json.Value, needle: []const u8) bool {
+    for (items) |item| {
+        if (item == .string and std.mem.indexOf(u8, item.string, needle) != null) return true;
+    }
+    return false;
+}
+
+test "build graph limitations say build.zig may have run after a failed configure run" {
+    const backing_allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(backing_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var commands = command_runner_fake.FakeCommandRunner.init(backing_allocator);
+    defer commands.deinit();
+    var store = workspace_store_fake.FakeWorkspaceStore.init(backing_allocator);
+    defer store.deinit();
+    var scanner = workspace_scanner_fake.FakeWorkspaceScanner.init(backing_allocator);
+    defer scanner.deinit();
+    var cache = static_cache_fake.FakeStaticCache.init(backing_allocator);
+    defer cache.deinit();
+    var version: toolchain_version_fake.FakeToolchainVersion = .{ .version = "0.17.1" };
+    var context = testStaticAdapterContext(&commands, &store, &scanner, &cache);
+    context.toolchain_version = version.port();
+
+    // build.zig ran (it may have written files) and then panicked.
+    try expectBuildGraphReads(&store);
+    try commands.expectRun(.{
+        .argv = &.{ "zig-test", "build", "--print-configuration" },
+        .cwd = "/workspace",
+        .timeout_ms = 7_000,
+        .max_stdout_bytes = compiler_build_graph.max_configuration_bytes,
+        .max_stderr_bytes = compiler_build_graph.max_configure_stderr_bytes,
+        .provenance = compiler_build_graph.provenance,
+    }, .{ .exit_code = 1, .term = .{ .exited = 1 }, .stderr = "thread 1 panic: boom\n" });
+    const failed = try zigBuildTargets(allocator, context, try testArgs(allocator, "{\"timeout_ms\":7000}"));
+    defer mcp_result.deinitToolResult(allocator, failed);
+    const failed_obj = failed.structuredContent.?.object;
+    try std.testing.expectEqualStrings("heuristic", failed_obj.get("evidence_source").?.string);
+    const probe = failed_obj.get("compiler_probe").?.object;
+    try std.testing.expectEqualStrings("failed", probe.get("status").?.string);
+    try std.testing.expect(probe.get("executed_build_script").?.bool);
+    try std.testing.expect(std.mem.indexOf(u8, failed_obj.get("evidence_note").?.string, "may have executed") != null);
+    for ([_][]const std.json.Value{
+        failed_obj.get("limitations").?.array.items,
+        failed_obj.get("evidence_basis").?.object.get("limitations").?.array.items,
+    }) |limitations| {
+        try std.testing.expect(anyStringContains(limitations, sa_support.build_script_may_have_executed_limitation));
+        try std.testing.expect(anyStringContains(limitations, "Compiler-backed build configuration not used: `zig build --print-configuration` exited with code 1"));
+        try std.testing.expect(!anyStringContains(limitations, "not execute"));
+        try std.testing.expect(!anyStringContains(limitations, "not executed"));
+    }
+
+    // source=heuristic never starts zig build, so the result says so.
+    try expectBuildGraphReads(&store);
+    const skipped = try zigBuildGraph(allocator, context, try testArgs(allocator, "{\"source\":\"heuristic\"}"));
+    defer mcp_result.deinitToolResult(allocator, skipped);
+    const skipped_obj = skipped.structuredContent.?.object;
+    try std.testing.expect(!skipped_obj.get("compiler_probe").?.object.get("executed_build_script").?.bool);
+    try std.testing.expect(std.mem.indexOf(u8, skipped_obj.get("evidence_note").?.string, "build.zig was not executed") != null);
+    const skipped_limitations = skipped_obj.get("limitations").?.array.items;
+    try std.testing.expect(anyStringContains(skipped_limitations, sa_support.build_script_not_executed_limitation));
+    try std.testing.expect(!anyStringContains(skipped_limitations, "may have executed"));
+
+    try commands.verify();
+    try store.verify();
+}
+
 test "static lint adapters exercise argument parsing metadata and backend errors" {
     const backing_allocator = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(backing_allocator);

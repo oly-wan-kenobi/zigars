@@ -328,11 +328,21 @@ pub fn optionsValue(arena: Allocator, context: app_context.StaticAnalysisContext
 /// Stamps `evidence_source`, `evidence_note`, and `compiler_probe`.
 pub fn putEvidence(arena: Allocator, obj: *std.json.ObjectMap, result: Probe) Allocator.Error!void {
     try obj.put(arena, "evidence_source", .{ .string = result.evidence().text() });
-    try obj.put(arena, "evidence_note", .{ .string = switch (result.evidence()) {
-        .compiler_backed => "Steps, artifacts, and options come from `zig build --print-configuration`, which executed the project's build.zig.",
-        .heuristic => "Heuristic build.zig text scan; build.zig was not evaluated. compiler_probe.reason says why.",
-    } });
+    try obj.put(arena, "evidence_note", .{ .string = evidenceNote(result) });
     try obj.put(arena, "compiler_probe", try probeValue(arena, result));
+}
+
+/// One-line provenance for a result. A heuristic fallback after a configure
+/// run that started must not claim build.zig was not executed: the build
+/// script may have run, with its side effects, before the run failed.
+pub fn evidenceNote(result: Probe) []const u8 {
+    return switch (result.evidence()) {
+        .compiler_backed => "Steps, artifacts, and options come from `zig build --print-configuration`, which executed the project's build.zig.",
+        .heuristic => if (result.executed_build_script)
+            "Heuristic build.zig text scan. `zig build --print-configuration` was started first and failed, so the project's build.zig may have executed (side effects included); compiler_probe.reason says why it failed."
+        else
+            "Heuristic build.zig text scan; build.zig was not executed. compiler_probe.reason says why.",
+    };
 }
 
 /// Serializes a probe outcome.

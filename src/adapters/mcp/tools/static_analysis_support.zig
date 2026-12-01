@@ -296,8 +296,8 @@ const contracts = [_]Contract{
     .{ .tool = "zig_memory_layout", .analysis_kind = "layout_sensitive_declaration_catalog_with_optional_compiler_measurements", .capability_tier = "compiler_backed", .confidence = "medium", .confidence_class = "advisory", .source_coverage = "Default mode scans readable workspace Zig files; measure=true writes standalone probes under .zigars-cache and invokes direct zig build-obj commands for target-specific @sizeOf/@alignOf/@offsetOf evidence.", .limitations = &.{ "Default mode is parser-only and does not execute the compiler.", "Compiler-backed mode skips project imports, @embedFile, and explicit comptime logic unless opted in; it does not execute build.zig or target binaries." }, .verify_with = &.{ "zig_abi_layout_diff measure=true", "compiler @sizeOf/@alignOf probes", "targeted tests" } },
     .{ .tool = "zig_unsafe_operations_audit", .analysis_kind = "unsafe_boundary_operation_catalog", .capability_tier = "advisory_orientation", .confidence = "medium", .confidence_class = "advisory", .source_coverage = "Readable workspace Zig files up to the requested limit, masked for obvious comments and strings, matched against unsafe builtin and boundary-operation patterns.", .limitations = &.{"Review catalog only; it does not prove the matched operation is unsafe or incorrect."}, .verify_with = &.{ "zig_safety_site_catalog", "code review", "zig build test" } },
     .{ .tool = "zig_abi_layout_diff", .analysis_kind = "abi_layout_target_comparison_with_optional_compiler_measurements", .capability_tier = "compiler_backed", .confidence = "medium", .confidence_class = "advisory", .source_coverage = "Default mode plans probes for packed/extern declarations; measure=true compares standalone compiler-backed layout measurements across requested target triples.", .limitations = &.{ "Default mode remains parser-only and does not execute compiler commands.", "Compiler-backed mode uses direct zig build-obj -fno-emit-bin probes; it does not execute build.zig or target binaries and refuses project imports by default." }, .verify_with = &.{ "zig_memory_layout measure=true", "target-specific ABI tests", "code review at FFI boundaries" } },
-    .{ .tool = "zig_build_graph", .analysis_kind = "heuristic_build_graph", .capability_tier = "advisory_orientation", .confidence = "medium", .confidence_class = "orientation_only", .source_coverage = "build.zig and build.zig.zon when present in the workspace root.", .limitations = &.{"Heuristic source scan of build files; it does not execute build.zig."}, .verify_with = &.{"zig build --help"} },
-    .{ .tool = "zig_build_targets", .analysis_kind = "heuristic_build_targets", .capability_tier = "advisory_orientation", .confidence = "medium", .confidence_class = "orientation_only", .source_coverage = "build.zig target, artifact, test, step, and command suggestions from the workspace root.", .limitations = &.{"Heuristic source scan of build.zig; it does not execute build.zig."}, .verify_with = &.{"zig build --help"} },
+    .{ .tool = "zig_build_graph", .analysis_kind = "heuristic_build_graph", .capability_tier = "advisory_orientation", .confidence = "medium", .confidence_class = "orientation_only", .source_coverage = "build.zig and build.zig.zon when present in the workspace root.", .limitations = &.{"Heuristic source scan of build files."}, .verify_with = &.{"zig build --help"} },
+    .{ .tool = "zig_build_targets", .analysis_kind = "heuristic_build_targets", .capability_tier = "advisory_orientation", .confidence = "medium", .confidence_class = "orientation_only", .source_coverage = "build.zig target, artifact, test, step, and command suggestions from the workspace root.", .limitations = &.{"Heuristic source scan of build.zig."}, .verify_with = &.{"zig build --help"} },
     .{ .tool = "zig_build_options", .analysis_kind = "heuristic_build_option_scan", .capability_tier = "advisory_orientation", .confidence = "medium", .confidence_class = "orientation_only", .source_coverage = "build.zig option declarations in the workspace root.", .limitations = &.{"Only detects common std.Build option syntax; dynamic options may be missed."}, .verify_with = &.{"zig build --help"} },
     .{ .tool = "zig_file_owner", .analysis_kind = "heuristic_file_owner", .capability_tier = "advisory_orientation", .confidence = "medium", .confidence_class = "orientation_only", .source_coverage = "build.zig root_source_file references and the requested workspace file.", .limitations = &.{"Only exact root_source_file matches are high confidence."}, .verify_with = &.{ "zig ast-check", "zig build test" } },
     .{ .tool = "zig_import_resolve", .analysis_kind = "heuristic_import_resolve", .capability_tier = "advisory_orientation", .confidence = "medium", .confidence_class = "orientation_only", .source_coverage = "build.zig, build.zig.zon, and workspace-relative import candidates.", .limitations = &.{"Does not execute build.zig or compiler import resolution."}, .verify_with = &.{ "zig ast-check", "zig build test" } },
@@ -358,9 +358,16 @@ pub fn compilerBuildContractFor(tool_name: []const u8) ?Contract {
     return null;
 }
 
+/// Heuristic build-graph limitation when the configure run never started.
+pub const build_script_not_executed_limitation = "build.zig was not executed for this result.";
+/// Heuristic build-graph limitation when the configure run started and then
+/// failed (non-zero exit, timeout, output limit, or unreadable output).
+pub const build_script_may_have_executed_limitation = "build.zig may have executed: `zig build --print-configuration` was started before this heuristic fallback, so the build script's side effects may already have happened; the listed fields still come from the text scan.";
+
 /// Stamps the build-graph contract that matches the result's
-/// `evidence_source`. A heuristic result also gets the reason the compiler
-/// configuration was not used as a limitation.
+/// `evidence_source`. A heuristic result also gets, as limitations, whether
+/// build.zig ran (from `compiler_probe.executed_build_script`) and the reason
+/// the compiler configuration was not used.
 pub fn putBuildGraphMetadata(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, tool_name: []const u8) !void {
     const compiler_backed = if (obj.get("evidence_source")) |source|
         source == .string and std.mem.eql(u8, source.string, "compiler_backed")
@@ -373,8 +380,15 @@ pub fn putBuildGraphMetadata(allocator: std.mem.Allocator, obj: *std.json.Object
     try putContract(allocator, obj, contractFor(tool_name) orelse unreachable);
     const probe = obj.get("compiler_probe") orelse return;
     if (probe != .object) return;
+    const executed = if (probe.object.get("executed_build_script")) |flag| flag == .bool and flag.bool else false;
+    try appendLimitation(obj, .{ .string = if (executed) build_script_may_have_executed_limitation else build_script_not_executed_limitation });
     const reason = objectString(probe.object, "reason") orelse return;
     const note: std.json.Value = .{ .string = try std.fmt.allocPrint(allocator, "Compiler-backed build configuration not used: {s}", .{reason}) };
+    try appendLimitation(obj, note);
+}
+
+/// Appends `note` to the result's limitations and to evidence_basis.limitations.
+fn appendLimitation(obj: *std.json.ObjectMap, note: std.json.Value) !void {
     try appendToArrayField(obj, "limitations", note);
     if (obj.getPtr("evidence_basis")) |basis| {
         if (basis.* == .object) try appendToArrayField(&basis.object, "limitations", note);
