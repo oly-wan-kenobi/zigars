@@ -78,7 +78,8 @@ scenario server runs with `--http-no-auth`. The bearer gate is checked first,
 as the `zigars-bearer-auth` result: a second server started with
 `--http-token-file` must answer 401 with `WWW-Authenticate: Bearer
 realm="zigars"` without the token, add `error="invalid_token"` for a wrong
-token, and answer 200 with the right one.
+token, and answer 200 with the right one. With `--port N` the scenario server
+listens on N and the bearer-gate server on N+1.
 
 Three scenarios are skipped on purpose. zigars advertises `logging` and
 `resources.subscribe` only over stdio, because its HTTP transport answers each

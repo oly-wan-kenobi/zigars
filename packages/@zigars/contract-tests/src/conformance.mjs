@@ -29,7 +29,8 @@ const usage = `Usage: node src/conformance.mjs <zigars-binary> [fixture-dir] [op
 
   fixture-dir         Zig project copied into the server's temporary workspace
                       (default: fixtures/project).
-  --port N            Port for the zigars HTTP server (default: a free port).
+  --port N            Port for the zigars HTTP server (default: a free port);
+                      the bearer-gate check then uses port N+1.
   --scenario a,b,...  Scenarios to consider (default: ${GENERIC_SCENARIOS.join(",")}).
   --json FILE         Also write the results as JSON.
   --keep              Keep the temporary workspace and conformance results.
@@ -100,12 +101,11 @@ async function waitForInitialize(url, state, { token, timeoutMs = 30000 } = {}) 
  * `WWW-Authenticate: Bearer realm="zigars"` without the token, add
  * `error="invalid_token"` for a wrong one, and serve the right one.
  */
-async function checkBearerGate(bin, workspace, root) {
+async function checkBearerGate(bin, workspace, root, port) {
   const started = Date.now();
   const token = randomBytes(32).toString("hex");
   const tokenFile = join(root, "http-bearer.token");
   writeFileSync(tokenFile, `${token}\n`, { mode: 0o600 });
-  const port = await freePort();
   const url = `http://127.0.0.1:${port}/mcp`;
   const server = startServer(bin, port, workspace, ["--http-token-file", tokenFile]);
   const problems = [];
@@ -166,7 +166,8 @@ async function main() {
   if (!existsSync(CONFORMANCE_CLI)) throw new UsageError(`conformance CLI not found at ${CONFORMANCE_CLI}; run npm ci in ${PACKAGE_ROOT}`);
   const scenarios = values.scenario ? values.scenario.split(",").map((s) => s.trim()) : [...GENERIC_SCENARIOS];
   const port = values.port ? Number(values.port) : await freePort();
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new UsageError(`--port needs a TCP port number, got ${values.port}`);
+  if (!Number.isInteger(port) || port < 1 || port > 65534) throw new UsageError(`--port needs a TCP port number below 65535, got ${values.port}`);
+  const gatePort = values.port ? port + 1 : await freePort();
 
   const root = makeRunRoot("zigars-conformance-");
   const workspace = materializeWorkspace(fixture, root, "project");
@@ -178,7 +179,7 @@ async function main() {
 
   const results = [];
   console.log("\n=== zigars-bearer-auth");
-  results.push(await checkBearerGate(bin, workspace, root));
+  results.push(await checkBearerGate(bin, workspace, root, gatePort));
 
   // The conformance CLI cannot send an Authorization header, so the scenario
   // server runs without the bearer-token check.
