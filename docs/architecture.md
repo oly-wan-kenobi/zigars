@@ -212,9 +212,27 @@ The task methods are backed by retained zigars runtime jobs. `tasks/list`,
 process-local state returned by `zigars_job_start` and the job result tools. Runtime jobs record wall-clock creation and update times, so
 task `createdAt`/`lastUpdatedAt` are RFC 3339 UTC timestamps. The `tasks`
 capability advertises `list` and `cancel` only; task-augmented `tools/call` is
-not claimed because no tool declares `execution.taskSupport`. Resource subscriptions are acknowledged at the MCP protocol
-boundary and mirrored by inspectable zigars subscription tools; zigars does not
-claim a filesystem watcher.
+not claimed because no tool declares `execution.taskSupport`.
+
+Every advertised capability is one the server honors on that transport
+(`Server.deliversNotifications`). Registries are fixed at startup, so every
+`listChanged` is `false` and no `*/list_changed` notification exists. Over
+stdio, `logging` is real: bootstrap gives every copy of the runtime logger a
+shared `logging.Forwarder` and attaches the server to it, so ZLS and
+document-sync log lines from any thread become `notifications/message` once the
+handshake completes, filtered by `logging/setLevel`. `Server.forwardLog` builds
+the frame in a stack buffer and writes it under the send mutex only while
+forwarding is on; the message loop turns forwarding off under the same mutex
+before its allocators go away. Resource subscriptions
+(`src/adapters/mcp/server/resource_subscriptions.zig`) cover the resources
+bootstrap marks subscribable (`zigars://jobs`, `zigars://run/events`,
+`zigars://metrics`). A subscription stores a digest of the resource content;
+after each `tools/call` and `tasks/cancel` the thread that handled it re-reads
+the subscribed resources under the runtime lock and sends
+`notifications/resources/updated` for changed digests. zigars does not claim a
+filesystem watcher. The HTTP transport answers every POST with one JSON body
+and has no SSE stream, so its `initialize` omits `logging` and reports
+`resources.subscribe: false`.
 
 `tools/call`, `resources/read`, and `prompts/get` are the lifetime-sensitive
 paths. zigars handlers may return owned `mcp.tools.ToolResult`,
@@ -254,21 +272,37 @@ future client frame. Three kinds of threads cooperate:
   (manifest risk `executes_user_command`, `executes_project_code`, or
   `executes_backend`). It adopts a cancellation token whose flip the dispatcher
   controls.
+- While that worker runs, up to two side workers (`dispatch.max_side_workers`)
+  run read-only calls: tools whose derived `readOnlyHint` is true, so they
+  write nothing, run no command, project code, or backend (ZLS included), and
+  leave ZLS document state alone.
 
 Scheduling rules while a worker runs:
 
 | Request | Handling |
 |---|---|
-| `ping`, `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list`, `prompts/get`, `completion/complete`, `logging/setLevel`, subscriptions, notifications | Answered immediately on the dispatcher. |
-| `resources/read`, `tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel` | Need the runtime lock: answered immediately when it is free, otherwise parked FIFO and answered as soon as the worker releases it. |
-| `tools/call`, `shutdown` | Queued FIFO and started when the running call finishes. |
+| `ping`, `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list`, `prompts/get`, `completion/complete`, `logging/setLevel`, `resources/unsubscribe`, notifications | Answered immediately on the dispatcher. |
+| `resources/read`, `resources/subscribe`, `tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel` | Need the runtime lock: answered immediately when it is free, otherwise parked FIFO and answered as soon as the worker releases it. |
+| `tools/call` for a read-only tool, with nothing queued and a side slot free | Started at once on a side worker. |
+| Other `tools/call`, `shutdown` | Queued FIFO and started when the running calls (main and side) finish. |
 | `notifications/cancelled` | Flips the running call's token, or drops a still-queued call without a response; a cancel that arrives after completion is recorded as `completed_late`. |
 | Client responses | Routed to the worker awaiting that id (elicitation, sampling, roots), else cleared from pending bookkeeping. |
 
-Tool calls are serialized rather than run concurrently because the handlers
-share per-call runtime fields (`protocol_client`, `active_cancellation`), the
-ZLS session, and the runtime job/event rings, none of which are designed for two
-tool calls at once. Only one tool runs at a time, so those stay single-writer.
+Tool calls that write, run commands, or talk to ZLS are serialized: the
+handlers share the ZLS session and the runtime job/event rings, which are not
+designed for two such calls at once. Read-only calls may overlap the main
+worker because every tool handler, theirs included, runs under the runtime lock
+described below, so handler code never runs on two threads at once; the
+overlap is only with the main worker's blocking sections (a subprocess wait or
+a client round trip), which touch nothing but the main call's locals. The
+per-call runtime fields (`protocol_client`, `active_cancellation`) are written
+by each call's handler wrapper and read only while that handler builds its
+ports, all within one hold of the lock, so a side call cannot leak its token
+or client into the main call. A side call starts only when nothing is queued,
+so it never overtakes a call that arrived earlier, and at most two run at
+once. The single client round-trip slot is first come, first served: a second
+worker that needs it gets a `timeout` status naming the busy slot instead of
+displacing the first.
 
 The runtime lock (`dispatch.State.runtime_mutex`) makes the remaining overlap
 safe. Tool handlers run under it, as do the `resources/read` and `tasks/*`
@@ -280,6 +314,16 @@ and `tasks/*` are served while a `zig build` runs, but wait for a CPU-bound or
 ZLS-bound tool handler to finish. While a worker exists the dispatcher only
 `tryLock`s the runtime lock, so it keeps routing cancellations while the worker
 holds it.
+
+Progress rides on the same token. When the call carries
+`params._meta.progressToken`, the worker installs a progress hook on its
+cancellation state (`src/adapters/mcp/server/progress.zig`). The command runner
+reports a `cancellation.ProgressSample` (argv, elapsed time, stdout/stderr line
+and byte counts) on every poll of its subprocess, about every 50 ms, and the
+hook turns at most one sample per 2 seconds into `notifications/progress`,
+written by the worker thread through the send mutex while the runtime lock is
+released. The hook only runs inside the handler, so no progress follows the
+reply.
 
 Other shared state has its own narrow guard: every transport write goes through
 one send mutex, stderr diagnostics through a log mutex, outbound request ids,

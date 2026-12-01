@@ -111,8 +111,13 @@ sampling is unavailable.
 | Trust and release drift | `zigars_trust_report`, `zigars_command_provenance`, `zigars_clean_tree_gate`, `zigars_docs_drift_check`, `zigars_release_claim_check` |
 | Public adoption | `zigars_client_config_generate`, `zigars_adoption_pack`, `zigars_smoke_plan`, `zigars_conformance_report` |
 
-The full tool list and schemas are available from MCP `tools/list` and
-`zigars_capabilities` (`view: "arguments"` for argument schemas).
+The server registers the `core` profile by default (discovery, agent workflow,
+core Zig, formatting and edits, ZLS, and docs groups). Pass `--profile standard`
+to add static analysis, linting, and trust tools, or `--profile full` for every
+group above. From any profile, `zigars_tool_search` finds every tool with its
+schema and `zigars_tool_call` runs the read-only ones. The registered tool list
+and schemas are available from MCP `tools/list`; `zigars_capabilities` covers
+every tool (`view: "arguments"` for argument schemas).
 
 </details>
 
@@ -181,13 +186,16 @@ Common server arguments:
 | `--workspace <path>` | Workspace root zigars is allowed to serve. Prefer an absolute path. |
 | `--zig-path <path>` | Zig executable path when the client does not inherit your shell `PATH`. |
 | `--zls-path <path>` | ZLS executable path for language-server-backed tools. |
+| `--zlint-path <path>` | ZLint executable path for the optional lint backend. |
 | `--transport stdio\|http` | Transport. `@zigars/mcp` defaults to `stdio`. |
 | `--host 127.0.0.1` | Host for local HTTP mode. |
 | `--port 8080` | Port for local HTTP mode. |
 | `--cache-dir <path>` | zigars server cache directory. Different from the package launcher cache. |
 | `--timeout-ms <n>` | Default command timeout (30000). Long-running build/test tools default to 300000, or to this value when it is larger. |
 | `--zls-timeout-ms <n>` | ZLS request timeout. |
-| `--profile full\|core` | Tool surface: `full` (default) registers every tool, `core` the everyday subset. |
+| `--audit-log <workspace-path>` | Append a JSONL audit of MCP messages to a workspace path. Off by default. |
+| `--audit-log-mode metadata\|redacted\|full` | Audit detail: `metadata` (default) stores sizes and hashes, `redacted` masks secret-like fields, `full` records raw payloads and is meant only for local forensic debugging. |
+| `--profile core\|standard\|full` | Tool surface: `core` (default, 75 tools) is the everyday build, test, format, ZLS, docs, and agent workflow subset; `standard` (142) adds static analysis, lint, API, CI-report, and trust tools; `full` (262) registers every tool. `zigars_tool_search` and `zigars_tool_call` reach the rest from any profile. |
 | `--inherit-env` | Pass the full environment to zigars-managed commands instead of the default allowlist (`PATH`, `HOME`, locale, temp/cache dirs, `ZIG_*`, ...). |
 | `--allow-broad-workspace` | Serve a workspace that is the home directory or contains it. Without it the server refuses to start there; filesystem roots are always refused. |
 | `--backend-path <name>=<path>` | Repeatable. Executable for an optional per-call backend (`zvm`, `lldb`, `samply`, `tracy-capture`, `qemu-<arch>`, ...). Per-call path arguments must equal it. |
@@ -331,6 +339,18 @@ Startup sequence:
 | 6 | Extract `zigars` or `zigars.exe` into the user cache. |
 | 7 | Execute the cached binary with `shell:false`. |
 
+Each download attempt has a deadline: 30 seconds for `zigars-checksums.txt` and
+180 seconds for the archive, covering both the request and the body. A failed or
+timed-out attempt is retried up to three times in total. Set
+`ZIGARS_MCP_DOWNLOAD_TIMEOUT_MS` to a positive number of milliseconds to give
+the archive download more time on a slow link.
+
+The launcher stays in the foreground while zigars runs. When it receives
+`SIGINT`, `SIGTERM`, or `SIGHUP` (the signals MCP clients use to stop a
+server), it relays the signal to zigars (on Windows it terminates zigars),
+waits for zigars to exit, and exits with zigars' status, so stopping the
+client never leaves an orphaned zigars process behind.
+
 Default shim cache roots:
 
 | Platform | Cache root |
@@ -436,9 +456,13 @@ as `fetch`.
 <details>
 <summary>Extraction issues</summary>
 
-The shim extracts `.tar.gz` release archives with `tar`. If extraction fails,
-verify `tar` is available on `PATH`, clear the partial cache, and rerun the
-command.
+The shim extracts `.tar.gz` release archives with `tar`, run from a private
+temporary directory inside the shim cache. On Linux and macOS `tar` is looked
+up on `PATH`. On Windows the shim always runs the system
+`%SystemRoot%\System32\tar.exe` (included since Windows 10 version 1803) by
+absolute path, so a `tar.exe` in the client's working directory or earlier on
+`PATH` never runs. If extraction fails, verify that `tar` exists there, clear
+the partial cache, and rerun the command.
 
 </details>
 
@@ -495,9 +519,10 @@ Run from the package directory:
 
 ```sh
 cd packages/@zigars/mcp
-bun install
-bun run test:bun
+npm ci --ignore-scripts
 npm run test:node
+bun run test:bun
+git diff --exit-code -- dist
 npm pack --dry-run
 ```
 

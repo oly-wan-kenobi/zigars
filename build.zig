@@ -121,11 +121,21 @@ pub fn build(b: *std.Build) void {
     });
     const run_fuzz_tests = b.addRunArtifact(fuzz_tests);
 
+    // The cancellation primitives are a module of their own, so the other
+    // test binaries do not run their tests.
+    const cancellation_tests = b.addTest(.{
+        .name = "zigars-cancellation-tests",
+        .root_module = b.createModule(.{ .root_source_file = b.path("src/domain/cancellation.zig"), .target = target, .optimize = optimize }),
+        .use_llvm = true,
+    });
+    const run_cancellation_tests = b.addRunArtifact(cancellation_tests);
+
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_lib_tests.step);
     test_step.dependOn(&run_exe_tests.step);
     test_step.dependOn(&run_tools_tests.step);
     test_step.dependOn(&run_fuzz_tests.step);
+    test_step.dependOn(&run_cancellation_tests.step);
 
     const test_bin_dir: std.Build.Step.InstallArtifact.Options.Dir = .{ .override = .{ .custom = "test-bin" } };
     const install_lib_tests = b.addInstallArtifact(lib_tests, .{ .dest_dir = test_bin_dir });

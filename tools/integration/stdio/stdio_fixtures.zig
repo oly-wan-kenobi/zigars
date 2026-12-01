@@ -13,6 +13,7 @@ const smoke = @import("../smoke_support.zig");
 const stdio_core_fixtures = @import("stdio_core_fixtures.zig");
 const stdio_environment_fixtures = @import("stdio_environment_fixtures.zig");
 const stdio_protocol_fixtures = @import("stdio_protocol_fixtures.zig");
+const stdio_profile_fixtures = @import("stdio_profile_fixtures.zig");
 const stdio_runtime_ux_fixtures = @import("stdio_runtime_ux_fixtures.zig");
 const stdio_validation_workflow_fixtures = @import("stdio_validation_workflow_fixtures.zig");
 const Io = std.Io;
@@ -108,6 +109,8 @@ pub fn run(allocator: std.mem.Allocator, io: Io, self_arg0: []const u8, args: []
     if (!termOk(term)) return error.AssertionFailed;
     // Leak reports never change a Debug server's exit code; scan for them.
     try stderr_capture.expectNoLeaks(allocator, io, "stdio-fixtures");
+    // A second server without --profile must register only the core profile.
+    try stdio_profile_fixtures.runDefaultProfile(StdioClient, allocator, io, options.binary, options.zig_path, workspace);
     try stdoutWrite(io, "stdio fixtures ok\n");
 }
 
@@ -142,6 +145,10 @@ fn stdioServerArgv(
         workspace,
         "--transport",
         "stdio",
+        // The fixtures exercise every tool family, so register them all; the
+        // default (core) surface is checked by stdio_profile_fixtures.
+        "--profile",
+        "full",
         "--zig-path",
         options.zig_path,
         "--zls-path",
@@ -245,12 +252,14 @@ fn installFakeBackend(allocator: std.mem.Allocator, io: Io, workspace: []const u
 }
 
 /// Minimal JSON-RPC client bound to the spawned stdio server process.
-const StdioClient = struct {
+pub const StdioClient = struct {
     allocator: std.mem.Allocator,
     io: Io,
     child: *std.process.Child,
     next_id: i64,
     tool_calls: usize,
+    /// `notifications/resources/updated` frames seen while awaiting replies.
+    resource_updates: usize = 0,
 
     /// Drives initialization, resource/prompt checks, and the full stdio tool
     /// assertion suite against the child server.
@@ -261,60 +270,25 @@ const StdioClient = struct {
             const parsed = try std.json.parseFromSlice(JsonValue, self.allocator, init, .{});
             defer parsed.deinit();
             try smoke.expectStringEq(self.io, valueAt(parsed.value, "serverInfo.name").?.string, "zigars", "stdio initialize serverInfo.name");
-            try smoke.expectStringEq(self.io, valueAt(parsed.value, "zigars.trust_manifest.uri").?.string, "zigars://trust/manifest", "stdio initialize trust manifest URI");
+            try smoke.expectStringEq(self.io, try smoke.trustManifestUri(parsed.value), "zigars://trust/manifest", "stdio initialize trust manifest URI");
+            if (valueAt(parsed.value, "serverInfo.icons.0.src") == null) return error.AssertionFailed;
             // Task management is advertised; task-augmented tools/call is not.
             if (valueAt(parsed.value, "capabilities.tasks.cancel") == null) return error.AssertionFailed;
             if (valueAt(parsed.value, "capabilities.tasks.requests") != null) return error.AssertionFailed;
+            // stdio carries notifications: logging and subscriptions are real; no list changes.
+            if (valueAt(parsed.value, "capabilities.logging") == null) return error.AssertionFailed;
+            try smoke.expectJsonEq(self.io, valueAt(parsed.value, "capabilities.resources.subscribe").?, .{ .bool = true }, "capabilities.resources.subscribe");
+            try smoke.expectJsonEq(self.io, valueAt(parsed.value, "capabilities.resources.listChanged").?, .{ .bool = false }, "capabilities.resources.listChanged");
+            try smoke.expectJsonEq(self.io, valueAt(parsed.value, "capabilities.prompts.listChanged").?, .{ .bool = false }, "capabilities.prompts.listChanged");
         }
         try self.notify("notifications/initialized", null);
         try self.notify("notifications/cancelled", "{\"requestId\":999999,\"reason\":\"stdio smoke unknown request\"}");
 
         const tools = try self.request("tools/list", null);
         defer self.allocator.free(tools);
-        try self.expectTool(tools, "zig_format");
-        try self.expectTool(tools, "zig_flamegraph");
-        try self.expectTool(tools, "zig_toolchain_resolve");
-        try self.expectTool(tools, "zig_patch_preview");
-        try self.expectTool(tools, "zigars_context_pack");
-        try self.expectTool(tools, "zigars_validate_patch");
-        try self.expectTool(tools, "zigars_project_profile");
-        try self.expectTool(tools, "zigars_env_pack");
-        try self.expectTool(tools, "zigars_backend_conformance");
-        try self.expectTool(tools, "zigars_job_start");
-        try self.expectTool(tools, "zigars_resource_query");
-        try self.expectTool(tools, "zigars_workspace_map");
-        try self.expectTool(tools, "zigars_prompt_pack");
-        try self.expectTool(tools, "zig_test_select");
-        try self.expectTool(tools, "zig_decl_summary");
-        try self.expectTool(tools, "zig_lang_ref_search");
-        try self.expectTool(tools, "zig_import_cycles");
-        try self.expectTool(tools, "zig_test_name_resolve");
-        try self.expectTool(tools, "zig_test_fixture_inventory");
-        try self.expectTool(tools, "zig_safety_site_catalog");
-        try self.expectTool(tools, "zig_module_surface");
-        try self.expectTool(tools, "zig_symbol_dossier");
-        try self.expectTool(tools, "zig_insertion_sites");
-        try self.expectTool(tools, "zig_io_migration_scan");
-        try self.expectTool(tools, "zig_leak_triage");
-        try self.expectTool(tools, "zig_comptime_diagnose");
-        try self.expectTool(tools, "zig_memory_layout");
-        try self.expectTool(tools, "zig_unsafe_operations_audit");
-        try self.expectTool(tools, "zig_abi_layout_diff");
-        try self.expectTool(tools, "zigars_session_view");
-        try self.expectTool(tools, "zig_bench_regression_gate");
-        try self.expectTool(tools, "zig_zlint");
-        try self.expectTool(tools, "zig_zlint_fix");
-        try self.expectTool(tools, "zig_debug_plan");
-        try self.expectTool(tools, "zig_fuzz_plan");
-        try self.expectTool(tools, "zig_binary_size");
-        try self.expectTool(tools, "zig_flash_plan");
-        try self.expectTool(tools, "zig_deps_add");
-        try self.expectTool(tools, "zig_dependency_migrate");
-        try self.expectTool(tools, "zigars_adoption_pack");
-        try self.expectTool(tools, "zigars_client_config_generate");
-        try self.expectTool(tools, "zigars_smoke_plan");
-        try self.expectTool(tools, "zigars_conformance_report");
+        try stdio_profile_fixtures.expectFullProfileTools(self, tools);
         try stdio_protocol_fixtures.expectToolListContracts(self, tools);
+        try stdio_profile_fixtures.expectFullProfileMetaTools(self);
         try stdio_protocol_fixtures.expectPipelinedLiveness(self);
         try stdio_protocol_fixtures.expectEscapedStringIdRoundTrip(self);
 
@@ -519,6 +493,7 @@ const StdioClient = struct {
             defer self.allocator.free(line);
             const parsed = try std.json.parseFromSlice(JsonValue, self.allocator, line, .{});
             defer parsed.deinit();
+            if (valueAt(parsed.value, "method")) |m| self.resource_updates += @intFromBool(std.mem.eql(u8, m.string, "notifications/resources/updated"));
             const response_id = parsed.value.object.get("id") orelse continue;
             if (response_id == .integer and response_id.integer == id) {
                 if (parsed.value.object.get("error")) |_| return error.McpError;
@@ -529,7 +504,7 @@ const StdioClient = struct {
     }
 
     /// Sends a JSON-RPC notification with optional raw JSON params.
-    fn notify(self: *StdioClient, method: []const u8, params: ?[]const u8) !void {
+    pub fn notify(self: *StdioClient, method: []const u8, params: ?[]const u8) !void {
         const payload = if (params) |p|
             try std.fmt.allocPrint(self.allocator, "{{\"jsonrpc\":\"2.0\",\"method\":\"{s}\",\"params\":{s}}}\n", .{ method, p })
         else
@@ -594,7 +569,7 @@ const StdioClient = struct {
     }
 
     /// Asserts that `tools/list` output contains a tool with `name`.
-    fn expectTool(self: *StdioClient, tools_json: []const u8, name: []const u8) !void {
+    pub fn expectTool(self: *StdioClient, tools_json: []const u8, name: []const u8) !void {
         const parsed = try std.json.parseFromSlice(JsonValue, self.allocator, tools_json, .{});
         defer parsed.deinit();
         const tools = parsed.value.object.get("tools").?.array.items;

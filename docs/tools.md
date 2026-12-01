@@ -21,6 +21,36 @@ newline-separated text) is still accepted for compatibility. `zigars_capabilitie
 resource (the full catalog) remain catalog views for grouping, risk, planning,
 and discovery keywords.
 
+## Tool Profiles And Meta-Tools
+
+The `--profile` startup flag decides which tools are registered: `core`
+(default, 75 tools), `standard` (142), or `full` (262). Profiles nest, and the
+registered list never changes while the server runs, so `initialize`
+advertises `tools.listChanged: false`. The catalog views above, and the
+generated [tool index](tool-index.generated.md), cover every tool in every
+profile and name the profile of each group.
+
+Two discovery tools are registered in every profile:
+
+- `zigars_tool_search` searches all tools by keyword (`query`), `group`, and
+  `limit`. Every keyword must match the tool name, description, group, or group
+  keywords; name matches rank first. Each hit carries the same `name`, `title`,
+  `description`, `inputSchema`, and `annotations` a registered tool has in
+  `tools/list`, plus `group`, `registered`, `profile` (the smallest profile
+  that registers it), and `callable_via_tool_call`.
+- `zigars_tool_call` takes `name` and an `arguments` object and runs that tool
+  through its own argument validation, timeout defaults, and error envelopes,
+  returning its result unchanged. It only runs tools whose `readOnlyHint` is
+  true, that is, tools that write nothing, leave ZLS state alone, and run no
+  project code, user command, or backend. Any other tool is refused before it
+  runs with `code: "tool_requires_profile"` (or `tool_requires_direct_call` when
+  this server already registers it), `required_profile`, `restart_argument`
+  such as `--profile full`, and the `blocking_capabilities` that ruled it out.
+  Those tools stay behind a direct `tools/call`, where the client's permission
+  prompt applies.
+
+Both meta-tools are advertised read-only, idempotent, and non-destructive.
+
 ## Evidence Labels
 
 Public feature claims use this vocabulary:
@@ -364,11 +394,52 @@ resources remain workspace-bound.
 Symbols and imports use parser-backed Zig source analysis; diagnostics are
 read-only static placeholders with explicit cross-check guidance for compiler or
 ZLS-backed diagnostics.
+`resources/list` and `resources/templates/list` give each entry an
+identifier-style `name` (`trust-manifest`, `jobs`, `run-events`, `metrics`,
+`zls-status`, `file-imports`, ...) and a display `title`.
 
-Resource subscriptions are acknowledged through MCP and inspectable through
-`zigars_resource_subscribe` and `zigars_resource_unsubscribe`. They are
-process-local subscription records for client coordination; they do not start a
-filesystem watcher. `zigars_roots_sync`, `zigars_workspace_map`, and
+MCP resource subscriptions cover the runtime-state resources `zigars://jobs`,
+`zigars://run/events`, and `zigars://metrics`. After each `tools/call` or
+`tasks/cancel`, zigars re-reads every resource the client subscribed to and
+sends `notifications/resources/updated` for each one whose content changed,
+after the reply to that request. Subscribing to any other resource is refused
+with an `invalid params` error that lists the subscribable ones: zigars does
+not watch the filesystem, so it could not report changes to files or static
+documents. `zigars_resource_subscribe` and `zigars_resource_unsubscribe` keep
+separate, inspectable process-local subscription records for client
+coordination.
+
+Server capabilities depend on the transport. Over stdio, `initialize`
+advertises `logging` and `resources.subscribe`: runtime log lines (ZLS session
+warnings, ZLS stderr at `debug`, document sync failures) reach the client as
+`notifications/message` with `logger` set to `zigars/<component>`, filtered by
+`logging/setLevel` (default `info`); per-request protocol tracing stays on
+stderr. The built-in HTTP transport answers each POST with one JSON body and
+offers no SSE stream, so it cannot deliver notifications: it omits `logging`,
+reports `resources.subscribe: false`, and refuses `resources/subscribe`
+(`logging/setLevel` is still accepted). Registries never change after
+startup, so every `listChanged` flag is `false`.
+
+Long tool calls report progress over stdio. When a `tools/call` carries
+`params._meta.progressToken` (a string or an integer) and the tool runs a
+command (the cancellable tools: builds, tests, backends, project code), zigars
+sends `notifications/progress` for that token at most every 2 seconds while
+the command runs: `progress` is the elapsed time of the call in seconds and
+always increases, `total` is omitted because the end is unknown, and `message`
+names the command with its elapsed time and stdout/stderr line counts, for
+example `zig build: 6.0s, stdout 0 lines, stderr 5 lines`. Progress stops
+before the reply. Clients that reset their request timeout on progress (the
+TypeScript SDK's `resetTimeoutOnProgress`) can then wait out builds longer than
+their default timeout. Tools that do not run a command, calls without a token,
+and HTTP calls get no progress.
+
+While such a call runs over stdio, a call to a read-only tool (annotation
+`readOnlyHint: true`: no writes, no commands, no ZLS) is answered right away
+instead of waiting behind it, as long as no other call is already queued; up
+to two run at once. Other calls still wait their turn. See
+[architecture.md](architecture.md#request-concurrency).
+
+`zigars_roots_sync`, `zigars_workspace_map`, and
 `zigars_workspace_select` expose client root guidance while file tools continue
 to resolve paths inside the configured zigars workspace.
 

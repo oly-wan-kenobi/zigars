@@ -10,6 +10,12 @@ description: Use when investigating Zig performance regressions, benchmark slowd
 Use this skill when performance evidence must be designed, compared, and reported
 without overstating what a benchmark, coverage map, or profiler capture proves.
 
+Most tools this skill names are registered only when zigars runs with
+`--profile full`. If they are missing from the client's tool list, run the
+read-only ones through `zigars_tool_call` (find names with
+`zigars_tool_search`) and ask for zigars to be restarted with
+`--profile full` before using the ones that build, run, or write.
+
 ## Workflow
 
 1. Define the performance question: throughput, latency, allocation behavior,

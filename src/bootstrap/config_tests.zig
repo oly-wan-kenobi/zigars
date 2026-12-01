@@ -151,12 +151,19 @@ test "parse audit log defaults to metadata and rejects invalid audit inputs" {
     });
     try std.testing.expectEqual(.full, full.audit_log_mode);
 }
-test "parse selects tool profile and defaults to full" {
+test "parse selects tool profile and defaults to core" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
     const default_cfg = try parse(arena.allocator(), std.testing.io, &.{"zigars"});
-    try std.testing.expectEqual(ToolProfile.full, default_cfg.profile);
+    try std.testing.expectEqual(ToolProfile.core, default_cfg.profile);
+
+    const standard_cfg = try parse(arena.allocator(), std.testing.io, &.{
+        "zigars",
+        "--profile",
+        "standard",
+    });
+    try std.testing.expectEqual(ToolProfile.standard, standard_cfg.profile);
 
     const core_cfg = try parse(arena.allocator(), std.testing.io, &.{
         "zigars",
@@ -181,6 +188,36 @@ test "parse selects tool profile and defaults to full" {
         "zigars",
         "--profile",
     }));
+    try std.testing.expect(std.mem.indexOf(u8, usage(), "--profile core|standard|full") != null);
+    try std.testing.expect(std.mem.indexOf(u8, usage(), "zigars_tool_search") != null);
+}
+test "server instructions describe the registered profile and the meta-tools" {
+    for ([_]ToolProfile{ .core, .standard, .full }) |profile| {
+        const text = subject.serverInstructions(profile);
+        try std.testing.expect(std.mem.indexOf(u8, text, "zigars_tool_search") != null);
+        try std.testing.expect(std.mem.indexOf(u8, text, "apply=true") != null);
+    }
+    try std.testing.expect(std.mem.indexOf(u8, subject.serverInstructions(.core), "core tool profile") != null);
+    try std.testing.expect(std.mem.indexOf(u8, subject.serverInstructions(.core), "zigars_tool_call") != null);
+    try std.testing.expect(std.mem.indexOf(u8, subject.serverInstructions(.standard), "--profile full") != null);
+    try std.testing.expect(std.mem.indexOf(u8, subject.serverInstructions(.full), "every zigars tool") != null);
+    // Every profile carries the same first-call, evidence, and toolchain guidance.
+    for ([_]ToolProfile{ .core, .standard, .full }) |profile| {
+        const text = subject.serverInstructions(profile);
+        for ([_][]const u8{ "zigars_workspace_info", "zigars_doctor", "command-backed", "heuristic", "Zig 0.16.x and 0.17.x", "zigars://trust/manifest" }) |needle| {
+            try std.testing.expect(std.mem.indexOf(u8, text, needle) != null);
+        }
+    }
+}
+test "server icon is a base64 SVG data URI that decodes to the icon source" {
+    const prefix = "data:image/svg+xml;base64,";
+    try std.testing.expect(std.mem.startsWith(u8, subject.server_icon_data_uri, prefix));
+    const encoded = subject.server_icon_data_uri[prefix.len..];
+    var decoded: [512]u8 = undefined;
+    const len = try std.base64.standard.Decoder.calcSizeForSlice(encoded);
+    try std.base64.standard.Decoder.decode(decoded[0..len], encoded);
+    try std.testing.expectEqualStrings(subject.server_icon_svg, decoded[0..len]);
+    try std.testing.expect(std.mem.startsWith(u8, subject.server_icon_svg, "<svg xmlns=\"http://www.w3.org/2000/svg\""));
 }
 test "parse rejects empty path-like flag values" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -239,7 +276,10 @@ test "parse rejects unsubstituted launcher placeholders in flag values" {
     const cfg = try parse(arena.allocator(), std.testing.io, &.{ "zigars", "--zig-path", "/opt/${HOME}/zig" });
     try std.testing.expectEqualStrings("/opt/${HOME}/zig", cfg.zig_path);
     try std.testing.expect(subject.parseErrorHint(ParseError.UnexpandedPlaceholder) != null);
-    try std.testing.expect(std.mem.indexOf(u8, subject.parseErrorHint(ParseError.InvalidProfile).?, "core") != null);
+    const profile_hint = subject.parseErrorHint(ParseError.InvalidProfile).?;
+    for ([_][]const u8{ "core", "standard", "full" }) |name| {
+        try std.testing.expect(std.mem.indexOf(u8, profile_hint, name) != null);
+    }
     try std.testing.expect(subject.parseErrorHint(ParseError.UnknownArgument) == null);
 }
 test "parse rejects unsubstituted placeholders without leaking" {

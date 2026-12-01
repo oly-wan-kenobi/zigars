@@ -26,6 +26,9 @@ pub const HandlerModule = enum {
     performance,
     diagnostics,
     adoption,
+    /// Profile-independent meta-tools built from the whole dispatch table in
+    /// handlers.zig (src/adapters/mcp/meta_tools.zig).
+    meta,
 };
 
 /// Pair of adapter module and exported function name for a manifest tool id.
@@ -98,6 +101,8 @@ pub fn handlerFor(id: manifest.ToolId) HandlerRef {
         .zigars_http_status => .{ .module = .discovery, .name = "zigarsHttpStatus" },
         .zig_tool_plan => .{ .module = .discovery, .name = "zigToolPlan" },
         .zig_toolchain_resolve => .{ .module = .discovery, .name = "zigToolchainResolve" },
+        .zigars_tool_search => .{ .module = .meta, .name = "zigarsToolSearch" },
+        .zigars_tool_call => .{ .module = .meta, .name = "zigarsToolCall" },
         .zig_builtin_list => .{ .module = .docs, .name = "zigBuiltinList" },
         .zig_builtin_doc => .{ .module = .docs, .name = "zigBuiltinDoc" },
         .zig_std_search => .{ .module = .docs, .name = "zigStdSearch" },

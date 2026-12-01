@@ -107,17 +107,42 @@ not have `src/main.zig`, substitute an existing workspace-relative Zig file.
 ```text
 zigars_workspace_info
 zigars_doctor {"probe_backends":false}
-zig_imports {"file":"src/main.zig"}
+zig_check {"file":"src/main.zig"}
 zig_format {"file":"src/main.zig","apply":false}
-zigars_trust_report
+zigars_tool_search {"query":"import cycles","limit":3}
+zigars_tool_call {"name":"zig_import_cycles","arguments":{"limit":20}}
 resources/read {"uri":"zigars://trust/manifest"}
 ```
 
 This sequence verifies the served workspace, basic server health without
-optional backend probes, one parser-backed read-only insight, the preview-first
-source-write gate, the process trust posture, and the connection-time trust
-manifest linked from MCP `initialize`. The guided walkthrough is
-[docs/getting-started.md](docs/getting-started.md).
+optional backend probes, a compiler-backed syntax check, the preview-first
+source-write gate, reaching a read-only tool outside the default tool profile,
+and the connection-time trust manifest linked from MCP `initialize`. The guided
+walkthrough is [docs/getting-started.md](docs/getting-started.md).
+
+## Tool Profiles
+
+`--profile` picks which tools zigars registers. The list is fixed when the
+server starts and stays the same for every client and request.
+
+| Profile | Tools | `tools/list` size | Registers |
+|---|---|---|---|
+| `core` (default) | 75 | about 68 KB | discovery, build/test/check, formatting and transactional edits, ZLS code intelligence, docs, and agent workflows |
+| `standard` | 142 | about 157 KB | `core` plus static analysis, ZLint/zwanzig lint, public API lifecycle, CI reports, and trust/safety audits |
+| `full` | 262 | about 281 KB | every tool, adding toolchain and environment profiles, dependencies and security, releases, profiling and performance, runtime diagnostics, artifacts, observability, and rollout |
+
+Every profile registers two meta-tools. `zigars_tool_search` searches all
+tools, registered or not, and returns each one's name, description,
+`inputSchema`, annotations, group, and the smallest profile that registers it.
+`zigars_tool_call` runs a tool by name through the same argument validation,
+timeouts, and error envelopes as a direct call, but only when its
+`readOnlyHint` is true: it never runs a tool that writes, changes ZLS state, or
+runs project code, user commands, or backends. For any other tool it returns a
+structured `tool_requires_profile` error naming the `--profile` that registers
+it, so your client's own permission prompt still applies to those tools.
+Pass `--profile standard` or `--profile full` to register more tools directly.
+The per-group profile is listed in
+[docs/tool-index.generated.md](docs/tool-index.generated.md).
 
 ## Thin CLI Mode
 
@@ -207,7 +232,7 @@ The install dialog asks for:
 |---|---|---|
 | Zig workspace | none (required) | Pick the Zig project directory itself. zigars refuses to start on your home directory, a directory that contains it, or a drive root. |
 | Zig executable | `zig` | Zig `0.17.1` (projects on Zig `0.16.x` are also supported). Claude Desktop launched from the Dock, Finder, or Start menu usually does not see your shell `PATH`, so pick the zig binary (for example `/opt/homebrew/bin/zig` or `C:\zig\zig.exe`) unless zig is on the `PATH` Claude Desktop sees. |
-| Tool profile | `core` | `core` registers the everyday build, test, format, ZLS, docs, and agent workflow tools; `full` registers every tool. |
+| Tool profile | `core` | `core` registers the everyday build, test, format, ZLS, docs, and agent workflow tools; `standard` adds static analysis, lint, API, CI-report, and trust tools; `full` registers every tool. See [Tool Profiles](#tool-profiles). |
 
 Optional backends such as ZLS can be configured through the npm shim or a
 direct binary setup when needed.
@@ -419,7 +444,7 @@ Options:
 --cache-dir <path>
 --timeout-ms <n>
 --zls-timeout-ms <n>
---profile full|core
+--profile core|standard|full   (default core; see Tool Profiles)
 --inherit-env
 --allow-broad-workspace
 --backend-path <name>=<path>   (repeatable)
@@ -555,7 +580,8 @@ optional-backend support is claimed only from a release evidence artifact.
 - Discovery/meta: `zigars_capabilities`, `zigars_backend_catalog`,
   `zigars_doctor`,
   `zigars_workspace_info`, `zigars_metrics`, `zigars_http_status`,
-  `zig_tool_plan`, `zig_toolchain_resolve`
+  `zig_tool_plan`, `zig_toolchain_resolve`, `zigars_tool_search`,
+  `zigars_tool_call`
 - Agent workflows: `zigars_context_pack`, `zigars_next_action`,
   `zigars_agent_guide`, `zigars_validate_patch`,
   `zigars_failure_fusion`,
@@ -673,11 +699,13 @@ optional-backend support is claimed only from a release evidence artifact.
   unobserved optional-backend support.
 
 Standard MCP `tools/list` publishes each registered argument schema with
-properties, required fields, defaults, enums, and path hints.
-`zigars_capabilities` complements that with a compact index of groups,
-intents, and discovery keywords (`view: "index"`, the default) and, on
-request, risk (`view: "arguments"`), planning (`view: "planning"`), and backend
-setup metadata (`view: "full"`).
+properties, required fields, defaults, enums, and path hints for the tools the
+active [tool profile](#tool-profiles) registers. `zigars_capabilities`
+complements that with a compact index of groups, intents, and discovery
+keywords for every tool (`view: "index"`, the default) and, on request, risk
+(`view: "arguments"`), planning (`view: "planning"`), and backend setup
+metadata (`view: "full"`). `zigars_tool_search` returns the full `inputSchema`
+of any tool, registered or not.
 
 The server imports the vendored `mcp` module (a trimmed copy of `mcp.zig` 0.0.5
 under `src/adapters/mcp/protocol/`) for protocol types, JSON-RPC helpers,

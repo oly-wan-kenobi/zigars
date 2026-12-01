@@ -35,6 +35,26 @@ bounded backend probes used by `zigars_doctor`. Doctor findings can report
 `ok=false` inside JSON while the process still exits successfully when the
 command itself ran.
 
+## Server Mode Tool Profile
+
+`--profile` applies to server mode only; the CLI commands above ignore it.
+In server mode it fixes which MCP tools are registered for the life of the
+process:
+
+```sh
+zigars --workspace /absolute/path/to/zig/project                     # core (default): 75 tools
+zigars --workspace /absolute/path/to/zig/project --profile standard  # 142 tools
+zigars --workspace /absolute/path/to/zig/project --profile full      # 262 tools
+```
+
+`core` registers discovery, build/test/check, formatting and edits, ZLS, docs,
+and agent workflow tools; `standard` adds static analysis, lint, public API,
+CI-report, and trust tools; `full` registers every tool. Every profile
+registers `zigars_tool_search` (searches all tools) and `zigars_tool_call`
+(runs read-only tools the profile does not register). An unknown value exits
+with `--profile accepts core (the default), standard, or full`. See
+[Tool Profiles](../README.md#tool-profiles).
+
 ## Exit Codes
 
 | Code | Meaning |

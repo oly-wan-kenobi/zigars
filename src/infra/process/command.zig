@@ -146,6 +146,7 @@ pub fn runWithOutputLimitCancellableEnv(
     var stderr_truncated = false;
     var term: std.process.Child.Term = .{ .unknown = 0 };
     const deadline = CommandDeadline.start(io, timeout_ms);
+    var progress: ProgressCounter = .{ .argv = argv };
 
     while (true) {
         if (isCancelled(token)) {
@@ -154,6 +155,7 @@ pub fn runWithOutputLimitCancellableEnv(
             child_active = false;
             return error.Cancelled;
         }
+        if (token) |value| progress.report(value, stdout_reader.buffered(), stderr_reader.buffered(), deadline.elapsedMs(io));
         const remaining_ms = deadline.remainingMs(io) orelse return error.Timeout;
         // With a cancellation token, cap the wait to the poll interval so a quiet
         // subprocess still wakes the loop to observe a cancellation; otherwise wait
@@ -196,6 +198,7 @@ pub fn runWithOutputLimitCancellableEnv(
                 child_active = false;
                 return error.Cancelled;
             }
+            if (token) |value| progress.report(value, stdout_reader.buffered(), stderr_reader.buffered(), deadline.elapsedMs(io));
             // The deferred terminate stops the tree on timeout.
             const remaining_ms = deadline.remainingMs(io) orelse return error.Timeout;
             try io.sleep(std.Io.Duration.fromMilliseconds(@min(poll_ms, remaining_ms)), .awake);
@@ -223,6 +226,40 @@ pub fn runWithOutputLimitCancellableEnv(
         .duration_ms = deadline.elapsedMs(io),
     };
 }
+
+/// Counts captured output lines incrementally and reports them through the
+/// cancellation token while the caller waits on the subprocess.
+const ProgressCounter = struct {
+    argv: []const []const u8,
+    stdout: LineCount = .{},
+    stderr: LineCount = .{},
+
+    const LineCount = struct {
+        scanned: usize = 0,
+        lines: u64 = 0,
+
+        /// Counts newlines in bytes captured since the previous call. Capture
+        /// only grows (nothing is consumed while the child runs).
+        fn update(self: *LineCount, captured: []const u8) void {
+            if (captured.len <= self.scanned) return;
+            self.lines += std.mem.countScalar(u8, captured[self.scanned..], '\n');
+            self.scanned = captured.len;
+        }
+    };
+
+    fn report(self: *ProgressCounter, token: cancellation.Token, stdout: []const u8, stderr: []const u8, elapsed_ms: i64) void {
+        self.stdout.update(stdout);
+        self.stderr.update(stderr);
+        token.reportProgress(.{
+            .argv = self.argv,
+            .elapsed_ms = @intCast(@max(0, elapsed_ms)),
+            .stdout_lines = self.stdout.lines,
+            .stderr_lines = self.stderr.lines,
+            .stdout_bytes = stdout.len,
+            .stderr_bytes = stderr.len,
+        });
+    }
+};
 
 fn isCancelled(token: ?cancellation.Token) bool {
     return if (token) |value| value.isCancelled() else false;

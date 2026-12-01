@@ -1,0 +1,21 @@
+{
+  "name": "@zigars/contract-tests",
+  "version": "0.0.0",
+  "private": true,
+  "description": "MCP SDK contract tests and official conformance scenarios for the zigars server (CI only, never published)",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "contract": "node src/contract.mjs",
+    "conformance": "node src/conformance.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/conformance": "0.1.16",
+    "@modelcontextprotocol/sdk": "1.32.2"
+  }
+}

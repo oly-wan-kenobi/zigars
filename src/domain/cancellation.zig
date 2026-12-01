@@ -2,7 +2,9 @@
 //! Callers check Token.isCancelled at yield points; no thread signaling is used.
 //! Long blocking waits (subprocess output, client round trips) are bracketed by
 //! Token.beginBlocking/endBlocking so the owner can release shared runtime
-//! state for the duration of the wait.
+//! state for the duration of the wait. Work that waits on a subprocess also
+//! reports ProgressSample values through Token.reportProgress, which the owner
+//! may turn into client-visible progress.
 
 const std = @import("std");
 
@@ -24,6 +26,8 @@ pub const Token = struct {
         begin_blocking: ?*const fn (*anyopaque) void = null,
         /// Optional: called after the blocking wait, before shared state is touched again.
         end_blocking: ?*const fn (*anyopaque) void = null,
+        /// Optional: receives progress samples from work that polls a subprocess.
+        report_progress: ?*const fn (*anyopaque, ProgressSample) void = null,
     };
 
     /// Returns true when cancellation has been requested.
@@ -57,6 +61,35 @@ pub const Token = struct {
         const ptr = self.ptr orelse return;
         if (vtable.end_blocking) |end| end(ptr);
     }
+
+    /// Reports how a running subprocess is doing. Called often (every poll of
+    /// the subprocess); the owner decides how often to pass it on. A no-op for
+    /// tokens without a progress hook.
+    pub fn reportProgress(self: Token, sample: ProgressSample) void {
+        const vtable = self.vtable orelse return;
+        const ptr = self.ptr orelse return;
+        if (vtable.report_progress) |report| report(ptr, sample);
+    }
+};
+
+/// Snapshot of a running subprocess, reported while the caller waits on it.
+/// `argv` is borrowed for the duration of the report call.
+pub const ProgressSample = struct {
+    argv: []const []const u8,
+    /// Time since the subprocess started.
+    elapsed_ms: u64,
+    /// Complete lines (newline count) and bytes captured so far per stream.
+    stdout_lines: u64 = 0,
+    stderr_lines: u64 = 0,
+    stdout_bytes: u64 = 0,
+    stderr_bytes: u64 = 0,
+};
+
+/// Owner callback that receives progress samples on the token holder's thread.
+/// `context` is borrowed and must outlive the State that carries the hook.
+pub const ProgressHook = struct {
+    context: *anyopaque,
+    report: *const fn (*anyopaque, ProgressSample) void,
 };
 
 /// Optional owner callbacks run around blocking sections of the token holder.
@@ -83,6 +116,8 @@ pub const State = struct {
     reason_len: usize = 0,
     /// Set by the owner before the token is handed out; never changed afterwards.
     blocking_hook: ?BlockingHook = null,
+    /// Set by the owner before the token is handed out; never changed afterwards.
+    progress_hook: ?ProgressHook = null,
 
     /// Projects this state as a borrowed token.
     /// The token must not outlive this State instance.
@@ -95,6 +130,7 @@ pub const State = struct {
                 .reason = reason,
                 .begin_blocking = beginBlocking,
                 .end_blocking = endBlocking,
+                .report_progress = reportProgress,
             },
         };
     }
@@ -134,6 +170,12 @@ pub const State = struct {
         const self: *State = @ptrCast(@alignCast(ptr));
         const hook = self.blocking_hook orelse return;
         hook.end(hook.context);
+    }
+
+    fn reportProgress(ptr: *anyopaque, sample: ProgressSample) void {
+        const self: *State = @ptrCast(@alignCast(ptr));
+        const hook = self.progress_hook orelse return;
+        hook.report(hook.context, sample);
     }
 };
 
@@ -180,4 +222,29 @@ test "blocking hooks run only when the owner installs them" {
     token_value.endBlocking();
     try std.testing.expectEqual(@as(usize, 1), counter.begins);
     try std.testing.expectEqual(@as(usize, 1), counter.ends);
+}
+
+test "progress samples reach the owner hook only when one is installed" {
+    const Recorder = struct {
+        reports: usize = 0,
+        last_stderr_lines: u64 = 0,
+
+        fn report(ctx: *anyopaque, sample: ProgressSample) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.reports += 1;
+            self.last_stderr_lines = sample.stderr_lines;
+        }
+    };
+    const sample: ProgressSample = .{ .argv = &.{ "zig", "build" }, .elapsed_ms = 2500, .stderr_lines = 7 };
+
+    const empty: Token = .{};
+    empty.reportProgress(sample);
+    var plain = State{};
+    plain.token().reportProgress(sample);
+
+    var recorder: Recorder = .{};
+    var hooked = State{ .progress_hook = .{ .context = &recorder, .report = Recorder.report } };
+    hooked.token().reportProgress(sample);
+    try std.testing.expectEqual(@as(usize, 1), recorder.reports);
+    try std.testing.expectEqual(@as(u64, 7), recorder.last_stderr_lines);
 }

@@ -5,9 +5,10 @@ Before publishing, run the same gate CI uses and the release-asset gate:
 ```sh
 zig build release-check
 zig build dist release-asset-smoke
+npm --prefix packages/@zigars/mcp ci --ignore-scripts
 npm --prefix packages/@zigars/mcp test
 (cd packages/@zigars/mcp && npm pack --dry-run)
-npm --prefix packages/@zigars/mcpb ci
+npm --prefix packages/@zigars/mcpb ci --ignore-scripts
 npm --prefix packages/@zigars/mcpb run pack
 ```
 
@@ -161,7 +162,11 @@ live in `tools/release/release_rules.zig`, and its checker lives in
 - ignored-error hygiene for LSP, smoke, fixture, fake-backend, release-check,
   and CLI helper paths;
 - workflow permission minima, including read-only contents for CI/conformance
-  workflows and write/id-token/attestation permissions for release publishing;
+  workflows and write/id-token/attestation permissions for release publishing,
+  plus the release workflow's job split, `release` environment, unpersisted
+  checkout credentials, and lockfile installs without lifecycle scripts;
+- action pinning: every `uses:` in `.github/workflows/` names a full
+  40-character commit SHA (or a local `./` action);
 - structured tool, resource, and CLI error contract scans;
 - static-analysis capability tier and source-read-only/apply-gated write
   checks;
@@ -179,8 +184,11 @@ and runs `zigars --version` from it.
 writes MCPB desktop bundles plus `zigars-mcpb-checksums.txt` under `dist/assets`.
 The package is TypeScript; the npm/Node path compiles `src/build.ts` to
 `dist/build.js`, while `bun run --cwd packages/@zigars/mcpb pack:bun` runs the
-same TypeScript source directly. The scripts use `@anthropic-ai/mcpb` to run
-`mcpb validate`, `mcpb pack`, and `mcpb info`. Use
+same TypeScript source directly. The scripts run `mcpb validate`, `mcpb pack`,
+and `mcpb info` from the `@anthropic-ai/mcpb` devDependency, pinned to an exact
+version in `package.json` and locked by `package-lock.json` and `bun.lock`; the
+build refuses to run when the installed CLI differs from the pin and never
+downloads one at run time. Use
 `npm --prefix packages/@zigars/mcpb run sign:dev` for a self-signed development
 bundle only; production `fileSha256` values must be computed from the exact
 final `.mcpb` files that will be published.
@@ -194,15 +202,19 @@ final `.mcpb` files that will be published.
 5. Run npm package checks:
 
 ```sh
+npm --prefix packages/@zigars/mcp ci --ignore-scripts
 npm --prefix packages/@zigars/mcp test
 npm --prefix packages/@zigars/mcp run test:node
+git diff --exit-code -- packages/@zigars/mcp/dist
 (cd packages/@zigars/mcp && npm pack --dry-run)
+npm --prefix packages/@zigars/skills ci --ignore-scripts
+npm --prefix packages/@zigars/skills test
 ```
 
 6. Build and inspect MCPB artifacts:
 
 ```sh
-npm --prefix packages/@zigars/mcpb ci
+npm --prefix packages/@zigars/mcpb ci --ignore-scripts
 npm --prefix packages/@zigars/mcpb run pack
 unzip -l dist/assets/zigars-darwin-universal.mcpb
 unzip -l dist/assets/zigars-linux-x64.mcpb
@@ -244,12 +256,20 @@ provide CPU architecture selectors.
    validation status. If the manual backend conformance script or workflow did
    not run, say `not run` instead of implying coverage.
 12. Confirm the tag and GitHub release do not already exist.
-13. Confirm the `NPM_TOKEN` repository secret is configured: a granular npm
-   automation token with publish access to the `@zigars` scope. The tag
-   workflow uses it to publish `@zigars/mcp` and `@zigars/skills`. npm
-   provenance requires a public repository; while the repository is private
-   the workflow skips npm publishing and the packages must not be claimed as
-   installable.
+13. Confirm npm publishing credentials. The preferred path is npm trusted
+   publishing: on npmjs.com, add a trusted publisher to `@zigars/mcp` and to
+   `@zigars/skills` with repository `oly-wan-kenobi/zigars`, workflow
+   `release.yml`, and environment `release`. The publish job requests an
+   OIDC token (`id-token: write`) and installs npm 11.6.2, which exchanges it
+   for a short-lived publish token. Until trusted publishing is configured, npm
+   falls back to the `NPM_TOKEN` secret (a granular token with publish access
+   to the `@zigars` scope), exposed as `NODE_AUTH_TOKEN`; delete that secret
+   once a trusted-publishing release has succeeded. npm provenance requires a
+   public repository; while the repository is private the workflow skips npm
+   publishing and the packages must not be claimed as installable.
+   Also confirm the `release` environment exists (Settings > Environments;
+   GitHub creates it on first use) and has the required reviewers who must
+   approve each publication.
 14. Tag the release:
 
 ```sh
@@ -258,19 +278,41 @@ git tag -a "v${version}" -m "zigars ${version}"
 git push origin "v${version}"
 ```
 
-The normal tag workflow first verifies the tag version against
-`zig build version` and both npm package manifests, reruns
-`zig build release-check`, runs `zig build dist release-asset-smoke`, builds
-MCPB bundles, publishes Linux, macOS, and Windows archives, publishes
-`zigars-checksums.txt`, `zigars-mcpb-checksums.txt`, and the `.mcpb` files, and
-creates GitHub provenance attestations from the checksum file when GitHub
-supports attestations for the repository. After the GitHub release upload it
-runs the npm package tests and publishes `@zigars/mcp` and `@zigars/skills`
-with npm provenance (`npm publish --provenance --access public`), in that
-order, so release assets exist before any npm version becomes installable. User-owned private repositories cannot persist GitHub attestations,
-so the workflow skips that step there and the release notes must not claim
-provenance attestations. GitHub Actions are pinned to commit SHAs in the
-workflow; update the adjacent tag comments when bumping an action.
+The tag workflow (`.github/workflows/release.yml`) runs four jobs:
+
+1. `build` (token: `contents: read`, checkout credentials not persisted)
+   generates an SPDX SBOM of the tagged source tree with `anchore/sbom-action`,
+   verifies the tag against `zig build version`, every npm package manifest,
+   and `server.json`, reruns `zig build release-check`, runs
+   `zig build dist release-asset-smoke`, builds the MCPB bundles, runs the npm
+   package tests from lockfiles with `npm ci --ignore-scripts`, checks that
+   `packages/@zigars/mcp/dist` matches its TypeScript source, packs both npm
+   tarballs, and uploads everything as workflow artifacts.
+2. `attest` (`id-token: write`, `attestations: write`) downloads the release
+   assets and creates one build-provenance attestation covering every archive,
+   every `.mcpb` bundle, `zigars-checksums.txt`,
+   `zigars-mcpb-checksums.txt`, and `zigars-sbom.spdx.json`. It runs no
+   repository code. User-owned private repositories cannot persist GitHub
+   attestations, so the job is skipped there and the release notes must not
+   claim provenance attestations.
+3. `release` (environment `release`, `contents: write`) uploads the archives,
+   bundles, checksum files, and SBOM to the GitHub release, then verifies that
+   the published release serves every archive the npm launcher resolves with a
+   matching checksum.
+4. `publish-npm` (environment `release`, `id-token: write`) publishes the
+   exact `@zigars/mcp` and `@zigars/skills` tarballs the build job tested, in
+   that order, with `npm publish --provenance --access public`, after the
+   GitHub release exists, so release assets exist before any npm version
+   becomes installable.
+
+GitHub Actions are pinned to full commit SHAs with the version in a trailing
+`# vX.Y.Z` comment on the same line, and `zig build artifact-hygiene` rejects an
+unpinned `uses:`. Dependabot (`.github/dependabot.yml`) proposes weekly bumps
+and updates the SHA and the comment together.
+
+After the npm packages are public, publish the MCP Registry entry by hand with
+the `mcp-publisher` steps in
+[distribution.md](distribution.md#mcp-registry).
 
 The manual `Release Readiness` and `Backend Conformance` workflows expose an
 optional `setup_command` `workflow_dispatch` input that is interpolated directly
@@ -310,10 +352,15 @@ Release assets are named:
 - `zigars-aarch64-macos.tar.gz`
 - `zigars-x86_64-windows-gnu.tar.gz`
 - `zigars-aarch64-windows-gnu.tar.gz`
+- `zigars-checksums.txt`
 - `zigars-darwin-universal.mcpb`
 - `zigars-linux-x64.mcpb`
 - `zigars-windows-x64.mcpb`
 - `zigars-mcpb-checksums.txt`
+- `zigars-sbom.spdx.json`
+
+See [SECURITY.md](../SECURITY.md#verifying-releases) for how users verify
+these files.
 
 ## Package Hygiene
 

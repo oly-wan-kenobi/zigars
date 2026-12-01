@@ -2,16 +2,27 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import type * as childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import packageJson from "../package.json";
-import { run, type RunOptions } from "../src/cli";
+import { FORWARDED_SIGNALS, run, type RunOptions } from "../src/cli";
 
 async function captureRun(argv: string[], options: RunOptions = {}) {
   let stdout = "";
   let stderr = "";
   const originalStdoutWrite = process.stdout.write.bind(process.stdout);
-  process.stdout.write = ((chunk: string | Uint8Array) => { stdout += chunk.toString(); return true; }) as typeof process.stdout.write;
+  // Under `node --test` with several files, each file runs in a worker that
+  // streams binary-serialized result frames over its stdout, and a frame can
+  // land while this run is pending. Those frames are Buffers; the launcher
+  // only ever writes text, so only string chunks are attributed to it.
+  process.stdout.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+    if (typeof chunk !== "string") {
+      return (originalStdoutWrite as (...args: unknown[]) => boolean)(chunk, ...rest);
+    }
+    stdout += chunk;
+    return true;
+  }) as typeof process.stdout.write;
   try {
     const code = await run(argv, {
       platform: "linux",
@@ -117,4 +128,128 @@ test("bin entrypoint runs the CLI wrapper", () => {
   assert.equal(result.status, 0);
   assert.equal(result.stdout, "");
   assert.match(result.stderr, /Usage: zigars-mcp/);
+});
+
+// Unlike captureRun, this leaves process.stdout alone: these runs stay pending
+// across event-loop turns, and under `node --test` the test runner's own
+// result frames travel over the worker's stdout in the meantime.
+async function runCapturingStderr(argv: string[], options: RunOptions) {
+  let stderr = "";
+  const code = await run(argv, {
+    platform: "linux",
+    arch: "x64",
+    ...options,
+    stderr: { write: (chunk: string | Uint8Array) => { stderr += chunk.toString(); return true; } },
+  });
+  return { code, stderr };
+}
+
+class FakeChild extends EventEmitter {
+  exitCode: number | null = null;
+  signalCode: NodeJS.Signals | null = null;
+  kills: string[] = [];
+
+  kill(signal: NodeJS.Signals) {
+    this.kills.push(signal);
+    process.nextTick(() => {
+      this.signalCode = signal;
+      this.emit("exit", null, signal);
+    });
+    return true;
+  }
+}
+
+async function waitForListener(source: EventEmitter, signal: string) {
+  for (let i = 0; i < 1000 && source.listenerCount(signal) === 0; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(source.listenerCount(signal), 1, `no ${signal} listener was installed`);
+}
+
+for (const signal of FORWARDED_SIGNALS) {
+  test(`forwards ${signal} to the zigars child and reports its signal exit`, async () => {
+    const signalSource = new EventEmitter();
+    const child = new FakeChild();
+    const pending = runCapturingStderr(["--workspace", "/tmp/example"], {
+      installZigars: async () => "/cache/zigars",
+      spawn: () => child as unknown as childProcess.ChildProcess,
+      stdio: "pipe",
+      signalSource,
+    });
+
+    await waitForListener(signalSource, signal);
+    signalSource.emit(signal);
+    const result = await pending;
+
+    assert.deepEqual(child.kills, [signal]);
+    assert.equal(result.code, 128 + (os.constants.signals[signal] ?? 0));
+    for (const forwarded of FORWARDED_SIGNALS) {
+      assert.equal(signalSource.listenerCount(forwarded), 0, `${forwarded} listener leaked after exit`);
+    }
+  });
+}
+
+test("sends SIGTERM for every forwarded signal on Windows", async () => {
+  const signalSource = new EventEmitter();
+  const child = new FakeChild();
+  const pending = runCapturingStderr(["--workspace", "C:\\project"], {
+    platform: "win32",
+    arch: "x64",
+    installZigars: async (target) => {
+      assert.equal(target.executableName, "zigars.exe");
+      return "C:\\cache\\zigars.exe";
+    },
+    spawn: () => child as unknown as childProcess.ChildProcess,
+    stdio: "pipe",
+    signalSource,
+  });
+
+  await waitForListener(signalSource, "SIGHUP");
+  signalSource.emit("SIGHUP");
+  await pending;
+
+  assert.deepEqual(child.kills, ["SIGTERM"]);
+});
+
+test("does not signal a child that already exited and removes listeners", async () => {
+  const signalSource = new EventEmitter();
+  const child = new FakeChild();
+  const pending = runCapturingStderr(["--workspace", "/tmp/example"], {
+    installZigars: async () => "/cache/zigars",
+    spawn: () => child as unknown as childProcess.ChildProcess,
+    stdio: "pipe",
+    signalSource,
+  });
+
+  await waitForListener(signalSource, "SIGTERM");
+  child.exitCode = 0;
+  signalSource.emit("SIGTERM");
+  child.emit("exit", 0, null);
+  const result = await pending;
+
+  assert.equal(result.code, 0);
+  assert.deepEqual(child.kills, []);
+  assert.equal(signalSource.listenerCount("SIGTERM"), 0);
+});
+
+test("removes signal listeners when the child fails to spawn", async () => {
+  const signalSource = new EventEmitter();
+  const child = new FakeChild();
+  const pending = runCapturingStderr(["--workspace", "/tmp/example"], {
+    installZigars: async () => "/cache/zigars",
+    spawn: () => {
+      process.nextTick(() => child.emit("error", new Error("spawn /cache/zigars ENOENT")));
+      return child as unknown as childProcess.ChildProcess;
+    },
+    stdio: "pipe",
+    signalSource,
+  });
+
+  const result = await pending;
+
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /ENOENT/);
+  for (const forwarded of FORWARDED_SIGNALS) {
+    assert.equal(signalSource.listenerCount(forwarded), 0);
+  }
 });

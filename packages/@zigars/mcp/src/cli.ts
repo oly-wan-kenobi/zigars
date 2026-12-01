@@ -25,13 +25,54 @@ function signalExitCode(signal: NodeJS.Signals | null): number {
   return typeof signalNumber === "number" ? 128 + signalNumber : 1;
 }
 
-function waitForChild(child: childProcess.ChildProcess): Promise<number> {
-  return new Promise((resolve, reject) => {
+/** Termination signals the launcher relays to the zigars child. */
+export const FORWARDED_SIGNALS: readonly NodeJS.Signals[] = Object.freeze(["SIGINT", "SIGTERM", "SIGHUP"]);
+
+type SignalSource = Pick<NodeJS.EventEmitter, "on" | "removeListener">;
+
+// MCP clients usually stop a server by signalling the process they started,
+// which is this launcher. Installing a handler also stops Node from exiting on
+// the signal, so the launcher stays up until zigars has exited and reports its
+// status instead of leaving an orphaned server behind.
+function forwardSignals(
+  child: childProcess.ChildProcess,
+  source: SignalSource,
+  platform: NodeJS.Platform | string,
+): () => void {
+  const handlers = FORWARDED_SIGNALS.map((signal) => {
+    const handler = () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          // Windows has no POSIX signals: Node rejects SIGHUP there and
+          // terminates the process for SIGTERM, so always send SIGTERM.
+          child.kill(platform === "win32" ? "SIGTERM" : signal);
+        } catch {
+          // The child exited between the check and the kill.
+        }
+      }
+    };
+    source.on(signal, handler);
+    return [signal, handler] as const;
+  });
+  return () => {
+    for (const [signal, handler] of handlers) {
+      source.removeListener(signal, handler);
+    }
+  };
+}
+
+function waitForChild(
+  child: childProcess.ChildProcess,
+  signalSource: SignalSource,
+  platform: NodeJS.Platform | string,
+): Promise<number> {
+  const stopForwarding = forwardSignals(child, signalSource, platform);
+  return new Promise<number>((resolve, reject) => {
     child.once("error", reject);
     child.once("exit", (code, signal) => {
       resolve(code ?? signalExitCode(signal));
     });
-  });
+  }).finally(stopForwarding);
 }
 
 type Writable = Pick<NodeJS.WritableStream, "write">;
@@ -47,6 +88,8 @@ export interface RunOptions extends InstallOptions {
   installZigars?: (target: Readonly<HostTarget>, options: InstallOptions) => Promise<string>;
   spawn?: SpawnImpl;
   stdio?: childProcess.SpawnOptions["stdio"];
+  /** Emitter of termination signals to relay to the child; defaults to `process`. */
+  signalSource?: SignalSource;
 }
 
 export async function run(argv: unknown, options: RunOptions = {}): Promise<number> {
@@ -79,12 +122,13 @@ export async function run(argv: unknown, options: RunOptions = {}): Promise<numb
       platform: options.platform,
       spawnSync: options.spawnSync,
       stderr,
+      downloadTimeouts: options.downloadTimeouts,
     });
     const child = (options.spawn ?? childProcess.spawn)(executablePath, zigarsArgs, {
       shell: false,
       stdio: options.stdio ?? "inherit",
     });
-    return await waitForChild(child);
+    return await waitForChild(child, options.signalSource ?? process, target.platform);
   } catch (error) {
     if (error instanceof UnsupportedTargetError) {
       stderr.write(`${error.message}\n`);

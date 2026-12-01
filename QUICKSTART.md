@@ -40,11 +40,30 @@ From your MCP client, in order:
 ```text
 zigars_workspace_info                       # confirm the served workspace
 zigars_doctor {"probe_backends": false}     # basic health, no backend probes
-zig_imports {"file": "src/main.zig"}        # one parser-backed read-only fact
+zig_check {"file": "src/main.zig"}          # compiler-backed syntax check
 zig_format {"file": "src/main.zig", "apply": false}   # preview-first edit gate
+zigars_tool_search {"query": "imports"}     # find tools beyond the core profile
 ```
 
-## 4. Three things to try next
+## 4. Pick a tool profile
+
+zigars registers the `core` profile by default: 75 tools (about 68 KB of
+`tools/list`) for build/test/check, formatting and edits, ZLS, docs, and agent
+workflows. Add `--profile standard` (142 tools: plus static analysis, lint, API,
+CI-report, and trust tools) or `--profile full` (all 262 tools) to the server
+arguments to register more:
+
+```sh
+bunx --bun @zigars/mcp@0.2.0 --workspace /absolute/path/to/zig/project --profile standard
+```
+
+From any profile, `zigars_tool_search` finds every tool and `zigars_tool_call`
+runs the read-only ones the profile does not register, for example
+`zigars_tool_call {"name": "zig_import_cycles", "arguments": {"limit": 20}}`.
+Tools that write or run code or backends are refused there with the
+`--profile` that registers them.
+
+## 5. Three things to try next
 
 - **Diagnostics:** `zig_build` / `zig_test` for structured compiler output, or
   ZLS-backed `zig_diagnostics` when a ZLS on your Zig's release line is

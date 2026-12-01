@@ -10,9 +10,9 @@ import { fileURLToPath } from "node:url";
 const __filename = fileURLToPath(import.meta.url);
 const packageRoot = path.resolve(path.dirname(__filename), "..");
 const repoRoot = path.resolve(packageRoot, "..", "..", "..");
-const mcpbPackage = process.env.MCPB_CLI_PACKAGE ?? "@anthropic-ai/mcpb@2.1.2";
-const processVersions = process.versions as NodeJS.ProcessVersions & { bun?: string };
-const mcpbRunner = process.env.MCPB_CLI_RUNNER ?? (processVersions.bun ? "bun" : "npm");
+// The MCPB CLI is a pinned devDependency resolved through the committed
+// lockfiles (npm ci / bun install --frozen-lockfile), never fetched at run time.
+const mcpbPackageName = "@anthropic-ai/mcpb";
 
 type Platform = "darwin" | "linux" | "win32";
 type TargetName = "darwin-universal" | "linux-x64" | "win32-x64";
@@ -81,6 +81,8 @@ interface Manifest {
 
 interface PackageJson {
   version?: string;
+  bin?: string | Record<string, string>;
+  devDependencies?: Record<string, string>;
 }
 
 interface ChecksumEntry {
@@ -295,8 +297,8 @@ async function stageBinary(target: TargetConfig, assetsDir: string, serverDir: s
   await fs.chmod(output, archive.exe.endsWith(".exe") ? 0o644 : 0o755);
 }
 
-/** Tool profiles `zigars --profile` accepts; `core` is the bundle default. */
-const toolProfiles = ["core", "full"] as const;
+/** Tool profiles `zigars --profile` accepts; `core` is the bundle and server default. */
+const toolProfiles = ["core", "standard", "full"] as const;
 
 /**
  * Tools the bundle lists for Claude Desktop's extension page. Every entry must
@@ -373,7 +375,7 @@ function manifestFor(target: TargetConfig, version: string): Manifest {
       profile: {
         type: "string",
         title: "Tool profile",
-        description: `Which zigars tools to register: \`core\` (default) for the everyday build, test, format, ZLS, docs, and agent workflow tools; \`full\` for every tool, including static analysis, profiling, release, and dependency tools. Allowed values: ${toolProfiles.join(", ")}.`,
+        description: `Which zigars tools to register: \`core\` (default) for the everyday build, test, format, ZLS, docs, and agent workflow tools; \`standard\` adds static analysis, linting, API review, CI-report, and trust tools; \`full\` registers every tool, including profiling, release, and dependency tools. Every profile can find any tool with zigars_tool_search and run read-only ones with zigars_tool_call. Allowed values: ${toolProfiles.join(", ")}.`,
         required: false,
         default: "core",
       },
@@ -509,11 +511,39 @@ async function stageTarget(name: TargetName, target: TargetConfig, options: Buil
   return stageDir;
 }
 
-function runMcpb(args: string[]): SpawnSyncReturns<string> {
-  if (mcpbRunner === "bun") {
-    return run("bunx", ["--bun", "--package", mcpbPackage, "mcpb", ...args]);
+let mcpbCliPathCache: string | null = null;
+
+/**
+ * Resolves the locally installed MCPB CLI entry point and checks that its
+ * version is exactly the pinned devDependency, so a stale node_modules cannot
+ * pack the release bundles with a different CLI.
+ */
+async function mcpbCliPath(): Promise<string> {
+  if (mcpbCliPathCache) return mcpbCliPathCache;
+  const ownPackage = await readJson<PackageJson>(path.join(packageRoot, "package.json"));
+  const pinned = ownPackage.devDependencies?.[mcpbPackageName];
+  if (!pinned || !/^\d+\.\d+\.\d+$/.test(pinned)) {
+    throw new Error(`${mcpbPackageName} must be an exact-version devDependency of @zigars/mcpb`);
   }
-  return run("npm", ["exec", "--yes", "--package", mcpbPackage, "--", "mcpb", ...args]);
+  const cliRoot = path.join(packageRoot, "node_modules", ...mcpbPackageName.split("/"));
+  let cliPackage: PackageJson;
+  try {
+    cliPackage = await readJson<PackageJson>(path.join(cliRoot, "package.json"));
+  } catch {
+    throw new Error(`${mcpbPackageName} is not installed; run npm ci --ignore-scripts (or bun install --frozen-lockfile) in packages/@zigars/mcpb`);
+  }
+  if (cliPackage.version !== pinned) {
+    throw new Error(`Installed ${mcpbPackageName} is ${cliPackage.version ?? "unknown"}, expected ${pinned}; reinstall from the lockfile`);
+  }
+  const bin = typeof cliPackage.bin === "string" ? cliPackage.bin : cliPackage.bin?.mcpb;
+  if (!bin) throw new Error(`${mcpbPackageName} does not declare an mcpb bin entry`);
+  mcpbCliPathCache = path.join(cliRoot, bin);
+  return mcpbCliPathCache;
+}
+
+async function runMcpb(args: string[]): Promise<SpawnSyncReturns<string>> {
+  // process.execPath is node or bun, whichever runs this script.
+  return run(process.execPath, [await mcpbCliPath(), ...args]);
 }
 
 async function sha256(filePath: string): Promise<string> {
@@ -548,15 +578,15 @@ async function main(): Promise<void> {
   const checksumEntries: ChecksumEntry[] = [];
   for (const [name, target] of chosen) {
     const stageDir = await stageTarget(name, target, options, version);
-    runMcpb(["validate", stageDir]);
+    await runMcpb(["validate", stageDir]);
     if (options.validateOnly || options.stageOnly) continue;
     if (!options.pack && !options.info && !options.sha256 && !options.signDev) continue;
 
     const artifactPath = path.join(options.outDir, target.artifactName);
     await fs.rm(artifactPath, { force: true });
-    runMcpb(["pack", stageDir, artifactPath]);
-    if (options.signDev) runMcpb(["sign", artifactPath, "--self-signed"]);
-    if (options.info) runMcpb(["info", artifactPath]);
+    await runMcpb(["pack", stageDir, artifactPath]);
+    if (options.signDev) await runMcpb(["sign", artifactPath, "--self-signed"]);
+    if (options.info) await runMcpb(["info", artifactPath]);
     if (options.sha256 || options.signDev) {
       const hash = await sha256(artifactPath);
       checksumEntries.push({ hash, file: target.artifactName });

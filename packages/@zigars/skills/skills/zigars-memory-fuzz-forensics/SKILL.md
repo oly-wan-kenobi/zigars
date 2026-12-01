@@ -10,6 +10,12 @@ description: Use when investigating Zig allocator leaks, GPA leak output, heap g
 Use this skill for allocator, memory-diagnostic, and fuzzing evidence. Preserve
 raw findings, corpus identity, and backend execution limits.
 
+Most tools this skill names are registered only when zigars runs with
+`--profile full`. If they are missing from the client's tool list, run the
+read-only ones through `zigars_tool_call` (find names with
+`zigars_tool_search`) and ask for zigars to be restarted with
+`--profile full` before using the ones that build, run, or write.
+
 ## Workflow
 
 1. Preserve raw evidence: stderr leak text, allocator trace frames, heaptrack or

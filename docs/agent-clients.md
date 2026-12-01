@@ -26,6 +26,29 @@ Use a pinned `--workspace` for one-project configs. For current-workspace
 configs, omit `--workspace` only when the client starts the MCP server with the
 active project as its process working directory.
 
+## Tool Profiles
+
+zigars registers the `core` tool profile unless you pass `--profile`. Pick
+the profile by how many tools you want the client to see in `tools/list`:
+
+| `--profile` | Tools | `tools/list` size | Adds |
+|---|---|---|---|
+| `core` (default) | 75 | about 68 KB | discovery, build/test/check, formatting and edits, ZLS, docs, agent workflows |
+| `standard` | 142 | about 157 KB | static analysis, ZLint/zwanzig lint, public API lifecycle, CI reports, trust/safety |
+| `full` | 262 | about 281 KB | toolchain/environment, dependencies, releases, profiling and performance, runtime diagnostics, artifacts, observability, rollout |
+
+Add the flag to the server `args`, for example
+`"--profile", "standard"`. The tool list is fixed at startup, so restart the
+client's server after changing it. In every profile, `zigars_tool_search`
+finds any zigars tool (with its `inputSchema`, annotations, and the smallest
+profile that registers it) and `zigars_tool_call` runs a read-only one by
+name. `zigars_tool_call` refuses tools that write, change ZLS state, or run
+project code, user commands, or backends, returning a `tool_requires_profile`
+error with the `--profile` to restart with; those tools are only reachable
+through `tools/call` under a profile that registers them, so the client's
+permission prompt keeps applying. Clients with a small tool budget (for
+example opencode or Claude Desktop) should keep `core`.
+
 `zigars_client_config_generate` can preview client config content before you
 write it. Use `apply=false` to inspect the generated MCP JSON, Codex TOML,
 Claude JSON, Gemini JSON, or Markdown notes; use `apply=true` only after the
@@ -43,22 +66,28 @@ analysis, and profiling before falling back to direct shell commands. Source
 writes require apply=true. Use tools/list schemas for arguments; query
 zigars_capabilities when you need grouping or discovery keywords (view=index),
 risk (view=arguments), planning (view=planning), or backend setup (view=full).
+When a zigars tool you need is not listed, find it with zigars_tool_search and
+run it with zigars_tool_call if it is read-only.
 ```
 
-After connection, useful first calls are:
+After connection, useful first calls are (the last two are `full`-profile
+tools; call them directly when the server runs with `--profile full`):
 
 ```text
 zigars_context_pack {"mode":"standard"}
 zigars_agent_guide {"client":"generic"}
 zigars_next_action {"goal":"orient in this Zig repository"}
-zigars_workspace_map {}
-zigars_prompt_pack {}
+zigars_tool_call {"name":"zigars_workspace_map","arguments":{}}
+zigars_tool_call {"name":"zigars_prompt_pack","arguments":{}}
 ```
 
 `zigars_agent_guide` accepts the client labels `codex`, `claude`, `gemini`,
 `hermes`, and `generic`, and a `topic`: `tools` (default) for rules and tool
 aliases, `runtime` for runtime principles and core sequences, or `mcp` for MCP
-surface guidance. Clients that support completions can
+surface guidance. `zigars_workspace_map` and `zigars_prompt_pack` are read-only
+`full`-profile tools, so the examples above run them through
+`zigars_tool_call`; with `--profile full`, call them directly. Clients that
+support completions can
 use `completion/complete` for workflow names, resource URIs, command names, and
 client names.
 

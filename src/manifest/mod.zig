@@ -104,6 +104,27 @@ pub fn idInProfile(id: ToolId, profile: ToolProfile) bool {
     return profiles.groupInProfile(groupFor(id), profile);
 }
 
+/// Returns the smallest profile that registers a tool id. Profiles nest, so
+/// every larger profile registers it too.
+pub fn minimalProfileFor(id: ToolId) ToolProfile {
+    return profiles.minimalProfileFor(groupFor(id));
+}
+
+/// Returns whether `zigars_tool_call` may dispatch a tool. Only tools whose
+/// derived readOnlyHint is true qualify: no source or artifact writes, no
+/// ZLS-state mutation, and no project code, caller command, or backend
+/// process (ZLS read requests are read-only-hinted but still refused, since
+/// they run the ZLS backend). A client may auto-approve such a tool, so running it through the
+/// meta-call bypasses no permission prompt; every other tool must be called
+/// directly under a profile that registers it. The meta-call never dispatches
+/// itself.
+pub fn callableViaToolCall(id: ToolId) bool {
+    if (id == .zigars_tool_call) return false;
+    const risk_value = riskFor(id);
+    if (risk_value.executes_project_code or risk_value.executes_user_command or risk_value.executes_backend) return false;
+    return readOnlyHintFor(entryFor(id).meta);
+}
+
 /// Returns the serialized manifest group name.
 pub fn groupName(group: ToolGroup) []const u8 {
     return @tagName(group);

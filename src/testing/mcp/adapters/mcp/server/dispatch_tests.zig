@@ -497,10 +497,159 @@ test "dispatcher routing classifies tool barriers and runtime-locked methods" {
     try std.testing.expect(dispatch.isToolBarrier("tools/call"));
     try std.testing.expect(dispatch.isToolBarrier("shutdown"));
     try std.testing.expect(!dispatch.isToolBarrier("ping"));
-    for ([_][]const u8{ "resources/read", "tasks/get", "tasks/result", "tasks/list", "tasks/cancel" }) |method| {
+    for ([_][]const u8{ "resources/read", "resources/subscribe", "tasks/get", "tasks/result", "tasks/list", "tasks/cancel" }) |method| {
         try std.testing.expect(dispatch.needsRuntimeLock(method));
     }
     for ([_][]const u8{ "ping", "tools/list", "resources/list", "prompts/get", "completion/complete", "logging/setLevel" }) |method| {
         try std.testing.expect(!dispatch.needsRuntimeLock(method));
     }
+}
+
+/// Reports two subprocess samples through the call's token, as the command
+/// runner does while it polls a running command.
+fn reportingTool(_: ?*anyopaque, server: *Server, _: std.Io, _: std.mem.Allocator, _: ?std.json.Value) ToolError!ToolResult {
+    const token = server.currentCancellationToken() orelse return textResult("no-token");
+    token.reportProgress(.{ .argv = &.{ "zig", "build" }, .elapsed_ms = 1_200, .stderr_lines = 3 });
+    token.reportProgress(.{ .argv = &.{ "zig", "build" }, .elapsed_ms = 1_300, .stderr_lines = 5 });
+    return textResult("reported");
+}
+
+/// Counts sent frames that contain `needle`.
+fn sentContainingCount(transport: *ChannelTransport, needle: []const u8) usize {
+    transport.mutex.lockUncancelable(transport.io);
+    defer transport.mutex.unlock(transport.io);
+    var count: usize = 0;
+    for (transport.sent.items) |message| {
+        if (std.mem.indexOf(u8, message, needle) != null) count += 1;
+    }
+    return count;
+}
+
+test "a call with a progress token gets notifications/progress from its worker" {
+    var transport = initTransport(&.{
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"reporting","arguments":{},"_meta":{"progressToken":"p-1"}}}
+        },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reporting","arguments":{}}}
+        },
+    }, "\"id\":3");
+    defer transport.deinit();
+    var fixture: Fixture = .{ .transport = &transport };
+    var server = Server.init(std.testing.allocator, .{ .name = "dispatch", .version = "1" });
+    defer server.deinit();
+    server.state = .ready;
+    server.dispatch.progress_interval_ms = 0;
+    try addTool(&server, "reporting", true, &fixture, reportingTool);
+
+    try server.runWithTransport(std.testing.io, std.testing.allocator, transport.transport());
+
+    try std.testing.expect(!transport.hold_timed_out);
+    // Only the call that sent a token gets progress, and all of it precedes its reply.
+    try std.testing.expectEqual(@as(usize, 2), sentContainingCount(&transport, "\"method\":\"notifications/progress\""));
+    try std.testing.expectEqual(@as(usize, 2), sentContainingCount(&transport, "\"progressToken\":\"p-1\""));
+    try std.testing.expectEqual(@as(usize, 1), sentContainingCount(&transport, "zig build: 1.3s, stdout 0 lines, stderr 5 lines"));
+    try std.testing.expect(transport.sentIndex("notifications/progress").? < transport.sentIndex("\"id\":2").?);
+    try std.testing.expectEqual(@as(usize, 0), sentContainingCount(&transport, "\"total\""));
+}
+
+/// Waits, outside the runtime lock, until the read-only call (id 3) answered.
+fn holdForReadOnlyTool(user_data: ?*anyopaque, server: *Server, _: std.Io, _: std.mem.Allocator, _: ?std.json.Value) ToolError!ToolResult {
+    const token = server.currentCancellationToken() orelse return textResult("no-token");
+    token.beginBlocking();
+    const answered = fixtureFrom(user_data).transport.waitSent("\"id\":3");
+    token.endBlocking();
+    return if (answered) textResult("read-only-answered-alongside") else textResult("read-only-waited-for-tool");
+}
+
+/// Registers a pure in-memory tool whose derived readOnlyHint is true.
+fn addReadOnlyTool(server: *Server, name: []const u8, fixture: *Fixture) !void {
+    try server.addTool(.{
+        .name = name,
+        .handler = fastTool,
+        .user_data = fixture,
+        .annotations = .{ .readOnlyHint = true, .destructiveHint = false, .idempotentHint = true, .openWorldHint = false },
+    });
+}
+
+test "a read-only call runs on a side worker while a cancellable tool runs" {
+    var transport = initTransport(&.{
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"hold","arguments":{}}}
+        },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_only","arguments":{}}}
+        },
+    }, "\"id\":2");
+    defer transport.deinit();
+    var fixture: Fixture = .{ .transport = &transport };
+    var server = Server.init(std.testing.allocator, .{ .name = "dispatch", .version = "1" });
+    defer server.deinit();
+    server.state = .ready;
+    try addTool(&server, "hold", true, &fixture, holdForReadOnlyTool);
+    try addReadOnlyTool(&server, "read_only", &fixture);
+
+    try server.runWithTransport(std.testing.io, std.testing.allocator, transport.transport());
+
+    try std.testing.expect(!transport.hold_timed_out);
+    try expectSentContains(&transport, "read-only-answered-alongside");
+    try std.testing.expect(transport.sentIndex("\"id\":3").? < transport.sentIndex("\"id\":2").?);
+}
+
+test "a read-only call keeps its place behind calls already queued" {
+    var transport = initTransport(&.{
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"slow","arguments":{}}}
+        },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fast_inline","arguments":{}}}
+        },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"read_only","arguments":{}}}
+        },
+    }, "\"id\":4");
+    defer transport.deinit();
+    var fixture: Fixture = .{ .transport = &transport };
+    var server = Server.init(std.testing.allocator, .{ .name = "dispatch", .version = "1" });
+    defer server.deinit();
+    server.state = .ready;
+    try addTool(&server, "slow", true, &fixture, slowTool);
+    try addTool(&server, "fast_inline", false, &fixture, fastTool);
+    try addReadOnlyTool(&server, "read_only", &fixture);
+
+    try server.runWithTransport(std.testing.io, std.testing.allocator, transport.transport());
+
+    try std.testing.expect(!transport.hold_timed_out);
+    const first = transport.sentIndex("\"id\":2").?;
+    const second = transport.sentIndex("\"id\":3").?;
+    const third = transport.sentIndex("\"id\":4").?;
+    try std.testing.expect(first < second and second < third);
+}
+
+test "side workers are capped and only take read-only calls with nothing queued" {
+    const dispatch = @import("../../../../../adapters/mcp/server/dispatch.zig");
+    // Nothing running: start (the main worker, or inline).
+    try std.testing.expectEqual(dispatch.ToolPlan.start, dispatch.planTool(false, false, 0, true, true));
+    // Main worker running: a read-only call with a free slot runs alongside.
+    try std.testing.expectEqual(dispatch.ToolPlan.side, dispatch.planTool(true, true, 0, true, true));
+    // At the cap, behind a queued call, or not read-only: queue.
+    try std.testing.expectEqual(dispatch.ToolPlan.queue, dispatch.planTool(true, true, 0, false, true));
+    try std.testing.expectEqual(dispatch.ToolPlan.queue, dispatch.planTool(true, true, 1, true, true));
+    try std.testing.expectEqual(dispatch.ToolPlan.queue, dispatch.planTool(true, true, 0, true, false));
+    // Only side workers left: new calls wait for them.
+    try std.testing.expectEqual(dispatch.ToolPlan.queue, dispatch.planTool(true, false, 0, true, true));
+    try std.testing.expect(dispatch.max_side_workers >= 1);
+}
+
+test "only one worker at a time holds the client round-trip slot" {
+    const dispatch = @import("../../../../../adapters/mcp/server/dispatch.zig");
+    var server = Server.init(std.testing.allocator, .{ .name = "dispatch", .version = "1" });
+    defer server.deinit();
+    var first: dispatch.Waiter = .{ .id = 1 };
+    var second: dispatch.Waiter = .{ .id = 2 };
+    try std.testing.expect(dispatch.armWaiter(&server, &first));
+    try std.testing.expect(!dispatch.armWaiter(&server, &second));
+    dispatch.disarmWaiter(&server, &first);
+    try std.testing.expect(dispatch.armWaiter(&server, &second));
+    dispatch.disarmWaiter(&server, &second);
 }

@@ -11,8 +11,12 @@ the message names the replacement call and `error.data` carries it as
 `retired_tool`, `replacement`, `replacement_arguments`, and `note`, so a client
 can retry without reading this page.
 
-The registered tool count drops from 304 to 260. Use the table below to
-rewrite each old call. Arguments not listed in the "Replacement call" column
+The manifest tool count drops from 304 to 260; with the `zigars_tool_search`
+and `zigars_tool_call` meta-tools that every profile registers, `--profile full`
+registers 262 tools. Under the default `core` profile some replacements are
+registered only by `standard` or `full`; `zigars_tool_search` names the
+smallest profile for each, and `zigars_tool_call` runs the read-only ones.
+Use the table below to rewrite each old call. Arguments not listed in the "Replacement call" column
 keep their old names and meaning. Every merged tool validates its selector
 argument and rejects unknown values with an argument error that names the
 accepted values.

@@ -27,6 +27,43 @@ const zls_session = @import("../infra/zls/session.zig");
 
 const App = runtime_mod.App;
 
+/// `serverInfo.icons` advertised in `initialize`.
+const server_icons = [_]mcp_server.Icon{.{
+    .src = config_mod.server_icon_data_uri,
+    .mimeType = "image/svg+xml",
+    .sizes = &.{"any"},
+}};
+
+/// Routes runtime log lines into the MCP server, which sends the ones the
+/// client's `logging/setLevel` admits as `notifications/message`.
+const ServerLogBridge = struct {
+    server: *mcp_server.Server,
+    io: std.Io,
+
+    fn target(self: *ServerLogBridge) logging.Forwarder.Target {
+        return .{ .context = self, .wants = wants, .emit = emit };
+    }
+
+    fn wants(context: *anyopaque, level: logging.Level) bool {
+        const self: *ServerLogBridge = @ptrCast(@alignCast(context));
+        return self.server.wantsLog(protocolLevel(level));
+    }
+
+    fn emit(context: *anyopaque, level: logging.Level, component: []const u8, message: []const u8) void {
+        const self: *ServerLogBridge = @ptrCast(@alignCast(context));
+        self.server.forwardLog(self.io, protocolLevel(level), component, message);
+    }
+
+    fn protocolLevel(level: logging.Level) mcp_server.LogLevel {
+        return switch (level) {
+            .debug => .debug,
+            .info => .info,
+            .warn => .warning,
+            .err, .off => .@"error",
+        };
+    }
+};
+
 /// Initializes runtime state and serves either explicit CLI mode or the default MCP transport.
 pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
     const allocator = init.gpa;
@@ -41,7 +78,11 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
     const config_started = startup.begin();
     var cfg = config_mod.parse(allocator, init.io, args) catch |err| return handleConfigParseError(init.io, err);
     startup.end("config_parse", config_started);
-    const logger = logging.Logger.stderr(init.io);
+    // Every copy of the logger (runtime, ZLS session, document state) shares
+    // this forwarder; the MCP server attaches once it exists, so runtime log
+    // lines also reach the client as `notifications/message`.
+    var log_forwarder: logging.Forwarder = .{};
+    const logger = logging.Logger.stderr(init.io).withForwarder(&log_forwarder);
     var cfg_owned = true;
     defer if (cfg_owned) cfg.deinit(allocator);
 
@@ -137,7 +178,8 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
         .version = version,
         .title = "Zigars",
         .description = "Comprehensive deterministic MCP server for Zig application development.",
-        .instructions = "Use zigars tools for Zig docs, build/test/check, formatting, static analysis, linting, profiling, and flamegraph workflows. Source writes require apply=true.",
+        .icons = &server_icons,
+        .instructions = config_mod.serverInstructions(runtime.config.profile),
         .trustManifestUri = trust_usecase.trust_manifest_uri,
     });
     defer server.deinit();
@@ -165,6 +207,10 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
     server.enableResourceSubscriptions();
     server.enableTasks(&runtime.runtime_ux);
     server.enableRootsSync(&runtime.runtime_ux, runtime.workspace.root);
+    var log_bridge: ServerLogBridge = .{ .server = &server, .io = init.io };
+    log_forwarder.attach(log_bridge.target());
+    // Runs before `server.deinit` (defers unwind in reverse).
+    defer log_forwarder.detach();
     startup.end("server_ready", capability_started);
     runtime.observability.recordStartupPhase("server_ready", startup.lastStartMs(), startup.lastDurationMs());
 

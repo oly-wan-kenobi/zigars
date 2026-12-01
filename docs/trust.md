@@ -45,9 +45,13 @@ enforce them, and the product boundaries that should stay visible.
 
 ## Connection-Time Trust Manifest
 
-The MCP `initialize` result includes `zigars.trust_manifest.uri`, currently
-`zigars://trust/manifest`. Clients can also discover the same URI through
-`resources/list` and read it with `resources/read`.
+The MCP `initialize` result links the manifest under
+`_meta["dev.zigars/trustManifest"]` as `{"uri": "zigars://trust/manifest",
+"mimeType": "application/json"}`. zigars keeps vendor data in `_meta` with a
+`dev.zigars/` prefix, like the `dev.zigars/correlation` block on tool results,
+so the result carries no non-standard top-level fields. Clients can also
+discover the same URI through `resources/list` (resource name
+`trust-manifest`) and read it with `resources/read`.
 
 The manifest is JSON with a text fallback through normal MCP resource
 serialization. It reports the schema version, workspace root, cache root, path

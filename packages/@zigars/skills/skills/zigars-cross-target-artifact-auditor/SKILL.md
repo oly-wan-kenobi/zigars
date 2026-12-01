@@ -10,6 +10,12 @@ description: Use when inspecting Zig binary artifacts, binary size changes, symb
 Use this skill when the final artifact matters: binary size, symbols, debug info,
 target behavior, QEMU smoke evidence, or release artifact identity.
 
+Most tools this skill names are registered only when zigars runs with
+`--profile full`. If they are missing from the client's tool list, run the
+read-only ones through `zigars_tool_call` (find names with
+`zigars_tool_search`) and ask for zigars to be restarted with
+`--profile full` before using the ones that build, run, or write.
+
 ## Workflow
 
 1. Record artifact identity: path, size, hash, target triple, optimize mode,

@@ -7,6 +7,7 @@ const handler_refs = @import("handler_refs.zig");
 const manifest = @import("../../manifest/mod.zig");
 const mcp_errors = @import("errors.zig");
 const mcp_result = @import("result.zig");
+const meta_tools = @import("meta_tools.zig");
 const patch_sessions = @import("../../app/usecases/editing/patch_sessions.zig");
 const registry = @import("registry.zig");
 
@@ -80,7 +81,30 @@ fn handler(
         .trust => adapterHandler(mcp_tools.environment, tool_name, ref.name, RuntimePtr, RuntimePorts, RuntimePortOptions, .{ .record_command_observability = true }),
         .validation_workflows => adapterHandler(mcp_tools.project_intelligence, tool_name, ref.name, RuntimePtr, RuntimePorts, RuntimePortOptions, .{ .workspace_read_resolution = .input }),
         .zwanzig => adapterHandler(mcp_tools.static_analysis, tool_name, ref.name, RuntimePtr, RuntimePorts, RuntimePortOptions, .{ .workspace_read_resolution = .input }),
+        .meta => metaHandler(ref.name, RuntimePtr, RuntimePorts, RuntimePortOptions),
     };
+}
+
+/// Returns a meta-tool handler (src/adapters/mcp/meta_tools.zig). The
+/// `zigars_tool_call` dispatch table resolves each tool it may run through
+/// `handlerFor` with the same runtime types registration uses, so a
+/// meta-dispatched call reuses the registered tool's handler instance: the
+/// same context projection, timeout options, and error envelopes, with no
+/// second instantiation of any handler.
+fn metaHandler(
+    comptime name: []const u8,
+    comptime RuntimePtr: type,
+    comptime RuntimePorts: type,
+    comptime RuntimePortOptions: type,
+) registry.ToolHandler(RuntimePtr) {
+    if (comptime std.mem.eql(u8, name, "zigarsToolSearch")) return meta_tools.searchHandler(RuntimePtr);
+    if (comptime std.mem.eql(u8, name, "zigarsToolCall")) return meta_tools.callHandler(RuntimePtr, struct {
+        /// Resolves the registered handler for a tool the meta-call may run.
+        pub fn resolve(comptime id: manifest.ToolId) registry.ToolHandler(RuntimePtr) {
+            return handlerFor(id, RuntimePtr, RuntimePorts, RuntimePortOptions);
+        }
+    });
+    @compileError("unknown meta-tool handler " ++ name);
 }
 
 /// Adapts two- or three-parameter tool helpers to the MCP callback signature.

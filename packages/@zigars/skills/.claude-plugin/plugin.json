@@ -2,7 +2,7 @@
   "name": "zigars-skills",
   "displayName": "Zigars Skills",
   "version": "0.2.0",
-  "description": "Agent skills for zigars-aware Zig development evidence, validation, and forensics workflows.",
+  "description": "Agent skills for zigars-aware Zig development evidence, validation, and forensics workflows, plus the zigars MCP server for the current project.",
   "author": {
     "name": "Zigars maintainers"
   },
@@ -15,5 +15,18 @@
     "mcp",
     "agent-skills",
     "claude-code"
-  ]
+  ],
+  "mcpServers": {
+    "zigars": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@zigars/mcp@0.2.0",
+        "--profile",
+        "core",
+        "--workspace",
+        "${CLAUDE_PROJECT_DIR}"
+      ]
+    }
+  }
 }

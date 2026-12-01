@@ -600,6 +600,7 @@ pub const workflow_permission_rules = [_]WorkflowPermissionRule{
         .required = &.{
             "permissions:",
             "contents: read",
+            "persist-credentials: false",
         },
     },
     .{
@@ -607,6 +608,7 @@ pub const workflow_permission_rules = [_]WorkflowPermissionRule{
         .required = &.{
             "permissions:",
             "contents: read",
+            "persist-credentials: false",
         },
     },
     .{
@@ -614,6 +616,7 @@ pub const workflow_permission_rules = [_]WorkflowPermissionRule{
         .required = &.{
             "permissions:",
             "contents: read",
+            "persist-credentials: false",
         },
     },
     .{
@@ -621,15 +624,50 @@ pub const workflow_permission_rules = [_]WorkflowPermissionRule{
         .required = &.{
             "permissions:",
             "contents: read",
+            "persist-credentials: false",
         },
     },
     .{
+        // Code scanning for the npm/TypeScript sources and the workflows.
+        .path = ".github/workflows/codeql.yml",
+        .required = &.{
+            "permissions: {}",
+            "contents: read",
+            "security-events: write",
+            "persist-credentials: false",
+            "javascript-typescript",
+        },
+    },
+    .{
+        // OpenSSF Scorecard: publishing requires no workflow-level write
+        // permissions and id-token only in the Scorecard job.
+        .path = ".github/workflows/scorecard.yml",
+        .required = &.{
+            "permissions: {}",
+            "security-events: write",
+            "id-token: write",
+            "persist-credentials: false",
+            "publish_results: true",
+        },
+    },
+    .{
+        // Read-only build job, separate attest/publish jobs behind the release
+        // environment, no persisted checkout credentials, lockfile installs
+        // without lifecycle scripts, and provenance for every release asset.
         .path = ".github/workflows/release.yml",
         .required = &.{
-            "permissions:",
+            "permissions: {}",
+            "contents: read",
             "contents: write",
             "id-token: write",
             "attestations: write",
+            "environment: release",
+            "persist-credentials: false",
+            "ci --ignore-scripts",
+            "dist/assets/*.mcpb",
+            "dist/assets/zigars-checksums.txt",
+            "zigars-sbom.spdx.json",
+            "--provenance",
         },
     },
 };

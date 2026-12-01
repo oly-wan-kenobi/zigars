@@ -203,11 +203,13 @@ pub fn restart(state: *State, slots: Slots, config: Config) !void {
     state.status = "restarting";
     state.restart_attempts += 1;
     recordStatus(state, config);
+    config.logger.warn("session", "ZLS is not running; restarting it (restart {d})", .{state.restart_attempts});
     start(state, slots, config) catch |err| {
         state.consecutive_failures += 1;
         state.status = @errorName(err);
         state.last_failure = @errorName(err);
         recordStatus(state, config);
+        config.logger.err("session", "ZLS restart failed: {s}", .{@errorName(err)});
         return err;
     };
 }
