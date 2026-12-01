@@ -152,10 +152,10 @@ test "risk metadata distinguishes read-only annotations from code execution" {
     // parser/toolchain release mismatch, `zig ast-check`: they spawn a backend,
     // so they are not advertised as read-only, but they stay idempotent and
     // non-destructive.
-    try std.testing.expect(riskFor(.zig_ast_imports).executes_backend);
-    try std.testing.expect(!readOnlyHintFor(find("zig_ast_imports").?));
-    try std.testing.expect(idempotentHintFor(find("zig_ast_imports").?));
-    try std.testing.expect(!destructiveHintFor(find("zig_ast_imports").?));
+    try std.testing.expect(riskFor(.zig_decl_summary).executes_backend);
+    try std.testing.expect(!readOnlyHintFor(find("zig_decl_summary").?));
+    try std.testing.expect(idempotentHintFor(find("zig_decl_summary").?));
+    try std.testing.expect(!destructiveHintFor(find("zig_decl_summary").?));
 }
 test "parser-backed tools declare the toolchain cross-check backend" {
     for (entries) |entry| {

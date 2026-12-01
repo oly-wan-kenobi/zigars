@@ -107,7 +107,7 @@ not have `src/main.zig`, substitute an existing workspace-relative Zig file.
 ```text
 zigars_workspace_info
 zigars_doctor {"probe_backends":false}
-zig_ast_imports {"file":"src/main.zig"}
+zig_imports {"file":"src/main.zig"}
 zig_format {"file":"src/main.zig","apply":false}
 zigars_trust_report
 resources/read {"uri":"zigars://trust/manifest"}
@@ -578,13 +578,12 @@ optional-backend support is claimed only from a release evidence artifact.
 - Docs: `zig_builtin_list`, `zig_builtin_doc`, `zig_builtin_list_json`,
   `zig_std_search`, `zig_std_search_json`, `zig_std_item`,
   `zig_lang_ref_search` for language-reference sections
-- Static analysis: `zig_import_graph`, `zig_import_graph_json`,
-  `zig_ast_imports`,
+- Static analysis: `zig_imports` (`mode`: `graph`, `file`, or `resolve`),
   `zig_decl_summary` (`engine`: `ast` or `heuristic`; `public_only=true` for
   the public API), `zig_allocations`,
   `zig_error_sets`, `zig_dead_decl_candidates`,
   `zig_build_graph`, `zig_build_targets`, `zig_build_options`,
-  `zig_file_owner`, `zig_import_resolve`, `zig_test_discover`,
+  `zig_file_owner`, `zig_test_discover`,
   `zig_ast_tests`,
   `zig_test_map`, `zig_test_select`,
   `zig_changed_files_plan`, `zig_dependency_inspect`, `zig_zon_dep_sync`,

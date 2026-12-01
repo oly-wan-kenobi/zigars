@@ -28,7 +28,7 @@ workspace-relative Zig file.
 ```text
 zigars_workspace_info
 zigars_doctor {"probe_backends":false}
-zig_ast_imports {"file":"src/main.zig"}
+zig_imports {"file":"src/main.zig"}
 zig_format {"file":"src/main.zig","apply":false}
 zigars_trust_report
 ```

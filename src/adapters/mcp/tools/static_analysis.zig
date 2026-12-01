@@ -16,6 +16,7 @@ const compiler_build_graph = @import("../../../app/usecases/static_analysis/comp
 const semantic_index = @import("../../../app/usecases/static_analysis/semantic_index.zig");
 const toolchain_awareness = @import("../../../app/usecases/static_analysis/toolchain_awareness.zig");
 const workspace_scans = @import("../../../app/usecases/static_analysis/workspace_scans.zig");
+const static_source_summary = @import("static_source_summary.zig");
 const mcp_errors = @import("../errors.zig");
 const mcp_result = @import("../result.zig");
 
@@ -46,23 +47,70 @@ const timeoutMs = sa_support.timeoutMs;
 const validateFindingsArgument = sa_support.validateFindingsArgument;
 const wantsJson = sa_support.wantsJson;
 
-/// Handles MCP `zig_import_graph` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigImportGraph(
+/// Handles MCP `zig_imports` requests. mode=graph scans the workspace import
+/// graph (text, or JSON with output_format=json); mode=file returns one
+/// file's parser-backed @import calls; mode=resolve classifies one import
+/// name. An omitted mode follows the arguments: `import` selects resolve,
+/// `file` selects file, otherwise graph.
+pub fn zigImports(
+    allocator: std.mem.Allocator,
+    context: app_context.StaticAnalysisContext,
+    args: ?std.json.Value,
+) mcp.tools.ToolError!mcp.tools.ToolResult {
+    const mode = argString(args, "mode") orelse importsModeFor(args);
+    if (std.mem.eql(u8, mode, "graph")) return importGraphResult(allocator, context, args);
+    if (std.mem.eql(u8, mode, "file")) return static_source_summary.zigImportsFile(allocator, context, args);
+    if (std.mem.eql(u8, mode, "resolve")) return importResolveResult(allocator, context, args);
+    return invalidSelector(allocator, "zig_imports", "mode", "one of graph, file, resolve", mode, "Set mode to graph (workspace import graph), file (one file's @import calls), or resolve (classify one import name), or omit it.");
+}
+
+/// The `zig_imports` mode an omitted `mode` implies from the other arguments.
+fn importsModeFor(args: ?std.json.Value) []const u8 {
+    if (argHas(args, "import")) return "resolve";
+    if (argHas(args, "file")) return "file";
+    return "graph";
+}
+
+/// `zig_imports` mode=graph: heuristic workspace import graph.
+fn importGraphResult(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
     args: ?std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    var graph = workspace_scans.importGraph(allocator, context, .{ .limit = argInt(args, "limit") orelse workspace_scans.default_scan_limit }) catch |err| return staticToolError(allocator, "zig_import_graph", "scan_import_graph", "scan_workspace", err);
+    var graph = workspace_scans.importGraph(allocator, context, .{ .limit = argInt(args, "limit") orelse workspace_scans.default_scan_limit }) catch |err| return staticToolError(allocator, "zig_imports", "scan_import_graph", "scan_workspace", err);
     defer graph.deinit(allocator);
-    if (wantsJson(args)) {
-        var arena = std.heap.ArenaAllocator.init(allocator);
-        defer arena.deinit();
-        return staticStructuredValue(allocator, arena.allocator(), "zig_import_graph", try importGraphJsonValue(arena.allocator(), graph));
-    }
-    const output = workspace_scans.importGraphText(allocator, graph) catch return error.OutOfMemory;
-    defer allocator.free(output);
-    return staticTextResult(allocator, "zig_import_graph", output);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    var value = if (wantsJson(args)) try importGraphJsonValue(scratch, graph) else blk: {
+        const output = workspace_scans.importGraphText(scratch, graph) catch return error.OutOfMemory;
+        var obj = std.json.ObjectMap.empty;
+        try obj.put(scratch, "text", .{ .string = output });
+        break :blk std.json.Value{ .object = obj };
+    };
+    try value.object.put(scratch, "mode", .{ .string = "graph" });
+    return staticStructuredValue(allocator, scratch, "zig_imports", value);
+}
+
+/// `zig_imports` mode=resolve: classifies one `@import` name. The use case's
+/// classification (`kind`: stdlib, workspace_file, ...) moves to
+/// `import_kind` so `kind` names the tool like every other result.
+fn importResolveResult(
+    allocator: std.mem.Allocator,
+    context: app_context.StaticAnalysisContext,
+    args: ?std.json.Value,
+) mcp.tools.ToolError!mcp.tools.ToolResult {
+    const import_name = argString(args, "import") orelse return mcp_errors.missingArgument(allocator, "zig_imports", "import", "Zig import name to resolve (mode=resolve)");
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    const graph = project_values.buildWorkspaceValue(scratch, context) catch |err| return staticToolError(allocator, "zig_imports", "build_workspace_graph", "workspace_read", err);
+    var value = project_values.importResolveValue(scratch, context, graph, import_name, argString(args, "from")) catch return error.OutOfMemory;
+    if (value.object.fetchOrderedRemove("kind")) |classification| try value.object.put(scratch, "import_kind", classification.value);
+    try value.object.put(scratch, "kind", .{ .string = "zig_imports" });
+    try value.object.put(scratch, "mode", .{ .string = "resolve" });
+    return staticStructuredValue(allocator, scratch, "zig_imports/resolve", value);
 }
 
 /// Handles MCP `zig_import_cycles` requests by post-processing the import graph into SCCs.
@@ -157,22 +205,6 @@ pub fn zigFileOwner(
     const scratch = arena.allocator();
     const value = project_values.fileOwnerForPathValue(scratch, context, file) catch |err| return staticPathError(allocator, context, "zig_file_owner", file, err);
     return staticStructuredValue(allocator, scratch, "zig_file_owner", value);
-}
-
-/// Handles MCP `zig_import_resolve` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigImportResolve(
-    allocator: std.mem.Allocator,
-    context: app_context.StaticAnalysisContext,
-    args: ?std.json.Value,
-) mcp.tools.ToolError!mcp.tools.ToolResult {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const import_name = argString(args, "import") orelse return mcp_errors.missingArgument(allocator, "zig_import_resolve", "import", "Zig import name");
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    const scratch = arena.allocator();
-    const graph = project_values.buildWorkspaceValue(scratch, context) catch |err| return staticToolError(allocator, "zig_import_resolve", "build_workspace_graph", "workspace_read", err);
-    const value = project_values.importResolveValue(scratch, context, graph, import_name, argString(args, "from")) catch return error.OutOfMemory;
-    return staticStructuredValue(allocator, scratch, "zig_import_resolve", value);
 }
 
 /// Handles MCP `zig_test_discover` requests by delegating to app logic and shaping owned results/errors.
@@ -1052,7 +1084,7 @@ fn stampStaticMetadata(scratch: std.mem.Allocator, tool_name: []const u8, value:
         .object => |*obj| {
             // The `analysis_result` outputSchema declares `kind` as required; the
             // text path sets it centrally (staticTextResult). Stamp it here too so
-            // every JSON-path result — including zig_import_graph, whose builder
+            // every JSON-path result — including the zig_imports graph, whose builder
             // historically omitted it — satisfies the declared contract.
             if (obj.get("kind") == null) try obj.put(scratch, "kind", .{ .string = tool_name });
             try putMetadata(scratch, obj, tool_name);
@@ -1652,15 +1684,16 @@ test "static analysis adapters exercise scanner and project value wrappers" {
         \\const std = @import("std");
         \\const dep = @import("dep.zig");
     );
-    const graph_text = try zigImportGraph(allocator, context, try testArgs(arena.allocator(), "{\"limit\":2}"));
+    const graph_text = try zigImports(allocator, context, try testArgs(arena.allocator(), "{\"limit\":2}"));
     defer mcp_result.deinitToolResult(allocator, graph_text);
-    try expectResultObjectKind(graph_text, "zig_import_graph");
+    try expectResultObjectKind(graph_text, "zig_imports");
+    try std.testing.expectEqualStrings("graph", graph_text.structuredContent.?.object.get("mode").?.string);
 
     try scanner.expectScan(.{ .max_files = 1, .provenance = "static_analysis.import_graph" }, &.{"src/lib.zig"});
     try store.expectRead(.{ .path = "src/lib.zig", .max_bytes = workspace_scans.default_source_read_limit, .provenance = "static_analysis.import_graph" },
         \\const std = @import("std");
     );
-    const graph_json = try zigImportGraph(allocator, context, try testArgs(arena.allocator(), "{\"limit\":1,\"output_format\":\"json\"}"));
+    const graph_json = try zigImports(allocator, context, try testArgs(arena.allocator(), "{\"mode\":\"graph\",\"limit\":1,\"output_format\":\"json\"}"));
     defer mcp_result.deinitToolResult(allocator, graph_json);
     try expectResultHasMetadata(graph_json);
 
@@ -1695,9 +1728,16 @@ test "static analysis adapters exercise scanner and project value wrappers" {
     try expectResultHasMetadata(owner);
 
     try expectBuildGraphReads(&store);
-    const resolved = try zigImportResolve(allocator, context, try testArgs(arena.allocator(), "{\"import\":\"dep\",\"from\":\"src/main.zig\"}"));
+    const resolved = try zigImports(allocator, context, try testArgs(arena.allocator(), "{\"import\":\"dep\",\"from\":\"src/main.zig\"}"));
     defer mcp_result.deinitToolResult(allocator, resolved);
     try expectResultHasMetadata(resolved);
+    try expectResultObjectKind(resolved, "zig_imports");
+    try std.testing.expectEqualStrings("resolve", resolved.structuredContent.?.object.get("mode").?.string);
+    try std.testing.expect(resolved.structuredContent.?.object.get("import_kind") != null);
+
+    const bad_mode = try zigImports(allocator, context, try testArgs(arena.allocator(), "{\"mode\":\"tree\"}"));
+    defer mcp_result.deinitToolResult(allocator, bad_mode);
+    try std.testing.expect(bad_mode.is_error);
 
     try expectDependencyInspect(&store);
     const deps = try zigDependencyInspect(allocator, context, null);
@@ -1746,8 +1786,8 @@ test "parser-backed static results carry toolchain metadata and other tiers do n
     try std.testing.expectEqualStrings("high", parser_value.object.get("confidence").?.string);
 
     var advisory_value: std.json.Value = .{ .object = std.json.ObjectMap.empty };
-    try stampStaticMetadata(allocator, "zig_import_graph", &advisory_value);
-    try stampParserToolchain(allocator, context, "zig_import_graph", &advisory_value);
+    try stampStaticMetadata(allocator, "zig_imports", &advisory_value);
+    try stampParserToolchain(allocator, context, "zig_imports", &advisory_value);
     try std.testing.expect(advisory_value.object.get("toolchain") == null);
     try std.testing.expectEqual(@as(usize, 1), version.probe_calls);
     try commands.verify();

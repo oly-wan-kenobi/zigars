@@ -1004,7 +1004,8 @@ fn astImportsJson(allocator: std.mem.Allocator, file: []const u8, contents: []co
     }
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zig_ast_imports" });
+    try obj.put(allocator, "kind", .{ .string = "zig_imports" });
+    try obj.put(allocator, "mode", .{ .string = "file" });
     try obj.put(allocator, "file", .{ .string = file });
     try putParseMetadata(allocator, &obj, summary.parse);
     try obj.put(allocator, "imports", .{ .array = imports });

@@ -90,16 +90,17 @@ fn putDeclSelectors(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, engi
     try obj.put(allocator, "public_only", .{ .bool = public_only });
 }
 
-/// Handles MCP `zig_ast_imports` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigAstImports(
+/// Runs `zig_imports` mode=file: the parser-backed @import calls of one
+/// file. Called by the static-analysis adapter's `zigImports`.
+pub fn zigImportsFile(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
     args: ?std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const source = readSourceFromArgs(allocator, context, args) catch |err| return readSourceArgError(allocator, context, "zig_ast_imports", args, err);
+    const source = readSourceFromArgs(allocator, context, args) catch |err| return readSourceArgError(allocator, context, "zig_imports", args, err);
     defer source.deinit(allocator);
-    var summary = source_summary_usecase.parserSummary(allocator, .{ .file = source.file, .contents = source.bytes }) catch |err| return analysisToolError(allocator, "zig_ast_imports", "parse_ast_imports", err);
+    var summary = source_summary_usecase.parserSummary(allocator, .{ .file = source.file, .contents = source.bytes }) catch |err| return analysisToolError(allocator, "zig_imports", "parse_ast_imports", err);
     defer summary.deinit(allocator);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -257,7 +258,7 @@ pub fn declSummaryValue(
     return .{ .object = obj };
 }
 
-/// Serializes `ast_imports_value` data into the stable JSON object returned by adapter tests and tools.
+/// Serializes the `zig_imports` mode=file payload (parser-backed @import calls).
 pub fn astImportsValue(
     allocator: std.mem.Allocator,
     file: []const u8,
@@ -277,9 +278,10 @@ pub fn astImportsValue(
 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zig_ast_imports" });
+    try obj.put(allocator, "kind", .{ .string = "zig_imports" });
+    try obj.put(allocator, "mode", .{ .string = "file" });
     try obj.put(allocator, "file", try ownedString(allocator, file));
-    try analysis_contract.putMetadata(allocator, &obj, "zig_ast_imports");
+    try analysis_contract.putMetadata(allocator, &obj, "zig_imports/file");
     try putParseMetadata(allocator, &obj, summary.parse);
     try obj.put(allocator, "imports", .{ .array = imports });
     try obj.put(allocator, "skipped_files", .{ .array = std.json.Array.init(allocator) });
@@ -501,7 +503,7 @@ test "static source summary adapters read workspace source and return structured
     inline for (.{
         "zig_decl_summary engine=heuristic",
         "zig_decl_summary engine=heuristic output_format=json",
-        "zig_ast_imports",
+        "zig_imports mode=file",
         "zig_decl_summary",
         "zig_allocations",
         "zig_error_sets",
@@ -526,8 +528,9 @@ test "static source summary adapters read workspace source and return structured
     try std.testing.expect(decl_json.structuredContent.?.object.get("declarations").?.array.items.len > 0);
     try expectStructuredKind(decl_json, "zig_decl_summary");
 
-    const imports = try zigAstImports(allocator, context, args.value);
-    try expectStructuredKind(imports, "zig_ast_imports");
+    const imports = try zigImportsFile(allocator, context, args.value);
+    try expectStructuredKind(imports, "zig_imports");
+    try std.testing.expectEqualStrings("parser_backed", imports.structuredContent.?.object.get("capability_tier").?.string);
     try std.testing.expect(imports.structuredContent.?.object.get("imports").?.array.items.len > 0);
 
     const ast_decls = try zigDeclSummary(allocator, context, args.value);
@@ -659,7 +662,7 @@ test "static source summary argument errors cover missing skipped workspace and 
     try std.testing.expect(argString(.{ .string = "not-object" }, "file") == null);
     try std.testing.expect(argString(null, "file") == null);
 
-    const analysis_error = try analysisToolError(allocator, "zig_ast_imports", "parse_ast_imports", error.InvalidRequest);
+    const analysis_error = try analysisToolError(allocator, "zig_imports", "parse_ast_imports", error.InvalidRequest);
     try std.testing.expect(analysis_error.is_error);
 }
 

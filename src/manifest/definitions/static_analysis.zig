@@ -12,19 +12,26 @@ const schemaWithHints = types.schemaWithHints;
 const outputSchema = types.outputSchema;
 const tool = types.tool;
 const fieldHint = types.fieldHint;
-/// Shared enum hint folding the former `*_json` twins into one tool: text
-/// summary by default, JSON-native payload when `output_format=json`.
-const output_format_hint = fieldHint("output_format", .{ .description = "Result format: \"text\" summary (default) or structured \"json\" payload.", .default_string = "text", .enum_values = &.{ "text", "json" } });
 /// Plan for the single-file std.zig.Ast tools (parser/toolchain cross-check included).
 const parser_file_plan = "Parser-backed source analysis; parses one Zig file with std.zig.Ast without executing compiler semantic analysis." ++ types.parser_toolchain_plan_note;
-/// Build a heuristic import graph from workspace Zig files.
-pub const zig_import_graph = tool(.{
-    .description = "Build a heuristic import graph from workspace Zig files. Set output_format=json for the JSON-native graph payload.",
-    .input_schema = schemaWithHints(&.{ .{ "limit", "integer", false }, .{ "output_format", "string", false } }, &.{output_format_hint}),
+/// Mode selector for `zig_imports`. It has no fixed default: an omitted mode
+/// follows the arguments (import -> resolve, file -> file, otherwise graph).
+const imports_mode_hint = fieldHint("mode", .{ .description = "Import view: \"graph\" scans workspace Zig files for string-literal @import edges (heuristic; output_format=json for the JSON graph); \"file\" lists the @import calls of one file with std.zig.Ast; \"resolve\" classifies one import name (stdlib, builtin, build module, dependency, workspace file, or unresolved). When omitted: resolve if import is set, file if file is set, otherwise graph.", .enum_values = &.{ "graph", "file", "resolve" } });
+/// Workspace import graph, one file's parser-backed imports, or one resolved import name.
+pub const zig_imports = tool(.{
+    .description = "Inspect Zig imports. mode=graph builds a heuristic workspace import graph (text, or JSON with output_format=json); mode=file returns parser-backed @import calls for one file; mode=resolve classifies one import name against stdlib, builtins, build.zig modules, build.zig.zon dependencies, and workspace files. An omitted mode follows the arguments: import selects resolve, file selects file, otherwise graph.",
+    .input_schema = schemaWithHints(&.{ .{ "mode", "string", false }, .{ "file", "string", false }, .{ "import", "string", false }, .{ "from", "string", false }, .{ "limit", "integer", false }, .{ "output_format", "string", false } }, &.{
+        imports_mode_hint,
+        fieldHint("file", .{ .description = "mode=file: workspace-relative Zig file whose @import calls to list.", .path_kind = "input_file" }),
+        fieldHint("import", .{ .description = "mode=resolve: the @import string to classify, for example std, a module name, or a relative .zig path." }),
+        fieldHint("from", .{ .description = "mode=resolve: workspace file that contains the import, used to resolve relative .zig paths.", .path_kind = "input_file" }),
+        fieldHint("output_format", .{ .description = "mode=graph result format: \"text\" summary (default) or structured \"json\" payload.", .default_string = "text", .enum_values = &.{ "text", "json" } }),
+    }),
     .output_schema = outputSchema(.analysis_result),
     .read_only = true,
     .group = .static_analysis,
-    .plan = .{ .pure_analysis = "Static workspace analysis; reads project files and returns deterministic guidance without executing backends." },
+    .risk = .{ .executes_backend = true },
+    .plan = .{ .dynamic_command = "Static workspace analysis; mode=graph and mode=resolve read project files without executing backends. mode=file is parser-backed source analysis of one file with std.zig.Ast." ++ types.parser_toolchain_plan_note },
     .static_analysis_tier = .advisory_orientation,
 });
 /// Detect architecture-neutral import cycles from workspace Zig imports.
@@ -37,8 +44,6 @@ pub const zig_import_cycles = tool(.{
     .plan = .{ .pure_analysis = "Static workspace analysis; post-processes import graph evidence without executing backends or applying project-specific architecture policy." },
     .static_analysis_tier = .advisory_orientation,
 });
-/// Return parser-backed import calls for one Zig source file.
-pub const zig_ast_imports = tool(.{ .description = "Return parser-backed @import calls for a Zig file using std.zig.Ast tokens.", .input_schema = schema(&.{.{ "file", "string", true }}), .read_only = true, .group = .static_analysis, .risk = .{ .executes_backend = true }, .plan = .{ .dynamic_command = parser_file_plan }, .static_analysis_tier = .parser_backed });
 /// Engine selector for `zig_decl_summary`: parser-backed declarations or a line scan.
 const decl_engine_hint = fieldHint("engine", .{ .description = "Declaration engine: \"ast\" (default) parses the file with std.zig.Ast and returns structured declarations with parse status; \"heuristic\" scans declaration-looking lines and returns a text summary, or JSON with output_format=json.", .default_string = "ast", .enum_values = &.{ "ast", "heuristic" } });
 /// Summarize declarations in one Zig file (parser-backed by default, or a heuristic line scan).
@@ -123,15 +128,6 @@ pub const zig_build_options = tool(.{
 pub const zig_file_owner = tool(.{
     .description = "Map a workspace Zig file to likely build module/artifact/test commands.",
     .input_schema = schema(&.{.{ "file", "string", true }}),
-    .read_only = true,
-    .group = .static_analysis,
-    .plan = .{ .pure_analysis = "Static workspace analysis; reads project files and returns deterministic guidance without executing backends." },
-    .static_analysis_tier = .advisory_orientation,
-});
-/// Heuristically resolve a Zig @import string against workspace modules, packages, stdlib, or a source file.
-pub const zig_import_resolve = tool(.{
-    .description = "Heuristically resolve a Zig @import string against workspace modules, packages, stdlib, or a source file.",
-    .input_schema = schema(&.{ .{ "import", "string", true }, .{ "from", "string", false } }),
     .read_only = true,
     .group = .static_analysis,
     .plan = .{ .pure_analysis = "Static workspace analysis; reads project files and returns deterministic guidance without executing backends." },

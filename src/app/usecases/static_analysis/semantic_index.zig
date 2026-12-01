@@ -453,7 +453,7 @@ fn semanticImportValue(allocator: std.mem.Allocator, file: []const u8, line: usi
     try out.put(allocator, "alias", if (alias) |value| try ownedString(allocator, value) else .null);
     try out.put(allocator, "source", try ownedString(allocator, source));
     try out.put(allocator, "confidence", .{ .string = "high" });
-    try out.put(allocator, "evidence", try evidenceValue(allocator, source, "high", "Import recovered from workspace source.", &.{ "zig_ast_imports", "zig build test" }));
+    try out.put(allocator, "evidence", try evidenceValue(allocator, source, "high", "Import recovered from workspace source.", &.{ "zig_imports mode=file", "zig build test" }));
     return .{ .object = out };
 }
 

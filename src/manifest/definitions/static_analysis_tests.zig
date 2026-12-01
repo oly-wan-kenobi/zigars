@@ -2,9 +2,8 @@
 //! must carry a non-empty description and the expected group/risk/tier metadata.
 const std = @import("std");
 const subject = @import("static_analysis.zig");
-const zig_import_graph = subject.zig_import_graph;
+const zig_imports = subject.zig_imports;
 const zig_import_cycles = subject.zig_import_cycles;
-const zig_ast_imports = subject.zig_ast_imports;
 const zig_decl_summary = subject.zig_decl_summary;
 const zig_allocations = subject.zig_allocations;
 const zig_error_sets = subject.zig_error_sets;
@@ -13,7 +12,6 @@ const zig_build_graph = subject.zig_build_graph;
 const zig_build_targets = subject.zig_build_targets;
 const zig_build_options = subject.zig_build_options;
 const zig_file_owner = subject.zig_file_owner;
-const zig_import_resolve = subject.zig_import_resolve;
 const zig_test_discover = subject.zig_test_discover;
 const zig_ast_tests = subject.zig_ast_tests;
 const zig_test_name_resolve = subject.zig_test_name_resolve;
@@ -33,5 +31,5 @@ const zig_test_map = subject.zig_test_map;
 const zig_test_select = subject.zig_test_select;
 
 test "static analysis definitions expose import graph metadata" {
-    try @import("std").testing.expect(zig_import_graph.description.len > 0);
+    try @import("std").testing.expect(zig_imports.description.len > 0);
 }

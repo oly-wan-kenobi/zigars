@@ -61,12 +61,24 @@ const cases = [_]Case{
     .{ .id = .zigars_artifact_prune, .args =
     \\{"apply":true}
     },
-    .{ .id = .zig_import_graph, .args =
+    .{ .id = .zig_imports, .args =
     \\{}
     },
-    .{ .id = .zig_import_graph, .args =
+    .{ .id = .zig_imports, .args =
     \\{"output_format":"json"}
     },
+    .{ .id = .zig_imports, .args =
+    \\{"file":"src/main.zig"}
+    },
+    .{ .id = .zig_imports, .args =
+    \\{"mode":"resolve","import":"root.zig","from":"src/main.zig"}
+    },
+    .{ .id = .zig_imports, .args =
+    \\{"import":"std"}
+    },
+    .{ .id = .zig_imports, .args =
+    \\{"mode":"file","file":"missing.zig"}
+    , .expect = .tool_error },
     .{ .id = .zig_import_cycles, .args =
     \\{"limit":10}
     },

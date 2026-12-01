@@ -50,7 +50,7 @@ time on ZLS, ZLint, zwanzig, zflame, or diff-folded probes. Use
 `zig version` with `build.zig.zon` `minimum_zig_version`.
 
 ```text
-zig_ast_imports {"file":"src/main.zig"}
+zig_imports {"file":"src/main.zig"}
 ```
 
 Proves a read-only parser-backed source insight. zigars reads a workspace file

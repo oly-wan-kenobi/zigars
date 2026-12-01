@@ -175,7 +175,7 @@ pub fn importGraphText(allocator: std.mem.Allocator, result: ImportGraphResult) 
     var out_owned = true;
     defer if (out_owned) out.deinit(allocator);
     try out.appendSlice(allocator, "# Import graph\n\n");
-    try out.appendSlice(allocator, "Capability tier: advisory_orientation. Confidence: medium heuristic string-literal @import scan (orientation_only). Use `zig_ast_imports` or compiler/ZLS checks when precision matters.\n\n");
+    try out.appendSlice(allocator, "Capability tier: advisory_orientation. Confidence: medium heuristic string-literal @import scan (orientation_only). Use `zig_imports` with mode=file or compiler/ZLS checks when precision matters.\n\n");
 
     for (result.files) |file| {
         try out.print(allocator, "## {s}\n", .{file.file});

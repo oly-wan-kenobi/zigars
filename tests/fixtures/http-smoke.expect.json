@@ -1311,6 +1311,17 @@
     "kind": "zig_test_select",
     "fallback": "zig build test"
   },
+  "imports_file_paths": {
+    "kind": "zig_imports",
+    "mode": "file",
+    "capability_tier": "parser_backed",
+    "imports.0.import": "std"
+  },
+  "imports_resolve_paths": {
+    "kind": "zig_imports",
+    "mode": "resolve",
+    "import_kind": "stdlib"
+  },
   "public_api_diff_paths": {
     "kind": "zig_api_check",
     "mode": "git",

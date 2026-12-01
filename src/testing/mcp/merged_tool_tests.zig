@@ -83,6 +83,32 @@ const cases = [_]Case{
     .{ .id = .zig_decl_summary, .args = "{\"file\":\"src/root.zig\",\"engine\":\"clang\"}", .expect_error = true, .checks = &.{
         .{ "field", "engine" },
     } },
+    .{ .id = .zig_imports, .args = "{}", .checks = &.{
+        .{ "kind", "zig_imports" },
+        .{ "mode", "graph" },
+        .{ "analysis_kind", "heuristic_import_graph" },
+    } },
+    .{ .id = .zig_imports, .args = "{\"file\":\"src/main.zig\"}", .checks = &.{
+        .{ "kind", "zig_imports" },
+        .{ "mode", "file" },
+        .{ "capability_tier", "parser_backed" },
+        .{ "imports.1.import", "root.zig" },
+    } },
+    .{ .id = .zig_imports, .args = "{\"import\":\"std\"}", .checks = &.{
+        .{ "kind", "zig_imports" },
+        .{ "mode", "resolve" },
+        .{ "import_kind", "stdlib" },
+        .{ "analysis_kind", "heuristic_import_resolve" },
+    } },
+    .{ .id = .zig_imports, .args = "{\"mode\":\"graph\",\"file\":\"src/main.zig\"}", .checks = &.{
+        .{ "mode", "graph" },
+    } },
+    .{ .id = .zig_imports, .args = "{\"mode\":\"resolve\"}", .expect_error = true, .checks = &.{
+        .{ "field", "import" },
+    } },
+    .{ .id = .zig_imports, .args = "{\"mode\":\"tree\"}", .expect_error = true, .checks = &.{
+        .{ "field", "mode" },
+    } },
 };
 
 const bound_handlers = blk: {
@@ -125,15 +151,18 @@ test "merged tool selectors run the matching variant" {
     }
 }
 
-test "merged tool selector arguments are advertised enums with a default" {
-    // Each selector-driven survivor advertises its selector as a string enum,
-    // so registry validation rejects unknown values before the handler runs.
-    const selectors = [_]struct { manifest.ToolId, []const u8 }{
-        .{ .zig_semantic_index_build, "engine" },
-        .{ .zig_zlint, "format" },
-        .{ .zig_zwanzig, "format" },
-        .{ .zig_api_check, "mode" },
-        .{ .zig_decl_summary, "engine" },
+test "merged tool selector arguments are advertised enums" {
+    // Each selector-driven survivor advertises its selector as an optional
+    // string enum, so registry validation rejects unknown values before the
+    // handler runs. A selector without a fixed default (zig_imports infers
+    // its mode from the other arguments) advertises none.
+    const selectors = [_]struct { manifest.ToolId, []const u8, ?[]const u8 }{
+        .{ .zig_semantic_index_build, "engine", "ast" },
+        .{ .zig_zlint, "format", "json" },
+        .{ .zig_zwanzig, "format", "json" },
+        .{ .zig_api_check, "mode", "baseline" },
+        .{ .zig_decl_summary, "engine", "ast" },
+        .{ .zig_imports, "mode", null },
     };
     for (selectors) |selector| {
         const meta = manifest.entryFor(selector[0]).meta;
@@ -145,7 +174,11 @@ test "merged tool selector arguments are advertised enums with a default" {
             try std.testing.expect(!field[2]);
             const hint = manifest.tooling.hintFor(meta.input_schema, field);
             try std.testing.expect(hint.enum_values.len >= 2);
-            try std.testing.expect(hint.default_string != null);
+            if (selector[2]) |default| {
+                try std.testing.expectEqualStrings(default, hint.default_string.?);
+            } else {
+                try std.testing.expect(hint.default_string == null);
+            }
         }
         try std.testing.expect(found);
     }

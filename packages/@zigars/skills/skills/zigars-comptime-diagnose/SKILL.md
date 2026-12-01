@@ -27,7 +27,7 @@ compiler can verify.
    `zig_comptime_diagnose` to find the smallest passing quota and per-call-
    site evidence on top consumers; treat the result as a search, not a
    profiler.
-5. For deeper context on a flagged operand, use `zig_ast_imports`,
+5. For deeper context on a flagged operand, use `zig_imports` (`mode: "file"`),
    `zig_decl_summary`, `zig_symbol_dossier`, or `zig_definition`.
 6. Apply the chosen fix preview-first; validate with `zigars_validate_patch` in
    `quick` mode so `zig ast-check` confirms the comptime path is now resolvable

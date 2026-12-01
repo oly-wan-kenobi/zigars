@@ -46,7 +46,7 @@ Keywords: `docs`, `stdlib`, `builtin`, `langref`, `language reference`, `autodoc
 
 ### static_analysis
 
-Tools: `zig_import_graph`, `zig_import_cycles`, `zig_ast_imports`, `zig_decl_summary`, `zig_allocations`, `zig_error_sets`, `zig_dead_decl_candidates`, `zig_build_graph`, `zig_build_targets`, `zig_build_options`, `zig_file_owner`, `zig_import_resolve`, `zig_test_discover`, `zig_ast_tests`, `zig_test_name_resolve`, `zig_test_fixture_inventory`, `zig_safety_site_catalog`, `zig_test_for_symbol`, `zig_module_surface`, `zig_symbol_dossier`, `zig_change_risk_audit`, `zig_insertion_sites`, `zig_io_migration_scan`, `zig_leak_triage`, `zig_comptime_diagnose`, `zig_memory_layout`, `zig_unsafe_operations_audit`, `zig_abi_layout_diff`, `zig_changed_files_plan`, `zig_dependency_inspect`, `zig_target_matrix_plan`, `zig_test_failure_triage`, `zig_package_cache_doctor`, `zig_test_map`, `zig_test_select`, `zig_semantic_index_build`, `zig_semantic_index_status`, `zig_semantic_query`, `zig_semantic_refs`, `zig_semantic_decl`, `zig_semantic_callers`, `zig_static_fusion`, `zig_code_index_export`, `zig_scip_export`, `zig_zlint`, `zig_zlint_rules`, `zig_zlint_fix`, `zig_lint_compare`, `zig_lint_profile`, `zig_lint_gate`, `zig_lint_fix_plan`, `zig_lint_baseline`, `zig_lint_suppressions`, `zig_lint_trend`, `zig_impact_semantic`, `zig_test_select_semantic`
+Tools: `zig_imports`, `zig_import_cycles`, `zig_decl_summary`, `zig_allocations`, `zig_error_sets`, `zig_dead_decl_candidates`, `zig_build_graph`, `zig_build_targets`, `zig_build_options`, `zig_file_owner`, `zig_test_discover`, `zig_ast_tests`, `zig_test_name_resolve`, `zig_test_fixture_inventory`, `zig_safety_site_catalog`, `zig_test_for_symbol`, `zig_module_surface`, `zig_symbol_dossier`, `zig_change_risk_audit`, `zig_insertion_sites`, `zig_io_migration_scan`, `zig_leak_triage`, `zig_comptime_diagnose`, `zig_memory_layout`, `zig_unsafe_operations_audit`, `zig_abi_layout_diff`, `zig_changed_files_plan`, `zig_dependency_inspect`, `zig_target_matrix_plan`, `zig_test_failure_triage`, `zig_package_cache_doctor`, `zig_test_map`, `zig_test_select`, `zig_semantic_index_build`, `zig_semantic_index_status`, `zig_semantic_query`, `zig_semantic_refs`, `zig_semantic_decl`, `zig_semantic_callers`, `zig_static_fusion`, `zig_code_index_export`, `zig_scip_export`, `zig_zlint`, `zig_zlint_rules`, `zig_zlint_fix`, `zig_lint_compare`, `zig_lint_profile`, `zig_lint_gate`, `zig_lint_fix_plan`, `zig_lint_baseline`, `zig_lint_suppressions`, `zig_lint_trend`, `zig_impact_semantic`, `zig_test_select_semantic`
 
 Keywords: `heuristic`, `parser backed`, `compiler backed`, `capability tier`, `confidence`, `evidence source`, `semantic index`, `semantic query`, `references`, `callers`, `code index`, `scip`, `imports`, `import cycles`, `declarations`, `module surface`, `symbol dossier`, `insertion sites`, `risk audit`, `safety sites`, `fixture inventory`, `io migration`, `std.io`, `std.Io`, `leak triage`, `gpa leak`, `comptime diagnose`, `memory layout`, `target layout`, `abi layout`, `unsafe operations`, `allocation`, `error set`, `public api`, `api diff`, `breaking change`, `build graph`, `build options`, `test discovery`, `test name resolve`, `test map`, `test select`, `test for symbol`, `changed files`, `dependency inspector`, `target matrix`, `test failure triage`, `symbol cache`, `package cache doctor`, `zlint`, `zlint fix`, `lint compare`, `lint gate`, `lint baseline`, `suppressions`, `trend`
 
@@ -217,7 +217,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_api_baseline_init`: optional `file: string`, `content: string`, `output: string`, `apply: boolean`, `limit: integer`
 - `zig_api_check`: optional `mode: string`, `file: string`, `content: string`, `baseline: string`, `baseline_path: string`, `before: string`, `after: string`, `baseline_ref: string`, `limit: integer`
 - `zig_api_docs_diff`: optional `file: string`, `content: string`, `docs_path: string`, `docs_content: string`, `limit: integer`
-- `zig_ast_imports`: required `file: string`
 - `zig_ast_tests`: required `file: string`
 - `zig_autodoc_ingest`: optional `path: string`, `content: string`, `limit: integer`
 - `zig_bench_baseline`: optional `command: string`, `results: string`, `current: string`, `baseline: string`, `baseline_id: string`, `output: string`, `apply: boolean`, `timeout_ms: integer`, `threshold_pct: integer`, `limit: integer`
@@ -306,8 +305,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_hover`: required `file: string`, `line: integer`, `character: integer`; optional `content: string`
 - `zig_impact_semantic`: optional `files: string`, `symbols: string`, `diff: string`, `limit: integer`, `refresh: boolean`
 - `zig_import_cycles`: optional `limit: integer`
-- `zig_import_graph`: optional `limit: integer`, `output_format: string`
-- `zig_import_resolve`: required `import: string`; optional `from: string`
+- `zig_imports`: optional `mode: string`, `file: string`, `import: string`, `from: string`, `limit: integer`, `output_format: string`
 - `zig_insertion_sites`: required `topic: string`; optional `path: string`, `limit: integer`
 - `zig_io_migration_scan`: optional `path: string`, `limit: integer`, `migration: string`
 - `zig_junit`: optional `file: string`, `filter: string`, `args: string`, `timeout_ms: integer`
@@ -494,7 +492,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_api_baseline_init`: `workspace_artifact` explicit workspace artifact
 - `zig_api_check`: `dynamic_command` runtime-dependent backend plan
 - `zig_api_docs_diff`: `pure_analysis` read-only analysis
-- `zig_ast_imports`: `dynamic_command` runtime-dependent backend plan
 - `zig_ast_tests`: `dynamic_command` runtime-dependent backend plan
 - `zig_autodoc_ingest`: `pure_analysis` read-only analysis
 - `zig_bench_baseline`: `apply_gated_mutation` preview/apply mutation
@@ -586,8 +583,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_hover`: `zls_request` `textDocument/hover`
 - `zig_impact_semantic`: `dynamic_command` runtime-dependent backend plan
 - `zig_import_cycles`: `pure_analysis` read-only analysis
-- `zig_import_graph`: `pure_analysis` read-only analysis
-- `zig_import_resolve`: `pure_analysis` read-only analysis
+- `zig_imports`: `dynamic_command` runtime-dependent backend plan
 - `zig_insertion_sites`: `pure_analysis` read-only analysis
 - `zig_io_migration_scan`: `pure_analysis` read-only analysis
 - `zig_junit`: `dynamic_command` runtime-dependent backend plan
@@ -784,7 +780,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_abi_layout_diff`: tier `compiler_backed`, confidence `medium`, class `advisory`, kind `abi_layout_target_comparison_with_optional_compiler_measurements`; cross-check `zig_memory_layout measure=true`
 - `zig_allocations`: tier `advisory_orientation`, confidence `low`, class `orientation_only`, kind `heuristic_keyword_scan`; cross-check `code review`
 - `zig_analysis_graphs`: tier `zwanzig_backed`, confidence `high`, class `advisory`, kind `optional_zwanzig_analysis_graph`; cross-check `configured zwanzig graph mode`
-- `zig_ast_imports`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_import_scan`; cross-check `zig ast-check <file>`
 - `zig_ast_tests`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_test_scan`; cross-check `zig ast-check <file>`
 - `zig_build_graph`: tier `compiler_backed`, confidence `high`, class `advisory`, kind `compiler_backed_build_configuration_with_heuristic_fallback`; cross-check `zig build --help`
 - `zig_build_options`: tier `compiler_backed`, confidence `high`, class `advisory`, kind `compiler_backed_build_options_with_heuristic_fallback`; cross-check `zig build --help`
@@ -799,9 +794,8 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_error_sets`: tier `advisory_orientation`, confidence `low`, class `orientation_only`, kind `heuristic_keyword_scan`; cross-check `zig ast-check`
 - `zig_file_owner`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `heuristic_build_owner_scan`; cross-check `zig build test`
 - `zig_impact_semantic`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_semantic_impact`; cross-check `zig ast-check on impacted files`
-- `zig_import_cycles`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `architecture_neutral_import_cycle_scc`; cross-check `zig_import_graph`
-- `zig_import_graph`: tier `advisory_orientation`, confidence `medium`, class `orientation_only`, kind `heuristic_import_scan`; cross-check `zig_ast_imports`
-- `zig_import_resolve`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `heuristic_import_resolution`; cross-check `zig build test`
+- `zig_import_cycles`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `architecture_neutral_import_cycle_scc`; cross-check `zig_imports`
+- `zig_imports`: tier `advisory_orientation`, confidence `medium`, class `orientation_only`, kind `heuristic_import_scan`; cross-check `zig_imports mode=file`
 - `zig_insertion_sites`: tier `advisory_orientation`, confidence `medium`, class `orientation_only`, kind `project_local_insertion_site_ranking`; cross-check `code review`
 - `zig_io_migration_scan`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `zig_release_migration_catalog`; cross-check `zig fmt --check .`
 - `zig_leak_triage`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `gpa_leak_stderr_grouping`; cross-check `rerun failing test with GPA leak detection`

@@ -590,7 +590,7 @@ fn compilerNextActions(allocator: std.mem.Allocator, primary: CompilerLine, note
         try actions.append(try ownedString(allocator, "Review compiler note entries before editing; Zig often puts the fix-relevant type or declaration context there."));
     }
     if (std.mem.eql(u8, compiler_output.classifyDiagnosticMessage(primary.message), "missing_file_or_import")) {
-        try actions.append(try ownedString(allocator, "Run zig_import_resolve for the failing @import name, then check build.zig addImport and build.zig.zon dependency wiring."));
+        try actions.append(try ownedString(allocator, "Run zig_imports with mode=resolve for the failing @import name, then check build.zig addImport and build.zig.zon dependency wiring."));
     }
     try actions.append(try ownedString(allocator, "Rerun the next_command after the focused edit."));
     return .{ .array = actions };

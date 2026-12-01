@@ -40,7 +40,7 @@ From your MCP client, in order:
 ```text
 zigars_workspace_info                       # confirm the served workspace
 zigars_doctor {"probe_backends": false}     # basic health, no backend probes
-zig_ast_imports {"file": "src/main.zig"}    # one parser-backed read-only fact
+zig_imports {"file": "src/main.zig"}        # one parser-backed read-only fact
 zig_format {"file": "src/main.zig", "apply": false}   # preview-first edit gate
 ```
 

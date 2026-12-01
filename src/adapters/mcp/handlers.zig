@@ -385,13 +385,12 @@ const migrated_phase6 = struct {
 
 /// Manifest lookup table for migrated static-analysis handlers.
 const migrated_static_analysis = struct {
-    pub const zigImportGraph = mcp_tools.static_analysis.zigImportGraph;
+    pub const zigImports = mcp_tools.static_analysis.zigImports;
     pub const zigImportCycles = mcp_tools.static_analysis.zigImportCycles;
     pub const zigBuildGraph = mcp_tools.static_analysis.zigBuildGraph;
     pub const zigBuildTargets = mcp_tools.static_analysis.zigBuildTargets;
     pub const zigBuildOptions = mcp_tools.static_analysis.zigBuildOptions;
     pub const zigFileOwner = mcp_tools.static_analysis.zigFileOwner;
-    pub const zigImportResolve = mcp_tools.static_analysis.zigImportResolve;
     pub const zigTestDiscover = mcp_tools.static_analysis.zigTestDiscover;
     pub const zigTestNameResolve = mcp_tools.static_analysis.zigTestNameResolve;
     pub const zigTestFixtureInventory = mcp_tools.static_analysis.zigTestFixtureInventory;
@@ -415,7 +414,6 @@ const migrated_static_analysis = struct {
     pub const zigTestMap = mcp_tools.static_analysis.zigTestMap;
     pub const zigTestSelect = mcp_tools.static_analysis.zigTestSelect;
     pub const zigDeclSummary = mcp_tools.static_source_summary.zigDeclSummary;
-    pub const zigAstImports = mcp_tools.static_source_summary.zigAstImports;
     pub const zigAllocations = mcp_tools.static_source_summary.zigAllocations;
     pub const zigErrorSets = mcp_tools.static_source_summary.zigErrorSets;
     pub const zigDeadDeclCandidates = mcp_tools.static_source_summary.zigDeadDeclCandidates;

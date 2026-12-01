@@ -28,7 +28,7 @@ scope here.
 5. Verify fetch and hash behavior with `zig_dependency_fetch_check` before
    treating a dependency as usable in the build.
 6. Check downstream impact with `zig_dependency_impact`, `zig_build_graph`,
-   `zig_import_resolve`, focused test selection, and `zigars-incremental-
+   `zig_imports` (`mode: "resolve"`), focused test selection, and `zigars-incremental-
    validation` for risk-ordered build and test evidence.
 7. For security or release-facing work, gather `zig_sbom`, `zig_osv_scan`,
    `zig_zat_scan`, `zig_dependency_security_report`,

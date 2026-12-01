@@ -169,9 +169,9 @@ const zlint_fix_limits = &.{
 
 /// Static-analysis contracts rendered into tool results and catalog metadata.
 pub const contracts = [_]Contract{
-    .{ .tool = "zig_import_graph", .analysis_kind = "heuristic_import_scan", .tier = .advisory_orientation, .confidence = .medium, .classification = .orientation_only, .source_coverage = workspace_text_coverage, .limitations = workspace_scan_limits, .verify_with = &.{ "zig_ast_imports", "zig build test", "ZLS references" } },
-    .{ .tool = "zig_import_cycles", .analysis_kind = "architecture_neutral_import_cycle_scc", .tier = .advisory_orientation, .confidence = .medium, .classification = .advisory, .source_coverage = workspace_text_coverage, .limitations = &.{"Cycle detection follows workspace-relative string-literal .zig imports and does not apply project-specific architecture policy."}, .verify_with = &.{ "zig_import_graph", "zig build test", "ZLS references" } },
-    .{ .tool = "zig_ast_imports", .analysis_kind = "parser_backed_import_scan", .tier = .parser_backed, .confidence = .high, .classification = .advisory, .source_coverage = parser_file_coverage, .limitations = parser_limits, .verify_with = &.{ "zig ast-check <file>", "zig build test" } },
+    .{ .tool = "zig_imports", .analysis_kind = "heuristic_import_scan", .tier = .advisory_orientation, .confidence = .medium, .classification = .orientation_only, .source_coverage = workspace_text_coverage, .limitations = workspace_scan_limits, .verify_with = &.{ "zig_imports mode=file", "zig build test", "ZLS references" } },
+    .{ .tool = "zig_import_cycles", .analysis_kind = "architecture_neutral_import_cycle_scc", .tier = .advisory_orientation, .confidence = .medium, .classification = .advisory, .source_coverage = workspace_text_coverage, .limitations = &.{"Cycle detection follows workspace-relative string-literal .zig imports and does not apply project-specific architecture policy."}, .verify_with = &.{ "zig_imports", "zig build test", "ZLS references" } },
+    .{ .tool = "zig_imports/file", .analysis_kind = "parser_backed_import_scan", .tier = .parser_backed, .confidence = .high, .classification = .advisory, .source_coverage = parser_file_coverage, .limitations = parser_limits, .verify_with = &.{ "zig ast-check <file>", "zig build test" } },
     .{ .tool = "zig_decl_summary/heuristic", .analysis_kind = "heuristic_declaration_scan", .tier = .advisory_orientation, .confidence = .medium, .classification = .orientation_only, .source_coverage = single_file_text_coverage, .limitations = text_scan_limits, .verify_with = &.{ "zig_decl_summary engine=ast", "ZLS document symbols", "zig ast-check" } },
     .{ .tool = "zig_decl_summary", .analysis_kind = "parser_backed_declaration_scan", .tier = .parser_backed, .confidence = .high, .classification = .advisory, .source_coverage = parser_file_coverage, .limitations = parser_limits, .verify_with = &.{ "zig ast-check <file>", "ZLS document symbols" } },
     .{ .tool = "zig_allocations", .analysis_kind = "heuristic_keyword_scan", .tier = .advisory_orientation, .confidence = .low, .classification = .orientation_only, .source_coverage = single_file_text_coverage, .limitations = text_scan_limits, .verify_with = &.{ "code review", "compiler diagnostics" } },
@@ -182,7 +182,7 @@ pub const contracts = [_]Contract{
     .{ .tool = "zig_build_targets", .analysis_kind = "compiler_backed_build_targets_with_heuristic_fallback", .tier = .compiler_backed, .confidence = .high, .classification = .advisory, .source_coverage = build_configuration_coverage, .limitations = build_configuration_limits, .verify_with = &.{ "zig build -l", "zig build test" } },
     .{ .tool = "zig_build_options", .analysis_kind = "compiler_backed_build_options_with_heuristic_fallback", .tier = .compiler_backed, .confidence = .high, .classification = .advisory, .source_coverage = build_configuration_coverage, .limitations = build_configuration_limits, .verify_with = &.{"zig build --help"} },
     .{ .tool = "zig_file_owner", .analysis_kind = "heuristic_build_owner_scan", .tier = .advisory_orientation, .confidence = .medium, .classification = .advisory, .source_coverage = build_text_coverage, .limitations = build_scan_limits, .verify_with = &.{ "zig build test", "zig test <file>" } },
-    .{ .tool = "zig_import_resolve", .analysis_kind = "heuristic_import_resolution", .tier = .advisory_orientation, .confidence = .medium, .classification = .advisory, .source_coverage = build_text_coverage, .limitations = build_scan_limits, .verify_with = &.{ "zig build test", "ZLS definition" } },
+    .{ .tool = "zig_imports/resolve", .analysis_kind = "heuristic_import_resolution", .tier = .advisory_orientation, .confidence = .medium, .classification = .advisory, .source_coverage = build_text_coverage, .limitations = build_scan_limits, .verify_with = &.{ "zig build test", "ZLS definition" } },
     .{ .tool = "zig_test_discover", .analysis_kind = "heuristic_test_scan", .tier = .advisory_orientation, .confidence = .medium, .classification = .orientation_only, .source_coverage = workspace_text_coverage, .limitations = test_scan_limits, .verify_with = &.{ "zig_ast_tests", "zig test <file>", "zig build test" } },
     .{ .tool = "zig_ast_tests", .analysis_kind = "parser_backed_test_scan", .tier = .parser_backed, .confidence = .high, .classification = .advisory, .source_coverage = parser_file_coverage, .limitations = parser_limits, .verify_with = &.{ "zig ast-check <file>", "zig test <file>" } },
     .{ .tool = "zig_test_name_resolve", .analysis_kind = "parser_backed_test_name_resolution", .tier = .parser_backed, .confidence = .high, .classification = .advisory, .source_coverage = semantic_index_coverage, .limitations = semantic_index_limits, .verify_with = &.{ "zig ast-check", "zig test --test-filter", "zig build test" } },
@@ -380,13 +380,13 @@ test "every dispatched static-analysis tool name resolves to a contract" {
     // A name added to dispatch without a matching contract entry must fail here
     // rather than panic the serial MCP transport at runtime.
     const dispatched_tool_names = [_][]const u8{
-        "zig_import_graph",                   "zig_import_cycles",
-        "zig_ast_imports",                    "zig_decl_summary",
+        "zig_imports",                        "zig_import_cycles",
+        "zig_imports/file",                   "zig_decl_summary",
         "zig_decl_summary",                   "zig_allocations",
         "zig_error_sets",                     "zig_decl_summary/heuristic_public",
         "zig_dead_decl_candidates",           "zig_build_graph",
         "zig_build_targets",                  "zig_build_options",
-        "zig_file_owner",                     "zig_import_resolve",
+        "zig_file_owner",                     "zig_imports/resolve",
         "zig_test_discover",                  "zig_ast_tests",
         "zig_test_name_resolve",              "zig_test_fixture_inventory",
         "zig_safety_site_catalog",            "zig_test_for_symbol",
