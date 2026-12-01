@@ -43,7 +43,7 @@ projects that use similar names.
 | GitHub Releases | Verified binary source and fallback install path | Existing platform archives plus `zigars-checksums.txt` | Power users, CI, npm shim downloader | Manual path and MCP config work |
 | npm shim | Broadest MCP client onboarding path | `@zigars/mcp` executable package | Cursor, VS Code, Cline, Codex, Claude Code, Gemini CLI, opencode, Kimi, Antigravity | Requires Bun or Node/npm and wrapper maintenance |
 | npm skills package | Zigars-aware client guidance | `@zigars/skills` static skill package | Codex, Claude Code, and other clients with filesystem-style skills | Skills are client-specific artifacts, not portable MCP server features |
-| MCP Registry | Official MCP discovery surface | `server.json` pointing first at the npm package | MCP-aware clients and directories | Registry metadata must match a public package and verified namespace |
+| MCP Registry | Official MCP discovery surface | [`server.json`](../server.json) pointing first at the npm package | MCP-aware clients and directories | Registry metadata must match a public package and verified namespace |
 | MCPB | Polished Claude Desktop install path | `zigars-darwin-universal.mcpb`, `zigars-linux-x64.mcpb`, `zigars-windows-x64.mcpb` | Claude Desktop users | MCPB platform metadata is OS-only, so architecture policy must be clear in filenames and docs |
 | Zig community indexes | Zig ecosystem discovery | GitHub topics and community submissions | Zig developers | Discovery only; not a standard MCP install mechanism |
 | OCI image | Later optional channel | Multi-arch `ghcr.io/.../zigars` image | CI, devcontainers, enterprise runners | Local workspace mounts and stdio UX are less ergonomic |
@@ -267,29 +267,84 @@ Use CLI JSON and generated artifacts as the non-MCP integration path for CI and
 release automation. A public Zig library API remains deferred. See
 [cli.md](cli.md) for exit codes and follow-up CLI candidates.
 
-## MCP Registry Plan
+## MCP Registry
 
-The first MCP Registry package should point to the npm shim. MCPB packages can
-be added after real Claude Desktop install smoke evidence exists for the
-published bundles.
+The repository root holds [`server.json`](../server.json), the MCP Registry
+entry for zigars. It uses the `2025-12-11` server schema and points at the npm
+shim; MCPB packages can be added after real Claude Desktop install smoke
+evidence exists for the published bundles.
 
-Server metadata:
+| Field | Value |
+|---|---|
+| `name` | `io.github.oly-wan-kenobi/zigars` (must equal `mcpName` in `packages/@zigars/mcp/package.json`) |
+| `title` | `zigars MCP` |
+| `version` | the release version, equal to `build.zig.zon` and the npm packages |
+| `packages[0]` | `registryType: npm`, `identifier: @zigars/mcp`, the same `version`, `runtimeHint: npx`, `transport: stdio` |
+| `--workspace` | required named package argument, `format: filepath`, no default |
+| `--profile` | optional named package argument, `core` (default), `standard`, or `full` |
 
-- `name`: `io.github.oly-wan-kenobi/zigars`
-- `title`: `zigars MCP`
-- `description`: deterministic local MCP server for Zig development
-- primary package: npm package `@zigars/mcp`
-- later packages: MCPB release assets for `darwin`, `linux`, and `windows`
+`--workspace` and `--profile` are `packageArguments`: clients pass them to
+the `zigars-mcp` binary after the package. They are deliberately not
+`runtimeArguments`, which clients hand to `npx` itself, where `--workspace`
+would select an npm workspace. zigars parses each flag and its value as two
+separate arguments (`--workspace /path`); check that a client renders named
+arguments that way before recommending its registry install flow.
 
-Before publishing to the registry:
+Keeping the entry in sync:
 
-- confirm the repository, release assets, and npm package are publicly
-  reachable;
-- confirm the registry namespace authentication method;
-- confirm the npm package includes the registry ownership metadata expected by
-  the MCP Registry;
-- run a clean-tree zigars release gate for the exact version being advertised;
-- verify the registry listing after publication.
+- the `@zigars/mcp` tests check that `server.json` names the package, its
+  `mcpName`, and its version, and that every package argument is a zigars
+  flag that takes a value;
+- the release workflow refuses a tag whose version differs from
+  `server.json` `version` or its npm package `version`;
+- bump both `version` fields together with `build.zig.zon` and the
+  `package.json` files.
+
+The entry is published by hand with the registry's `mcp-publisher` CLI; no
+workflow publishes it. After the tag workflow has published the GitHub release
+and `@zigars/mcp` for the version in `server.json`:
+
+1. Confirm the repository, the release assets, and the npm package are publicly
+   reachable, and that the published `@zigars/mcp` `package.json` carries
+   `"mcpName": "io.github.oly-wan-kenobi/zigars"` (the registry's npm
+   ownership check):
+
+   ```sh
+   version="$(zig build version)"
+   npm view "@zigars/mcp@${version}" mcpName version
+   ```
+
+2. Install `mcp-publisher` from the registry's GitHub releases or with
+   `brew install mcp-publisher`, and validate the file:
+
+   ```sh
+   mcp-publisher validate server.json
+   ```
+
+3. Authenticate for the `io.github.oly-wan-kenobi` namespace. Interactive
+   GitHub login grants `io.github.<user>/*` and `io.github.<org>/*`:
+
+   ```sh
+   mcp-publisher login github
+   ```
+
+4. Publish, then confirm the listing:
+
+   ```sh
+   mcp-publisher publish server.json
+   curl "https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.oly-wan-kenobi/zigars"
+   ```
+
+To list MCPB bundles as well, add one `registryType: mcpb` package per bundle
+whose `identifier` is the release download URL (for example
+`https://github.com/oly-wan-kenobi/zigars/releases/download/v<version>/zigars-linux-x64.mcpb`)
+and whose `fileSha256` is that file's hash from
+`zigars-mcpb-checksums.txt` of the same release. MCP clients verify the hash
+before installing, so it must come from the exact published file.
+
+The registry is in preview; re-check its publishing guide before each publish.
+A future workflow could publish with `mcp-publisher login github-oidc`
+(`id-token: write`) after npm publishing succeeds.
 
 ## Implementation Checklist
 
@@ -310,7 +365,8 @@ Remaining before or after publication of a given version:
 2. Run `bun run test:bun`, `npm run test:node`, and `npm pack --dry-run` in
    `packages/@zigars/mcp`.
 3. Publish `@zigars/mcp@0.2.0` with public access.
-4. Add an MCP Registry `server.json` that points to the package.
+4. Publish `server.json` to the MCP Registry with the manual `mcp-publisher`
+   steps in [MCP Registry](#mcp-registry).
 5. Add client-config generation templates for Cursor, VS Code, Cline,
    Windsurf, Antigravity, opencode, and Kimi.
 6. Add generated docs examples that use the npm shim as the default command.
