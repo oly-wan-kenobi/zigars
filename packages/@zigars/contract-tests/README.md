@@ -44,7 +44,7 @@ The temporary directories are removed at the end unless `--keep` is passed.
 | d | cancelling a running `zig_build` (`notifications/cancelled`) leaves no process behind in the workspace (Linux only, it reads `/proc`) |
 | e | after reading every static resource twice and every template once, the server exits on its own when stdin closes and prints no `leaked` line (needs a Debug build: only the DebugAllocator reports leaks) |
 | f | every resource template, expanded with the SDK `UriTemplate`, matches back to its values and reads successfully (the runner seeds one entry in the workspace's artifact registry for `zigars://artifacts/{sha}`) |
-| g | the SDK v2 client connects in default and dual-era (`2026-07-28`, `2025-11-25`) mode, lists tools, pings, and calls a tool; modern-only (`2026-07-28`) mode is checked once the server answers `server/discover` with `2026-07-28` and is skipped with a note until then |
+| g | the SDK v2 client connects in default mode (the `2025-11-25` handshake: lists tools, pings, calls a tool) and, with `versionNegotiation: { mode: "auto" }`, in dual-era (`2026-07-28`, `2025-11-25`) and modern-only (`2026-07-28`) mode, where it must negotiate `2026-07-28`, list tools, and call a tool (2026-07-28 has no `ping`); modern-only mode is skipped with a note when `server/discover` does not offer `2026-07-28` |
 
 Arguments for check b come from each tool's `inputSchema`: only required
 properties are sent, with a fixture-relative value from `PREFERRED_ARGUMENTS` in

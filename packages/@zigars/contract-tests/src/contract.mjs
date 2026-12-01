@@ -8,8 +8,9 @@
 //   d  cancelling a slow tool call leaves no processes behind (Linux)
 //   e  resource reads leak nothing (Debug build: no "leaked" on stderr)
 //   f  every resource template, expanded with the SDK UriTemplate, reads
-//   g  the SDK v2 client connects in default and dual-era modes, and in
-//      modern-only mode once the server implements server/discover
+//   g  the SDK v2 client connects in default (2025-11-25) mode, and in
+//      dual-era and modern-only mode negotiates 2026-07-28 once the server
+//      offers it through server/discover
 // Usage: node src/contract.mjs <zigars-binary> [fixture-dir] [options]
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -370,24 +371,33 @@ async function checkV2Client(ctx, env) {
   else ctx.note(`modern-only (${MODERN_VERSION}) skipped: server/discover is not implemented (${discover.summary})`);
 
   for (const [label, versions] of modes) {
-    const client = new ClientV2(clientInfo, { capabilities: {}, ...(versions ? { supportedProtocolVersions: versions } : {}) });
+    // The SDK negotiates eras only when asked: its default negotiation mode
+    // runs the 2025-11-25 handshake without probing server/discover.
+    const negotiation = versions ? { supportedProtocolVersions: versions, versionNegotiation: { mode: "auto" } } : {};
+    const client = new ClientV2(clientInfo, { capabilities: {}, ...negotiation });
     const transport = new StdioClientTransport({ command: env.bin, args: stdioArgs(env.workspace), stderr: "pipe" });
     // Drain stderr so the server never blocks on a full pipe.
     transport.stderr?.on("data", () => {});
     try {
       await client.connect(transport);
+      const era = client.getProtocolEra?.() ?? "unknown era";
       const { tools } = await listAll((params) => client.listTools(params), "tools");
-      await client.ping();
+      // 2026-07-28 removed ping; the SDK refuses to send it in that era.
+      const ping = era === "modern" ? "no ping (removed in 2026-07-28)" : (await client.ping(), "ping ok");
       const tool = tools.find((t) => t.outputSchema);
       let call = "no outputSchema tool to call";
       if (tool) {
         const result = await client.callTool({ name: tool.name, arguments: minimalArguments(tool.inputSchema) });
         call = `${tool.name} isError=${Boolean(result.isError)}`;
       }
-      const era = client.getProtocolEra?.() ?? "unknown era";
       const version = client.getNegotiatedProtocolVersion?.() ?? "unknown version";
-      ctx.note(`${label}: ${era} ${version}, ${tools.length} tools, ping ok, ${call}`);
+      ctx.note(`${label}: ${era} ${version}, ${tools.length} tools, ${ping}, ${call}`);
       if (tools.length === 0) ctx.fail(`${label}: tools/list returned no tools`);
+      // A dual-era or modern-only client must stay modern against a server
+      // that offers 2026-07-28; the default client stays on the handshake.
+      const wantModern = versions !== undefined && discover.modern;
+      if (wantModern && version !== MODERN_VERSION) ctx.fail(`${label}: negotiated ${era} ${version}, expected ${MODERN_VERSION}`);
+      if (!versions && era === "modern") ctx.fail(`${label}: the default client negotiated the modern era`);
     } catch (error) {
       ctx.fail(`${label}${versions ? ` ${JSON.stringify(versions)}` : ""}: ${String(error?.message ?? error).slice(0, 400)}`);
     } finally {
