@@ -2,6 +2,10 @@
 //! smoke suite. Every function that touches the network returns a typed error
 //! rather than panicking so a single bad scenario does not abort the run.
 //! Allocated responses are owned by the caller and must be freed after use.
+//!
+//! The server issues an `Mcp-Session-Id` on `initialize` and requires it on
+//! every later request. `initializeSession` records it and `rpc` sends it; the
+//! smoke drivers are single-threaded, so one module-level slot is enough.
 
 const std = @import("std");
 const cli_io = @import("../../common/cli_io.zig");
@@ -11,6 +15,32 @@ const Io = std.Io;
 const JsonValue = std.json.Value;
 const jsonStringifyAlloc = cli_io.jsonStringifyAlloc;
 const stderrPrint = smoke_assert.stderrPrint;
+
+var session_buf: [128]u8 = undefined;
+var session_len: usize = 0;
+
+/// The session id recorded by the last `initializeSession`, if any.
+pub fn session() ?[]const u8 {
+    return if (session_len == 0) null else session_buf[0..session_len];
+}
+
+/// Returns the `Mcp-Session-Id` header value of a raw HTTP response.
+pub fn sessionHeader(response: []const u8) ?[]const u8 {
+    const head_end = std.mem.indexOf(u8, response, "\r\n\r\n") orelse return null;
+    var lines = std.mem.splitSequence(u8, response[0..head_end], "\r\n");
+    while (lines.next()) |line| {
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+        if (std.ascii.eqlIgnoreCase(line[0..colon], "mcp-session-id")) return std.mem.trim(u8, line[colon + 1 ..], " ");
+    }
+    return null;
+}
+
+/// POSTs an `initialize` body without a session, records the session id the
+/// server issues for later `rpc` calls, and returns the response body.
+pub fn initializeSession(allocator: std.mem.Allocator, io: Io, port: u16, body: []const u8) ![]u8 {
+    session_len = 0;
+    return postJson(allocator, io, port, body, true);
+}
 
 /// A decoded `tools/call` result: the structured (or text-fallback) payload plus
 /// the sibling `isError` flag from the MCP result envelope. The server reports
@@ -83,11 +113,15 @@ pub fn expectToolIsError(io: Io, result: ToolCallResult, expected: bool, label: 
     return error.AssertionFailed;
 }
 
-/// Sends a raw JSON-RPC POST to `127.0.0.1:port` and returns the HTTP response
-/// body. Returns `error.HttpFailure` when the status line is not `200`. The
-/// returned slice is allocated by `allocator` and must be freed by the caller.
+/// Sends a JSON-RPC POST, carrying the recorded session, to `127.0.0.1:port`
+/// and returns the HTTP response body. Returns `error.HttpFailure` when the
+/// status line is not `200`. The returned slice is allocated by `allocator`
+/// and must be freed by the caller.
 pub fn rpc(allocator: std.mem.Allocator, io: Io, port: u16, body: []const u8) ![]u8 {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    return postJson(allocator, io, port, body, false);
+}
+
+fn postJson(allocator: std.mem.Allocator, io: Io, port: u16, body: []const u8, capture_session: bool) ![]u8 {
     const address = try Io.net.IpAddress.parse("127.0.0.1", port);
     var stream = try address.connect(io, .{
         .mode = .stream,
@@ -98,10 +132,9 @@ pub fn rpc(allocator: std.mem.Allocator, io: Io, port: u16, body: []const u8) ![
 
     var writer_buffer: [4096]u8 = undefined;
     var writer = stream.writer(io, &writer_buffer);
-    try writer.interface.print(
-        "POST / HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n",
-        .{ port, body.len },
-    );
+    try writer.interface.print("POST / HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\nContent-Type: application/json\r\n", .{port});
+    if (session()) |id| try writer.interface.print("Mcp-Session-Id: {s}\r\n", .{id});
+    try writer.interface.print("Content-Length: {d}\r\nConnection: close\r\n\r\n", .{body.len});
     try writer.interface.writeAll(body);
     try writer.interface.flush();
 
@@ -116,6 +149,12 @@ pub fn rpc(allocator: std.mem.Allocator, io: Io, port: u16, body: []const u8) ![
     if (std.mem.indexOf(u8, header, " 200 ") == null) {
         try stderrPrint(io, "HTTP failure:\n{s}\n{s}\n", .{ header, response_body });
         return error.HttpFailure;
+    }
+    if (capture_session) {
+        const id = sessionHeader(response) orelse return error.MissingSessionId;
+        if (id.len > session_buf.len) return error.MissingSessionId;
+        @memcpy(session_buf[0..id.len], id);
+        session_len = id.len;
     }
     return allocator.dupe(u8, response_body);
 }

@@ -784,6 +784,7 @@ fn nowMs(io: std.Io) u64 {
     return std.math.cast(u64, @divTrunc(ns, std.time.ns_per_ms)) orelse 0;
 }
 
-fn sameAllocator(a: std.mem.Allocator, b: std.mem.Allocator) bool {
+/// Whether two allocator interfaces wrap the same instance.
+pub fn sameAllocator(a: std.mem.Allocator, b: std.mem.Allocator) bool {
     return a.ptr == b.ptr and a.vtable == b.vtable;
 }

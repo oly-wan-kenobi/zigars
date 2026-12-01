@@ -87,6 +87,27 @@ pub const ServerState = enum {
     stopped,
 };
 
+/// Lifecycle of one MCP client: the handshake state, what the client declared
+/// in `initialize`, and its `logging/setLevel` threshold. stdio serves a single
+/// client straight from the `Server` fields; the HTTP transport keeps one per
+/// session and swaps it in around each dispatch (`Server.swapLifecycle`).
+pub const ClientLifecycle = struct {
+    state: ServerState = .uninitialized,
+    /// Name and version are owned by the server allocator.
+    client_info: ?types.Implementation = null,
+    client_capabilities: ?types.ClientCapabilities = null,
+    log_level: protocol.LogLevel = .info,
+
+    /// Frees the owned client name/version strings.
+    pub fn deinit(self: *ClientLifecycle, allocator: std.mem.Allocator) void {
+        if (self.client_info) |info| {
+            allocator.free(info.name);
+            allocator.free(info.version);
+        }
+        self.* = .{};
+    }
+};
+
 /// MCP Server that handles client connections and routes requests
 pub const Server = struct {
     allocator: std.mem.Allocator,
@@ -159,6 +180,9 @@ pub const Server = struct {
     pub const max_http_body_size: usize = http_runner.max_body_size;
 
     const Self = @This();
+
+    /// Per-client lifecycle type swapped in by the HTTP transport's sessions.
+    pub const Lifecycle = ClientLifecycle;
 
     /// White-box test accessors kept separate from the production request API.
     pub const TestAccess = struct {
@@ -275,6 +299,18 @@ pub const Server = struct {
     fn deinitOwnedSchema(allocator: std.mem.Allocator, schema: anytype) void {
         if (schema.properties) |properties| json_helpers.deinitBorrowedJsonContainers(allocator, properties);
         if (schema.required) |required| allocator.free(required);
+    }
+
+    /// Exchanges the server's per-client lifecycle fields with `other`; a second
+    /// call with the same `other` restores both sides. The HTTP transport calls
+    /// it under its dispatch lock, so no request observes a half-swapped client.
+    pub fn swapLifecycle(self: *Self, other: *Lifecycle) void {
+        std.mem.swap(ServerState, &self.state, &other.state);
+        std.mem.swap(?types.Implementation, &self.client_info, &other.client_info);
+        std.mem.swap(?types.ClientCapabilities, &self.client_capabilities, &other.client_capabilities);
+        const level = @atomicLoad(protocol.LogLevel, &self.log_level, .monotonic);
+        @atomicStore(protocol.LogLevel, &self.log_level, other.log_level, .monotonic);
+        other.log_level = level;
     }
 
     /// Add a tool to the server

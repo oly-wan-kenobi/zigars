@@ -1,5 +1,6 @@
 //! Pins the HTTP request transport contract: each send overwrites the previous
-//! response (request/response lifecycle), receive returns null (HTTP is
+//! response (request/response lifecycle) while server notifications and
+//! requests never become the reply, receive returns null (HTTP is
 //! request-driven), and post-close sends/receives return ConnectionClosed.
 
 const std = @import("std");
@@ -29,4 +30,16 @@ test "http request transport vtable handles receive and close states" {
     try std.testing.expect(transport.is_closed);
     try std.testing.expectError(transport_mod.Transport.SendError.ConnectionClosed, tx.vtable.send(tx.ptr, std.testing.io, std.testing.allocator, "late"));
     try std.testing.expectError(transport_mod.Transport.ReceiveError.ConnectionClosed, tx.vtable.receive(tx.ptr, std.testing.io, std.testing.allocator));
+}
+
+test "http request transport keeps the response when notifications and requests follow" {
+    var transport = HttpRequestTransport{};
+    defer transport.deinit(std.testing.allocator);
+
+    try transport.send(std.testing.io, std.testing.allocator, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":1,\"progress\":1}}");
+    try std.testing.expect(transport.response_message == null);
+    try transport.send(std.testing.io, std.testing.allocator, "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}");
+    try transport.send(std.testing.io, std.testing.allocator, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{\"level\":\"info\",\"data\":\"late\"}}");
+    try transport.send(std.testing.io, std.testing.allocator, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"roots/list\"}");
+    try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}", transport.response_message.?);
 }

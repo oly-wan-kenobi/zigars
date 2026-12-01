@@ -1,14 +1,16 @@
 //! HTTP smoke entrypoint: spins up a short-lived zigars server, runs the full
-//! HTTP transport assertion suite, and shuts it down cleanly. Transport-level
-//! checks (method rejection, body size limits, malformed JSON, initialize
-//! handshake, trust manifest URI) live here; per-tool-family result path checks
-//! are delegated to focused sibling modules to keep this file readable.
+//! HTTP transport assertion suite, and shuts it down cleanly. The initialize
+//! handshake (which opens the smoke's MCP session) and trust manifest URI are
+//! checked here; the Streamable HTTP status/session/framing matrix lives in
+//! http_transport_smoke.zig, and per-tool-family result path checks are
+//! delegated to focused sibling modules to keep this file readable.
 
 const std = @import("std");
 const cli_io = @import("../../common/cli_io.zig");
 const coverage_config = @import("../../coverage/coverage_config.zig");
 const http_smoke_tools_list = @import("http_smoke_tools_list.zig");
 const http_tool_contract_smoke = @import("http_tool_contract_smoke.zig");
+const http_transport_smoke = @import("http_transport_smoke.zig");
 const runtime_ux_smoke = @import("http_runtime_ux_smoke.zig");
 const smoke = @import("../smoke_support.zig");
 const Io = std.Io;
@@ -72,68 +74,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     try http_smoke_tools_list.assertRequiredTools(allocator, io, port, expected.value);
     scenarios += 1;
     try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"resources/read\",\"params\":{\"uri\":\"zigars://trust/manifest\"}}", "zigars_trust_manifest", &scenarios);
-    try smoke.assertRawHttpContains(
-        allocator,
-        io,
-        port,
-        "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-        "405",
-        &scenarios,
-    );
-    try smoke.assertRawHttpContains(
-        allocator,
-        io,
-        port,
-        "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-        "Content-Length required",
-        &scenarios,
-    );
-    try smoke.assertRawHttpContains(
-        allocator,
-        io,
-        port,
-        "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        "Empty JSON-RPC payload",
-        &scenarios,
-    );
-    try smoke.assertRawHttpContains(
-        allocator,
-        io,
-        port,
-        "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4194305\r\nConnection: close\r\n\r\n",
-        "Request body too large",
-        &scenarios,
-    );
-    try smoke.assertRawHttpContains(
-        allocator,
-        io,
-        port,
-        "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 8\r\nConnection: close\r\n\r\n{}",
-        "Failed to read request body",
-        &scenarios,
-    );
-    try smoke.assertRawHttpContains(
-        allocator,
-        io,
-        port,
-        "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 66\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\",\"params\":{}}",
-        "204",
-        &scenarios,
-    );
-    try smoke.assertRawHttpContains(
-        allocator,
-        io,
-        port,
-        "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 120\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":999999,\"reason\":\"http smoke unknown request\"}}",
-        "204",
-        &scenarios,
-    );
-    {
-        const malformed = try smoke.rawHttp(allocator, io, port, "not http\r\n\r\n");
-        defer allocator.free(malformed);
-        scenarios += 1;
-    }
-    try smoke.assertHttpRpcContains(allocator, io, port, "{ bad json", "\"code\":-32700", &scenarios);
+    try http_transport_smoke.run(allocator, io, port, expected.value, &scenarios);
 
     try http_tool_contract_smoke.assertToolPaths(allocator, io, port, 3, "zigars_schema", "{}", expected.value, "schema_paths", &scenarios);
     try http_tool_contract_smoke.assertToolPaths(allocator, io, port, 4, "zigars_doctor", "{\"probe_backends\":false}", expected.value, "doctor_paths", &scenarios);
@@ -287,14 +228,15 @@ fn startHttpServer(allocator: std.mem.Allocator, io: Io, options: HttpSmokeOptio
 }
 
 /// Polls the server with an initialize request until it responds or the 30-second
-/// deadline expires. On timeout it logs the connection error and returns it; the
+/// deadline expires. The session the server issues is recorded for every later
+/// smoke request. On timeout it logs the connection error and returns it; the
 /// caller kills the child and echoes the captured stderr. A retry sleep failure
 /// is also logged and propagated; the sleep error is intentionally visible
 /// rather than silently discarded.
 fn waitForInitialize(allocator: std.mem.Allocator, io: Io, port: u16) !void {
     const deadline = smoke.nowNs(io) + 30 * std.time.ns_per_s;
     while (true) {
-        const init_response = smoke.rpc(allocator, io, port,
+        const init_response = smoke.initializeHttpSession(allocator, io, port,
             \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"zigars-smoke","version":"0"}}}
         ) catch |err| {
             if (smoke.nowNs(io) > deadline) {

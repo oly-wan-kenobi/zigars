@@ -33,8 +33,14 @@ pub const callHttpTool = smoke_http.callHttpTool;
 pub const callHttpToolJson = smoke_http.callHttpToolJson;
 /// Asserts whether the parsed tool envelope was marked as an MCP tool error.
 pub const expectToolIsError = smoke_http.expectToolIsError;
-/// Sends a JSON-RPC request over HTTP and returns the response bytes.
+/// Sends a JSON-RPC request (with the recorded session) over HTTP and returns the response bytes.
 pub const rpc = smoke_http.rpc;
+/// Opens an HTTP MCP session with `initialize` and records its id for `rpc`.
+pub const initializeHttpSession = smoke_http.initializeSession;
+/// The session id recorded by `initializeHttpSession`, if any.
+pub const httpSession = smoke_http.session;
+/// Extracts the `Mcp-Session-Id` header from a raw HTTP response.
+pub const sessionHeader = smoke_http.sessionHeader;
 /// Sends a raw HTTP request to the smoke server and returns the response bytes.
 pub const rawHttp = smoke_http.rawHttp;
 /// Asserts that a raw HTTP response contains an expected byte sequence.

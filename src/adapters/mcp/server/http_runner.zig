@@ -1,11 +1,43 @@
-//! Built-in local HTTP transport runner for one-request JSON-RPC POSTs.
+//! Built-in local Streamable HTTP transport runner (MCP 2025-11-25).
+//!
+//! The accept loop hands every connection to its own task, so an idle or slow
+//! client never blocks the others. A watchdog enforces per-phase deadlines by
+//! shutting down the socket of a connection that overstays: waiting for a
+//! request head (including keep-alive idle time), reading a body, or writing a
+//! response. Dispatch itself has no deadline because tools may run long.
+//! JSON-RPC dispatch stays serialized: one dispatch lock guards the server and
+//! the session table (see http_exchange.zig and http_sessions.zig). A
+//! `shutdown` request stops the loop once its response has been written.
 const std = @import("std");
-const http = std.http;
 
-const HttpRequestTransport = @import("http_transport.zig").HttpRequestTransport;
+const dispatch_mod = @import("dispatch.zig");
+const http_exchange = @import("http_exchange.zig");
+const http_listener = @import("http_listener.zig");
+const http_policy = @import("http_policy.zig");
+const http_sessions = @import("http_sessions.zig");
 
 /// Maximum accepted JSON-RPC POST body size for the built-in HTTP transport.
-pub const max_body_size: usize = 4 * 1024 * 1024;
+pub const max_body_size: usize = http_policy.max_body_size;
+
+/// Connections served at once. Further connections wait in the kernel backlog
+/// until a slot frees, which the per-phase deadlines bound for every phase but
+/// dispatch.
+pub const max_connections: usize = 32;
+
+/// Per-phase connection deadlines, in milliseconds.
+pub const Timeouts = struct {
+    /// Waiting for a request head, on a new or a kept-alive connection.
+    idle_ms: u64 = 15_000,
+    /// Reading one request body after its head.
+    body_ms: u64 = 30_000,
+    /// Writing one response.
+    write_ms: u64 = 30_000,
+    /// Draining unread request bytes before closing (see `lingerClose`).
+    drain_ms: u64 = 2_000,
+};
+
+/// Most unread request bytes discarded before a connection is closed.
+const max_drain_bytes: usize = 2 * max_body_size;
 
 /// Options for running the HTTP server.
 ///
@@ -20,6 +52,16 @@ pub const RunConfig = struct {
     /// Opt-in escape hatch to bind a non-loopback host. Off by default so a
     /// misconfigured `host` (e.g. `0.0.0.0`) cannot silently expose the server.
     allow_non_loopback_bind: bool = false,
+    timeouts: Timeouts = .{},
+    /// Receives the bound port once the listener is up (port 0 binds an
+    /// ephemeral port, which in-process tests use).
+    on_listen: ?*ListenNotice = null,
+};
+
+/// Signals that the listener is accepting and which port it bound.
+pub const ListenNotice = struct {
+    port: std.atomic.Value(u16) = .init(0),
+    event: std.Io.Event = .unset,
 };
 
 /// Resolves the literal host to bind from configuration (`localhost` -> the
@@ -32,228 +74,297 @@ pub fn bindHostFor(config: RunConfig) []const u8 {
 /// opt-in. The built-in HTTP transport has no auth, so a non-loopback bind is a
 /// network-exposure risk (MEDIUM-3); loopback-only is the default contract.
 pub fn bindRefused(config: RunConfig) bool {
-    return !isLoopbackHost(bindHostFor(config)) and !config.allow_non_loopback_bind;
+    return !http_policy.isLoopbackHost(bindHostFor(config)) and !config.allow_non_loopback_bind;
 }
 
-/// Accepts sequential HTTP connections and routes each POST as one JSON-RPC message.
-pub fn serve(server: anytype, io: std.Io, allocator: std.mem.Allocator, config: RunConfig) !void {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+/// Serves MCP over HTTP until a `shutdown` request arrives. Request and server
+/// allocations from the connection tasks go through lock-guarded wrappers, as
+/// in the stdio dispatcher.
+pub fn serve(server: anytype, io: std.Io, base_allocator: std.mem.Allocator, config: RunConfig) !void {
     if (bindRefused(config)) return error.NonLoopbackBindRefused;
-    const bind_host = bindHostFor(config);
-
     const bind_started_ns = monotonicNowNs(io);
-    const address = std.Io.net.IpAddress.resolve(io, bind_host, config.port) catch {
+    const address = std.Io.net.IpAddress.resolve(io, bindHostFor(config), config.port) catch {
         return error.AddressResolutionError;
     };
-
-    var listener = try std.Io.net.IpAddress.listen(&address, io, .{});
+    var listener = try http_listener.listen(io, &address);
     defer listener.deinit(io);
     server.transport_name = "http";
     server.recordStartupPhaseRange("transport_bind", bind_started_ns, monotonicNowNs(io));
 
-    while (server.state != .stopped and server.state != .shutting_down) {
-        const stream = try listener.accept(io);
-        serveConnection(server, io, allocator, stream) catch |err| {
-            std.log.err("HTTP connection error: {s}", .{@errorName(err)});
-        };
-    }
-}
+    var request_wrapper: dispatch_mod.ThreadSafeAllocator = .{ .child_allocator = base_allocator, .io = io };
+    var server_wrapper: dispatch_mod.ThreadSafeAllocator = .{ .child_allocator = server.allocator, .io = io };
+    const allocator = request_wrapper.allocator();
+    const saved_server_allocator = server.allocator;
+    server.allocator = if (dispatch_mod.sameAllocator(base_allocator, saved_server_allocator)) allocator else server_wrapper.allocator();
+    defer server.allocator = saved_server_allocator;
+    defer server.state = .stopped;
 
-/// Serves one HTTP connection: requires POST, enforces the loopback Origin/Host
-/// gate (DNS-rebinding defense), then dispatches the body as one JSON-RPC message.
-/// A client closing mid-handshake is treated as a normal end, not an error.
-fn serveConnection(server: anytype, io: std.Io, allocator: std.mem.Allocator, stream: std.Io.net.Stream) !void {
-    defer stream.close(io);
-
-    var send_buffer: [4096]u8 = undefined;
-    var recv_buffer: [4096]u8 = undefined;
-    var connection_reader = stream.reader(io, &recv_buffer);
-    var connection_writer = stream.writer(io, &send_buffer);
-    var http_server: http.Server = .init(&connection_reader.interface, &connection_writer.interface);
-
-    var request = http_server.receiveHead() catch |err| switch (err) {
-        error.HttpConnectionClosing => return,
-        else => return err,
+    var runner: Runner(@TypeOf(server)) = .{
+        .server = server,
+        .io = io,
+        .allocator = allocator,
+        .port = listener.socket.address.getPort(),
+        .timeouts = config.timeouts,
+        .listener = &listener,
     };
-
-    if (request.head.method != .POST) {
-        try request.respond("Method Not Allowed", .{
-            .status = .method_not_allowed,
-            .extra_headers = &.{
-                .{ .name = "Content-Type", .value = "text/plain" },
-            },
-        });
-        return;
+    defer runner.sessions.deinit(server.allocator);
+    if (config.on_listen) |notice| {
+        notice.port.store(runner.port, .release);
+        notice.event.set(io);
     }
-
-    // DNS-rebinding defense (MEDIUM-3): even bound to loopback, a malicious web
-    // page can POST JSON-RPC to 127.0.0.1:<port>. Reject any request whose
-    // Origin or Host header is not loopback before dispatching a tool call.
-    if (!originAndHostAllowed(&request)) {
-        try request.respond("Forbidden: cross-origin or non-loopback Host/Origin rejected", .{
-            .status = .forbidden,
-            .extra_headers = &.{
-                .{ .name = "Content-Type", .value = "text/plain" },
-            },
-        });
-        return;
-    }
-
-    try handleJsonRpcRequest(server, io, allocator, &request);
+    runner.serveUntilStopped();
 }
 
-/// Validates the request `Origin` and `Host` headers against a loopback
-/// allowlist. An absent `Origin` is allowed (non-browser clients such as the
-/// MCP host omit it); a present `Origin` must be loopback. `Host`, when present,
-/// must also be loopback. This blocks DNS-rebinding: a rebound hostname yields a
-/// non-loopback `Host`/`Origin` and is refused.
-fn originAndHostAllowed(request: *const http.Server.Request) bool {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var it = request.iterateHeaders();
-    while (it.next()) |header| {
-        if (std.ascii.eqlIgnoreCase(header.name, "origin")) {
-            if (!originIsLoopback(header.value)) return false;
-        } else if (std.ascii.eqlIgnoreCase(header.name, "host")) {
-            if (!hostHeaderIsLoopback(header.value)) return false;
+/// What a connection is doing; the phase decides its deadline.
+pub const Phase = enum {
+    /// Waiting for the next request head (the first or a keep-alive reuse).
+    idle,
+    /// Reading a request body.
+    reading,
+    /// Waiting for or running the JSON-RPC dispatch: no deadline.
+    dispatching,
+    /// Writing the response.
+    writing,
+    /// Discarding unread request bytes after the final reply, before close.
+    draining,
+};
+
+/// One accepted connection tracked by the runner.
+pub const Slot = struct {
+    in_use: bool = false,
+    stream: std.Io.net.Stream = undefined,
+    phase: Phase = .idle,
+    deadline_ns: i128 = 0,
+    /// Set once the watchdog shut the socket down; the connection then ends.
+    expired: bool = false,
+};
+
+/// Connection bookkeeping and dispatch state for one `serve` call.
+pub fn Runner(comptime ServerPtr: type) type {
+    const Server = std.meta.Child(ServerPtr);
+    return struct {
+        server: ServerPtr,
+        io: std.Io,
+        allocator: std.mem.Allocator,
+        /// Port the listener bound; a present `Origin` must name it.
+        port: u16,
+        timeouts: Timeouts,
+        listener: *std.Io.net.Server,
+        /// Serializes JSON-RPC dispatch and guards `sessions`.
+        dispatch_mutex: std.Io.Mutex = .init,
+        sessions: http_sessions.Table(Server.Lifecycle) = .{},
+        /// Guards `slots` and `stopping`. Taken after `dispatch_mutex` when both are held.
+        table_mutex: std.Io.Mutex = .init,
+        /// Signaled when a slot frees or serving stops (waited on under `table_mutex`).
+        slot_freed: std.Io.Condition = .init,
+        slots: [max_connections]Slot = [_]Slot{.{}} ** max_connections,
+        stopping: bool = false,
+
+        const Self = @This();
+        const watchdog_interval_ms: i64 = 100;
+
+        fn serveUntilStopped(self: *Self) void {
+            var watchdog: ?std.Io.Future(std.Io.Cancelable!void) = self.io.concurrent(watchdogTask, .{self}) catch blk: {
+                self.server.logError(self.io, "HTTP connection watchdog unavailable; connection deadlines are not enforced");
+                break :blk null;
+            };
+            var group: std.Io.Group = .init;
+            self.acceptLoop(&group);
+            self.shutDownIdleConnections();
+            group.await(self.io) catch {};
+            if (watchdog) |*task| task.cancel(self.io) catch {};
         }
-    }
-    return true;
-}
 
-/// True when an `Origin` header value (`scheme://host[:port]`) names a loopback
-/// host. A missing scheme separator is treated as a bare authority.
-fn originIsLoopback(origin: []const u8) bool {
-    // "null" is the opaque origin browsers send for sandboxed/file contexts.
-    if (std.ascii.eqlIgnoreCase(origin, "null")) return false;
-    const after_scheme = if (std.mem.indexOf(u8, origin, "://")) |idx| origin[idx + 3 ..] else origin;
-    return hostHeaderIsLoopback(after_scheme);
-}
+        fn acceptLoop(self: *Self, group: *std.Io.Group) void {
+            while (self.waitForFreeSlot()) {
+                const stream = self.listener.accept(self.io) catch |err| switch (err) {
+                    error.SocketNotListening, error.Canceled => return,
+                    error.ConnectionAborted => continue,
+                    else => {
+                        if (self.isStopping()) return;
+                        self.server.logError(self.io, "HTTP accept failed");
+                        self.io.sleep(.fromMilliseconds(watchdog_interval_ms), .awake) catch return;
+                        continue;
+                    },
+                };
+                // Only this thread claims slots, so the one it waited for is still free.
+                const slot = self.claimSlot(stream) orelse {
+                    stream.close(self.io);
+                    return;
+                };
+                group.concurrent(self.io, connectionTask, .{ self, slot }) catch self.connectionTask(slot);
+            }
+        }
 
-/// True when a `Host`/authority value (`host[:port]`) names a loopback host.
-fn hostHeaderIsLoopback(authority: []const u8) bool {
-    return isLoopbackHost(hostWithoutPort(authority));
-}
+        /// Serves requests on one connection until it closes, expires, or the
+        /// server stops.
+        fn connectionTask(self: *Self, slot: *Slot) void {
+            defer self.releaseSlot(slot);
+            var recv_buffer: [8 * 1024]u8 = undefined;
+            var send_buffer: [4 * 1024]u8 = undefined;
+            var connection_reader = slot.stream.reader(self.io, &recv_buffer);
+            var connection_writer = slot.stream.writer(self.io, &send_buffer);
+            var http_server: std.http.Server = .init(&connection_reader.interface, &connection_writer.interface);
+            while (self.enterPhase(slot, .idle)) {
+                var request = http_server.receiveHead() catch |err| switch (err) {
+                    error.HttpHeadersInvalid, error.HttpHeadersOversize => {
+                        http_exchange.rejectMalformedHead(&connection_writer.interface, err);
+                        return self.lingerClose(slot, &connection_reader.interface);
+                    },
+                    else => return,
+                };
+                if (!http_exchange.handle(self, slot, &request)) return self.lingerClose(slot, &connection_reader.interface);
+            }
+        }
 
-/// Strips an optional `:port` suffix from an authority, preserving bracketed
-/// IPv6 literals (`[::1]:8080` -> `[::1]`).
-fn hostWithoutPort(authority: []const u8) []const u8 {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    if (authority.len == 0) return authority;
-    if (authority[0] == '[') {
-        const close = std.mem.indexOfScalar(u8, authority, ']') orelse return authority;
-        return authority[0 .. close + 1];
-    }
-    if (std.mem.lastIndexOfScalar(u8, authority, ':')) |idx| return authority[0..idx];
-    return authority;
-}
+        /// Ends a connection whose last reply asked to close it. Closing a
+        /// socket with unread request bytes (a rejected upload) makes the kernel
+        /// send RST, which can destroy the reply before the client reads it; so
+        /// the send side is shut first and the input drained, bounded in bytes
+        /// and by `Timeouts.drain_ms`.
+        fn lingerClose(self: *Self, slot: *Slot, reader: *std.Io.Reader) void {
+            if (!self.enterPhase(slot, .draining)) return;
+            slot.stream.shutdown(self.io, .send) catch return;
+            var drained: usize = 0;
+            while (drained < max_drain_bytes) {
+                drained += reader.discard(.limited(max_drain_bytes - drained)) catch return;
+            }
+        }
 
-/// True only for loopback hosts the built-in HTTP transport may bind or accept.
-fn isLoopbackHost(host: []const u8) bool {
-    return std.mem.eql(u8, host, "127.0.0.1") or
-        std.mem.eql(u8, host, "::1") or
-        std.mem.eql(u8, host, "[::1]") or
-        std.ascii.eqlIgnoreCase(host, "localhost");
-}
+        /// Moves `slot` to `phase` and arms its deadline. Returns false when the
+        /// connection must end instead: its deadline already expired, or the
+        /// server is stopping and the connection would start new work.
+        pub fn enterPhase(self: *Self, slot: *Slot, phase: Phase) bool {
+            self.table_mutex.lockUncancelable(self.io);
+            defer self.table_mutex.unlock(self.io);
+            if (slot.expired) return false;
+            if (self.stopping and (phase == .idle or phase == .dispatching)) return false;
+            slot.phase = phase;
+            const timeout_ms: u64 = switch (phase) {
+                .idle => self.timeouts.idle_ms,
+                .reading => self.timeouts.body_ms,
+                .dispatching => 0,
+                .writing => self.timeouts.write_ms,
+                .draining => self.timeouts.drain_ms,
+            };
+            slot.deadline_ns = if (timeout_ms == 0) 0 else monotonicNowNs(self.io) + @as(i128, timeout_ms) * std.time.ns_per_ms;
+            return true;
+        }
 
-/// Reads the JSON-RPC POST body (a `Content-Length` within `max_body_size` is
-/// required) and runs it through the server. For the duration of the call the
-/// server's transport is swapped to a one-shot `HttpRequestTransport` that
-/// captures the single response, which is then returned as the HTTP body; a
-/// request that produces no response (e.g. a notification) yields 204 No Content.
-fn handleJsonRpcRequest(server: anytype, io: std.Io, allocator: std.mem.Allocator, request: *http.Server.Request) !void {
-    // Translate internal outcomes into protocol-facing responses without leaking internal details.
-    const content_length = request.head.content_length orelse {
-        try request.respond("Content-Length required", .{
-            .status = .bad_request,
-            .extra_headers = &.{
-                .{ .name = "Content-Type", .value = "text/plain" },
-            },
-        });
-        return;
+        /// Whether a `shutdown` request (or a listener failure) ended serving.
+        pub fn isStopping(self: *Self) bool {
+            self.table_mutex.lockUncancelable(self.io);
+            defer self.table_mutex.unlock(self.io);
+            return self.stopping;
+        }
+
+        /// Stops accepting connections; called after the `shutdown` reply is written.
+        pub fn requestStop(self: *Self) void {
+            {
+                self.table_mutex.lockUncancelable(self.io);
+                defer self.table_mutex.unlock(self.io);
+                self.stopping = true;
+                self.slot_freed.broadcast(self.io);
+            }
+            http_listener.wakeAccept(self.io, self.listener);
+        }
+
+        /// Blocks while every slot is in use. Returns false once serving stops.
+        fn waitForFreeSlot(self: *Self) bool {
+            self.table_mutex.lockUncancelable(self.io);
+            defer self.table_mutex.unlock(self.io);
+            while (!self.stopping) {
+                for (self.slots) |slot| {
+                    if (!slot.in_use) return true;
+                }
+                self.slot_freed.waitUncancelable(self.io, &self.table_mutex);
+            }
+            return false;
+        }
+
+        /// Claims a free slot for `stream`; null (and the stream is the
+        /// caller's to close) when serving stopped meanwhile.
+        fn claimSlot(self: *Self, stream: std.Io.net.Stream) ?*Slot {
+            self.table_mutex.lockUncancelable(self.io);
+            defer self.table_mutex.unlock(self.io);
+            if (self.stopping) return null;
+            for (&self.slots) |*slot| {
+                if (slot.in_use) continue;
+                slot.* = .{ .in_use = true, .stream = stream };
+                return slot;
+            }
+            return null;
+        }
+
+        /// Frees `slot` before closing its socket, so the watchdog can never
+        /// shut down a descriptor number the OS has already reused.
+        fn releaseSlot(self: *Self, slot: *Slot) void {
+            const stream = slot.stream;
+            {
+                self.table_mutex.lockUncancelable(self.io);
+                defer self.table_mutex.unlock(self.io);
+                slot.in_use = false;
+                self.slot_freed.signal(self.io);
+            }
+            stream.close(self.io);
+        }
+
+        fn watchdogTask(self: *Self) std.Io.Cancelable!void {
+            while (true) {
+                try self.io.sleep(.fromMilliseconds(watchdog_interval_ms), .awake);
+                self.expireOverdue();
+            }
+        }
+
+        /// Shuts down the socket of every connection past its deadline; its
+        /// blocked read or write then fails and the connection task ends.
+        fn expireOverdue(self: *Self) void {
+            const now = monotonicNowNs(self.io);
+            self.table_mutex.lockUncancelable(self.io);
+            defer self.table_mutex.unlock(self.io);
+            for (&self.slots) |*slot| {
+                if (!slot.in_use or slot.expired or slot.deadline_ns == 0 or now < slot.deadline_ns) continue;
+                slot.expired = true;
+                slot.stream.shutdown(self.io, .both) catch {};
+            }
+        }
+
+        /// On stop, ends connections that are only waiting for input or
+        /// draining; those dispatching or writing finish their current reply.
+        fn shutDownIdleConnections(self: *Self) void {
+            self.table_mutex.lockUncancelable(self.io);
+            defer self.table_mutex.unlock(self.io);
+            self.stopping = true;
+            for (&self.slots) |*slot| {
+                if (!slot.in_use or slot.expired) continue;
+                if (slot.phase == .dispatching or slot.phase == .writing) continue;
+                slot.expired = true;
+                slot.stream.shutdown(self.io, .both) catch {};
+            }
+        }
     };
-
-    if (content_length == 0) {
-        try request.respond("Empty JSON-RPC payload", .{
-            .status = .bad_request,
-            .extra_headers = &.{
-                .{ .name = "Content-Type", .value = "text/plain" },
-            },
-        });
-        return;
-    }
-
-    if (content_length > max_body_size) {
-        try request.respond("Request body too large", .{
-            .status = .bad_request,
-            .extra_headers = &.{
-                .{ .name = "Content-Type", .value = "text/plain" },
-            },
-        });
-        return;
-    }
-
-    var read_buffer: [2048]u8 = undefined;
-    var body_reader = try request.readerExpectContinue(&read_buffer);
-
-    const read_len: usize = @intCast(content_length);
-
-    const body_items = body_reader.readAlloc(allocator, read_len) catch {
-        try request.respond("Failed to read request body", .{
-            .status = .bad_request,
-            .extra_headers = &.{
-                .{ .name = "Content-Type", .value = "text/plain" },
-            },
-        });
-        return;
-    };
-    defer allocator.free(body_items);
-
-    var request_transport: HttpRequestTransport = .{};
-    defer request_transport.deinit(allocator);
-
-    const previous_transport = server.transport;
-    server.transport = request_transport.transport();
-    defer server.transport = previous_transport;
-
-    try server.handleMessage(io, allocator, body_items);
-
-    if (request_transport.response_message) |response_json| {
-        try request.respond(response_json, .{
-            .status = .ok,
-            .extra_headers = &.{
-                .{ .name = "Content-Type", .value = "application/json" },
-            },
-        });
-        return;
-    }
-
-    try request.respond("", .{ .status = .no_content });
 }
 
 fn monotonicNowNs(io: std.Io) i128 {
     return std.Io.Clock.now(.awake, io).nanoseconds;
 }
 
-/// Test-only access to the loopback/Origin/Host gate so the MEDIUM-3 defenses
-/// can be exercised without a live socket. Kept out of the production surface.
+/// Test-only access to the request policy so the MEDIUM-3 defenses can be
+/// exercised without a live socket. Kept out of the production surface.
 pub const TestAccess = struct {
-    pub fn originAndHostAllowed(request: *const http.Server.Request) bool {
-        return @import("http_runner.zig").originAndHostAllowed(request);
-    }
-
     pub fn isLoopbackHost(host: []const u8) bool {
-        return @import("http_runner.zig").isLoopbackHost(host);
+        return http_policy.isLoopbackHost(host);
     }
 
-    pub fn originIsLoopback(origin: []const u8) bool {
-        return @import("http_runner.zig").originIsLoopback(origin);
+    pub fn originMatchesServer(origin: []const u8, port: u16) bool {
+        return http_policy.originMatchesServer(origin, port);
     }
 
     pub fn hostHeaderIsLoopback(authority: []const u8) bool {
-        return @import("http_runner.zig").hostHeaderIsLoopback(authority);
+        return http_policy.hostHeaderIsLoopback(authority);
     }
 
     pub fn hostWithoutPort(authority: []const u8) []const u8 {
-        return @import("http_runner.zig").hostWithoutPort(authority);
+        return http_policy.hostWithoutPort(authority);
     }
 };
