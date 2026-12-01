@@ -85,7 +85,7 @@ pub const Reason = enum {
             .build_logic_override => "Drop the flag; zigars runs the workspace build.zig with the toolchain's own build runner.",
             .dependency_override => "Drop --fork; declare local overrides as path dependencies inside the workspace build.zig.zon.",
             .test_executor => "Drop the flag; configure custom test runners or emulators in build.zig and run them with zig_test without a file.",
-            .compiler_server => "Drop --listen; zigars captures compiler output itself.",
+            .compiler_server => "Drop --listen; zigars captures compiler and build output itself.",
             .module_source => "Drop -M; declare modules in build.zig and run zig_test without a file.",
             .system_root => "Drop the flag; configure system integration in build.zig or start zigars in an environment that already provides it.",
             .outside_path_operand => "Pass workspace-relative paths without '..' components; forwarded zig arguments may not name files outside the workspace.",
@@ -140,7 +140,10 @@ const Rule = struct {
 
 /// Every denied flag, checked in order. Spellings come from `zig build -h` and
 /// `zig test -h` for Zig 0.16 and 0.17 (0.17 renamed `--zig-lib-dir` to
-/// `--zig-lib=` and added `--fork <path>`; both spellings are listed).
+/// `--zig-lib=`, added `--fork <path>`, and gave `zig build` a `--listen=-`
+/// build server; both spellings are listed). The other 0.17 build options
+/// (`--print-configuration`, `--print-configuration-path`, `--cache-poison`)
+/// only print or tune configuration caching, so they pass through.
 const rules = [_]Rule{
     // Install output (`zig build -h`: "-p, --prefix [path]").
     .{ .flag = "--prefix", .match = .exact_or_inline, .reason = .install_output, .modes = build_only },
@@ -167,8 +170,9 @@ const rules = [_]Rule{
     .{ .flag = "--test-runner", .match = .exact_or_inline, .reason = .test_executor, .modes = compiler_only },
     .{ .flag = "--test-cmd", .match = .exact_or_inline, .reason = .test_executor, .modes = compiler_only },
     .{ .flag = "--test-cmd-bin", .match = .exact_or_inline, .reason = .test_executor, .modes = compiler_only },
-    // Compiler server protocol (stdio or a TCP listener).
-    .{ .flag = "--listen", .match = .exact_or_inline, .reason = .compiler_server, .modes = compiler_only },
+    // Compiler server protocol (stdio or a TCP listener), and the Zig 0.17
+    // `zig build --listen=-` build server protocol on stdio.
+    .{ .flag = "--listen", .match = .exact_or_inline, .reason = .compiler_server, .modes = both },
     // Module roots at arbitrary paths (`-M[name][=src]`).
     .{ .flag = "-M", .match = .prefix, .reason = .module_source, .modes = compiler_only },
     // System integration that re-roots compilation, linking, or package lookup.

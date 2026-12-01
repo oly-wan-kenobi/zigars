@@ -77,8 +77,9 @@ The primary boundary is the configured workspace:
   - caches and toolchain: `--cache-dir`, `--global-cache-dir`,
     `--zig-lib-dir`, `--zig-lib` (Zig 0.17);
   - replaced build or test logic: `--build-file`, `--build-runner`, `--fork`,
-    and for direct compiler commands `--test-runner`, `--test-cmd`,
-    `--test-cmd-bin`, `--listen`, and `-M` module roots;
+    `--listen` (the compiler server, and the Zig 0.17 `zig build --listen=-`
+    build server), and for direct compiler commands `--test-runner`,
+    `--test-cmd`, `--test-cmd-bin`, and `-M` module roots;
   - system roots: `--sysroot`, `--libc`, `--search-prefix`, `--system`,
     `--libc-runtimes`/`--glibc-runtimes`, and `--dynamic-linker`.
 

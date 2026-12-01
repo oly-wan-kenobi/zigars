@@ -41,6 +41,9 @@ test "build mode rejects every workspace-escaping zig build flag in each operand
         .{ .args = &.{ "--system", "/tmp/pkgs" }, .reason = .system_root },
         .{ .args = &.{ "--libc-runtimes", "/tmp/rt" }, .reason = .system_root },
         .{ .args = &.{ "--glibc-runtimes", "/tmp/rt" }, .reason = .system_root },
+        // Zig 0.17 `zig build --listen=-` speaks the build server protocol.
+        .{ .args = &.{"--listen=-"}, .reason = .compiler_server },
+        .{ .args = &.{ "--listen", "-" }, .reason = .compiler_server },
     };
     for (cases) |case| {
         try expectRejected(.build, case.args, case.args[0], case.reason);
@@ -60,6 +63,10 @@ test "build mode passes benign options and stops checking at the run-step separa
         &.{"--release=safe"},
         &.{"--verbose-llvm-ir"},
         &.{ "--seed", "42", "--color", "off" },
+        // Zig 0.17 configuration options only print or tune caching.
+        &.{"--print-configuration"},
+        &.{"--print-configuration-path"},
+        &.{"--cache-poison=pure"},
         &.{"-Dprefix-name=/opt/project"},
         &.{ "run", "--", "--prefix", "/tmp/arg-for-the-program" },
         &.{ "run", "--", "-p", "8080" },
