@@ -201,6 +201,9 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   toolchains.
 - Read-only tool calls start on one of two side workers instead of waiting
   behind a running command-backed call.
+- Server log lines on stderr are appended when stderr is a regular file (a
+  host that redirects it to a log); each line used to overwrite the ones
+  before it.
 
 ### MCP 2026-07-28 next to 2025-11-25
 
@@ -265,9 +268,9 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   resources.
 - `ping`, `logging/setLevel`, `resources/subscribe`,
   `resources/unsubscribe`, and `tasks/*` are method-not-found for 2026-07-28
-  requests and unchanged for 2025-era
-  sessions; a 2026-07-28 request never gets a server-to-client request
-  (elicitation arrives as an `input_required` result instead).
+  requests and unchanged for 2025-era sessions; a 2026-07-28 request never
+  gets a server-to-client request (elicitation arrives as an
+  `input_required` result instead).
 - The HTTP transport serves 2026-07-28 requests without a session (a sent
   `Mcp-Session-Id` is ignored, none is minted or echoed) under the
   Streamable HTTP request-metadata rules: `MCP-Protocol-Version` must equal
@@ -280,6 +283,24 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   error, so dual-era clients detect the server on their first request;
   handler errors stay in-band with 200. 2025-era `initialize` sessions are
   unchanged.
+
+### Code structure
+
+- Every non-test Zig source above about 1,800 lines is split into focused
+  modules with no behavior change: `tools/list`, `initialize`, resources,
+  templates, and prompts are byte-identical for every profile.
+  `src/adapters/mcp/server.zig` (2,252 to 1,150 lines) keeps the server
+  state, registration, the message loop, and routing; its method handlers
+  live under `src/adapters/mcp/server/` (`lifecycle`, `registry_requests`,
+  `tool_call`, `request_context`, `cancellation_notice`, `audit`). The
+  static-analysis adapter moves result shaping to
+  `static_analysis_results.zig`; the environment, diagnostics, validation,
+  performance, and release workflows move their internals to
+  `workflows/internals.zig` (validation also to `workflows/types.zig`);
+  `docs_index` splits into `text`, `langref`, `std_source`, and
+  `provenance`; the architecture guard into `policy`, `classify`, and
+  `module_graph`; and the static-analysis project values move compiler
+  insights to `project_values/compiler_insights.zig`.
 
 ### Distribution and CI
 
