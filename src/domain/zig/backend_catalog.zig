@@ -1,9 +1,53 @@
 //! Static backend catalog: per-backend metadata used by setup advisories and
 //! the zigars_doctor probe. All data is comptime-constant; no allocation.
 const backend_contracts = @import("backend_contracts.zig");
+const parser_toolchain = @import("parser_toolchain.zig");
 
-/// Zig release line this backend catalog is validated against.
-pub const supported_zig_version = "0.16.0";
+/// Zig release zigars is built with and recommends for projects. Projects on
+/// any `supported_zig_window` release remain supported.
+pub const supported_zig_version = "0.17.1";
+
+/// Project Zig releases zigars supports, oldest first.
+pub const supported_zig_window = parser_toolchain.supported_window;
+
+/// One-line description of the supported window for prose and resolutions.
+pub const supported_zig_window_text = parser_toolchain.supported_window_text;
+
+/// A Zig release line and the ZLS release that zigars CI validates with it.
+pub const ZlsPairing = struct {
+    /// Shared major.minor release line, e.g. `0.17`.
+    line: []const u8,
+    /// Zig release validated on this line.
+    zig_version: []const u8,
+    /// ZLS release validated on this line.
+    zls_version: []const u8,
+};
+
+/// Validated Zig/ZLS pairings, newest first: one per supported release line.
+/// The ZLS versions match the pins in tools/release/real_backend_pins.json.
+pub const zls_pairings = [_]ZlsPairing{
+    .{ .line = "0.17", .zig_version = supported_zig_version, .zls_version = "0.17.0" },
+    .{ .line = "0.16", .zig_version = "0.16.0", .zls_version = "0.16.1" },
+};
+
+/// ZLS releases track Zig by major.minor; one sentence for prose and resolutions.
+pub const zls_pairing_rule = "ZLS tracks Zig by major.minor release: ZLS 0.17.x pairs with Zig 0.17.x and ZLS 0.16.x with Zig 0.16.x.";
+
+/// Returns the validated pairing whose release line matches the major.minor of
+/// a Zig or ZLS version, or null when the version is unparsable or outside the
+/// supported window.
+pub fn zlsPairingFor(version: []const u8) ?ZlsPairing {
+    const minor = parser_toolchain.parseMajorMinor(version) orelse return null;
+    for (zls_pairings) |pairing| {
+        const line = parser_toolchain.parseMajorMinor(pairing.line) orelse continue;
+        if (line[0] == minor[0] and line[1] == minor[1]) return pairing;
+    }
+    return null;
+}
+
+const zig_compatibility = supported_zig_window_text ++ " are supported; Zig " ++ supported_zig_version ++ " is recommended (zigars itself is built with it), and zigars CI also validates Zig " ++ zls_pairings[1].zig_version;
+const zls_compatibility = zls_pairing_rule ++ " zigars CI validates ZLS " ++ zls_pairings[0].zls_version ++ " with Zig " ++ zls_pairings[0].zig_version ++ " and ZLS " ++ zls_pairings[1].zls_version ++ " with Zig " ++ zls_pairings[1].zig_version ++ ".";
+const zls_install_strategy = "Install the ZLS release that pairs with the project Zig (ZLS " ++ zls_pairings[0].zls_version ++ " for Zig 0.17.x, ZLS " ++ zls_pairings[1].zls_version ++ " for Zig 0.16.x); pin it in the project dev shell or CI image and pass --zls-path. For zigars release validation, .github/scripts/setup-real-backends.sh downloads both pinned ZLS releases listed in tools/release/real_backend_pins.json.";
 
 /// Installation and probe metadata for one backend exposed in setup catalogs.
 ///
@@ -48,8 +92,8 @@ pub const backends = [_]Backend{
         .path_flag = backend_contracts.BackendId.zig.pathFlag(),
         .default_path = backend_contracts.BackendId.zig.defaultPath(),
         .purpose = "required Zig compiler and formatter backend",
-        .compatibility = "must be Zig " ++ supported_zig_version,
-        .install_strategy = "Install with a version manager or package manager that can pin Zig " ++ supported_zig_version ++ "; pass an absolute path in CI and MCP client config.",
+        .compatibility = zig_compatibility,
+        .install_strategy = "Install with a version manager or package manager that can pin Zig " ++ supported_zig_version ++ " (or the project's Zig 0.16.x release); pass an absolute path in CI and MCP client config.",
         .tools = &.{ "zig_build", "zig_test", "zig_check", "zig_format", "zig_env", "zig_targets" },
         .probe_argv = backend_contracts.zig_probe_argv[0..],
         .verify = &.{ "zig version", "zig env", "zigars_doctor {\"probe_backends\":true}" },
@@ -60,8 +104,8 @@ pub const backends = [_]Backend{
         .path_flag = backend_contracts.BackendId.zls.pathFlag(),
         .default_path = backend_contracts.BackendId.zls.defaultPath(),
         .purpose = "language-server-backed diagnostics, symbols, hover, references, completion, rename, and code actions",
-        .compatibility = "keep ZLS on the same Zig release line as Zig " ++ supported_zig_version,
-        .install_strategy = "Install or build ZLS for Zig " ++ supported_zig_version ++ "; pin it in the project dev shell or CI image and pass --zls-path.",
+        .compatibility = zls_compatibility,
+        .install_strategy = zls_install_strategy,
         .tools = &.{ "zig_diagnostics", "zig_hover", "zig_definition", "zig_references", "zig_completion", "zig_rename", "zig_code_actions" },
         .probe_argv = backend_contracts.zls_probe_argv[0..],
         .verify = &.{ "zls --version", "zigars_doctor {\"probe_backends\":true}" },

@@ -1,6 +1,7 @@
 //! Tool definitions for the `zls` group: document lifecycle, diagnostics,
 //! hover, definition, references, completion, signature help, and symbol
-//! search backed by an optional ZLS 0.16 subprocess. Tools that send LSP
+//! search backed by an optional ZLS subprocess on the project Zig's release
+//! line (ZLS 0.17.x for Zig 0.17.x, ZLS 0.16.x for Zig 0.16.x). Tools that send LSP
 //! requests carry mutates_lsp_state=true; diagnostics fall back to ast-check
 //! when ZLS is unavailable. The server operates in stateless gateway mode —
 //! every request re-syncs the relevant document rather than tracking open state.

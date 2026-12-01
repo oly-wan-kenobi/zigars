@@ -306,7 +306,7 @@ fn versionResult(allocator: std.mem.Allocator, result: core_usecase.VersionResul
 /// Returns the MCP tool result for version failure.
 fn versionFailureResult(allocator: std.mem.Allocator, failure: core_usecase.Failure) mcp.tools.ToolError!mcp.tools.ToolResult {
     return switch (failure) {
-        .command_run => |command_failure| backendErrorResult(allocator, "zig", "version", command_failure.err, "confirm --zig-path points to an executable Zig 0.16.0 binary"),
+        .command_run => |command_failure| backendErrorResult(allocator, "zig", "version", command_failure.err, "confirm --zig-path points to an executable Zig 0.17.x or 0.16.x binary (Zig 0.17.1 recommended)"),
         .argument => |app_error| appArgumentErrorResult(allocator, "zig_version", app_error),
         .zig_argument => |rejection| mcp_errors.zigArgumentRejected(allocator, "zig_version", rejection),
         .workspace_path => |workspace_failure| mcp_errors.workspacePath(allocator, "zig_version", workspace_failure.path, "", workspace_failure.err),

@@ -302,7 +302,7 @@ fn backendSetupStatusValue(allocator: std.mem.Allocator, a: *App, selected: []co
         try obj.put(allocator, "optional", .{ .bool = backend.optional });
         try obj.put(allocator, "configured_path", .{ .string = path });
         try obj.put(allocator, "status", .{ .string = if (std.mem.startsWith(u8, path, "/definitely/missing")) "missing_configured_path" else "not_probed" });
-        try obj.put(allocator, "resolution", .{ .string = if (backend.optional) "Pin the executable in project setup or CI and pass the matching --*-path flag; zigars does not install optional backends." else "Install Zig 0.16.0 or pass --zig-path to a pinned executable." });
+        try obj.put(allocator, "resolution", .{ .string = if (backend.optional) "Pin the executable in project setup or CI and pass the matching --*-path flag; zigars does not install optional backends." else "Install Zig 0.17.1 (projects on Zig 0.16.x remain supported) or pass --zig-path to a pinned executable." });
         try obj.put(allocator, "verify", try stringArrayValue(allocator, backend.verify));
         try array.append(.{ .object = obj });
     }

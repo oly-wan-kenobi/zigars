@@ -319,6 +319,11 @@ pub fn toolchainResolveValue(
     if (zls == null or zls.?.effectiveTerm().failed()) {
         try issues.append(try ownedString(allocator, "configured --zls-path is unavailable; ZLS-backed tools will be limited"));
     }
+    const active_zls: []const u8 = if (zls) |r| (if (r.effectiveTerm().failed()) "" else std.mem.trim(u8, if (r.stdout.len > 0) r.stdout else r.stderr, " \t\r\n")) else "";
+    const zls_pairing_status = zlsPairingStatus(active_zig, active_zls);
+    if (zls_pairing_status == .mismatch) {
+        try issues.append(.{ .string = try zlsPairingIssue(allocator, active_zig, active_zls) });
+    }
 
     var obj = std.json.ObjectMap.empty;
     var obj_owned = true;
@@ -335,11 +340,38 @@ pub fn toolchainResolveValue(
     try obj.put(allocator, "version_match", .{ .bool = version_match });
     try obj.put(allocator, "zig_hint_count", .{ .integer = @intCast(zig_hint_count) });
     try obj.put(allocator, "version_status", .{ .string = version_status });
+    try obj.put(allocator, "zls_pairing_status", .{ .string = @tagName(zls_pairing_status) });
     try obj.put(allocator, "managers", try versionManagersValue(allocator, runner, context.workspace.root, probe_managers, timeout_ms));
     try obj.put(allocator, "issues", .{ .array = issues });
     try obj.put(allocator, "resolution", .{ .string = "Use an existing manager such as mise, asdf, zvm, or zigup to install/select the expected Zig version, then restart zigars with matching --zig-path and --zls-path." });
     obj_owned = false;
     return .{ .object = obj };
+}
+
+/// Whether the active ZLS is on the active Zig's major.minor release line.
+const ZlsPairingStatus = enum { match, mismatch, unknown };
+
+/// Compares the active Zig and ZLS versions by major.minor; `unknown` when
+/// either version is missing or unparsable.
+fn zlsPairingStatus(zig_version: []const u8, zls_version: []const u8) ZlsPairingStatus {
+    const zig = parser_toolchain.parseMajorMinor(zig_version) orelse return .unknown;
+    const zls = parser_toolchain.parseMajorMinor(zls_version) orelse return .unknown;
+    return if (zig[0] == zls[0] and zig[1] == zls[1]) .match else .mismatch;
+}
+
+/// Builds the caller-owned issue for a ZLS release that does not pair with the
+/// active Zig, naming the validated ZLS release when the Zig line is supported.
+fn zlsPairingIssue(allocator: std.mem.Allocator, zig_version: []const u8, zls_version: []const u8) ![]const u8 {
+    if (backend_catalog.zlsPairingFor(zig_version)) |pairing| return std.fmt.allocPrint(
+        allocator,
+        "configured ZLS `{s}` does not pair with active zig `{s}`; {s} Use ZLS {s}.x (zigars CI validates ZLS {s}) with this Zig.",
+        .{ zls_version, zig_version, backend_catalog.zls_pairing_rule, pairing.line, pairing.zls_version },
+    );
+    return std.fmt.allocPrint(
+        allocator,
+        "configured ZLS `{s}` does not pair with active zig `{s}`; {s}",
+        .{ zls_version, zig_version, backend_catalog.zls_pairing_rule },
+    );
 }
 
 /// Builds the `zig_command_plan` result: an exact argv/cwd/timeout plan for

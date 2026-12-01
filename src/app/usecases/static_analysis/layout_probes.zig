@@ -6,6 +6,7 @@ const std = @import("std");
 
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
+const parser_toolchain = @import("../../../domain/zig/parser_toolchain.zig");
 
 pub const default_memory_targets = "x86_64-linux";
 pub const default_abi_targets = "x86_64-linux x86-linux";
@@ -114,7 +115,8 @@ pub fn appendDeclarations(
 
 /// Runs standalone `zig build-obj` layout probes and returns structured evidence.
 /// Fails closed to an empty, non-measured result when no command runner is bound
-/// or the toolchain is not Zig 0.16.0, caps work at `max_measured_declarations`,
+/// or the toolchain is outside the supported window (Zig 0.16.x and 0.17.x),
+/// caps work at `max_measured_declarations`,
 /// and skips declarations that need project context (see `unsupportedReason`).
 /// Returns an allocator-owned result object.
 pub fn compilerEvidenceValue(
@@ -151,9 +153,9 @@ pub fn compilerEvidenceValue(
     const zig_version = try runZigVersionValue(allocator, context, command_runner, options.timeout_ms);
     try obj.put(allocator, "zig_version", zig_version);
     const version_text = versionStringFromValue(obj.get("zig_version").?);
-    if (version_text == null or !std.mem.eql(u8, version_text.?, "0.16.0")) {
+    if (!layoutProbeVersionSupported(version_text)) {
         try obj.put(allocator, "backend_status", .{ .string = "unsupported_zig_version" });
-        try obj.put(allocator, "resolution", .{ .string = "Install or select Zig 0.16.0 before trusting versioned ABI/layout fixture expectations." });
+        try obj.put(allocator, "resolution", .{ .string = "Install or select a Zig release in the supported window (" ++ parser_toolchain.supported_window_text ++ ") before trusting compiler-backed ABI/layout measurements." });
         try obj.put(allocator, "measurements", .{ .array = std.json.Array.init(allocator) });
         try obj.put(allocator, "unsupported_measurements", .{ .array = std.json.Array.init(allocator) });
         try obj.put(allocator, "layout_differences", .{ .array = std.json.Array.init(allocator) });
@@ -630,6 +632,14 @@ fn cacheDir(allocator: std.mem.Allocator, context: app_context.StaticAnalysisCon
     return allocator.dupe(u8, ".zigars-cache/abi-layout/cache");
 }
 
+/// True when `zig version` reports a release in the supported window. The
+/// compile-log probe output (`@as(comptime_int, N)`) is identical on Zig 0.16
+/// and 0.17, so any supported major.minor release can measure layouts.
+pub fn layoutProbeVersionSupported(version: ?[]const u8) bool {
+    const minor = parser_toolchain.parseMajorMinor(version orelse return false) orelse return false;
+    return parser_toolchain.inSupportedWindow(minor);
+}
+
 fn versionStringFromValue(value: std.json.Value) ?[]const u8 {
     if (value != .object) return null;
     const version = value.object.get("version") orelse return null;
@@ -822,4 +832,15 @@ test "probe source is standalone and records offset measurements" {
     try std.testing.expect(std.mem.indexOf(u8, probe, "pub fn build") == null);
     try std.testing.expect(std.mem.indexOf(u8, probe, "@offsetOf(Header, \"payload\")") != null);
     try std.testing.expect(std.mem.indexOf(u8, probe, "@bitOffsetOf(Header, \"payload\")") != null);
+}
+
+test "layout probes run on every supported Zig release and refuse others" {
+    try std.testing.expect(layoutProbeVersionSupported("0.17.1"));
+    try std.testing.expect(layoutProbeVersionSupported("0.17.0"));
+    try std.testing.expect(layoutProbeVersionSupported("0.16.0"));
+    try std.testing.expect(layoutProbeVersionSupported("0.16.1-dev.5+abc"));
+    try std.testing.expect(!layoutProbeVersionSupported("0.15.2"));
+    try std.testing.expect(!layoutProbeVersionSupported("0.18.0"));
+    try std.testing.expect(!layoutProbeVersionSupported("unknown"));
+    try std.testing.expect(!layoutProbeVersionSupported(null));
 }

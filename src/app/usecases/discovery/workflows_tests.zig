@@ -262,6 +262,7 @@ test "toolchain resolve classifies project Zig version hints through ports" {
     try std.testing.expectEqualStrings("exact_match", value.object.get("version_status").?.string);
     try std.testing.expectEqual(@as(i64, 2), value.object.get("zig_hint_count").?.integer);
     try std.testing.expectEqual(@as(usize, 0), value.object.get("issues").?.array.items.len);
+    try std.testing.expectEqualStrings("match", value.object.get("zls_pairing_status").?.string);
     try command_fake.verify();
     try workspace_fake.verify();
 }
@@ -306,6 +307,7 @@ test "toolchain resolve reports mismatched unknown hints unavailable zig and man
     try std.testing.expect(!value.object.get("zig_ok").?.bool);
     try std.testing.expect(!value.object.get("zls_ok").?.bool);
     try std.testing.expectEqualStrings("unknown", value.object.get("version_status").?.string);
+    try std.testing.expectEqualStrings("unknown", value.object.get("zls_pairing_status").?.string);
     try std.testing.expectEqual(@as(i64, 4), value.object.get("zig_hint_count").?.integer);
     try std.testing.expect(value.object.get("issues").?.array.items.len >= 2);
     const managers = value.object.get("managers").?.array.items;
@@ -345,6 +347,43 @@ test "toolchain resolve records active mismatch when backend returns a version" 
     try std.testing.expect(!value.object.get("version_match").?.bool);
     try std.testing.expectEqualStrings("mismatch", value.object.get("version_status").?.string);
     try std.testing.expect(std.mem.indexOf(u8, value.object.get("issues").?.array.items[0].string, "active zig version") != null);
+    // Zig 0.15 is outside the supported window, so the ZLS issue states the rule only.
+    try std.testing.expectEqualStrings("mismatch", value.object.get("zls_pairing_status").?.string);
+    const zls_issue = value.object.get("issues").?.array.items[1].string;
+    try std.testing.expect(std.mem.indexOf(u8, zls_issue, "configured ZLS `0.16.0` does not pair with active zig `0.15.0`") != null);
+    try std.testing.expect(std.mem.indexOf(u8, zls_issue, "zigars CI validates") == null);
+    try command_fake.verify();
+    try workspace_fake.verify();
+}
+
+test "toolchain resolve flags a ZLS 0.16 release driving a Zig 0.17 toolchain" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var command_fake = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer command_fake.deinit();
+    var workspace_fake = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace_fake.deinit();
+
+    try command_fake.expectRun(.{ .argv = &.{ "zig-bin", "version" }, .cwd = "/workspace", .timeout_ms = 500, .provenance = "discovery.toolchain_resolve.zig" }, .{ .stdout = "0.17.1\n" });
+    try command_fake.expectRun(.{ .argv = &.{ "zls-bin", "--version" }, .cwd = "/workspace", .timeout_ms = 500, .provenance = "discovery.toolchain_resolve.zls" }, .{ .stdout = "0.16.1\n" });
+    try workspace_fake.expectReadError(.{ .path = ".zigversion", .max_bytes = 64 * 1024, .provenance = "discovery.version_hint" }, error.FileNotFound);
+    try workspace_fake.expectReadError(.{ .path = ".tool-versions", .max_bytes = 64 * 1024, .provenance = "discovery.tool_versions_hint" }, error.FileNotFound);
+    try workspace_fake.expectReadError(.{ .path = "mise.toml", .max_bytes = 128 * 1024, .provenance = "discovery.mise_hint" }, error.FileNotFound);
+    try workspace_fake.expectReadError(.{ .path = "build.zig.zon", .max_bytes = 256 * 1024, .provenance = "discovery.build_zon_hint" }, error.FileNotFound);
+
+    const value = try workflows.toolchainResolveValue(arena.allocator(), .{
+        .workspace = .{ .root = "/workspace" },
+        .tool_paths = .{ .zig = "zig-bin", .zls = "zls-bin" },
+        .ports = .{ .command_runner = command_fake.port(), .workspace = workspace_fake.port() },
+    }, false, 500);
+
+    try std.testing.expectEqualStrings("no_zig_hints", value.object.get("version_status").?.string);
+    try std.testing.expectEqualStrings("mismatch", value.object.get("zls_pairing_status").?.string);
+    const issues = value.object.get("issues").?.array.items;
+    try std.testing.expectEqual(@as(usize, 1), issues.len);
+    try std.testing.expect(std.mem.indexOf(u8, issues[0].string, "Use ZLS 0.17.x (zigars CI validates ZLS 0.17.0)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, issues[0].string, "ZLS 0.17.x pairs with Zig 0.17.x") != null);
     try command_fake.verify();
     try workspace_fake.verify();
 }

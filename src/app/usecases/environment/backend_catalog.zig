@@ -7,6 +7,18 @@ const domain_catalog = @import("../../../domain/zig/backend_catalog.zig");
 
 /// Shared supported zig version result type used by this workflow module.
 pub const supported_zig_version = domain_catalog.supported_zig_version;
+/// Project Zig releases zigars supports, oldest first.
+pub const supported_zig_window = domain_catalog.supported_zig_window;
+/// One-line description of the supported window for prose and resolutions.
+pub const supported_zig_window_text = domain_catalog.supported_zig_window_text;
+/// Validated Zig/ZLS pairing for one release line.
+pub const ZlsPairing = domain_catalog.ZlsPairing;
+/// Validated Zig/ZLS pairings, newest first.
+pub const zls_pairings = domain_catalog.zls_pairings;
+/// One-sentence ZLS/Zig major.minor pairing rule.
+pub const zls_pairing_rule = domain_catalog.zls_pairing_rule;
+/// Looks up the validated pairing for a Zig or ZLS version by major.minor.
+pub const zlsPairingFor = domain_catalog.zlsPairingFor;
 /// Shared backend result type used by this workflow module.
 pub const Backend = domain_catalog.Backend;
 /// Shared paths result type used by this workflow module.
@@ -20,6 +32,7 @@ pub fn value(allocator: std.mem.Allocator, paths: Paths, include_configured_path
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "kind", .{ .string = "backend_setup_catalog" });
     try obj.put(allocator, "supported_zig_version", .{ .string = supported_zig_version });
+    try obj.put(allocator, "supported_zig_window", try stringArrayValue(allocator, &supported_zig_window));
     try obj.put(allocator, "packaging_model", .{ .string = "zigars ships backend metadata and probes; optional backends remain external executables pinned by each project or CI image" });
     var array = std.json.Array.init(allocator);
     for (backends) |backend| try array.append(try backendValue(allocator, backend, paths, include_configured_paths));

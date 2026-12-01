@@ -1,4 +1,5 @@
-//! Zig 0.16 build.zig.zon dependency parser and minimal text-preserving editor.
+//! Zig 0.16/0.17 build.zig.zon dependency parser and minimal text-preserving
+//! editor (both releases accept the same url/path/hash/lazy dependency fields).
 //!
 //! The parser walks manifest text without executing or importing the build
 //! script. Edit operations (`replaceHash`, `addDependency`, `removeDependency`,
@@ -39,7 +40,7 @@ pub const Dependency = struct {
     hash: ?Field = null,
     path: ?Field = null,
 
-    /// Classifies this entry using the fields supported by Zig 0.16 dependency literals.
+    /// Classifies this entry using the fields supported by Zig 0.16/0.17 dependency literals.
     pub fn kind(self: Dependency) []const u8 {
         if (self.path != null) return "path";
         if (self.url != null) return "url";
@@ -83,7 +84,7 @@ pub const EditError = error{
     OutOfMemory,
 };
 
-/// Parses the `.dependencies` block of a Zig 0.16 build.zig.zon manifest.
+/// Parses the `.dependencies` block of a Zig 0.16/0.17 build.zig.zon manifest.
 ///
 /// Returns a `Model` whose `entries` and `diagnostics` slices are owned by the
 /// caller; `text` is borrowed and must remain valid for the model's lifetime.

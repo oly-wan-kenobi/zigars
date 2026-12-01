@@ -25,3 +25,13 @@ test "backend catalog applies configured paths to probe argv" {
     try std.testing.expectEqualStrings("/tools/zls", zls.get("configured_path").?.string);
     try std.testing.expectEqualStrings("/tools/zls", zls.get("probe_argv").?.array.items[0].string);
 }
+
+test "backend catalog advertises the supported Zig window next to the recommended release" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const catalog = try value(arena.allocator(), .{}, false);
+    try std.testing.expectEqualStrings("0.17.1", catalog.object.get("supported_zig_version").?.string);
+    const window = catalog.object.get("supported_zig_window").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), window.len);
+    try std.testing.expectEqualStrings("0.16.x", window[0].string);
+}

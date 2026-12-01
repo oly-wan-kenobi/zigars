@@ -919,11 +919,59 @@ fn compatibilityValueWithProbe(allocator: std.mem.Allocator, a: *App, probe: boo
     try obj.put(allocator, "zls_version", if (zls_version) |value| .{ .string = try allocator.dupe(u8, value) } else .null);
     try obj.put(allocator, "match", .{ .bool = std.mem.eql(u8, status, "match") });
     try obj.put(allocator, "status", .{ .string = status });
+    try obj.put(allocator, "pairing", try zlsPairingValue(allocator, zig_version));
     try obj.put(allocator, "project_version_hints", try projectVersionHintsValue(allocator, a));
     try obj.put(allocator, "confidence", .{ .string = if (probe and zig_version != null and zls_version != null) "medium" else "low" });
-    try obj.put(allocator, "limitations", .{ .string = "ZLS version strings are not standardized; this check compares parsed release prefixes and project hints only." });
-    try obj.put(allocator, "resolution", .{ .string = "Install matching Zig/ZLS release lines or pin both in .zigars/toolchain.json and your dev environment." });
+    try obj.put(allocator, "limitations", .{ .string = "ZLS version strings are not standardized; this check compares parsed major.minor release prefixes and project hints only. " ++ backend_catalog.zls_pairing_rule });
+    try obj.put(allocator, "resolution", .{ .string = try compatibilityResolution(allocator, status, zig_version, zls_version) });
     return .{ .object = obj };
+}
+
+/// Serializes the validated ZLS pairing for the probed Zig release: the shared
+/// release line, the ZLS release zigars CI validates on it, and whether the
+/// Zig release is inside the supported window. Fields are null when the Zig
+/// version is unknown; allocation failures propagate.
+fn zlsPairingValue(allocator: std.mem.Allocator, zig_version: ?[]const u8) !std.json.Value {
+    var obj = std.json.ObjectMap.empty;
+    errdefer obj.deinit(allocator);
+    const pairing = if (zig_version) |value| backend_catalog.zlsPairingFor(value) else null;
+    const zig_known = if (zig_version) |value| parseVersionPrefix(value) != null else false;
+    try obj.put(allocator, "rule", .{ .string = backend_catalog.zls_pairing_rule });
+    try obj.put(allocator, "supported_zig_window", try stringArrayValue(allocator, &backend_catalog.supported_zig_window));
+    try obj.put(allocator, "zig_in_supported_window", if (zig_known) .{ .bool = pairing != null } else .null);
+    if (pairing) |value| {
+        try obj.put(allocator, "expected_zls_line", .{ .string = try std.fmt.allocPrint(allocator, "{s}.x", .{value.line}) });
+        try obj.put(allocator, "validated_zls_version", .{ .string = value.zls_version });
+        try obj.put(allocator, "validated_zig_version", .{ .string = value.zig_version });
+    } else {
+        try obj.put(allocator, "expected_zls_line", .null);
+        try obj.put(allocator, "validated_zls_version", .null);
+        try obj.put(allocator, "validated_zig_version", .null);
+    }
+    return .{ .object = obj };
+}
+
+/// Builds the caller-owned resolution for a Zig/ZLS compatibility status,
+/// naming the ZLS release that pairs with the probed Zig when it is known.
+fn compatibilityResolution(allocator: std.mem.Allocator, status: []const u8, zig_version: ?[]const u8, zls_version: ?[]const u8) ![]const u8 {
+    const generic = "Install matching Zig/ZLS release lines (ZLS " ++ backend_catalog.zls_pairings[0].zls_version ++ " for Zig 0.17.x, ZLS " ++ backend_catalog.zls_pairings[1].zls_version ++ " for Zig 0.16.x) or pin both in .zigars/toolchain.json and your dev environment.";
+    const zig = zig_version orelse return allocator.dupe(u8, generic);
+    if (parseVersionPrefix(zig) == null) return allocator.dupe(u8, generic);
+    const pairing = backend_catalog.zlsPairingFor(zig) orelse return std.fmt.allocPrint(
+        allocator,
+        "Zig {s} is outside the supported window (" ++ backend_catalog.supported_zig_window_text ++ "); select Zig {s} with ZLS {s}, or a Zig 0.16.x release with ZLS {s}, and pass both paths to zigars.",
+        .{ zig, backend_catalog.supported_zig_version, backend_catalog.zls_pairings[0].zls_version, backend_catalog.zls_pairings[1].zls_version },
+    );
+    if (std.mem.eql(u8, status, "match")) return std.fmt.allocPrint(
+        allocator,
+        "Zig {s} and ZLS {s} share the {s}.x release line; no change needed. Pin both in .zigars/toolchain.json to keep them together.",
+        .{ zig, zls_version orelse "unknown", pairing.line },
+    );
+    return std.fmt.allocPrint(
+        allocator,
+        "Zig {s} pairs with ZLS {s}.x (zigars CI validates ZLS {s}); install that ZLS release and restart zigars with --zls-path pointing at it, or pin both in .zigars/toolchain.json.",
+        .{ zig, pairing.line, pairing.zls_version },
+    );
 }
 
 /// Serializes explicit pin fields into an allocator-owned JSON value; allocation failures propagate.
@@ -972,14 +1020,28 @@ fn backendInstallPlanValue(allocator: std.mem.Allocator, entry: backend_catalog.
 fn setupCommandsValue(allocator: std.mem.Allocator, backend: []const u8, manager: []const u8) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var commands = std.json.Array.init(allocator);
+    const zig_version = backend_catalog.supported_zig_version;
+    const zls_version = backend_catalog.zls_pairings[0].zls_version;
     if (std.mem.eql(u8, backend, "zig")) {
         if (std.mem.eql(u8, manager, "zvm")) {
-            try commands.append(try ownedString(allocator, "zvm install 0.16.0"));
-            try commands.append(try ownedString(allocator, "zvm use 0.16.0"));
+            try commands.append(try ownedString(allocator, "zvm install " ++ zig_version));
+            try commands.append(try ownedString(allocator, "zvm use " ++ zig_version));
         } else if (std.mem.eql(u8, manager, "mise")) {
-            try commands.append(try ownedString(allocator, "mise use zig@0.16.0"));
+            try commands.append(try ownedString(allocator, "mise use zig@" ++ zig_version));
+        } else if (std.mem.eql(u8, manager, "asdf")) {
+            try commands.append(try ownedString(allocator, "asdf install zig " ++ zig_version));
+            try commands.append(try ownedString(allocator, "asdf set zig " ++ zig_version));
         } else {
-            try commands.append(try ownedString(allocator, "install Zig 0.16.0 with your project-approved version manager"));
+            try commands.append(try ownedString(allocator, "install Zig " ++ zig_version ++ " (or the project's Zig 0.16.x release) with your project-approved version manager"));
+        }
+    } else if (std.mem.eql(u8, backend, "zls")) {
+        if (std.mem.eql(u8, manager, "mise")) {
+            try commands.append(try ownedString(allocator, "mise use zls@" ++ zls_version));
+        } else if (std.mem.eql(u8, manager, "asdf")) {
+            try commands.append(try ownedString(allocator, "asdf install zls " ++ zls_version));
+            try commands.append(try ownedString(allocator, "asdf set zls " ++ zls_version));
+        } else {
+            try commands.append(try ownedString(allocator, "install ZLS " ++ zls_version ++ " for Zig 0.17.x (ZLS " ++ backend_catalog.zls_pairings[1].zls_version ++ " for a Zig 0.16.x project) from https://github.com/zigtools/zls/releases, then pass its absolute path to zigars with --zls-path"));
         }
     } else {
         const command_text = try std.fmt.allocPrint(allocator, "pin {s} in the project dev shell or CI image, then pass its absolute path to zigars", .{backend});
@@ -1662,8 +1724,24 @@ test "environment backend setup plans and conformance scenarios stay inert" {
     const zig_plan = try backendInstallPlanValue(allocator, backend_catalog.backends[0], "zvm");
     try std.testing.expectEqualStrings("zig", zig_plan.object.get("backend").?.string);
     try std.testing.expect(!zig_plan.object.get("optional").?.bool);
-    try std.testing.expectEqualStrings("zvm install 0.16.0", zig_plan.object.get("commands").?.array.items[0].string);
-    try std.testing.expectEqualStrings("zvm use 0.16.0", zig_plan.object.get("commands").?.array.items[1].string);
+    try std.testing.expectEqualStrings("zvm install 0.17.1", zig_plan.object.get("commands").?.array.items[0].string);
+    try std.testing.expectEqualStrings("zvm use 0.17.1", zig_plan.object.get("commands").?.array.items[1].string);
+
+    const mise_zig = try backendInstallPlanValue(allocator, backend_catalog.backends[0], "mise");
+    try std.testing.expectEqualStrings("mise use zig@0.17.1", mise_zig.object.get("commands").?.array.items[0].string);
+    const asdf_zig = try backendInstallPlanValue(allocator, backend_catalog.backends[0], "asdf");
+    try std.testing.expectEqualStrings("asdf install zig 0.17.1", asdf_zig.object.get("commands").?.array.items[0].string);
+    try std.testing.expectEqualStrings("asdf set zig 0.17.1", asdf_zig.object.get("commands").?.array.items[1].string);
+    const manual_zig = try backendInstallPlanValue(allocator, backend_catalog.backends[0], "manual");
+    try std.testing.expect(std.mem.indexOf(u8, manual_zig.object.get("commands").?.array.items[0].string, "Zig 0.17.1 (or the project's Zig 0.16.x release)") != null);
+
+    const mise_zls = try backendInstallPlanValue(allocator, backend_catalog.backends[1], "mise");
+    try std.testing.expectEqualStrings("zls", mise_zls.object.get("backend").?.string);
+    try std.testing.expectEqualStrings("mise use zls@0.17.0", mise_zls.object.get("commands").?.array.items[0].string);
+    const manual_zls = try backendInstallPlanValue(allocator, backend_catalog.backends[1], "manual");
+    const manual_zls_text = manual_zls.object.get("commands").?.array.items[0].string;
+    try std.testing.expect(std.mem.indexOf(u8, manual_zls_text, "ZLS 0.17.0 for Zig 0.17.x") != null);
+    try std.testing.expect(std.mem.indexOf(u8, manual_zls_text, "ZLS 0.16.1 for a Zig 0.16.x project") != null);
 
     const zflame_plan = try backendInstallPlanValue(allocator, backend_catalog.backends[4], "manual");
     try std.testing.expectEqualStrings("zflame", zflame_plan.object.get("backend").?.string);
@@ -2110,6 +2188,10 @@ test "environment workflow use cases exercise environment packs, pins, backends,
     // The probed versions outlive the probe buffers (freed memory reads as 0xaa).
     try std.testing.expectEqualStrings("0.16.0", zls_match.value.object.get("zig_version").?.string);
     try std.testing.expectEqualStrings("0.16.1", zls_match.value.object.get("zls_version").?.string);
+    const zls_pairing = zls_match.value.object.get("pairing").?.object;
+    try std.testing.expectEqualStrings("0.16.x", zls_pairing.get("expected_zls_line").?.string);
+    try std.testing.expectEqualStrings("0.16.1", zls_pairing.get("validated_zls_version").?.string);
+    try std.testing.expect(std.mem.indexOf(u8, zls_match.value.object.get("resolution").?.string, "share the 0.16.x release line") != null);
     const pack_compatibility = pack.value.object.get("compatibility").?.object;
     try std.testing.expectEqualStrings("0.16.0", pack_compatibility.get("zig_version").?.string);
     try std.testing.expectEqualStrings("0.16.1", pack_compatibility.get("zls_version").?.string);
@@ -2217,4 +2299,58 @@ test "environment workflow values clean up partially allocated JSON on failure" 
         _ = stringArrayValue(failing.allocator(), &.{ "a", "b" }) catch {};
         backing.deinit();
     }
+}
+
+test "ZLS pairing evidence names the validated ZLS release for each supported Zig line" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    try std.testing.expectEqualStrings("match", compatibilityStatus("0.17.1", "0.17.0"));
+    try std.testing.expectEqualStrings("mismatch", compatibilityStatus("0.17.1", "0.16.1"));
+    try std.testing.expectEqualStrings("match", compatibilityStatus("0.16.0", "0.16.1"));
+
+    const zig17 = (try zlsPairingValue(allocator, "0.17.1")).object;
+    try std.testing.expectEqualStrings("0.17.x", zig17.get("expected_zls_line").?.string);
+    try std.testing.expectEqualStrings("0.17.0", zig17.get("validated_zls_version").?.string);
+    try std.testing.expectEqualStrings("0.17.1", zig17.get("validated_zig_version").?.string);
+    try std.testing.expect(zig17.get("zig_in_supported_window").?.bool);
+    try std.testing.expectEqual(@as(usize, 2), zig17.get("supported_zig_window").?.array.items.len);
+    try std.testing.expect(std.mem.indexOf(u8, zig17.get("rule").?.string, "ZLS 0.17.x pairs with Zig 0.17.x") != null);
+
+    const zig16 = (try zlsPairingValue(allocator, "0.16.0")).object;
+    try std.testing.expectEqualStrings("0.16.x", zig16.get("expected_zls_line").?.string);
+    try std.testing.expectEqualStrings("0.16.1", zig16.get("validated_zls_version").?.string);
+
+    const zig15 = (try zlsPairingValue(allocator, "0.15.2")).object;
+    try std.testing.expect(!zig15.get("zig_in_supported_window").?.bool);
+    try std.testing.expect(zig15.get("expected_zls_line").? == .null);
+
+    const unknown = (try zlsPairingValue(allocator, null)).object;
+    try std.testing.expect(unknown.get("zig_in_supported_window").? == .null);
+    try std.testing.expect(unknown.get("validated_zls_version").? == .null);
+}
+
+test "ZLS compatibility resolution points at the ZLS release that pairs with the probed Zig" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const mismatch17 = try compatibilityResolution(allocator, "mismatch", "0.17.1", "0.16.1");
+    try std.testing.expect(std.mem.indexOf(u8, mismatch17, "Zig 0.17.1 pairs with ZLS 0.17.x") != null);
+    try std.testing.expect(std.mem.indexOf(u8, mismatch17, "validates ZLS 0.17.0") != null);
+
+    const mismatch16 = try compatibilityResolution(allocator, "mismatch", "0.16.0", "0.17.0");
+    try std.testing.expect(std.mem.indexOf(u8, mismatch16, "Zig 0.16.0 pairs with ZLS 0.16.x") != null);
+    try std.testing.expect(std.mem.indexOf(u8, mismatch16, "validates ZLS 0.16.1") != null);
+
+    const matched = try compatibilityResolution(allocator, "match", "0.17.1", "0.17.0");
+    try std.testing.expect(std.mem.indexOf(u8, matched, "share the 0.17.x release line") != null);
+
+    const outside = try compatibilityResolution(allocator, "mismatch", "0.15.2", "0.15.1");
+    try std.testing.expect(std.mem.indexOf(u8, outside, "outside the supported window") != null);
+    try std.testing.expect(std.mem.indexOf(u8, outside, "Zig 0.17.1 with ZLS 0.17.0") != null);
+
+    const unknown = try compatibilityResolution(allocator, "unknown", null, null);
+    try std.testing.expect(std.mem.indexOf(u8, unknown, "ZLS 0.17.0 for Zig 0.17.x, ZLS 0.16.1 for Zig 0.16.x") != null);
 }

@@ -446,7 +446,9 @@
   },
   "backend_catalog_paths": {
     "kind": "backend_setup_catalog",
-    "supported_zig_version": "0.16.0",
+    "supported_zig_version": "0.17.1",
+    "supported_zig_window.0": "0.16.x",
+    "supported_zig_window.1": "0.17.x",
     "backends.0.name": "zig",
     "backends.0.optional": false,
     "backends.1.name": "zls",
@@ -994,7 +996,7 @@
     "provider.id": "direct",
     "package_count": 1,
     "packages.0.name": "dep-a",
-    "limitations.0": "build.zig.zon edits are text-preserving for common Zig 0.16 dependency literals; unsupported computed expressions are reported as diagnostics."
+    "limitations.0": "build.zig.zon edits are text-preserving for common Zig 0.16 and 0.17 dependency literals; unsupported computed expressions are reported as diagnostics."
   },
   "phase6_pkg_info_paths": {
     "kind": "zig_pkg_info",

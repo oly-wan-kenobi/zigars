@@ -26,7 +26,7 @@ const dependency_elicitation_reason = "MCP elicitation is not invoked by this de
 /// array of strings to match the `limitations` type declared by the
 /// analysis_result outputSchema that the zig_pkg_* tools advertise.
 const dependency_limitations = [_][]const u8{
-    "build.zig.zon edits are text-preserving for common Zig 0.16 dependency literals; unsupported computed expressions are reported as diagnostics.",
+    "build.zig.zon edits are text-preserving for common Zig 0.16 and 0.17 dependency literals; unsupported computed expressions are reported as diagnostics.",
 };
 
 /// Holds manifest source bytes and their origin. `owned` is non-null only when
