@@ -121,8 +121,10 @@ and the tasks methods, is method-not-found (-32601) for that request while it
 keeps working for a handshake session. An unknown version, or a handshake-era
 version sent in `_meta`, gets `UnsupportedProtocolVersionError` (-32022)
 listing every supported version; a missing or malformed required `_meta` field
-gets -32602. A 2026-07-28 request never receives a server-to-client request,
-so the elicitation feature below takes its deterministic fallback for it.
+gets -32602. A 2026-07-28 request never receives a server-to-client request;
+when a tool needs the client, the call ends with an `input_required` result
+instead (multi round-trip requests, described under Protocol Feature
+Fallbacks below).
 Dual-era clients find all this through `server/discover`; the TypeScript SDK
 v2 client (`@modelcontextprotocol/client` 2.4.0) negotiates only with
 `versionNegotiation: { mode: "auto" }`. The HTTP transport still requires the
@@ -183,11 +185,33 @@ job id for `zigars_job_status` and `zigars_job_result`.
 Zigars publishes richer MCP metadata when a client can use it, but keeps older
 clients functional. Clients may ignore `outputSchema` and `resource_link`
 content blocks and still consume normal text plus `structuredContent` results.
-`zigars_patch_session_apply` can request `elicitation/create` confirmation for
-`apply=true` patch writes when the active client advertises elicitation support;
-the existing `apply=true` argument, workspace guard, generated/vendor policy,
-and stale-preimage checks remain mandatory. Clients without elicitation support
-keep the older apply-gated behavior.
+`zigars_patch_session_apply` asks the client to confirm `apply=true` patch
+writes when the client supports elicitation; the existing `apply=true`
+argument, workspace guard, generated/vendor policy, and stale-preimage checks
+remain mandatory. Clients without elicitation support keep the older
+apply-gated behavior.
+
+- A 2025-era session that declared `elicitation` in `initialize` receives an
+  `elicitation/create` request; only an accept writes, and a decline, cancel,
+  malformed answer, or timeout leaves the files untouched.
+- A 2026-07-28 request that declares form elicitation in
+  `_meta["io.modelcontextprotocol/clientCapabilities"]` (`"elicitation": {}`
+  or `{"form": {}}`) gets, instead of the tool result,
+  `{"resultType":"input_required","inputRequests":{"confirm_apply":{"method":
+  "elicitation/create","params":{...}}},"requestState":"..."}` and nothing
+  is written. Retry the same call with the same arguments plus
+  `"inputResponses":{"confirm_apply":{"action":"accept","content":
+  {"confirm":true}}}` and the `requestState` copied unchanged: only then is
+  the patch applied. A decline, cancel, `confirm: false`, or a missing
+  `confirm` returns the not-applied result. `requestState` is protected
+  with HMAC-SHA256 under a key that never leaves the server process and
+  binds the tool, the session id, the edited files with their content
+  digests, the expected preimages, and a 10-minute expiry; a retry with
+  altered or expired state, with state issued for another tool, or with
+  different arguments is rejected with -32602, and an `inputResponses`
+  entry sent without valid state is ignored (the confirmation is requested
+  again). A request that does not declare form elicitation takes the
+  apply-gated path without confirmation.
 
 zigars never sends `sampling/createMessage` or `roots/list`, in either era.
 MCP 2026-07-28 deprecates sampling and roots: sampled summaries would make

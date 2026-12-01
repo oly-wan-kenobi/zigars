@@ -290,9 +290,14 @@ completion methods;
 `sendResponse` stamps their results with `resultType` and
 `_meta["io.modelcontextprotocol/serverInfo"]`, and the list and read handlers
 add `ttlMs`/`cacheScope`. The stdio dispatcher starts a modern `tools/call` on
-the tool worker without a handshake, and the protocol helpers report
-`unsupported` for a modern request because 2026-07-28 carries no
-server-to-client requests. `tools/list` is in registration order, the same for
+the tool worker without a handshake. 2026-07-28 carries no server-to-client
+requests, so a protocol helper called during a modern `tools/call`
+(`server/mrtr.zig`) answers from the retry's verified `inputResponses`, or
+leaves a pending input request that `handleToolsCall` sends as an
+`InputRequiredResult` in place of the tool result. The call's `requestState`
+(HMAC-SHA256 under a per-process random key, binding method, tool name, the
+tool's salient arguments, and an expiry) is checked before the tool runs, so
+the server keeps no state between the two requests. `tools/list` is in registration order, the same for
 every request and every process with the same profile. The code calls the
 older era `handshake` because the architecture guard reserves the
 specification's word for it.

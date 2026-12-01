@@ -1,10 +1,13 @@
 //! Optional MCP client protocol helper requests.
 //!
-//! These are server-to-client JSON-RPC requests, which only the legacy era
-//! has. A modern (2026-07-28) request never gets one: that revision carries
-//! such interactions in `input_required` results (multi round-trip
-//! requests), which zigars does not implement, so a helper called while a
-//! modern request runs reports `unsupported` and the tool takes its
+//! For a handshake-era (2025-11-25 and earlier) request these are
+//! server-to-client JSON-RPC requests. A 2026-07-28 request never gets one:
+//! that revision carries such interactions in `input_required` results
+//! (multi round-trip requests, server/mrtr.zig). A helper called while a
+//! 2026-07-28 `tools/call` runs is answered from the retry's verified
+//! `inputResponses`, or makes the call end with an `InputRequiredResult`
+//! (status `input_required`); one that names no `input_key`, or whose feature
+//! the request did not declare, reports `unsupported` and the tool takes its
 //! deterministic fallback.
 //!
 //! Elicitation (`elicitation/create`) is the only helper. zigars never sends
@@ -72,8 +75,9 @@ pub fn supportsElicitation(server: anytype) bool {
     return server.client_capabilities != null and server.client_capabilities.?.elicitation != null;
 }
 
-/// Why a helper is unavailable to a modern request.
-pub const modern_unsupported_reason = "MCP 2026-07-28 requests receive no server-to-client requests and zigars does not implement input_required results; continue with the deterministic fallback";
+/// Why a helper is unavailable to a modern request that cannot carry it as
+/// an input request.
+pub const modern_unsupported_reason = "MCP 2026-07-28 requests receive no server-to-client requests, and this helper request cannot be carried as an input_required result; continue with the deterministic fallback";
 
 /// Fire-and-return-handle elicitation/create. When the client advertised
 /// elicitation, sends the request and returns a descriptor with the outbound
@@ -100,12 +104,13 @@ pub fn tryElicitationCreate(server: anytype, io: std.Io, allocator: std.mem.Allo
 /// deadlocks nor mis-binds a stray frame. An accepted result is cloned into
 /// `allocator` (`owns_result`).
 pub fn requestClientProtocol(server: anytype, io: std.Io, allocator: std.mem.Allocator, request: app_ports.ProtocolRequest) !app_ports.ProtocolResponse {
+    if (server.requestEra() == .modern) return server.resolveModernInput(allocator, request);
     if (!supportsProtocolFeature(server, request.feature)) {
         return .{
             .supported = false,
             .used = false,
             .status = .unsupported,
-            .unavailable_reason = if (server.requestEra() == .modern) modern_unsupported_reason else unsupportedProtocolReason(request.feature),
+            .unavailable_reason = unsupportedProtocolReason(request.feature),
         };
     }
     if (server.transport == null) {

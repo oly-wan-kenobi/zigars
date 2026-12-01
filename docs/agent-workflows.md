@@ -160,9 +160,12 @@ edits that need stable preimage hashes before applying. Apply with
 `zigars_patch_session_apply` only after passing the preview's
 `expected_preimages`; stale files or generated/vendor paths block the write.
 When the active MCP client advertises protocol elicitation, an applied patch
-session can request confirmation through `elicitation/create`; declined,
-cancelled, malformed, or timed-out responses block the write. Clients without
-elicitation support keep the same `apply=true` and stale-preimage contract.
+session requests confirmation: an `elicitation/create` request for a
+2025-era session, or an `input_required` result whose `confirm_apply` input
+the 2026-07-28 client answers by retrying the call with `inputResponses` and
+the returned `requestState`. Declined, cancelled, malformed, or timed-out
+answers block the write. Clients without elicitation support keep the same
+`apply=true` and stale-preimage contract.
 `zigars_patch_session_revert` can roll back an applied session while the current
 file hashes still match the recorded session output.
 

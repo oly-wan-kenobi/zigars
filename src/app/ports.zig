@@ -65,6 +65,11 @@ pub const ProtocolResponseStatus = enum {
     timeout,
     unsupported,
     error_response,
+    /// MCP 2026-07-28 (multi round-trip requests): the request is answered
+    /// with an `input_required` result that carries this helper request, and
+    /// the client retries it with the answer. The caller must return without
+    /// side effects; the server replaces the tool result.
+    input_required,
 };
 
 /// Protocol helper request sent from a use case to the active MCP client.
@@ -73,6 +78,17 @@ pub const ProtocolRequest = struct {
     method: []const u8,
     params: std.json.Value,
     timeout_ms: ?u64 = null,
+    /// Key of this request in an MCP 2026-07-28 `inputRequests` map. Empty:
+    /// the request is not offered to 2026-07-28 clients (`unsupported`).
+    input_key: []const u8 = "",
+    /// Salient arguments of the operation awaiting the answer. A 2026-07-28
+    /// answer counts only on a retry whose binding is byte-identical, so a
+    /// confirmation cannot be replayed onto different arguments.
+    binding: []const u8 = "",
+    /// For a 2026-07-28 elicitation: the boolean `content` field that must be
+    /// true for an `accept` to count as accepted (`false` is declined, a
+    /// missing or non-boolean field malformed).
+    confirm_field: ?[]const u8 = null,
 };
 
 /// Protocol helper response with allocator-owned result when owns_result is true.

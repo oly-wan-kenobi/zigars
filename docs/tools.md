@@ -461,7 +461,10 @@ it, so clients that enforce output schemas accept the result; array properties
 declare typed `items`, and analysis results report `limitations` as an array of
 strings. `zigars_patch_session_apply` may issue
 `elicitation/create` when `apply=true` and the active client advertises
-elicitation support; accepted responses still must pass the existing
+elicitation support (for a 2026-07-28 request, as the `confirm_apply` input
+of an `input_required` result that the client answers by retrying with
+`inputResponses` and the echoed `requestState`; see
+[agent-clients.md](agent-clients.md)); accepted responses still must pass the existing
 `apply=true`, workspace, generated/vendor, and stale-preimage checks. Declined,
 cancelled, malformed, or timed-out elicitation responses block the write.
 Clients without elicitation support continue to use the existing apply-gated

@@ -24,6 +24,7 @@ const cancellation = @import("cancellation");
 const correlation = @import("../correlation.zig");
 const era = @import("era.zig");
 const inbox_mod = @import("inbox.zig");
+const mrtr = @import("mrtr.zig");
 const progress_mod = @import("progress.zig");
 
 const jsonrpc = mcp.jsonrpc;
@@ -46,6 +47,9 @@ pub const ActiveRequest = struct {
     /// The response (or error) for `request_id` has been written; set by the
     /// thread handling it. Ends request-scoped log lines.
     responded: bool = false,
+    /// Multi round-trip state of a 2026-07-28 `tools/call` while its tool
+    /// runs; points into the handling frame.
+    mrtr: ?*mrtr.Exchange = null,
 };
 
 /// Dispatcher scheduling state embedded in `Server`. Fields documented as

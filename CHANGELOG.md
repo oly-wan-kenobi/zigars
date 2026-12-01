@@ -182,6 +182,10 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   `resources/subscribe` covers `zigars://jobs`, `zigars://run/events`, and
   `zigars://metrics`. The HTTP transport, which has no SSE stream, advertises
   neither.
+- `zigars_patch_session_apply` asks a 2025-era client that declared
+  elicitation to confirm: the confirmation request was built but never
+  reached the client, because the editing context did not carry the
+  protocol client.
 - Vendor data lives in `_meta`; patch-session elicitations use form mode;
   `serverInfo` carries an icon; the `initialize` instructions cover first
   calls, profiles, tool search, apply gating, evidence labels, and supported
@@ -223,6 +227,18 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   2026-07-28 requests. Long-running commands remain tool calls with progress
   and cancellation, plus the `zigars_job_*` tools; 2025-era sessions keep the
   experimental `tasks/*` methods.
+- Multi round-trip requests: a 2026-07-28 `zigars_patch_session_apply`
+  with `apply=true` from a client that declares form elicitation is answered
+  with `{"resultType":"input_required","inputRequests":{"confirm_apply":
+  {"method":"elicitation/create",...}},"requestState":...}` and writes
+  nothing; the retry with `inputResponses.confirm_apply` (`accept` with
+  `confirm: true`) and the echoed `requestState` applies the patch.
+  `requestState` is HMAC-SHA256-protected under a per-process random key and
+  binds the tool, the session id, edited files and content digests, expected
+  preimages, and a 10-minute expiry; altered, expired, foreign, or
+  argument-mismatched state is -32602, and answers sent without valid state
+  are ignored. A request without form elicitation keeps the apply-gated
+  path.
 - W3C trace context in request `_meta` (either era): a valid `traceparent`
   makes the request join the caller's trace. Its `dev.zigars/correlation`
   carries the caller's trace id, the caller's span as `parent_span_id`, a
@@ -242,8 +258,8 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   `resources/unsubscribe`, and `tasks/*` are method-not-found for 2026-07-28
   requests and unchanged for 2025-era
   sessions; a 2026-07-28 request never gets a server-to-client request
-  (elicitation falls back deterministically). The HTTP transport still
-  serves only 2025-era sessions.
+  (elicitation arrives as an `input_required` result instead). The HTTP
+  transport still serves only 2025-era sessions.
 
 ### Distribution and CI
 

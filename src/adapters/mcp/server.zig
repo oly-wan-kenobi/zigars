@@ -18,6 +18,7 @@ const modern_ext = @import("server/modern.zig");
 const http_runner = @import("server/http_runner.zig");
 const json_helpers = @import("server/json_helpers.zig");
 const listen_mod = @import("server/listen.zig");
+const mrtr = @import("server/mrtr.zig");
 const pagination = @import("server/pagination.zig");
 const protocol_client = @import("server/protocol_client.zig");
 const resource_subscriptions = @import("server/resource_subscriptions.zig");
@@ -228,6 +229,10 @@ pub const Server = struct {
     /// Allocator `forwardLog` hands the transport (the message loop's
     /// thread-safe wrapper); valid while `log_forwarding` is set.
     log_send_allocator: ?std.mem.Allocator = null,
+    /// HMAC key protecting MCP 2026-07-28 `requestState` (server/mrtr.zig):
+    /// random, drawn on first use, never leaves the process. Guarded by the
+    /// dispatch bookkeeping lock.
+    mrtr_key: ?[mrtr.key_len]u8 = null,
     /// Maximum accepted JSON-RPC POST body size for the built-in HTTP transport.
     pub const max_http_body_size: usize = http_runner.max_body_size;
 
@@ -1072,6 +1077,13 @@ pub const Server = struct {
     }
 
     /// Handles the tools call request and sends the JSON-RPC response or error.
+    ///
+    /// A 2026-07-28 call may end with an `InputRequiredResult` instead of the
+    /// tool result (server/mrtr.zig): its `inputResponses` and `requestState`
+    /// are checked before the tool runs (a state that fails verification is
+    /// invalid params), and a tool that asks the client for input through the
+    /// protocol helper gets the verified answer or leaves a pending input
+    /// request that replaces its result.
     fn handleToolsCall(self: *Self, io: std.Io, allocator: std.mem.Allocator, request: jsonrpc.Request, request_correlation: *correlation.Context) !void {
         const tool_name = mcp.tools.getString(request.params, "name") orelse "";
         request_correlation.setToolName(tool_name);
@@ -1081,6 +1093,34 @@ pub const Server = struct {
             var tool_arena = std.heap.ArenaAllocator.init(allocator);
             defer tool_arena.deinit();
             const tool_allocator = tool_arena.allocator();
+            var exchange_arena = std.heap.ArenaAllocator.init(allocator);
+            defer exchange_arena.deinit();
+            var exchange: mrtr.Exchange = undefined;
+            if (self.requestEra() == .modern) {
+                exchange = .{
+                    .target = mrtr.targetDigest(request.method, tool_name),
+                    .key = self.mrtrKey(io),
+                    .now_ms = wallClockMs(io),
+                    .allocator = exchange_arena.allocator(),
+                };
+                switch (mrtr.parseEnvelope(request.params)) {
+                    .invalid => |message| return self.sendInvalidParams(io, allocator, request.id, message),
+                    .ok => |envelope| {
+                        exchange.input_responses = envelope.input_responses;
+                        if (envelope.request_state) |state| {
+                            const key = exchange.key orelse return self.sendInvalidParams(io, allocator, request.id, "requestState cannot be verified: this server process has no request-state key");
+                            switch (mrtr.verifyState(key, exchange.now_ms, exchange.target, state)) {
+                                .invalid => |message| return self.sendInvalidParams(io, allocator, request.id, message),
+                                .ok => |binding| exchange.verified_binding = binding,
+                            }
+                        }
+                    },
+                }
+                if (self.activeRequestSlot().*) |*active| active.mrtr = &exchange;
+            }
+            defer if (self.activeRequestSlot().*) |*active| {
+                active.mrtr = null;
+            };
             const correlation_restore = self.installCorrelation(request_correlation);
             defer correlation_restore.restore();
             // Tool handlers touch shared runtime state, so they run under the
@@ -1095,6 +1135,11 @@ pub const Server = struct {
                 return;
             };
             defer if (tool.deinit_result) |deinit_result| deinit_result(tool_allocator, tool_result);
+            if (self.requestEra() == .modern) switch (exchange.outcome) {
+                .none => {},
+                .rejected => |message| return self.sendInvalidParams(io, allocator, request.id, message),
+                .input_required => |pending| return self.sendInputRequired(io, allocator, request, pending, request_correlation),
+            };
 
             // Ownership handoff: while building, the array is freed on any early
             // error. Once placed in `result`, `deinitToolCallResponseObject`
@@ -1130,6 +1175,51 @@ pub const Server = struct {
                 jsonrpc.createInvalidParams(request.id, "Tool not found");
             try self.sendResponse(io, allocator, .{ .error_response = error_response });
         }
+    }
+
+    /// Answers a 2026-07-28 call with an `InputRequiredResult` for `pending`
+    /// (the correlation `_meta` included); `sendResponse` adds the serverInfo.
+    fn sendInputRequired(self: *Self, io: std.Io, allocator: std.mem.Allocator, request: jsonrpc.Request, pending: mrtr.InputRequired, request_correlation: *const correlation.Context) !void {
+        var response_arena = std.heap.ArenaAllocator.init(allocator);
+        defer response_arena.deinit();
+        const response_allocator = response_arena.allocator();
+        var result = try mrtr.inputRequiredValue(response_allocator, pending);
+        try request_correlation.putMeta(response_allocator, &result);
+        self.logWithCorrelation(io, request_correlation, "Answered with input_required");
+        const response = jsonrpc.createResponse(request.id, .{ .object = result });
+        try self.sendResponse(io, allocator, .{ .response = response });
+    }
+
+    /// The per-process `requestState` key, drawn from secure randomness on
+    /// first use; null when the platform cannot supply it.
+    fn mrtrKey(self: *Self, io: std.Io) ?[mrtr.key_len]u8 {
+        dispatch_mod.lockProtocol(self);
+        defer dispatch_mod.unlockProtocol(self);
+        if (self.mrtr_key) |key| return key;
+        var key: [mrtr.key_len]u8 = undefined;
+        io.randomSecure(&key) catch return null;
+        self.mrtr_key = key;
+        return key;
+    }
+
+    /// Answers a protocol helper request from a tool running for a 2026-07-28
+    /// request (server/mrtr.zig). The helper must name its `input_key`, the
+    /// request must be a `tools/call`, and the client must have declared the
+    /// feature for this request (form-mode elicitation); otherwise the helper
+    /// is `unsupported` and the tool takes its fallback.
+    pub fn resolveModernInput(self: *Self, allocator: std.mem.Allocator, request: app_ports.ProtocolRequest) !app_ports.ProtocolResponse {
+        const active = self.activeRequestSlot().* orelse return modernInputUnsupported(protocol_client.modern_unsupported_reason);
+        const exchange = active.mrtr orelse return modernInputUnsupported(protocol_client.modern_unsupported_reason);
+        if (request.input_key.len == 0) return modernInputUnsupported(protocol_client.modern_unsupported_reason);
+        const declared = switch (request.feature) {
+            .elicitation => mrtr.supportsFormElicitation(active.request_era.client_capabilities),
+        };
+        if (!declared) return modernInputUnsupported("the MCP 2026-07-28 request did not declare form-mode elicitation in io.modelcontextprotocol/clientCapabilities");
+        return mrtr.resolve(exchange, allocator, request);
+    }
+
+    fn modernInputUnsupported(reason: []const u8) app_ports.ProtocolResponse {
+        return .{ .supported = false, .used = false, .status = .unsupported, .unavailable_reason = reason };
     }
 
     /// Sends a structured tools/call error response using transient JSON owned by the response arena.
@@ -2128,6 +2218,12 @@ fn auditCorrelation(context: *const correlation.Context) app_ports.AuditCorrelat
         .parent_span_id = context.parent_span_id,
         .tool_call_id = context.toolCallId(),
     };
+}
+
+/// Wall-clock milliseconds since the Unix epoch (`requestState` expiry).
+fn wallClockMs(io: std.Io) i64 {
+    const ms = @divTrunc(std.Io.Clock.now(.real, io).nanoseconds, std.time.ns_per_ms);
+    return std.math.cast(i64, ms) orelse 0;
 }
 
 /// Monotonic nanoseconds for latency and startup phase measurements.

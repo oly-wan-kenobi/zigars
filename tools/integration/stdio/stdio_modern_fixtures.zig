@@ -5,12 +5,16 @@
 //! resource update after a command-backed (worker) `tools/call` and is then
 //! cancelled, a pure `tools/call`, a `resources/read`, the removed `ping`, an
 //! unsupported version, and a legacy request that still meets the handshake
-//! gate. The process then exits on stdin EOF, the stateless shutdown, after
+//! gate. A `zigars_patch_session_apply` that needs confirmation returns an
+//! `input_required` result (multi round-trip request) and writes only on the
+//! retry that answers it, with the request's W3C trace in its correlation.
+//! The process then exits on stdin EOF, the stateless shutdown, after
 //! answering the stream still open with its graceful-closure result, and its
 //! stderr is scanned for leaks.
 
 const std = @import("std");
 const zigars = @import("zigars");
+const cli_io = @import("../../common/cli_io.zig");
 const smoke = @import("../smoke_support.zig");
 
 const Io = std.Io;
@@ -41,6 +45,7 @@ pub fn runModernEra(comptime Client: type, allocator: std.mem.Allocator, io: Io,
 
     var client = Client{ .allocator = allocator, .io = io, .child = &child, .next_id = 1, .tool_calls = 0 };
     try expectModernEra(&client);
+    try expectApplyConfirmation(&client, workspace);
     // Left open: the shutdown below must close it gracefully.
     try openListen(&client, "900", "{}", &.{});
     // Modern clients end the session by closing stdin; no shutdown request.
@@ -56,11 +61,111 @@ pub fn runModernEra(comptime Client: type, allocator: std.mem.Allocator, io: Io,
     try stderr_capture.expectNoLeaks(allocator, io, "stdio-modern-era");
 }
 
+/// The `_meta` envelope of a modern client that declares form elicitation
+/// and sends W3C trace context.
+const confirming_meta =
+    \\"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{}},"io.modelcontextprotocol/clientInfo":{"name":"zigars-stdio-modern","version":"0"},"traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}
+;
+
 /// Sends one modern request and returns its whole response frame.
 fn modern(client: anytype, method: []const u8, extra_params: []const u8) ![]u8 {
-    const params = try std.fmt.allocPrint(client.allocator, "{{{s}{s}}}", .{ modern_meta, extra_params });
+    return modernWith(client, modern_meta, method, extra_params);
+}
+
+/// Sends one modern request with the `_meta` envelope `meta`.
+fn modernWith(client: anytype, meta: []const u8, method: []const u8, extra_params: []const u8) ![]u8 {
+    const params = try std.fmt.allocPrint(client.allocator, "{{{s}{s}}}", .{ meta, extra_params });
     defer client.allocator.free(params);
     return client.requestFrame(method, params);
+}
+
+/// A patch apply that needs confirmation: the first call returns the
+/// `confirm_apply` input request and writes nothing, a tampered
+/// `requestState` is invalid params, and the retry with an accepting answer
+/// and the echoed state writes the file.
+fn expectApplyConfirmation(client: anytype, workspace: []const u8) !void {
+    const allocator = client.allocator;
+    const rel = "src/mrtr_fixture.zig";
+    const edits =
+        \\[{"file":"src/mrtr_fixture.zig","content":"pub const confirmed = true;\n"}]
+    ;
+    const preview_frame = try modernWith(client, confirming_meta, "tools/call", ",\"name\":\"zigars_patch_session_preview\",\"arguments\":{\"edits\":" ++ edits ++ "}");
+    defer allocator.free(preview_frame);
+    client.tool_calls += 1;
+    const preview = try parse(client, preview_frame);
+    defer preview.deinit();
+    try expectPath(client, preview.value, "result.structuredContent.requires_apply", .{ .bool = true });
+    const session_id = (valueAt(preview.value, "result.structuredContent.session_id") orelse return error.AssertionFailed).string;
+    const expected = try cli_io.jsonStringifyAlloc(allocator, valueAt(preview.value, "result.structuredContent.expected_preimages") orelse return error.AssertionFailed, .{ .whitespace = .minified });
+    defer allocator.free(expected);
+
+    var args_obj: std.json.ObjectMap = .empty;
+    defer args_obj.deinit(allocator);
+    try args_obj.put(allocator, "session_id", .{ .string = session_id });
+    try args_obj.put(allocator, "edits", .{ .string = edits });
+    try args_obj.put(allocator, "expected_preimages", .{ .string = expected });
+    try args_obj.put(allocator, "apply", .{ .bool = true });
+    const args = try cli_io.jsonStringifyAlloc(allocator, .{ .object = args_obj }, .{ .whitespace = .minified });
+    defer allocator.free(args);
+    const call_params = try std.fmt.allocPrint(allocator, ",\"name\":\"zigars_patch_session_apply\",\"arguments\":{s}", .{args});
+    defer allocator.free(call_params);
+
+    const asked_frame = try modernWith(client, confirming_meta, "tools/call", call_params);
+    defer allocator.free(asked_frame);
+    client.tool_calls += 1;
+    const asked = try parse(client, asked_frame);
+    defer asked.deinit();
+    try expectPath(client, asked.value, "result.resultType", .{ .string = "input_required" });
+    try expectPath(client, asked.value, "result.inputRequests.confirm_apply.method", .{ .string = "elicitation/create" });
+    try expectPath(client, asked.value, "result.inputRequests.confirm_apply.params.mode", .{ .string = "form" });
+    try expectAbsent(asked.value, "result.content");
+    const state = (valueAt(asked.value, "result.requestState") orelse return error.AssertionFailed).string;
+    if (fileExists(client, workspace, rel)) return error.AssertionFailed;
+
+    const answer = "{\"confirm_apply\":{\"action\":\"accept\",\"content\":{\"confirm\":true}}}";
+    {
+        const tampered = try allocator.dupe(u8, state);
+        defer allocator.free(tampered);
+        tampered[4] = if (tampered[4] == 'A') 'B' else 'A';
+        const retry_params = try std.fmt.allocPrint(allocator, "{s},\"inputResponses\":{s},\"requestState\":\"{s}\"", .{ call_params, answer, tampered });
+        defer allocator.free(retry_params);
+        const frame = try modernWith(client, confirming_meta, "tools/call", retry_params);
+        defer allocator.free(frame);
+        client.tool_calls += 1;
+        const parsed = try parse(client, frame);
+        defer parsed.deinit();
+        try expectPath(client, parsed.value, "error.code", .{ .integer = -32602 });
+        if (fileExists(client, workspace, rel)) return error.AssertionFailed;
+    }
+
+    const retry_params = try std.fmt.allocPrint(allocator, "{s},\"inputResponses\":{s},\"requestState\":\"{s}\"", .{ call_params, answer, state });
+    defer allocator.free(retry_params);
+    const applied_frame = try modernWith(client, confirming_meta, "tools/call", retry_params);
+    defer allocator.free(applied_frame);
+    client.tool_calls += 1;
+    const applied = try parse(client, applied_frame);
+    defer applied.deinit();
+    try expectStamped(client, applied.value);
+    try expectPath(client, applied.value, "result.structuredContent.applied", .{ .bool = true });
+    try expectPath(client, applied.value, "result.structuredContent.elicitation_status", .{ .string = "accepted" });
+    const correlation = resultMeta(applied.value, "dev.zigars/correlation") orelse return error.AssertionFailed;
+    try expectPath(client, correlation, "trace_id", .{ .string = "0af7651916cd43dd8448eb211c80319c" });
+    try expectPath(client, correlation, "parent_span_id", .{ .string = "b7ad6b7169203331" });
+    try expectPath(client, correlation, "trace_source", .{ .string = "traceparent" });
+
+    const path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ workspace, rel });
+    defer allocator.free(path);
+    const bytes = try cli_io.readFileAlloc(allocator, client.io, path, 1024 * 1024);
+    defer allocator.free(bytes);
+    try smoke.expectStringEq(client.io, bytes, "pub const confirmed = true;\n", "confirmed apply content");
+}
+
+fn fileExists(client: anytype, workspace: []const u8, rel: []const u8) bool {
+    const path = std.fmt.allocPrint(client.allocator, "{s}/{s}", .{ workspace, rel }) catch return true;
+    defer client.allocator.free(path);
+    const bytes = cli_io.readFileAlloc(client.allocator, client.io, path, 1024 * 1024) catch return false;
+    client.allocator.free(bytes);
+    return true;
 }
 
 fn parse(client: anytype, frame: []const u8) !std.json.Parsed(JsonValue) {

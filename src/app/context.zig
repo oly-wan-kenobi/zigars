@@ -753,6 +753,8 @@ pub const Context = struct {
             .workspace_store = try self.requireWorkspace(),
             .clock_and_ids = self.ports.clock_and_ids orelse return ContextError.MissingPort,
             .observability = self.ports.observability,
+            // Patch-session apply asks the client to confirm through it.
+            .protocol_client = self.ports.protocol_client,
         };
     }
 
