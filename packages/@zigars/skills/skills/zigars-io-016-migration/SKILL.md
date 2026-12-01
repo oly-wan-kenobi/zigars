@@ -34,7 +34,7 @@ migration is reviewable batch by batch. For the later 0.16 to 0.17 bump, use
 5. After each applied batch, run `zigars_validate_patch` in `standard` mode so
    `zig ast-check` and `zig build test` cover the migration before the next
    batch.
-6. When library-facing files change, run `zig_public_api_diff` to surface
+6. When library-facing files change, run `zig_api_check` (`mode: "git"`) to surface
    breaking API changes that downstream consumers will need to mirror.
 7. Iterate until `zig_io_migration_scan` returns zero unmigrated patterns or
    only `manual_review` entries explained in the handoff.

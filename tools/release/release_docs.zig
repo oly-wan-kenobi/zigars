@@ -31,7 +31,7 @@ pub fn checkStaticAnalysisDocs(allocator: Allocator, io: Io) !bool {
         "optional ZLint/zwanzig-backed",
         "zig_dead_decl_candidates",
         "reference checks before deletion",
-        "zig_public_api_diff",
+        "zig_api_check",
         "comparison basis",
         "zig_test_select",
         "recommendations",

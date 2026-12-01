@@ -53,7 +53,7 @@ const zigExplainErrors = tool_test_support.zigExplainErrors;
 const zigCompileErrorIndex = tool_test_support.zigCompileErrorIndex;
 const zigarsFailureFusion = tool_test_support.zigarsFailureFusion;
 const zigTargetMatrixPlan = tool_test_support.zigTargetMatrixPlan;
-const zigPublicApiDiff = tool_test_support.zigPublicApiDiff;
+const zigApiCheckGit = tool_test_support.zigApiCheckGit;
 const xmlEscape = ci_evidence.xmlEscape;
 const ownerVarName = project_values.ownerVarName;
 const buildNameFromCall = project_values.buildNameFromCall;
@@ -531,7 +531,8 @@ test "public api diff value detects breaking removal and additions" {
         \\
     );
     const obj = value.object;
-    try std.testing.expectEqualStrings("zig_public_api_diff", obj.get("kind").?.string);
+    try std.testing.expectEqualStrings("zig_api_check", obj.get("kind").?.string);
+    try std.testing.expectEqualStrings("git", obj.get("mode").?.string);
     try std.testing.expect(obj.get("breaking_change_risk").?.bool);
     try std.testing.expectEqual(@as(usize, 1), obj.get("removed").?.array.items.len);
     try std.testing.expectEqual(@as(usize, 1), obj.get("added").?.array.items.len);
@@ -578,11 +579,13 @@ test "static tests handler releases temporary JSON tree" {
     try args.put(allocator, "before", .{ .string = "pub fn oldName() void {}\n" });
     try args.put(allocator, "after", .{ .string = "pub fn newName() void {}\n" });
 
-    const result = try zigPublicApiDiff(&app, allocator, .{ .object = args });
+    const result = try zigApiCheckGit(&app, allocator, .{ .object = args });
     defer json_result.deinitToolResult(allocator, result);
 
     const structured = result.structuredContent.?.object;
-    try std.testing.expectEqualStrings("zig_public_api_diff", structured.get("kind").?.string);
+    try std.testing.expectEqualStrings("zig_api_check", structured.get("kind").?.string);
+    try std.testing.expectEqualStrings("git", structured.get("mode").?.string);
+    try std.testing.expectEqualStrings("heuristic_public_api_diff", structured.get("analysis_kind").?.string);
     try std.testing.expect(structured.get("breaking_change_risk").?.bool);
 }
 

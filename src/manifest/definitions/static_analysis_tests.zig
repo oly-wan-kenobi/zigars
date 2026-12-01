@@ -33,7 +33,6 @@ const zig_test_failure_triage = subject.zig_test_failure_triage;
 const zig_package_cache_doctor = subject.zig_package_cache_doctor;
 const zig_test_map = subject.zig_test_map;
 const zig_test_select = subject.zig_test_select;
-const zig_public_api_diff = subject.zig_public_api_diff;
 
 test "static analysis definitions expose import graph metadata" {
     try @import("std").testing.expect(zig_import_graph.description.len > 0);

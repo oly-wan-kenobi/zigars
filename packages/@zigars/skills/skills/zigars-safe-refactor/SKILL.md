@@ -23,8 +23,9 @@ leaving deterministic checks to zigars MCP tools.
 3. Check edit boundaries with `zig_generated_file_trace`,
    `zigars_edit_policy_check`, or `zigars_generated_route` before touching
    generated, cache, artifact, vendored, or output paths.
-4. For public API or behavior-facing changes, inspect `zig_public_api_diff`,
-   `zig_api_check`, test candidates, and docs impact before claiming safety.
+4. For public API or behavior-facing changes, inspect `zig_api_check`
+   (`mode: "git"` for the working-tree diff), test candidates, and docs impact
+   before claiming safety.
 5. Use preview-first write paths. For zigars mutating tools, require
    `apply=true`; for patch sessions, require matching preimages.
 6. Validate in risk order: formatting and AST checks first, focused tests next,

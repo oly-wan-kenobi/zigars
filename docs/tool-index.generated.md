@@ -46,7 +46,7 @@ Keywords: `docs`, `stdlib`, `builtin`, `langref`, `language reference`, `autodoc
 
 ### static_analysis
 
-Tools: `zig_import_graph`, `zig_import_cycles`, `zig_ast_imports`, `zig_decl_summary`, `zig_ast_decl_summary`, `zig_allocations`, `zig_error_sets`, `zig_public_api`, `zig_dead_decl_candidates`, `zig_build_graph`, `zig_build_targets`, `zig_build_options`, `zig_file_owner`, `zig_import_resolve`, `zig_test_discover`, `zig_ast_tests`, `zig_test_name_resolve`, `zig_test_fixture_inventory`, `zig_safety_site_catalog`, `zig_test_for_symbol`, `zig_module_surface`, `zig_symbol_dossier`, `zig_change_risk_audit`, `zig_insertion_sites`, `zig_io_migration_scan`, `zig_leak_triage`, `zig_comptime_diagnose`, `zig_memory_layout`, `zig_unsafe_operations_audit`, `zig_abi_layout_diff`, `zig_changed_files_plan`, `zig_dependency_inspect`, `zig_target_matrix_plan`, `zig_test_failure_triage`, `zig_package_cache_doctor`, `zig_test_map`, `zig_test_select`, `zig_public_api_diff`, `zig_semantic_index_build`, `zig_semantic_index_status`, `zig_semantic_query`, `zig_semantic_refs`, `zig_semantic_decl`, `zig_semantic_callers`, `zig_static_fusion`, `zig_code_index_export`, `zig_scip_export`, `zig_zlint`, `zig_zlint_rules`, `zig_zlint_fix`, `zig_lint_compare`, `zig_lint_profile`, `zig_lint_gate`, `zig_lint_fix_plan`, `zig_lint_baseline`, `zig_lint_suppressions`, `zig_lint_trend`, `zig_impact_semantic`, `zig_test_select_semantic`
+Tools: `zig_import_graph`, `zig_import_cycles`, `zig_ast_imports`, `zig_decl_summary`, `zig_ast_decl_summary`, `zig_allocations`, `zig_error_sets`, `zig_public_api`, `zig_dead_decl_candidates`, `zig_build_graph`, `zig_build_targets`, `zig_build_options`, `zig_file_owner`, `zig_import_resolve`, `zig_test_discover`, `zig_ast_tests`, `zig_test_name_resolve`, `zig_test_fixture_inventory`, `zig_safety_site_catalog`, `zig_test_for_symbol`, `zig_module_surface`, `zig_symbol_dossier`, `zig_change_risk_audit`, `zig_insertion_sites`, `zig_io_migration_scan`, `zig_leak_triage`, `zig_comptime_diagnose`, `zig_memory_layout`, `zig_unsafe_operations_audit`, `zig_abi_layout_diff`, `zig_changed_files_plan`, `zig_dependency_inspect`, `zig_target_matrix_plan`, `zig_test_failure_triage`, `zig_package_cache_doctor`, `zig_test_map`, `zig_test_select`, `zig_semantic_index_build`, `zig_semantic_index_status`, `zig_semantic_query`, `zig_semantic_refs`, `zig_semantic_decl`, `zig_semantic_callers`, `zig_static_fusion`, `zig_code_index_export`, `zig_scip_export`, `zig_zlint`, `zig_zlint_rules`, `zig_zlint_fix`, `zig_lint_compare`, `zig_lint_profile`, `zig_lint_gate`, `zig_lint_fix_plan`, `zig_lint_baseline`, `zig_lint_suppressions`, `zig_lint_trend`, `zig_impact_semantic`, `zig_test_select_semantic`
 
 Keywords: `heuristic`, `parser backed`, `compiler backed`, `capability tier`, `confidence`, `evidence source`, `semantic index`, `semantic query`, `references`, `callers`, `code index`, `scip`, `imports`, `import cycles`, `declarations`, `module surface`, `symbol dossier`, `insertion sites`, `risk audit`, `safety sites`, `fixture inventory`, `io migration`, `std.io`, `std.Io`, `leak triage`, `gpa leak`, `comptime diagnose`, `memory layout`, `target layout`, `abi layout`, `unsafe operations`, `allocation`, `error set`, `public api`, `api diff`, `breaking change`, `build graph`, `build options`, `test discovery`, `test name resolve`, `test map`, `test select`, `test for symbol`, `changed files`, `dependency inspector`, `target matrix`, `test failure triage`, `symbol cache`, `package cache doctor`, `zlint`, `zlint fix`, `lint compare`, `lint gate`, `lint baseline`, `suppressions`, `trend`
 
@@ -118,7 +118,7 @@ Keywords: `release`, `semver`, `release notes`, `evidence pack`, `release readin
 
 ### api_lifecycle
 
-Tools: `zig_api_baseline_init`, `zig_api_check`, `zig_api_diff_baseline`, `zig_api_docs_diff`
+Tools: `zig_api_baseline_init`, `zig_api_check`, `zig_api_docs_diff`
 
 Keywords: `api lifecycle`, `api baseline`, `api check`, `api docs diff`, `breaking change`, `public api review`
 
@@ -176,12 +176,12 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - resolve Zig toolchain mismatch: prefer `zig_toolchain_resolve`
 - plan checks for dirty files: prefer `zig_changed_files_plan`
 - select focused tests: prefer `zig_test_select`
-- detect public API changes: prefer `zig_public_api_diff`
+- detect public API changes: prefer `zig_api_check`
 - inspect the build step graph, artifacts, and -D options: prefer `zig_build_graph, zig_build_targets, zig_build_options`
 - inspect build dependencies: prefer `zig_dependency_inspect`
 - ingest CI failure evidence: prefer `zig_ci_ingest, zig_ci_repro_plan, zig_ci_failure_map`
 - plan release readiness: prefer `zig_release_plan, zig_semver_suggest, zig_release_notes_draft, zig_release_evidence_pack`
-- manage public API lifecycle evidence: prefer `zig_api_baseline_init, zig_api_check, zig_api_diff_baseline, zig_api_docs_diff`
+- manage public API lifecycle evidence: prefer `zig_api_baseline_init, zig_api_check, zig_api_docs_diff`
 - verify docs examples and snippets: prefer `zig_docs_query, zig_project_docs_query, zig_doc_example_check, zig_snippet_check, zig_readme_command_check`
 - audit dependency and security evidence: prefer `zig_dependency_update_plan, zig_dependency_fetch_check, zig_dependency_lock_audit, zig_sbom, zig_osv_scan, zig_zat_scan, zig_dependency_security_report, zig_dependency_provenance`
 - manage build.zig.zon dependencies: prefer `zig_zon_dep_sync, zig_deps_add, zig_deps_remove, zig_deps_upgrade, zig_dependency_migrate`
@@ -215,8 +215,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_allocations`: required `file: string`
 - `zig_analysis_graphs`: required `mode: string`, `path: string`, `output: string`; optional `args: string`, `timeout_ms: integer`, `apply: boolean`
 - `zig_api_baseline_init`: optional `file: string`, `content: string`, `output: string`, `apply: boolean`, `limit: integer`
-- `zig_api_check`: optional `file: string`, `content: string`, `baseline: string`, `baseline_path: string`, `limit: integer`
-- `zig_api_diff_baseline`: optional `file: string`, `content: string`, `baseline: string`, `baseline_path: string`, `limit: integer`
+- `zig_api_check`: optional `mode: string`, `file: string`, `content: string`, `baseline: string`, `baseline_path: string`, `before: string`, `after: string`, `baseline_ref: string`, `limit: integer`
 - `zig_api_docs_diff`: optional `file: string`, `content: string`, `docs_path: string`, `docs_content: string`, `limit: integer`
 - `zig_ast_decl_summary`: required `file: string`
 - `zig_ast_imports`: required `file: string`
@@ -344,7 +343,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_profile_run`: required `command: string`; optional `apply: boolean`, `timeout_ms: integer`
 - `zig_project_docs_query`: required `query: string`; optional `scope: string`, `autodoc: string`, `limit: integer`
 - `zig_public_api`: required `file: string`
-- `zig_public_api_diff`: optional `file: string`, `before: string`, `after: string`, `baseline_ref: string`
 - `zig_qemu_test`: optional `target: string`, `targets: string`, `command: string`, `binary: string`, `qemu_path: string`, `apply: boolean`, `timeout_ms: integer`
 - `zig_readme_command_check`: optional `path: string`, `content: string`, `limit: integer`
 - `zig_references`: required `file: string`, `line: integer`, `character: integer`; optional `content: string`, `include_declaration: boolean`
@@ -496,8 +494,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_allocations`: `pure_analysis` read-only analysis
 - `zig_analysis_graphs`: `workspace_artifact` explicit workspace artifact
 - `zig_api_baseline_init`: `workspace_artifact` explicit workspace artifact
-- `zig_api_check`: `pure_analysis` read-only analysis
-- `zig_api_diff_baseline`: `pure_analysis` read-only analysis
+- `zig_api_check`: `dynamic_command` runtime-dependent backend plan
 - `zig_api_docs_diff`: `pure_analysis` read-only analysis
 - `zig_ast_decl_summary`: `dynamic_command` runtime-dependent backend plan
 - `zig_ast_imports`: `dynamic_command` runtime-dependent backend plan
@@ -628,7 +625,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_profile_run`: `apply_gated_mutation` preview/apply mutation
 - `zig_project_docs_query`: `pure_analysis` read-only analysis
 - `zig_public_api`: `pure_analysis` read-only analysis
-- `zig_public_api_diff`: `dynamic_command` runtime-dependent backend plan
 - `zig_qemu_test`: `apply_gated_mutation` preview/apply mutation
 - `zig_readme_command_check`: `pure_analysis` read-only analysis
 - `zig_references`: `zls_request` `textDocument/references`
@@ -825,7 +821,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_module_surface`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_module_surface`; cross-check `zig ast-check`
 - `zig_package_cache_doctor`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `package_cache_hygiene_scan`; cross-check `git status`
 - `zig_public_api`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `heuristic_public_decl_scan`; cross-check `zig_ast_decl_summary`
-- `zig_public_api_diff`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `heuristic_public_decl_diff`; cross-check `zig_ast_decl_summary`
 - `zig_safety_site_catalog`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `safety_keyword_site_catalog`; cross-check `code review`
 - `zig_scip_export`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_scip_like_export`; cross-check `zig ast-check`
 - `zig_semantic_callers`: tier `advisory_orientation`, confidence `medium`, class `orientation_only`, kind `zlint_confirmed_call_site_scan`; cross-check `ZLS references`

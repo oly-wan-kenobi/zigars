@@ -169,10 +169,12 @@ Use `zig_move_decl`, `zig_extract_decl`, `zig_update_imports`, and
 `zigars_patch_session_validate` or the normal validation workflow before claiming
 the refactor is complete.
 
-Use `zig_public_api_diff` when library-facing files change. It compares public
-declarations from supplied text or from `git show <baseline>:<file>` against the
-current file and marks removed or signature-changed declarations as breaking
-change risk.
+Use `zig_api_check` with `mode: "git"` when library-facing files change. It
+compares public declarations from supplied text or from
+`git show <baseline>:<file>` against the current file and marks removed or
+signature-changed declarations as breaking change risk. The default
+`mode: "baseline"` compares against a baseline artifact from
+`zig_api_baseline_init` instead.
 
 ## Project Profile
 

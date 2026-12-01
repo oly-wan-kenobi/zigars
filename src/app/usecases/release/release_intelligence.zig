@@ -67,7 +67,7 @@ pub fn plan(allocator: std.mem.Allocator, request: ReleasePlanRequest) !ReleaseP
     return release_model.buildReleasePlan(allocator, &.{
         .{ .name = "validation", .text = request.validation, .verify_with = "zigars_validation_run or zig build test" },
         .{ .name = "ci", .text = request.ci, .verify_with = "zig_ci_ingest plus local repro plan" },
-        .{ .name = "api", .text = request.api, .verify_with = "zig_api_check or zig_api_diff_baseline" },
+        .{ .name = "api", .text = request.api, .verify_with = "zig_api_check" },
         .{ .name = "docs", .text = request.docs, .verify_with = "zig build docs-check and snippet checks" },
         .{ .name = "dependencies", .text = request.dependencies, .verify_with = "zig_dependency_fetch_check and lock audit" },
         .{ .name = "security", .text = request.security, .verify_with = "zig_dependency_security_report" },

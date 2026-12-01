@@ -383,16 +383,3 @@ pub const zig_test_select = tool(.{
     .plan = .{ .pure_analysis = "Static workspace analysis; reads project files and returns deterministic guidance without executing backends." },
     .static_analysis_tier = .advisory_orientation,
 });
-/// Compare heuristic public Zig declaration snapshots and report likely breaking changes.
-pub const zig_public_api_diff = tool(.{
-    .description = "Compare heuristic public Zig declaration snapshots and report likely breaking changes.",
-    .input_schema = schemaWithHints(&.{ .{ "file", "string", false }, .{ "before", "string", false }, .{ "after", "string", false }, .{ "baseline_ref", "string", false } }, &.{
-        .{ .field_name = "before", .hint = .{ .description = "Baseline public API source text. Omit this and pass file/baseline_ref to read from git." } },
-        .{ .field_name = "after", .hint = .{ .description = "Current public API source text. Omit this and pass file to read from the workspace." } },
-    }),
-    .read_only = true,
-    .group = .static_analysis,
-    .risk = .{ .executes_backend = true },
-    .plan = .{ .dynamic_command = "Backend-backed workflow whose exact argv depends on runtime arguments, workspace state, or configured helper paths." },
-    .static_analysis_tier = .advisory_orientation,
-});

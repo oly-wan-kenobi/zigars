@@ -470,8 +470,10 @@ publish, or mark skipped checks as passed.
 API lifecycle tools use public-declaration snapshots as review evidence.
 `zig_api_baseline_init` previews or writes a `.zigars-cache` baseline artifact
 only with `apply=true` and reports artifact/preimage identities. `zig_api_check`
-and `zig_api_diff_baseline` compare a supplied or workspace baseline with
-current source and report added, removed, changed, and likely breaking entries.
+compares a supplied or workspace baseline with current source (`mode:
+"baseline"`, the default) or one file with a git revision or inline before
+text (`mode: "git"`) and reports added, removed, changed, and likely breaking
+entries.
 `zig_api_docs_diff` checks public declaration names against supplied docs text
 or a docs file. These are source-text and snapshot checks, not ABI or behavior
 proofs.
@@ -521,7 +523,7 @@ Structured results include `analysis_kind`, `capability_tier`, `confidence`,
 `evidence_basis`, `cross_check`, and a `recommended_cross_check`. Text results
 carry the same metadata beside their human-readable body. Treat
 `advisory_orientation` tools as navigation aids: `zig_dead_decl_candidates`
-still needs reference checks before deletion, `zig_public_api_diff` has a public
+still needs reference checks before deletion, `zig_api_check` has a public
 declaration line comparison basis with known blind spots, and `zig_test_select`
 returns recommendations unless a stronger dependency model validates them. Use
 `parser_backed` tools such as `zig_ast_decl_summary`, `zig_ast_imports`,

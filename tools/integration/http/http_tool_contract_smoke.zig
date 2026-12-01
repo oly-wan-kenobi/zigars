@@ -37,7 +37,7 @@ pub fn runWorkflowAssertions(
     try assertToolPaths(allocator, io, port, 20, "zigars_impact", "{\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":20}", expected, "impact_paths", scenarios);
     try assertToolPaths(allocator, io, port, 21, "zig_test_map", "{\"limit\":20}", expected, "test_map_paths", scenarios);
     try assertToolPaths(allocator, io, port, 22, "zig_test_select", "{\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":20}", expected, "test_select_paths", scenarios);
-    try assertToolPaths(allocator, io, port, 23, "zig_public_api_diff", "{\"before\":\"pub fn oldName() void {}\\n\",\"after\":\"pub fn newName() void {}\\n\"}", expected, "public_api_diff_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 23, "zig_api_check", "{\"mode\":\"git\",\"before\":\"pub fn oldName() void {}\\n\",\"after\":\"pub fn newName() void {}\\n\"}", expected, "public_api_diff_paths", scenarios);
     try assertToolPaths(allocator, io, port, 24, "zigars_project_profile", "{}", expected, "project_profile_paths", scenarios);
     try assertToolPaths(allocator, io, port, 57, "zigars_project_profile_v2", "{}", expected, "project_profile_v2_paths", scenarios);
     try assertToolPaths(allocator, io, port, 58, "zigars_profile_bootstrap", "{}", expected, "profile_bootstrap_paths", scenarios);

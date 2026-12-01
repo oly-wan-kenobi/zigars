@@ -49,6 +49,20 @@ const cases = [_]Case{
     .{ .id = .zig_semantic_index_build, .args = "{\"engine\":\"bogus\"}", .expect_error = true, .checks = &.{
         .{ "field", "engine" },
     } },
+    .{ .id = .zig_api_check, .args = "{\"file\":\"src/lib.zig\",\"content\":\"pub fn new() void {}\\n\",\"baseline\":\"{\\\"declarations\\\":[{\\\"name\\\":\\\"old\\\",\\\"kind\\\":\\\"fn\\\",\\\"signature\\\":\\\"pub fn old() void {}\\\"}]}\"}", .checks = &.{
+        .{ "kind", "zig_api_check" },
+        .{ "mode", "baseline" },
+        .{ "removed.0.name", "old" },
+    } },
+    .{ .id = .zig_api_check, .args = "{\"mode\":\"git\",\"before\":\"pub fn oldName() void {}\\n\",\"after\":\"pub fn newName() void {}\\n\"}", .checks = &.{
+        .{ "kind", "zig_api_check" },
+        .{ "mode", "git" },
+        .{ "analysis_kind", "heuristic_public_api_diff" },
+        .{ "removed.0.name", "oldName" },
+    } },
+    .{ .id = .zig_api_check, .args = "{\"mode\":\"svn\"}", .expect_error = true, .checks = &.{
+        .{ "field", "mode" },
+    } },
 };
 
 const bound_handlers = blk: {
@@ -98,6 +112,7 @@ test "merged tool selector arguments are advertised enums with a default" {
         .{ .zig_semantic_index_build, "engine" },
         .{ .zig_zlint, "format" },
         .{ .zig_zwanzig, "format" },
+        .{ .zig_api_check, "mode" },
     };
     for (selectors) |selector| {
         const meta = manifest.entryFor(selector[0]).meta;

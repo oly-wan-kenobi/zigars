@@ -14,6 +14,7 @@ const builtin_catalog = @import("../../../domain/release/builtin_catalog.zig");
 const parser_toolchain = @import("../../../domain/zig/parser_toolchain.zig");
 const mcp_errors = @import("../errors.zig");
 const mcp_result = @import("../result.zig");
+const static_analysis_tools = @import("static_analysis.zig");
 
 /// Schema version emitted in structured release and drift contract payloads.
 const schema_version = 1;
@@ -73,14 +74,14 @@ pub fn zigApiBaselineInit(allocator: std.mem.Allocator, context: app_context.Rel
     return invokeWorkflow(allocator, context, args, "zig_api_baseline_init", workflows.zigApiBaselineInit);
 }
 
-/// Handles MCP `zig_api_check` requests by delegating to app logic and shaping owned results/errors.
+/// Handles MCP `zig_api_check` requests: mode=baseline (default) compares
+/// against an explicit or workspace baseline artifact; mode=git compares one
+/// file against a git revision or inline before/after text.
 pub fn zigApiCheck(allocator: std.mem.Allocator, context: app_context.ReleaseWorkflowContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return invokeWorkflow(allocator, context, args, "zig_api_check", workflows.zigApiCheck);
-}
-
-/// Handles MCP `zig_api_diff_baseline` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigApiDiffBaseline(allocator: std.mem.Allocator, context: app_context.ReleaseWorkflowContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return invokeWorkflow(allocator, context, args, "zig_api_diff_baseline", workflows.zigApiDiffBaseline);
+    const mode = mcp.tools.getString(args, "mode") orelse "baseline";
+    if (std.mem.eql(u8, mode, "baseline")) return invokeWorkflow(allocator, context, args, "zig_api_check", workflows.zigApiCheck);
+    if (std.mem.eql(u8, mode, "git")) return static_analysis_tools.zigApiCheckGit(allocator, context.staticAnalysis(), args);
+    return mcp_errors.invalidArgument(allocator, "zig_api_check", "mode", "one of baseline, git", mode, "Set mode to baseline (compare with a baseline artifact, default) or git (compare a file with a git revision or inline before text).");
 }
 
 /// Handles MCP `zig_api_docs_diff` requests by delegating to app logic and shaping owned results/errors.

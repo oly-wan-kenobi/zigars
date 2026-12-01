@@ -1079,8 +1079,8 @@ pub fn agentWorkflowHintsValue(allocator: std.mem.Allocator, task: []const u8) !
     try workflows_array.append(try workflowHintValue(allocator, "orientation", &.{ "zigars_context_pack", "zigars_next_action" }));
     try workflows_array.append(try workflowHintValue(allocator, "compile_error", &.{ "zig_compile_error_index", "zigars_failure_fusion", "zigars_impact" }));
     try workflows_array.append(try workflowHintValue(allocator, "tests", &.{ "zig_test_failure_triage", "zig_test_select", "zigars_validate_patch" }));
-    try workflows_array.append(try workflowHintValue(allocator, "patch_readiness", &.{ "zigars_patch_guard", "zigars_validate_patch", "zig_public_api_diff" }));
-    if (std.mem.indexOf(u8, task, "api") != null) try workflows_array.append(try workflowHintValue(allocator, "api_change", &.{ "zig_public_api_diff", "zigars_impact", "zig_test_select" }));
+    try workflows_array.append(try workflowHintValue(allocator, "patch_readiness", &.{ "zigars_patch_guard", "zigars_validate_patch", "zig_api_check" }));
+    if (std.mem.indexOf(u8, task, "api") != null) try workflows_array.append(try workflowHintValue(allocator, "api_change", &.{ "zig_api_check", "zigars_impact", "zig_test_select" }));
     return .{ .array = workflows_array };
 }
 
@@ -1157,7 +1157,7 @@ pub fn nextActionPlanValue(allocator: std.mem.Allocator, goal: []const u8, chang
         try steps.append(try toolStepValue(allocator, "zig_flamegraph", "render captured profiler output through zflame"));
     } else if (std.mem.indexOf(u8, lower, "pr") != null or std.mem.indexOf(u8, lower, "review") != null or std.mem.indexOf(u8, lower, "done") != null) {
         try steps.append(try toolStepValue(allocator, "zigars_validate_patch", "run the final readiness gate"));
-        try steps.append(try toolStepValue(allocator, "zig_public_api_diff", "check accidental public API changes"));
+        try steps.append(try toolStepValue(allocator, "zig_api_check", "check accidental public API changes"));
     } else {
         try steps.append(try toolStepValue(allocator, "zigars_context_pack", "orient to project shape and validation policy"));
         try steps.append(try toolStepValue(allocator, "zigars_impact", "map touched files or symbols to likely tests"));

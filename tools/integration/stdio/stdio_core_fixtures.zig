@@ -74,7 +74,7 @@ pub fn run(client: anytype, workspace: []const u8) !void {
     defer client.allocator.free(guard);
     try client.expectPathJson(guard, "safe", .{ .bool = false });
 
-    const api_diff = try client.callTool("zig_public_api_diff", "{\"before\":\"pub fn oldName() void {}\\n\",\"after\":\"pub fn newName() void {}\\n\"}");
+    const api_diff = try client.callTool("zig_api_check", "{\"mode\":\"git\",\"before\":\"pub fn oldName() void {}\\n\",\"after\":\"pub fn newName() void {}\\n\"}");
     defer client.allocator.free(api_diff);
     try client.expectPathJson(api_diff, "breaking_change_risk", .{ .bool = true });
     try client.expectPathString(api_diff, "capability_tier", "advisory_orientation");

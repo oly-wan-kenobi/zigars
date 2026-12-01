@@ -122,22 +122,24 @@ pub const zig_api_baseline_init = tool(.{
     .plan = .{ .workspace_artifact = api_plan },
 });
 
-/// Check current public API evidence against an explicit or workspace-local baseline and report likely breaking changes.
-pub const zig_api_check = tool(.{
-    .description = "Check current public API evidence against an explicit or workspace-local baseline and report likely breaking changes.",
-    .input_schema = schema(&.{ .{ "file", "string", false }, .{ "content", "string", false }, .{ "baseline", "string", false }, .{ "baseline_path", "string", false }, .{ "limit", "integer", false } }),
-    .read_only = true,
-    .group = .api_lifecycle,
-    .plan = .{ .pure_analysis = api_plan },
-});
+/// Mode selector for `zig_api_check`: compare against a baseline artifact or a git revision.
+const api_check_mode_hint = fieldHint("mode", .{ .description = "Comparison basis: \"baseline\" (default) compares current public declarations with an explicit baseline JSON or a workspace baseline artifact; \"git\" compares one file's public declarations at baseline_ref (via git show) or inline before text with the workspace file or inline after text.", .default_string = "baseline", .enum_values = &.{ "baseline", "git" } });
 
-/// Diff a public API baseline against current source and expose added, removed, changed, and verification fields.
-pub const zig_api_diff_baseline = tool(.{
-    .description = "Diff a public API baseline against current source and expose added, removed, changed, and verification fields.",
-    .input_schema = schema(&.{ .{ "file", "string", false }, .{ "content", "string", false }, .{ "baseline", "string", false }, .{ "baseline_path", "string", false }, .{ "limit", "integer", false } }),
+/// Check public API declarations against a baseline artifact or a git revision and report likely breaking changes.
+pub const zig_api_check = tool(.{
+    .description = "Check public API declarations for likely breaking changes and report added, removed, and changed declarations. mode=baseline (default) compares current declarations (file, content, or the workspace) with an explicit baseline or a workspace baseline artifact from zig_api_baseline_init; mode=git compares a file at baseline_ref (default HEAD) or inline before text with the workspace file or inline after text.",
+    .input_schema = schemaWithHints(&.{ .{ "mode", "string", false }, .{ "file", "string", false }, .{ "content", "string", false }, .{ "baseline", "string", false }, .{ "baseline_path", "string", false }, .{ "before", "string", false }, .{ "after", "string", false }, .{ "baseline_ref", "string", false }, .{ "limit", "integer", false } }, &.{
+        api_check_mode_hint,
+        fieldHint("content", .{ .description = "mode=baseline: current source text to snapshot instead of reading file." }),
+        fieldHint("baseline", .{ .description = "mode=baseline: baseline JSON from zig_api_baseline_init. Omit to read baseline_path." }),
+        fieldHint("before", .{ .description = "mode=git: baseline public API source text. Omit this and pass file/baseline_ref to read from git." }),
+        fieldHint("after", .{ .description = "mode=git: current public API source text. Omit this and pass file to read from the workspace." }),
+        fieldHint("baseline_ref", .{ .description = "mode=git: git revision holding the baseline file.", .default_string = "HEAD" }),
+    }),
     .read_only = true,
     .group = .api_lifecycle,
-    .plan = .{ .pure_analysis = api_plan },
+    .risk = .{ .executes_backend = true },
+    .plan = .{ .dynamic_command = api_plan ++ " mode=git runs `git show <baseline_ref>:<file>` in the workspace unless before text is supplied." },
 });
 
 /// Compare public API declarations with project docs/autodoc text and report undocumented or stale entries.

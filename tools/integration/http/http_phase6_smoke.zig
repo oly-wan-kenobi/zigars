@@ -68,7 +68,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, port: u16, expected: JsonValue,
 
     try assertToolFields(allocator, io, port, 147, "zig_api_baseline_init", &.{ str("content", "pub fn alpha() void {}\n"), str("file", "src/lib.zig"), boolv("apply", false) }, expected, "phase6_api_baseline_init_paths", scenario_count);
     try assertToolFields(allocator, io, port, 148, "zig_api_check", &.{ str("content", "pub fn new() void {}\n"), str("file", "src/lib.zig"), str("baseline", api_baseline) }, expected, "phase6_api_check_paths", scenario_count);
-    try assertToolFields(allocator, io, port, 149, "zig_api_diff_baseline", &.{ str("content", "pub fn new() void {}\n"), str("file", "src/lib.zig"), str("baseline", api_baseline) }, expected, "phase6_api_diff_baseline_paths", scenario_count);
+    try assertToolFields(allocator, io, port, 149, "zig_api_check", &.{ str("mode", "baseline"), str("content", "pub fn new() void {}\n"), str("file", "src/lib.zig"), str("baseline", api_baseline) }, expected, "phase6_api_diff_baseline_paths", scenario_count);
     try assertToolFields(allocator, io, port, 150, "zig_api_docs_diff", &.{ str("content", "pub fn visible() void {}\n"), str("file", "src/lib.zig"), str("docs_content", "No public API docs here.") }, expected, "phase6_api_docs_diff_paths", scenario_count);
 
     try assertToolFields(allocator, io, port, 151, "zig_docs_index_build", &.{ str("scope", "docs"), intv("limit", 1) }, expected, "phase6_docs_index_build_paths", scenario_count);

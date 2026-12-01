@@ -495,8 +495,10 @@ pub fn zigTestSelect(
     return staticValueResult(allocator, context, "zig_test_select", project_values.testSelectValue(allocator, context, argString(args, "files"), argString(args, "symbols"), argInt(args, "limit") orelse 500));
 }
 
-/// Handles MCP `zig_public_api_diff` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigPublicApiDiff(
+/// Runs `zig_api_check` with mode=git: diffs one file's public declarations
+/// at `baseline_ref` (or inline `before` text) against the workspace file (or
+/// inline `after` text). Called by the release adapter's `zigApiCheck`.
+pub fn zigApiCheckGit(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
     args: ?std.json.Value,
@@ -511,8 +513,8 @@ pub fn zigPublicApiDiff(
         .before = argString(args, "before"),
         .after = argString(args, "after"),
         .baseline_ref = argString(args, "baseline_ref") orelse "HEAD",
-    }) catch |err| return staticToolError(allocator, "zig_public_api_diff", "public_api_diff", "static_analysis", err);
-    return staticStructuredValue(allocator, scratch, "zig_public_api_diff", value);
+    }) catch |err| return staticToolError(allocator, "zig_api_check", "public_api_diff", "static_analysis", err);
+    return staticStructuredValue(allocator, scratch, "zig_api_check/git", value);
 }
 
 /// Handles MCP `zig_zlint` requests: normalized ZLint findings by default, or
@@ -2236,7 +2238,7 @@ test "static adapter public error branches preserve structured failures" {
     try std.testing.expectEqualStrings("missing_command_runner", triage_backend_error.structuredContent.?.object.get("code").?.string);
 
     var failing = std.testing.FailingAllocator.init(backing_allocator, .{ .fail_index = 0 });
-    try std.testing.expectError(error.OutOfMemory, zigPublicApiDiff(failing.allocator(), context, try testArgs(allocator,
+    try std.testing.expectError(error.OutOfMemory, zigApiCheckGit(failing.allocator(), context, try testArgs(allocator,
         \\{"before":"pub fn old() void {}","after":"pub fn new() void {}"}
     )));
 

@@ -682,7 +682,7 @@ fn benchmarksValue(allocator: std.mem.Allocator) !std.json.Value {
 /// Serializes public api policy fields into an allocator-owned JSON value; allocation failures propagate.
 fn publicApiPolicyValue(allocator: std.mem.Allocator) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
-    try obj.put(allocator, "change_check", .{ .string = "zig_public_api_diff" });
+    try obj.put(allocator, "change_check", .{ .string = "zig_api_check" });
     try obj.put(allocator, "confidence", .{ .string = "advisory" });
     return .{ .object = obj };
 }

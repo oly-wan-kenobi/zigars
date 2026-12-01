@@ -12,7 +12,6 @@ const zig_release_notes_draft = subject.zig_release_notes_draft;
 const zig_release_evidence_pack = subject.zig_release_evidence_pack;
 const zig_api_baseline_init = subject.zig_api_baseline_init;
 const zig_api_check = subject.zig_api_check;
-const zig_api_diff_baseline = subject.zig_api_diff_baseline;
 const zig_api_docs_diff = subject.zig_api_docs_diff;
 const zig_docs_index_build = subject.zig_docs_index_build;
 const zig_docs_query = subject.zig_docs_query;

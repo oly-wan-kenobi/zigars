@@ -262,11 +262,6 @@ pub fn zigApiCheck(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value)
     return apiDiffTool(a, allocator, args, "zig_api_check");
 }
 
-/// Executes the zig api diff baseline workflow and returns an allocator-owned structured result.
-pub fn zigApiDiffBaseline(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
-    return apiDiffTool(a, allocator, args, "zig_api_diff_baseline");
-}
-
 /// Executes the zig api docs diff workflow and returns an allocator-owned structured result.
 pub fn zigApiDocsDiff(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
@@ -733,7 +728,7 @@ fn releaseEvidencePointerValue(allocator: std.mem.Allocator, pointer: release_in
     return .{ .object = obj };
 }
 
-/// Shared body for zig_api_check and zig_api_diff_baseline: snapshots the current
+/// `zig_api_check` mode=baseline body: snapshots the current
 /// public declarations, compares them against the baseline by name and signature,
 /// and flags removed/changed declarations as a breaking-change risk. Text-level
 /// comparison only; it does not prove ABI or behavior compatibility.
@@ -760,6 +755,7 @@ fn apiDiffTool(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value, too
         "Does not prove ABI, behavior, generated exports, or re-export compatibility.",
     });
     try obj.put(scratch, "ok", .{ .bool = !breaking });
+    try obj.put(scratch, "mode", .{ .string = "baseline" });
     try obj.put(scratch, "baseline", baseline);
     try obj.put(scratch, "current", current);
     try obj.put(scratch, "added", .{ .array = added });

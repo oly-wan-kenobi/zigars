@@ -1198,7 +1198,8 @@ pub fn testSelectValue(allocator: std.mem.Allocator, context: app_context.Static
     return .{ .object = obj };
 }
 
-/// Diffs the `pub` declaration surface of two source snapshots into added,
+/// `zig_api_check` mode=git body: diffs the `pub` declaration surface of two
+/// source snapshots into added,
 /// removed, and signature-changed sets, flagging `breaking_change_risk` when
 /// anything was removed or changed. Returns an allocator-owned result object.
 pub fn publicApiDiffValue(allocator: std.mem.Allocator, file: ?[]const u8, before: []const u8, after: []const u8) !std.json.Value {
@@ -1212,7 +1213,8 @@ pub fn publicApiDiffValue(allocator: std.mem.Allocator, file: ?[]const u8, befor
 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zig_public_api_diff" });
+    try obj.put(allocator, "kind", .{ .string = "zig_api_check" });
+    try obj.put(allocator, "mode", .{ .string = "git" });
     if (file) |path| try obj.put(allocator, "file", try ownedString(allocator, path)) else try obj.put(allocator, "file", .null);
     try obj.put(allocator, "before", before_decls);
     try obj.put(allocator, "after", after_decls);

@@ -171,7 +171,6 @@ pub const definitions = struct {
     pub const zig_package_cache_doctor = static_analysis.zig_package_cache_doctor;
     pub const zig_test_map = static_analysis.zig_test_map;
     pub const zig_test_select = static_analysis.zig_test_select;
-    pub const zig_public_api_diff = static_analysis.zig_public_api_diff;
     pub const zig_semantic_index_build = static_evidence.zig_semantic_index_build;
     pub const zig_semantic_index_status = static_evidence.zig_semantic_index_status;
     pub const zig_semantic_query = static_evidence.zig_semantic_query;

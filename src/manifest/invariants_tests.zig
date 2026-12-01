@@ -176,7 +176,7 @@ test "manifest free-form args and output fields disclose runtime risk" {
     }
 }
 test "public api diff text snapshots are not advertised as input paths" {
-    const entry = manifest.findEntry("zig_public_api_diff") orelse return error.MissingTool;
+    const entry = manifest.findEntry("zig_api_check") orelse return error.MissingTool;
     const before = fieldByName(entry.meta.input_schema, "before") orelse return error.MissingField;
     const after = fieldByName(entry.meta.input_schema, "after") orelse return error.MissingField;
     try std.testing.expect(tooling.hintFor(entry.meta.input_schema, before).path_kind == null);
