@@ -31,7 +31,7 @@ pub fn metricsFullReport(
     defer arena.deinit();
     const scratch = arena.allocator();
     const report = read_model.metricsReport(scratch, context) catch return error.OutOfMemory;
-    return mcp_result.structured(allocator, metricsV2Value(scratch, report) catch return error.OutOfMemory);
+    return mcp_result.structured(allocator, metricsFullValue(scratch, report) catch return error.OutOfMemory);
 }
 
 /// Returns backend probe history recorded by the current server process.
@@ -77,7 +77,7 @@ pub fn zigarsToolLatency(
 }
 
 /// Builds the `zigars_metrics` view=full JSON object.
-fn metricsV2Value(allocator: std.mem.Allocator, report: read_model.MetricsReport) !std.json.Value {
+fn metricsFullValue(allocator: std.mem.Allocator, report: read_model.MetricsReport) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const base = report.base;
     const observed = report.observed;
@@ -502,7 +502,7 @@ test "runtime metrics value builders release partial objects on allocation failu
         const report = Fixture.report();
         const snapshot = Fixture.snapshot();
 
-        if (metricsV2Value(allocator, report)) |_| {} else |err| try std.testing.expect(err == error.OutOfMemory);
+        if (metricsFullValue(allocator, report)) |_| {} else |err| try std.testing.expect(err == error.OutOfMemory);
         if (backendHistoryValue(allocator, report)) |_| {} else |err| try std.testing.expect(err == error.OutOfMemory);
         if (zlsTimelineValue(allocator, report)) |_| {} else |err| try std.testing.expect(err == error.OutOfMemory);
         if (toolLatencyValue(allocator, snapshot)) |_| {} else |err| try std.testing.expect(err == error.OutOfMemory);
