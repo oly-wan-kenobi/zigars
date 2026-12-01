@@ -258,8 +258,19 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   `resources/unsubscribe`, and `tasks/*` are method-not-found for 2026-07-28
   requests and unchanged for 2025-era
   sessions; a 2026-07-28 request never gets a server-to-client request
-  (elicitation arrives as an `input_required` result instead). The HTTP
-  transport still serves only 2025-era sessions.
+  (elicitation arrives as an `input_required` result instead).
+- The HTTP transport serves 2026-07-28 requests without a session (a sent
+  `Mcp-Session-Id` is ignored, none is minted or echoed) under the
+  Streamable HTTP request-metadata rules: `MCP-Protocol-Version` must equal
+  the `_meta` version, `Mcp-Method` the body method, and `Mcp-Name` the
+  `params.name` (`tools/call`, `prompts/get`) or `params.uri`
+  (`resources/read`), plain or `=?base64?...?=`; a missing, repeated,
+  malformed, or mismatched header is 400 with `HeaderMismatch` -32020 and
+  the request id. Unsupported versions and malformed envelopes are 400 and
+  methods 2026-07-28 does not serve are 404, each with its modern JSON-RPC
+  error, so dual-era clients detect the server on their first request;
+  handler errors stay in-band with 200. 2025-era `initialize` sessions are
+  unchanged.
 
 ### Distribution and CI
 

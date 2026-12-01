@@ -82,8 +82,10 @@ against `tests/fixtures/http-smoke.expect.json`. The smoke opens an MCP session
 with `initialize` and sends its `Mcp-Session-Id` on every later request. The
 fixture's `transport_cases` matrix pins the Streamable HTTP contract over raw
 sockets: 202 for notifications and client responses; 400, 404, 403, 415, 405
-(with `Allow`), 411, and 413 rejections; chunked bodies; and DELETE ending one of
-two independent sessions. The helper also enforces a
+(with `Allow`), 411, and 413 rejections; chunked bodies; DELETE ending one of
+two independent sessions; and 2026-07-28 requests served without a session,
+with `HeaderMismatch` (-32020), unsupported-version, envelope, and
+method-not-found rejections and a Base64 `Mcp-Name`. The helper also enforces a
 minimum scenario floor from `tools/coverage/coverage_config.zig` so this integration
 gate cannot silently shrink. HTTP smoke also exercises the coverage, benchmark,
 Samply, Tracy, and performance evidence tool surface in parser or preview modes

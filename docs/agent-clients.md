@@ -127,8 +127,8 @@ instead (multi round-trip requests, described under Protocol Feature
 Fallbacks below).
 Dual-era clients find all this through `server/discover`; the TypeScript SDK
 v2 client (`@modelcontextprotocol/client` 2.4.0) negotiates only with
-`versionNegotiation: { mode: "auto" }`. The HTTP transport still requires the
-`initialize` session described below.
+`versionNegotiation: { mode: "auto" }`, over stdio and over the HTTP
+transport, which serves 2026-07-28 requests without a session (see below).
 
 `subscriptions/listen` over stdio opens a stream: zigars sends
 `notifications/subscriptions/acknowledged` with
@@ -323,12 +323,29 @@ For wrappers that prefer an HTTP process, start zigars explicitly:
 zigars --transport http --host 127.0.0.1 --port 8080 --workspace /absolute/path/to/zig/project
 ```
 
-The HTTP transport implements MCP Streamable HTTP (protocol revision
-2025-11-25) in JSON-response mode at any path, for example
-`http://127.0.0.1:8080/mcp`. zigars supports it as a local loopback endpoint;
-non-loopback bind hosts are rejected instead of being treated as an
-unauthenticated remote mode. Clients should expect the following:
+The HTTP transport implements MCP Streamable HTTP for both protocol eras
+(2026-07-28 requests and 2025-11-25 sessions) in JSON-response mode at any
+path, for example `http://127.0.0.1:8080/mcp`. zigars supports it as a local
+loopback endpoint; non-loopback bind hosts are rejected instead of being
+treated as an unauthenticated remote mode. Clients should expect the
+following:
 
+- A 2026-07-28 request (its `params._meta` carries
+  `io.modelcontextprotocol/protocolVersion`) needs no session: zigars ignores
+  a sent `Mcp-Session-Id` and never returns one. It must carry
+  `MCP-Protocol-Version` equal to that `_meta` version and `Mcp-Method` equal
+  to the body `method`, plus `Mcp-Name` equal to `params.name` for
+  `tools/call` and `prompts/get` and to `params.uri` for `resources/read`
+  (plain visible ASCII, or `=?base64?<Base64 of the UTF-8 value>?=`). A
+  missing, repeated, malformed, or mismatched header gets 400 with
+  `HeaderMismatch` (-32020) and the request id. An unsupported version gets
+  400 with -32022 and the supported versions, a malformed `_meta` envelope
+  400 with -32602, and a method 2026-07-28 does not serve (such as `ping`)
+  404 with -32601; every other answer, including a tool's own errors, is
+  200. These modern error bodies let a dual-era client detect zigars on its
+  first request. A 2026-07-28 notification needs none of the headers and
+  gets 202. `MCP-Protocol-Version: 2026-07-28` on a body without the `_meta`
+  envelope is a malformed request (400, -32602).
 - `initialize` returns an `Mcp-Session-Id` header. Send it on every later
   request: a request without it gets 400, and an unknown or ended session gets
   404 (start a new session with `initialize`). `DELETE` with the header ends the
@@ -337,8 +354,9 @@ unauthenticated remote mode. Clients should expect the following:
 - POST bodies must be `Content-Type: application/json`, framed by
   `Content-Length` or chunked transfer encoding, and at most 4 MiB. A
   notification or client response gets `202 Accepted` with no body.
-- When sent, `MCP-Protocol-Version` must be a supported revision (2025-11-25,
-  2025-06-18, 2025-03-26, or 2024-11-05). Without it, 2025-03-26 is assumed.
+- In a session, `MCP-Protocol-Version`, when sent, must be a supported
+  revision (2025-11-25, 2025-06-18, 2025-03-26, or 2024-11-05). Without it,
+  2025-03-26 is assumed.
 - `GET` returns 405 with `Allow: POST, DELETE`. There is no server-sent event
   stream, so server-to-client requests and notifications are not delivered over
   HTTP.

@@ -1,4 +1,5 @@
-//! Built-in local Streamable HTTP transport runner (MCP 2025-11-25).
+//! Built-in local Streamable HTTP transport runner (MCP 2025-11-25 sessions
+//! and 2026-07-28 session-less requests).
 //!
 //! The accept loop hands every connection to its own task, so an idle or slow
 //! client never blocks the others. A watchdog enforces per-phase deadlines by

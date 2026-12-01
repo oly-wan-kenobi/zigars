@@ -1,7 +1,9 @@
 //! Pure request policy for the Streamable HTTP transport: loopback Host and
 //! same-origin `Origin` checks (DNS-rebinding defense), the JSON media-type
-//! gate, `MCP-Protocol-Version` validation, and `Mcp-Session-Id` shape rules.
-//! Nothing here touches sockets or server state, so every rule is unit-testable.
+//! gate, `MCP-Protocol-Version` validation, and `Mcp-Session-Id` shape rules,
+//! plus collection of the MCP 2026-07-28 standard request headers
+//! (`Mcp-Method`, `Mcp-Name`) that http_modern.zig validates. Nothing here
+//! touches sockets or server state, so every rule is unit-testable.
 const std = @import("std");
 const http = std.http;
 const mcp = @import("mcp");
@@ -15,6 +17,13 @@ pub const max_session_id_len: usize = 128;
 
 /// Longest `MCP-Protocol-Version` value kept for validation (dates are 10 bytes).
 pub const max_protocol_version_len: usize = 32;
+
+/// Longest `Mcp-Method` value kept for validation; MCP method names are short.
+pub const max_mcp_method_len: usize = 128;
+
+/// Longest `Mcp-Name` value kept for validation: a tool or prompt name, or a
+/// resource URI, possibly Base64-encoded.
+pub const max_mcp_name_len: usize = 4096;
 
 /// Protocol version assumed when a request omits `MCP-Protocol-Version`, as the
 /// 2025-11-25 Streamable HTTP transport requires.
@@ -30,12 +39,17 @@ pub fn Copied(comptime capacity: usize) type {
         present: bool = false,
         /// The value was longer than `capacity`; `buf` holds nothing usable.
         overflow: bool = false,
+        /// The header appeared more than once; only the first value is kept.
+        repeated: bool = false,
 
         const Self = @This();
 
         /// Records `value`, keeping only the first occurrence of the header.
         pub fn set(self: *Self, value: []const u8) void {
-            if (self.present) return;
+            if (self.present) {
+                self.repeated = true;
+                return;
+            }
             self.present = true;
             if (value.len > capacity) {
                 self.overflow = true;
@@ -63,6 +77,10 @@ pub const RequestHeaders = struct {
     json_content_type: bool = false,
     session_id: Copied(max_session_id_len) = .{},
     protocol_version: Copied(max_protocol_version_len) = .{},
+    /// `Mcp-Method` (MCP 2026-07-28 standard request header).
+    mcp_method: Copied(max_mcp_method_len) = .{},
+    /// `Mcp-Name` (MCP 2026-07-28 standard request header).
+    mcp_name: Copied(max_mcp_name_len) = .{},
 };
 
 /// Collects the policy-relevant headers of `request`. `port` is the port the
@@ -81,6 +99,10 @@ pub fn collect(request: *const http.Server.Request, port: u16) RequestHeaders {
             headers.session_id.set(header.value);
         } else if (std.ascii.eqlIgnoreCase(header.name, "mcp-protocol-version")) {
             headers.protocol_version.set(header.value);
+        } else if (std.ascii.eqlIgnoreCase(header.name, "mcp-method")) {
+            headers.mcp_method.set(header.value);
+        } else if (std.ascii.eqlIgnoreCase(header.name, "mcp-name")) {
+            headers.mcp_name.set(header.value);
         }
     }
     return headers;

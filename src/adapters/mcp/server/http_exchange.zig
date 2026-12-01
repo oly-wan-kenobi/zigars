@@ -1,23 +1,29 @@
 //! One request/response exchange of the Streamable HTTP transport
-//! (MCP 2025-11-25): the request gate, body framing, session resolution, and
-//! the JSON-RPC dispatch.
+//! (MCP 2025-11-25 sessions and 2026-07-28 session-less requests): the request
+//! gate, body framing, session resolution, and the JSON-RPC dispatch.
 //!
 //! Gate order: loopback `Host` and same-origin `Origin` (403), method (405 with
 //! `Allow`), JSON media type (415), body framing and size (411/400/413). A POST
 //! body that is not JSON-RPC is answered with the server's parse error (400).
-//! `initialize` always opens a new session and returns its `Mcp-Session-Id`;
-//! every other message needs a known session (400 when the header is missing,
-//! 404 when the session is unknown) and, when present, a supported
-//! `MCP-Protocol-Version` (400). Requests get their JSON-RPC response (200);
-//! notifications and responses get 202 with no body. DELETE ends a session.
+//! A 2026-07-28 message (per-request `_meta`, or a 2026-07-28
+//! `MCP-Protocol-Version`) is served without a session under the header and
+//! status rules of http_modern.zig. Otherwise `initialize` always opens a new
+//! session and returns its `Mcp-Session-Id`; every other message needs a
+//! known session (400 when the header is missing, 404 when the session is
+//! unknown) and, when present, a supported `MCP-Protocol-Version` (400).
+//! Requests get their JSON-RPC response (200); notifications and responses
+//! get 202 with no body. DELETE ends a session.
 //!
 //! Dispatch runs under the runner's dispatch lock with the session lifecycle
 //! swapped into the server, so sessions share the tool runtime but each keeps
-//! its own handshake state, client info, capabilities, and log level.
+//! its own handshake state, client info, capabilities, and log level. A
+//! 2026-07-28 request runs with no session swapped in: everything it declares
+//! lives in its own `_meta`.
 const std = @import("std");
 const http = std.http;
 const mcp = @import("mcp");
 
+const http_modern = @import("http_modern.zig");
 const http_policy = @import("http_policy.zig");
 const http_sessions = @import("http_sessions.zig");
 const HttpRequestTransport = @import("http_transport.zig").HttpRequestTransport;
@@ -205,7 +211,7 @@ fn bodyErrorReply(err: BodyError) Reply {
 }
 
 /// What a POST body is, decided before taking the dispatch lock.
-const Kind = enum {
+const Kind = union(enum) {
     /// Not a JSON-RPC message; the server answers with a parse error.
     invalid,
     /// An `initialize` request: opens a new session.
@@ -214,11 +220,27 @@ const Kind = enum {
     request,
     /// A notification or a response to a server request: answered with 202.
     accepted,
+    /// A 2026-07-28 message, served without a session with this status.
+    modern: http.Status,
+    /// A 2026-07-28 message refused before dispatch: this owned JSON-RPC
+    /// error body, sent with 400 (null when it could not be allocated).
+    modern_rejected: ?[]u8,
 };
 
-fn classify(allocator: std.mem.Allocator, body: []const u8) Kind {
+/// Classifies `body`; a `modern_rejected` body is owned by `allocator`.
+fn classify(allocator: std.mem.Allocator, body: []const u8, headers: *const http_policy.RequestHeaders) Kind {
     const parsed = mcp.jsonrpc.parseMessage(allocator, body) catch return .invalid;
     defer parsed.deinit();
+    const modern_body: ?http_modern.Body, const id: ?mcp.types.RequestId = switch (parsed.message) {
+        .request => |message| .{ .{ .method = message.method, .params = message.params, .is_request = true }, message.id },
+        .notification => |message| .{ .{ .method = message.method, .params = message.params, .is_request = false }, null },
+        .response, .error_response => .{ null, null },
+    };
+    if (modern_body) |message| switch (http_modern.decide(message, headers)) {
+        .handshake => {},
+        .serve => |status| return .{ .modern = status },
+        .reject => |rejection| return .{ .modern_rejected = http_modern.rejectionBody(allocator, id, rejection) catch null },
+    };
     return switch (parsed.message) {
         .request => |message| if (std.mem.eql(u8, message.method, "initialize")) .initialize else .request,
         .notification, .response, .error_response => .accepted,
@@ -234,13 +256,29 @@ const PostOutcome = struct {
 /// Routes one POST body through the server under the dispatch lock. Reply
 /// bodies may borrow `transport`; `session_id` receives the id to echo.
 fn dispatchPost(runner: anytype, body: []const u8, headers: *const http_policy.RequestHeaders, transport: *HttpRequestTransport, session_id: *[http_sessions.id_len]u8) PostOutcome {
-    const kind = classify(runner.allocator, body);
+    const kind = classify(runner.allocator, body, headers);
+    if (kind == .modern_rejected) {
+        const rejection = kind.modern_rejected orelse return .{ .reply = .{ .status = .internal_server_error, .body = bodies.no_response } };
+        // The transport owns the body from here and frees it after the reply.
+        transport.response_message = rejection;
+        return .{ .reply = .{ .status = .bad_request, .body = rejection } };
+    }
     runner.dispatch_mutex.lockUncancelable(runner.io);
     defer runner.dispatch_mutex.unlock(runner.io);
     if (runner.isStopping()) {
         return .{ .reply = .{ .status = .service_unavailable, .body = bodies.shutting_down, .keep_alive = false } };
     }
     switch (kind) {
+        .modern_rejected => unreachable,
+        .modern => |status| {
+            // No session: a sent `Mcp-Session-Id` is ignored and none is echoed.
+            runMessage(runner, body, transport);
+            if (status == .accepted) return .{ .reply = .{ .status = .accepted } };
+            const response = transport.response_message orelse {
+                return .{ .reply = .{ .status = .internal_server_error, .body = bodies.no_response } };
+            };
+            return .{ .reply = .{ .status = status, .body = response } };
+        },
         .invalid => {
             // Parsed outside any session: the parse-error path reads no lifecycle state.
             runMessage(runner, body, transport);

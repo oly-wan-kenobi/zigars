@@ -252,6 +252,67 @@ test "http transport issues sessions and enforces the streamable http contract" 
     try running.stop(io, first);
 }
 
+const modern_meta = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}";
+const modern_tools_list = "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"tools/list\",\"params\":{" ++ modern_meta ++ "}}";
+const modern_headers = "MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/list\r\n";
+
+test "2026-07-28 requests are served without a session under the header rules" {
+    const io = std.testing.io;
+    var running: Running = .{ .server = .init(std.testing.allocator, .{ .name = "test-server", .version = "1.0.0" }) };
+    defer running.server.deinit();
+    try running.start(io, .{ .idle_ms = 300, .body_ms = 2_000, .write_ms = 2_000 });
+    defer running.abort(io);
+    const port = running.port;
+
+    // Without the standard headers: 400 with a HeaderMismatch error carrying the id.
+    {
+        const reply = try post(io, port, "", "", modern_tools_list);
+        defer std.testing.allocator.free(reply);
+        try expectStatus(reply, 400);
+        try std.testing.expect(std.mem.indexOf(u8, bodyOf(reply), "\"code\":-32020") != null);
+        try std.testing.expect(std.mem.indexOf(u8, bodyOf(reply), "\"id\":21") != null);
+        try std.testing.expect(headerValue(reply, "Mcp-Session-Id") == null);
+    }
+    // With them: served, stamped, and no session minted or echoed, even when
+    // the client sends a session id.
+    for ([_][]const u8{ "", "0123456789abcdef0123456789abcdef" }) |session| {
+        const reply = try post(io, port, session, modern_headers, modern_tools_list);
+        defer std.testing.allocator.free(reply);
+        try expectStatus(reply, 200);
+        try std.testing.expect(headerValue(reply, "Mcp-Session-Id") == null);
+        try std.testing.expect(std.mem.indexOf(u8, bodyOf(reply), "\"resultType\":\"complete\"") != null);
+    }
+    // Mcp-Name is checked against params.name.
+    {
+        const call = "{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"tools/call\",\"params\":{\"name\":\"missing_tool\"," ++ modern_meta ++ "}}";
+        try expectPost(io, port, "", "MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/call\r\n", call, 400);
+        try expectPost(io, port, "", "MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/call\r\nMcp-Name: other_tool\r\n", call, 400);
+        // A matching header reaches the handler, whose error stays in-band.
+        const reply = try post(io, port, "", "MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/call\r\nMcp-Name: =?base64?bWlzc2luZ190b29s?=\r\n", call);
+        defer std.testing.allocator.free(reply);
+        try expectStatus(reply, 200);
+        try std.testing.expect(std.mem.indexOf(u8, bodyOf(reply), "Tool not found") != null);
+    }
+    // Modern errors keep their HTTP status: unsupported version 400, removed method 404.
+    {
+        const future = "{\"jsonrpc\":\"2.0\",\"id\":23,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2099-01-01\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
+        const reply = try post(io, port, "", "MCP-Protocol-Version: 2099-01-01\r\n", future);
+        defer std.testing.allocator.free(reply);
+        try expectStatus(reply, 400);
+        try std.testing.expect(std.mem.indexOf(u8, bodyOf(reply), "-32022") != null);
+        const ping = "{\"jsonrpc\":\"2.0\",\"id\":24,\"method\":\"ping\",\"params\":{" ++ modern_meta ++ "}}";
+        try expectPost(io, port, "", "MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: ping\r\n", ping, 404);
+    }
+    // A 2026-07-28 notification is accepted without headers or a session.
+    try expectPost(io, port, "", "", "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1," ++ modern_meta ++ "}}", 202);
+    // 2025-era requests still need a session, and a session still works.
+    try expectPost(io, port, "", "", ping_body, 400);
+    const session = try initialize(io, port);
+    defer std.testing.allocator.free(session);
+    try expectPost(io, port, session, "", ping_body, 200);
+    try running.stop(io, session);
+}
+
 test "connections beyond the cap wait for a slot instead of failing" {
     const io = std.testing.io;
     var running: Running = .{ .server = .init(std.testing.allocator, .{ .name = "test-server", .version = "1.0.0" }) };

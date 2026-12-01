@@ -114,7 +114,18 @@ zigars does not currently provide an authenticated remote HTTP mode.
 
 ## HTTP Requests Get 400, 403, 404, or 415
 
-The HTTP transport follows MCP Streamable HTTP (2025-11-25):
+The HTTP transport follows MCP Streamable HTTP (2025-11-25 sessions and
+2026-07-28 session-less requests):
+
+- 400 with `"code":-32020` ("Header mismatch"): a 2026-07-28 request (its
+  `params._meta` carries `io.modelcontextprotocol/protocolVersion`) must send
+  `MCP-Protocol-Version` equal to that version, `Mcp-Method` equal to the
+  body `method`, and, for `tools/call`, `prompts/get`, and `resources/read`,
+  `Mcp-Name` equal to `params.name` or `params.uri`. Such a request needs no
+  `Mcp-Session-Id`.
+- 404 with `"code":-32601` for a 2026-07-28 request: the method was removed
+  in that revision (`ping`, `logging/setLevel`, resource subscriptions,
+  `tasks/*`).
 
 - 400 with "Mcp-Session-Id header is required": send `initialize` first, then
   send the `Mcp-Session-Id` header it returns on every later request.

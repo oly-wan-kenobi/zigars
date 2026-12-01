@@ -39,6 +39,7 @@ test {
     _ = @import("../../testing/mcp/adapters/mcp/result_tests.zig");
     _ = @import("../../testing/mcp/adapters/mcp/root_tests.zig");
     _ = @import("../../testing/mcp/adapters/mcp/schema_tests.zig");
+    _ = @import("../../testing/mcp/adapters/mcp/server/http_modern_tests.zig");
     _ = @import("../../testing/mcp/adapters/mcp/server/http_runner_tests.zig");
     _ = @import("../../testing/mcp/adapters/mcp/server/http_serve_tests.zig");
     _ = @import("../../testing/mcp/adapters/mcp/server/http_sessions_tests.zig");

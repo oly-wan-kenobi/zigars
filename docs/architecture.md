@@ -417,7 +417,13 @@ that also guards the session table: `initialize` mints a session with a random
 `Mcp-Session-Id`, and every later message runs with that session's
 `ClientLifecycle` (handshake state, client info and capabilities, log level)
 swapped into the server. Sessions share the tool runtime. The table holds 64
-sessions and evicts the least recently used. A tool call over HTTP runs on its
+sessions and evicts the least recently used. A 2026-07-28 request runs with
+no session swapped in (`server/http_modern.zig` decides this from the body
+`_meta` and the `MCP-Protocol-Version` header, validates the
+`MCP-Protocol-Version`/`Mcp-Method`/`Mcp-Name` headers against the body
+before dispatch, and picks the reply status: 400 for header, version, and
+envelope errors, 404 for methods the revision does not serve, 200 for
+everything dispatched). A tool call over HTTP runs on its
 connection task without a live cancellation token, and a `shutdown` request
 stops the server once its reply is written.
 
