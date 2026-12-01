@@ -1193,13 +1193,19 @@ pub const Server = struct {
     /// The per-process `requestState` key, drawn from secure randomness on
     /// first use; null when the platform cannot supply it.
     fn mrtrKey(self: *Self, io: std.Io) ?[mrtr.key_len]u8 {
+        {
+            dispatch_mod.lockProtocol(self);
+            defer dispatch_mod.unlockProtocol(self);
+            if (self.mrtr_key) |key| return key;
+        }
+        // Drawn outside the spin lock; the first key stored wins.
+        var fresh: [mrtr.key_len]u8 = undefined;
+        io.randomSecure(&fresh) catch return null;
         dispatch_mod.lockProtocol(self);
         defer dispatch_mod.unlockProtocol(self);
         if (self.mrtr_key) |key| return key;
-        var key: [mrtr.key_len]u8 = undefined;
-        io.randomSecure(&key) catch return null;
-        self.mrtr_key = key;
-        return key;
+        self.mrtr_key = fresh;
+        return fresh;
     }
 
     /// Answers a protocol helper request from a tool running for a 2026-07-28
