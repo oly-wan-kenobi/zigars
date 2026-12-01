@@ -1,5 +1,6 @@
 //! MCP resource subscriptions (`resources/subscribe`, `resources/unsubscribe`,
-//! `notifications/resources/updated`).
+//! `notifications/resources/updated`) and the resource part of MCP 2026-07-28
+//! `subscriptions/listen` streams (see listen.zig).
 //!
 //! Only resources the server marked subscribable (`Server.allowResourceSubscription`)
 //! accept a subscription; zigars marks its runtime-state resources
@@ -7,21 +8,78 @@
 //! records a digest of the resource content. After every request that can change
 //! runtime state (`tools/call`, `tasks/cancel`) the server re-reads each
 //! subscribed resource under the runtime lock and sends
-//! `notifications/resources/updated` for every one whose digest changed.
+//! `notifications/resources/updated` for every one whose digest changed: once
+//! for the legacy subscription, and once per listen stream that asked for the
+//! URI, tagged with that stream's `io.modelcontextprotocol/subscriptionId`.
 //!
-//! The table is per client: stdio keeps it on the server, the HTTP transport
-//! swaps a session's table in with its lifecycle. Updates need a channel the
-//! server can write to between replies, so the capability is only advertised
-//! where notifications are delivered (see `Server.deliversNotifications`).
+//! The legacy table is per client: stdio keeps it on the server, the HTTP
+//! transport swaps a session's table in with its lifecycle. Listen streams are
+//! stdio-only and live on the server. Updates need a channel the server can
+//! write to between replies, so the capability is only advertised where
+//! notifications are delivered (see `Server.deliversNotifications`).
 const std = @import("std");
 const mcp = @import("mcp");
 
 const dispatch = @import("dispatch.zig");
 
 const jsonrpc = mcp.jsonrpc;
+const types = mcp.types;
 
 /// Most resources that can be marked subscribable.
 pub const max_subscribable = 8;
+
+/// Most `subscriptions/listen` streams open at once.
+pub const max_listens = 16;
+
+/// Longest string id of a `subscriptions/listen` request. The id is the
+/// subscription id, stored inline so a stream owns no allocation.
+pub const max_listen_id_len = 128;
+
+/// JSON-RPC id of a `subscriptions/listen` request, owned inline.
+pub const ListenId = struct {
+    is_string: bool = false,
+    integer: i64 = 0,
+    buffer: [max_listen_id_len]u8 = undefined,
+    len: usize = 0,
+
+    /// Copies `id`; null for a string id longer than `max_listen_id_len`.
+    pub fn from(id: types.RequestId) ?ListenId {
+        return switch (id) {
+            .integer => |number| .{ .integer = number },
+            .string => |text| {
+                if (text.len > max_listen_id_len) return null;
+                var out: ListenId = .{ .is_string = true, .len = text.len };
+                @memcpy(out.buffer[0..text.len], text);
+                return out;
+            },
+        };
+    }
+
+    /// The id as a JSON-RPC id; a string id borrows `self`.
+    pub fn value(self: *const ListenId) types.RequestId {
+        if (self.is_string) return .{ .string = self.buffer[0..self.len] };
+        return .{ .integer = self.integer };
+    }
+
+    /// Whether `self` is `id`, never conflating integer and string ids.
+    pub fn eql(self: *const ListenId, id: types.RequestId) bool {
+        return switch (id) {
+            .integer => |other| !self.is_string and self.integer == other,
+            .string => |other| self.is_string and std.mem.eql(u8, self.buffer[0..self.len], other),
+        };
+    }
+};
+
+/// One open `subscriptions/listen` stream: its id and the resources it asked
+/// for, with the digests last reported on it. Guarded by the dispatch
+/// bookkeeping (protocol) lock, like the legacy table.
+pub const Listen = struct {
+    active: bool = false,
+    /// Distinguishes a reused slot from the stream a snapshot was taken of.
+    generation: u64 = 0,
+    id: ListenId = .{},
+    table: Table = .{},
+};
 
 /// One client's subscriptions, indexed like `Server.subscribable_uris`.
 /// Guarded by the dispatch bookkeeping (protocol) lock: the dispatcher thread
@@ -78,40 +136,75 @@ pub fn changesRuntimeState(method: []const u8) bool {
 }
 
 /// Re-reads every subscribed resource and sends `notifications/resources/updated`
-/// for each whose content changed since it was last reported. Takes the runtime
-/// lock (re-entrant when the caller already holds it), so call it only from a
-/// thread allowed to block on that lock: a tool worker, or the dispatcher when
-/// no worker runs.
+/// for each whose content changed since it was last reported, to the legacy
+/// subscriber and to every listen stream that asked for it. Each resource is
+/// read once per call. Takes the runtime lock (re-entrant when the caller
+/// already holds it), so call it only from a thread allowed to block on that
+/// lock: a tool worker, or the dispatcher when no worker runs.
 pub fn publishUpdates(server: anytype, io: std.Io, allocator: std.mem.Allocator) void {
     var snapshot: Table = undefined;
+    var listens: [max_listens]Listen = undefined;
     {
         dispatch.lockProtocol(server);
         defer dispatch.unlockProtocol(server);
         snapshot = server.subscriptions;
+        listens = server.listens;
     }
-    if (!snapshot.any()) return;
+    var wanted: [max_subscribable]bool = @splat(false);
+    for (snapshot.entries, 0..) |entry, index| wanted[index] = wanted[index] or entry.active;
+    for (listens) |listen| {
+        if (!listen.active) continue;
+        for (listen.table.entries, 0..) |entry, index| wanted[index] = wanted[index] or entry.active;
+    }
+    if (std.mem.indexOfScalar(bool, &wanted, true) == null) return;
 
-    var changed: [max_subscribable]bool = @splat(false);
+    var digests: [max_subscribable]u64 = @splat(0);
     {
         const guard = dispatch.lockRuntime(server, io);
         defer guard.release();
+        for (wanted, 0..) |is_wanted, index| {
+            if (is_wanted) digests[index] = contentDigest(server, io, allocator, server.subscribable_uris[index]);
+        }
+    }
+
+    var changed: [max_subscribable]bool = @splat(false);
+    var listen_changed: [max_listens][max_subscribable]bool = @splat(@splat(false));
+    {
+        dispatch.lockProtocol(server);
+        defer dispatch.unlockProtocol(server);
         for (snapshot.entries, 0..) |entry, index| {
-            if (!entry.active) continue;
-            const digest = contentDigest(server, io, allocator, server.subscribable_uris[index]);
-            if (digest == entry.digest) continue;
-            dispatch.lockProtocol(server);
-            defer dispatch.unlockProtocol(server);
+            if (!entry.active or digests[index] == entry.digest) continue;
             // Skip a subscription dropped while the resource was being read.
-            if (!server.subscriptions.entries[index].active) continue;
-            server.subscriptions.entries[index].digest = digest;
+            const current = &server.subscriptions.entries[index];
+            if (!current.active) continue;
+            current.digest = digests[index];
             changed[index] = true;
+        }
+        for (listens, 0..) |listen, slot| {
+            if (!listen.active) continue;
+            // Skip a stream closed (or its slot reused) meanwhile.
+            const current = &server.listens[slot];
+            if (!current.active or current.generation != listen.generation) continue;
+            for (listen.table.entries, 0..) |entry, index| {
+                if (!entry.active or digests[index] == entry.digest) continue;
+                current.table.entries[index].digest = digests[index];
+                listen_changed[slot][index] = true;
+            }
         }
     }
     for (changed, 0..) |was_changed, index| {
         if (!was_changed) continue;
-        server.notifyResourceUpdated(io, allocator, server.subscribable_uris[index]) catch {
+        server.notifyResourceUpdated(io, allocator, server.subscribable_uris[index], null) catch {
             server.logError(io, "Failed to send notifications/resources/updated");
         };
+    }
+    for (listen_changed, 0..) |row, slot| {
+        for (row, 0..) |was_changed, index| {
+            if (!was_changed) continue;
+            server.notifyResourceUpdated(io, allocator, server.subscribable_uris[index], listens[slot].id.value()) catch {
+                server.logError(io, "Failed to send notifications/resources/updated");
+            };
+        }
     }
 }
 
@@ -125,7 +218,8 @@ pub fn subscribableIndex(server: anytype, uri: []const u8) ?usize {
 
 /// Digest of a registered resource's current content. A read failure hashes to
 /// a fixed value, so a resource that starts or stops failing counts as changed.
-fn contentDigest(server: anytype, io: std.Io, allocator: std.mem.Allocator, uri: []const u8) u64 {
+/// Call it under the runtime lock.
+pub fn contentDigest(server: anytype, io: std.Io, allocator: std.mem.Allocator, uri: []const u8) u64 {
     const resource = server.resources.get(uri) orelse return 0;
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();

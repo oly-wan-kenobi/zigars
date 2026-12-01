@@ -11,9 +11,12 @@
 //!   (`readOnlyHint` tools) that arrive with nothing queued ahead of them.
 //!
 //! Other tool calls and `shutdown` are serialized FIFO behind the running
-//! workers. Requests that read runtime state (`resources/read`, `tasks/*`) take
-//! the runtime lock, which a worker holds while its tool handler runs and
-//! releases around blocking waits. See docs/architecture.md ("Request concurrency").
+//! workers. Requests that read runtime state (`resources/read`,
+//! `resources/subscribe`, `subscriptions/listen`, `tasks/*`) take the runtime
+//! lock, which a worker holds while its tool handler runs and releases around
+//! blocking waits. A `subscriptions/listen` is acknowledged and registered,
+//! then its handler returns: an open stream occupies no thread. See
+//! docs/architecture.md ("Request concurrency").
 const std = @import("std");
 const mcp = @import("mcp");
 const cancellation = @import("cancellation");
@@ -470,8 +473,9 @@ const Route = enum {
 
 fn routeFor(method: []const u8) Route {
     const tool_methods = [_][]const u8{ "tools/call", "shutdown" };
-    // `resources/subscribe` reads the resource to record its baseline content.
-    const runtime_methods = [_][]const u8{ "resources/read", "resources/subscribe", "tasks/get", "tasks/result", "tasks/list", "tasks/cancel" };
+    // `resources/subscribe` and `subscriptions/listen` read the resources to
+    // record their baseline content.
+    const runtime_methods = [_][]const u8{ "resources/read", "resources/subscribe", "subscriptions/listen", "tasks/get", "tasks/result", "tasks/list", "tasks/cancel" };
     for (tool_methods) |name| if (std.mem.eql(u8, method, name)) return .tool;
     for (runtime_methods) |name| if (std.mem.eql(u8, method, name)) return .runtime;
     return .inline_request;

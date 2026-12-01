@@ -45,7 +45,8 @@ pub fn checkAdvertisedCapabilityContract(allocator: Allocator, io: Io) !bool {
     // the modern error codes, the result stamp, and the cache hints.
     ok = (try checkPresent(allocator, io, "MCP dual-era contract", "src/adapters/mcp/server/era.zig", &.{ "io.modelcontextprotocol/protocolVersion", "io.modelcontextprotocol/clientCapabilities", "io.modelcontextprotocol/serverInfo", "\"2026-07-28\"", "-32022", "-32021", "resultType", "ttlMs", "cacheScope" })) and ok;
     ok = (try checkPresent(allocator, io, "MCP dual-era contract", "src/adapters/mcp/server/modern.zig", &.{ "handleDiscover", "supportedVersions", "sendUnsupportedProtocolVersion" })) and ok;
-    ok = (try checkPresent(allocator, io, "MCP dual-era contract", "src/adapters/mcp/server.zig", &.{ "server/discover", "era.detect", "modernProjection" })) and ok;
+    ok = (try checkPresent(allocator, io, "MCP dual-era contract", "src/adapters/mcp/server.zig", &.{ "server/discover", "era.detect", "modernProjection", "subscriptions/listen", "listen_mod.closeAll", "listen_mod.cancel" })) and ok;
+    ok = (try checkPresent(allocator, io, "MCP subscriptions contract", "src/adapters/mcp/server/listen.zig", &.{ "handleListen", "notifications/subscriptions/acknowledged", "sendClosure", "era.meta_subscription_id" })) and ok;
     return ok;
 }
 

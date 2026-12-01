@@ -234,6 +234,25 @@ filesystem watcher. The HTTP transport answers every POST with one JSON body
 and has no SSE stream, so its `initialize` omits `logging` and reports
 `resources.subscribe: false`.
 
+2026-07-28 clients subscribe with `subscriptions/listen`
+(`src/adapters/mcp/server/listen.zig`) instead. The handler validates the
+`notifications` filter, reads the baseline digests of the requested
+subscribable resources under the runtime lock, writes
+`notifications/subscriptions/acknowledged` with the subset it honors, and only
+then registers the stream in a fixed table of 16 on the server (guarded by the
+bookkeeping lock), so no update can overtake the acknowledgment. Then it
+returns: an open stream holds no thread and blocks no request. The digest pass
+above serves the legacy table and every stream in one read per resource, and
+tags each stream's `notifications/resources/updated` with
+`_meta["io.modelcontextprotocol/subscriptionId"]` (the listen request id).
+`toolsListChanged`, `promptsListChanged`, and `resourcesListChanged` are never
+acknowledged because the registries cannot change. `notifications/cancelled`
+for the listen id frees the slot with no response; when the message loop
+stops, it answers every open stream with the graceful-closure result
+(`resultType: "complete"` and the subscription id in `_meta`). The HTTP
+transport refuses `subscriptions/listen` for the same reason it omits
+`logging`, and `server/discover` reports `resources.subscribe` accordingly.
+
 The adapter serves two protocol eras on one stdio process
 (`src/adapters/mcp/server/era.zig`, `server/modern.zig`). A request whose
 `params._meta` carries `io.modelcontextprotocol/protocolVersion` is a
@@ -242,7 +261,8 @@ The adapter serves two protocol eras on one stdio process
 client info are recorded in the request's `ActiveRequest` slot only, never in
 the session. Any other request, and always `initialize`, follows the
 2025-11-25 handshake lifecycle unchanged. Modern requests reach only
-`server/discover`, the tool, resource, prompt, and completion methods;
+`server/discover`, `subscriptions/listen`, the tool, resource, prompt, and
+completion methods;
 `sendResponse` stamps their results with `resultType` and
 `_meta["io.modelcontextprotocol/serverInfo"]`, and the list and read handlers
 add `ttlMs`/`cacheScope`. The stdio dispatcher starts a modern `tools/call` on
@@ -301,10 +321,10 @@ Scheduling rules while a worker runs:
 | Request | Handling |
 |---|---|
 | `ping`, `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list`, `prompts/get`, `completion/complete`, `logging/setLevel`, `resources/unsubscribe`, notifications | Answered immediately on the dispatcher. |
-| `resources/read`, `resources/subscribe`, `tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel` | Need the runtime lock: answered immediately when it is free, otherwise parked FIFO and answered as soon as the worker releases it. |
+| `resources/read`, `resources/subscribe`, `subscriptions/listen`, `tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel` | Need the runtime lock: answered immediately when it is free, otherwise parked FIFO and answered as soon as the worker releases it. A `subscriptions/listen` is acknowledged and registered; the open stream holds no thread. |
 | `tools/call` for a read-only tool, with nothing queued and a side slot free | Started at once on a side worker. |
 | Other `tools/call`, `shutdown` | Queued FIFO and started when the running calls (main and side) finish. |
-| `notifications/cancelled` | Flips the running call's token, or drops a still-queued call without a response; a cancel that arrives after completion is recorded as `completed_late`. |
+| `notifications/cancelled` | Ends an open `subscriptions/listen` stream, flips the running call's token, or drops a still-queued call, without a response; a cancel that arrives after completion is recorded as `completed_late`. |
 | Client responses | Routed to the worker awaiting that id (elicitation, the only server-to-client request), else cleared from pending bookkeeping. |
 
 Tool calls that write, run commands, or talk to ZLS are serialized: the

@@ -17,6 +17,7 @@ const era = @import("server/era.zig");
 const modern_ext = @import("server/modern.zig");
 const http_runner = @import("server/http_runner.zig");
 const json_helpers = @import("server/json_helpers.zig");
+const listen_mod = @import("server/listen.zig");
 const pagination = @import("server/pagination.zig");
 const protocol_client = @import("server/protocol_client.zig");
 const resource_subscriptions = @import("server/resource_subscriptions.zig");
@@ -211,6 +212,11 @@ pub const Server = struct {
     subscribable_count: usize = 0,
     /// Resources the current client subscribed to (swapped per HTTP session).
     subscriptions: resource_subscriptions.Table = .{},
+    /// Open MCP 2026-07-28 `subscriptions/listen` streams (stdio only; see
+    /// server/listen.zig). Guarded by the dispatch bookkeeping lock.
+    listens: [resource_subscriptions.max_listens]resource_subscriptions.Listen = @splat(.{}),
+    /// Last stream generation handed out (guarded with `listens`).
+    listen_generation: u64 = 0,
     /// True while `messageLoop` serves a persistent transport (stdio or a
     /// custom one), the only channel that carries notifications between replies.
     notification_stream: bool = false,
@@ -589,6 +595,9 @@ pub const Server = struct {
         defer self.state = .stopped;
         self.notification_stream = true;
         defer self.notification_stream = false;
+        // Once the loop has stopped and joined its workers, end every open
+        // subscriptions/listen stream with its graceful-closure result.
+        defer listen_mod.closeAll(self, io, base_allocator);
         try dispatch_mod.run(self, io, base_allocator);
     }
 
@@ -707,7 +716,7 @@ pub const Server = struct {
             .handshake => {
                 if (era.requiresModernMeta(request.method)) {
                     request_is_error = true;
-                    return self.sendInvalidParams(io, allocator, request.id, era.modern_meta_required_message);
+                    return self.sendInvalidParams(io, allocator, request.id, era.modernMetaRequiredMessage(request.method));
                 }
                 if (self.state == .uninitialized and !std.mem.eql(u8, request.method, "initialize")) {
                     self.logWithCorrelation(io, &request_correlation, "Server not initialized");
@@ -764,6 +773,8 @@ pub const Server = struct {
             try self.handleInitialize(io, allocator, request);
         } else if (std.mem.eql(u8, request.method, "server/discover")) {
             try modern_ext.handleDiscover(self, io, allocator, request);
+        } else if (std.mem.eql(u8, request.method, "subscriptions/listen")) {
+            try listen_mod.handleListen(self, io, allocator, request);
         } else if (std.mem.eql(u8, request.method, "shutdown")) {
             try self.handleShutdown(io, allocator, request);
         } else if (std.mem.eql(u8, request.method, "ping")) {
@@ -1613,14 +1624,17 @@ pub const Server = struct {
         return protocol_client.requestClientProtocol(self, io, allocator, request);
     }
 
-    /// Emits the resource updated notification through the active transport.
-    pub fn notifyResourceUpdated(self: *Self, io: std.Io, allocator: std.mem.Allocator, uri: []const u8) !void {
+    /// Emits the resource updated notification through the active transport:
+    /// for the legacy subscription when `subscription_id` is null, else on the
+    /// `subscriptions/listen` stream with that id (tagged in `_meta`).
+    pub fn notifyResourceUpdated(self: *Self, io: std.Io, allocator: std.mem.Allocator, uri: []const u8, subscription_id: ?types.RequestId) !void {
         // Keep resource response shaping centralized so capability contracts remain stable.
         var response_arena = std.heap.ArenaAllocator.init(allocator);
         defer response_arena.deinit();
         const response_allocator = response_arena.allocator();
 
         var params: std.json.ObjectMap = .empty;
+        if (subscription_id) |id| try params.put(response_allocator, "_meta", try listen_mod.subscriptionMeta(response_allocator, id));
         try params.put(response_allocator, "uri", .{ .string = uri });
         try self.sendNotification(io, allocator, "notifications/resources/updated", .{ .object = params });
     }
@@ -1746,7 +1760,12 @@ pub const Server = struct {
         var status: []const u8 = "unknown";
         var target_method: ?[]const u8 = null;
         var method_buf: [64]u8 = undefined;
-        if (dispatch_mod.cancelTarget(self, io, target_id, reason)) |route| {
+        const listen_closed = if (cancellationTargetRequestId(notification.params)) |raw_id| listen_mod.cancel(self, raw_id) else false;
+        if (listen_closed) {
+            // An open subscriptions/listen stream ends here, with no response.
+            status = "subscription_closed";
+            target_method = "subscriptions/listen";
+        } else if (dispatch_mod.cancelTarget(self, io, target_id, reason)) |route| {
             target_method = "tools/call";
             status = switch (route) {
                 .running => "requested_active",
@@ -1780,7 +1799,7 @@ pub const Server = struct {
             .mcp_request_id_type = target_id.typeName(),
             .mcp_request_id_value = target_id.valueString(),
             .correlation = auditCorrelation(notification_correlation),
-            .ok = std.mem.eql(u8, status, "requested_active") or std.mem.eql(u8, status, "requested_queued") or std.mem.eql(u8, status, "completed_late"),
+            .ok = std.mem.eql(u8, status, "requested_active") or std.mem.eql(u8, status, "requested_queued") or std.mem.eql(u8, status, "completed_late") or listen_closed,
             .is_error = std.mem.eql(u8, status, "unknown") or std.mem.eql(u8, status, "not_cancellable"),
         });
     }
@@ -1988,13 +2007,17 @@ fn isCancellableMethod(method: []const u8) bool {
 
 /// Extracts the target request id from an MCP cancellation notification.
 fn cancellationTargetId(params: ?std.json.Value) ?correlation.RequestId {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    return correlation.RequestId.from(cancellationTargetRequestId(params) orelse return null);
+}
+
+/// The JSON-RPC `requestId` a cancellation notification names, borrowed from `params`.
+fn cancellationTargetRequestId(params: ?std.json.Value) ?types.RequestId {
     const value = params orelse return null;
     if (value != .object) return null;
     const raw_id = value.object.get("requestId") orelse return null;
     return switch (raw_id) {
-        .integer => |integer| correlation.RequestId.from(.{ .integer = integer }),
-        .string => |string| correlation.RequestId.from(.{ .string = string }),
+        .integer => |integer| .{ .integer = integer },
+        .string => |string| .{ .string = string },
         else => null,
     };
 }

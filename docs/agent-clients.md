@@ -112,13 +112,31 @@ One stdio process serves both MCP eras, request by request:
   `resources/read` is private and immediately stale (`ttlMs: 0`) except for
   the tool catalog resources, which do not change while the process runs.
 
-A 2026-07-28 request may use `server/discover`, `tools/list`, `tools/call`,
-`resources/list`, `resources/read`, `resources/templates/list`,
-`prompts/list`, `prompts/get`, and `completion/complete`. Everything else,
-including `ping` and `logging/setLevel` (removed in 2026-07-28), resource
-subscriptions (zigars does not implement `subscriptions/listen`), and the
-tasks methods, is method-not-found (-32601) for that request while it keeps
-working for a handshake session. An unknown version, or a handshake-era
+A 2026-07-28 request may use `server/discover`, `subscriptions/listen`,
+`tools/list`, `tools/call`, `resources/list`, `resources/read`,
+`resources/templates/list`, `prompts/list`, `prompts/get`, and
+`completion/complete`. Everything else, including `ping`, `logging/setLevel`,
+`resources/subscribe`, and `resources/unsubscribe` (removed in 2026-07-28),
+and the tasks methods, is method-not-found (-32601) for that request while it
+keeps working for a handshake session.
+
+`subscriptions/listen` over stdio opens a stream: zigars sends
+`notifications/subscriptions/acknowledged` with
+`_meta["io.modelcontextprotocol/subscriptionId"]` set to the listen request
+id and the part of the `notifications` filter it honors, then
+`notifications/resources/updated` with the same `_meta` whenever a requested
+resource changes. It honors `resourceSubscriptions` for `zigars://jobs`,
+`zigars://run/events`, and `zigars://metrics`, which change when a tool call
+starts or finishes a job, records run events, or runs a command, and checks
+them after every `tools/call`. It never honors `toolsListChanged`,
+`promptsListChanged`, or `resourcesListChanged`: those lists are fixed while
+the process runs, so the acknowledgment leaves them out and nothing is ever
+sent for them. The stream occupies no request slot and blocks nothing else.
+Send `notifications/cancelled` with the listen id to close it (no response
+follows); when the server exits it answers each open stream with
+`{"resultType":"complete","_meta":{"io.modelcontextprotocol/subscriptionId":
+<id>}}`. Up to 16 streams may be open; a malformed filter is -32602, and a
+reused open id, a string id over 128 bytes, or a 17th stream is -32600. An unknown version, or a handshake-era
 version sent in `_meta`, gets `UnsupportedProtocolVersionError` (-32022)
 listing every supported version; a missing or malformed required `_meta` field
 gets -32602. A 2026-07-28 request never receives a server-to-client request,

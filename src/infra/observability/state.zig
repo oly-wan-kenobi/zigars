@@ -438,10 +438,11 @@ pub const State = struct {
 
     /// Records an inbound cancellation notification outcome.
     /// `status` is one of: "requested_active" (flipped the running tool's
-    /// token), "requested_queued" (dropped a queued tool call), "unknown",
-    /// "completed", "completed_late", "uncancellable", "not_cancellable", or
-    /// "malformed". Values without a named counter below only increment
-    /// `cancellation_requested`.
+    /// token), "requested_queued" (dropped a queued tool call),
+    /// "subscription_closed" (ended an open `subscriptions/listen` stream),
+    /// "unknown", "completed", "completed_late", "uncancellable",
+    /// "not_cancellable", or "malformed". Values without a named counter below
+    /// only increment `cancellation_requested`.
     pub fn recordCancellation(self: *State, status: []const u8, request_id_type: []const u8, request_id_value: ?[]const u8, method: ?[]const u8) void {
         self.lock();
         defer self.unlock();

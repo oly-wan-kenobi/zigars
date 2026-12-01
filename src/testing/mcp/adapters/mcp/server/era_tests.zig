@@ -123,12 +123,15 @@ test "supported versions list the modern revision first, then every legacy one" 
 }
 
 test "the modern method surface excludes methods the revision removed" {
-    const served = [_][]const u8{ "server/discover", "tools/list", "tools/call", "resources/list", "resources/read", "resources/templates/list", "prompts/list", "prompts/get", "completion/complete" };
+    const served = [_][]const u8{ "server/discover", "subscriptions/listen", "tools/list", "tools/call", "resources/list", "resources/read", "resources/templates/list", "prompts/list", "prompts/get", "completion/complete" };
     for (served) |method| try std.testing.expect(era.servesModern(method));
-    const removed = [_][]const u8{ "initialize", "ping", "logging/setLevel", "resources/subscribe", "resources/unsubscribe", "tasks/get", "tasks/result", "tasks/list", "tasks/cancel", "shutdown", "subscriptions/listen", "bogus" };
+    const removed = [_][]const u8{ "initialize", "ping", "logging/setLevel", "resources/subscribe", "resources/unsubscribe", "tasks/get", "tasks/result", "tasks/list", "tasks/cancel", "tasks/update", "shutdown", "bogus" };
     for (removed) |method| try std.testing.expect(!era.servesModern(method));
     try std.testing.expect(era.requiresModernMeta("server/discover"));
+    try std.testing.expect(era.requiresModernMeta("subscriptions/listen"));
     try std.testing.expect(!era.requiresModernMeta("tools/list"));
+    try std.testing.expect(std.mem.startsWith(u8, era.modernMetaRequiredMessage("subscriptions/listen"), "subscriptions/listen "));
+    try std.testing.expect(std.mem.startsWith(u8, era.modernMetaRequiredMessage("server/discover"), "server/discover "));
 }
 
 test "unsupported-version and missing-capability error data have the schema shape" {

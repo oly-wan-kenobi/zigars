@@ -187,8 +187,8 @@ test "server/discover answers a modern request without initialize" {
 
     const caps = obj.get("capabilities").?.object;
     try std.testing.expect(!caps.get("tools").?.object.get("listChanged").?.bool);
-    // Modern subscriptions need subscriptions/listen, which zigars lacks.
-    try std.testing.expect(!caps.get("resources").?.object.get("subscribe").?.bool);
+    // subscriptions/listen delivers updates of the subscribable resources.
+    try std.testing.expect(caps.get("resources").?.object.get("subscribe").?.bool);
     try std.testing.expect(caps.get("prompts") != null);
     try std.testing.expect(caps.get("completions") != null);
     try std.testing.expectEqual(@as(usize, 0), caps.get("extensions").?.object.count());
@@ -295,7 +295,7 @@ test "methods removed in 2026-07-28 are method-not-found for modern requests onl
         modernRequest("4", "resources/unsubscribe", ",\"uri\":\"zigars://jobs\""),
         modernRequest("5", "tasks/list", ""),
         modernRequest("6", "shutdown", ""),
-        modernRequest("7", "subscriptions/listen", ",\"notifications\":{}"),
+        modernRequest("7", "tasks/update", ",\"taskId\":\"1\""),
     };
     for (removed) |frame| {
         const reply = try h.exchange(frame);

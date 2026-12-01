@@ -48,6 +48,9 @@ pub const meta_client_capabilities = "io.modelcontextprotocol/clientCapabilities
 pub const meta_log_level = "io.modelcontextprotocol/logLevel";
 /// Result `_meta` key carrying the server's name and version.
 pub const meta_server_info = "io.modelcontextprotocol/serverInfo";
+/// Notification and result `_meta` key naming the `subscriptions/listen`
+/// stream (its request id) a message belongs to.
+pub const meta_subscription_id = "io.modelcontextprotocol/subscriptionId";
 
 /// HTTP headers disagree with the request body (Streamable HTTP only).
 pub const header_mismatch_code: i32 = -32020;
@@ -60,8 +63,12 @@ pub const unsupported_protocol_version_code: i32 = -32022;
 pub const unsupported_version_message = "Unsupported protocol version";
 /// Message of every `MissingRequiredClientCapabilityError`.
 pub const missing_capability_message = "Missing required client capability";
-/// Invalid-params message for a modern-only method sent without the modern `_meta`.
-pub const modern_meta_required_message = "server/discover requires the MCP 2026-07-28 request _meta: io.modelcontextprotocol/protocolVersion and io.modelcontextprotocol/clientCapabilities";
+/// Invalid-params message for a modern-only method sent without the modern
+/// `_meta` (see `requiresModernMeta`).
+pub fn modernMetaRequiredMessage(method: []const u8) []const u8 {
+    if (std.mem.eql(u8, method, "subscriptions/listen")) return "subscriptions/listen requires the MCP 2026-07-28 request _meta: io.modelcontextprotocol/protocolVersion and io.modelcontextprotocol/clientCapabilities";
+    return "server/discover requires the MCP 2026-07-28 request _meta: io.modelcontextprotocol/protocolVersion and io.modelcontextprotocol/clientCapabilities";
+}
 
 /// Which protocol era a request belongs to: `handshake` (2025-11-25 and
 /// earlier, the specification's "legacy" era) or `modern` (2026-07-28).
@@ -155,11 +162,13 @@ pub fn modernVersion(requested: []const u8) ?[]const u8 {
 /// Methods zigars answers for a modern request. Everything else is
 /// method-not-found for a modern request: the 2026-07-28 revision removed
 /// `ping`, `logging/setLevel`, `resources/subscribe`, and
-/// `resources/unsubscribe`, moved tasks to an extension zigars does not
-/// implement, and `initialize` always selects legacy semantics. zigars does
-/// not implement `subscriptions/listen` either.
+/// `resources/unsubscribe` (`subscriptions/listen` replaces the last two),
+/// moved tasks to an extension zigars does not implement (long-running work
+/// stays the `zigars_job_*` tools), and `initialize` always selects legacy
+/// semantics.
 pub const modern_methods = [_][]const u8{
     "server/discover",
+    "subscriptions/listen",
     "tools/list",
     "tools/call",
     "resources/list",
@@ -181,7 +190,7 @@ pub fn servesModern(method: []const u8) bool {
 /// Methods that exist only in the modern era: sent without the modern
 /// `_meta` they are malformed modern requests (-32602), not legacy ones.
 pub fn requiresModernMeta(method: []const u8) bool {
-    return std.mem.eql(u8, method, "server/discover");
+    return std.mem.eql(u8, method, "server/discover") or std.mem.eql(u8, method, "subscriptions/listen");
 }
 
 /// `data` of an `UnsupportedProtocolVersionError`: every supported version
@@ -266,8 +275,8 @@ const process_static_resources = [_][]const u8{ "zigars://tools/capabilities", "
 /// `resources/read` hint for `uri`. Everything is private (it describes this
 /// workspace). Catalog renderings are fixed per process; every other
 /// resource reflects runtime state or workspace files that change with any
-/// tool call or edit, and a modern client gets no change notification, so
-/// it is immediately stale (`ttlMs` 0).
+/// tool call or edit, and only the runtime resources can be watched (through
+/// `subscriptions/listen`), so it is immediately stale (`ttlMs` 0).
 pub fn resourceReadHint(uri: []const u8) CacheHint {
     for (process_static_resources) |static_uri| {
         if (std.mem.eql(u8, uri, static_uri)) return .{ .ttl_ms = static_ttl_ms, .scope = .private };

@@ -200,17 +200,27 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   and they apply to that request only. `initialize` and requests without that
   key keep the 2025-11-25 behavior unchanged.
 - `server/discover` returns the supported versions (2026-07-28 first), the
-  capabilities a 2026-07-28 request gets (tools, resources without
-  subscriptions, prompts, completions, `extensions: {}`), the instructions,
-  and the trust manifest link.
+  capabilities a 2026-07-28 request gets (tools, resources with `subscribe`
+  where streams deliver updates, prompts, completions, `extensions: {}`), the
+  instructions, and the trust manifest link.
+- `subscriptions/listen` (stdio) opens a stream: the server acknowledges with
+  `notifications/subscriptions/acknowledged` and the honored filter, then
+  sends `notifications/resources/updated` for the requested runtime
+  resources (`zigars://jobs`, `zigars://run/events`, `zigars://metrics`)
+  after the tool calls that change them, tagged with
+  `_meta["io.modelcontextprotocol/subscriptionId"]`. List-change types are
+  never acknowledged because the lists cannot change. A stream blocks no
+  other request; `notifications/cancelled` closes it without a response, and
+  shutdown answers every open stream with the graceful-closure result.
 - 2026-07-28 results carry `resultType: "complete"` and
   `_meta["io.modelcontextprotocol/serverInfo"]`; `tools/list` drops
   `execution`; `tools/list`, `prompts/list`, and `resources/templates/list`
   are public for an hour, `resources/list` private for an hour, and
   `resources/read` private and immediately stale except the tool catalog
   resources.
-- `ping`, `logging/setLevel`, resource subscriptions, and `tasks/*` are
-  method-not-found for 2026-07-28 requests and unchanged for 2025-era
+- `ping`, `logging/setLevel`, `resources/subscribe`,
+  `resources/unsubscribe`, and `tasks/*` are method-not-found for 2026-07-28
+  requests and unchanged for 2025-era
   sessions; a 2026-07-28 request never gets a server-to-client request
   (elicitation falls back deterministically). The HTTP transport still
   serves only 2025-era sessions.

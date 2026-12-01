@@ -1,10 +1,13 @@
 //! Stdio smoke fixtures for the MCP 2026-07-28 (modern) era. A separate
 //! server process is driven only with requests that carry the per-request
 //! `_meta` envelope and never sees `initialize`: `server/discover`, a cached
-//! `tools/list`, a pure and a command-backed (worker) `tools/call`, a
-//! `resources/read`, the removed `ping`, an unsupported version, and a legacy
-//! request that still meets the handshake gate. The process then exits on
-//! stdin EOF, the stateless shutdown, and its stderr is scanned for leaks.
+//! `tools/list`, a `subscriptions/listen` stream that receives a tagged
+//! resource update after a command-backed (worker) `tools/call` and is then
+//! cancelled, a pure `tools/call`, a `resources/read`, the removed `ping`, an
+//! unsupported version, and a legacy request that still meets the handshake
+//! gate. The process then exits on stdin EOF, the stateless shutdown, after
+//! answering the stream still open with its graceful-closure result, and its
+//! stderr is scanned for leaks.
 
 const std = @import("std");
 const zigars = @import("zigars");
@@ -38,9 +41,12 @@ pub fn runModernEra(comptime Client: type, allocator: std.mem.Allocator, io: Io,
 
     var client = Client{ .allocator = allocator, .io = io, .child = &child, .next_id = 1, .tool_calls = 0 };
     try expectModernEra(&client);
+    // Left open: the shutdown below must close it gracefully.
+    try openListen(&client, "900", "{}", &.{});
     // Modern clients end the session by closing stdin; no shutdown request.
     if (child.stdin) |stdin| stdin.close(io);
     child.stdin = null;
+    try expectGracefulClosure(&client, 900);
     const term = try child.wait(io);
     child_done = true;
     switch (term) {
@@ -102,7 +108,8 @@ fn expectModernEra(client: anytype) !void {
         try expectPath(client, root, "result.ttlMs", .{ .integer = 3_600_000 });
         try expectPath(client, root, "result.cacheScope", .{ .string = "public" });
         try expectPath(client, root, "result.capabilities.tools.listChanged", .{ .bool = false });
-        try expectPath(client, root, "result.capabilities.resources.subscribe", .{ .bool = false });
+        // subscriptions/listen streams carry resource updates on stdio.
+        try expectPath(client, root, "result.capabilities.resources.subscribe", .{ .bool = true });
         try expectAbsent(root, "result.capabilities.logging");
         try expectAbsent(root, "result.capabilities.tasks");
         if (valueAt(root, "result.capabilities.extensions") == null) return error.AssertionFailed;
@@ -135,6 +142,8 @@ fn expectModernEra(client: anytype) !void {
         try expectPath(client, root, "result.structuredContent.kind", .{ .string = "zigars_tool_search" });
         if (resultMeta(root, "dev.zigars/correlation") == null) return error.AssertionFailed;
     }
+    // A stream for the runtime counters; list changes are never promised.
+    try openListen(client, "\"listen-1\"", "{\"toolsListChanged\":true,\"resourceSubscriptions\":[\"zigars://metrics\",\"zigars://workspace\"]}", &.{"zigars://metrics"});
     {
         // Command-backed and cancellable: runs on the dispatcher's worker
         // although no handshake ever happened.
@@ -146,6 +155,19 @@ fn expectModernEra(client: anytype) !void {
         try expectStamped(client, parsed.value);
         if (valueAt(parsed.value, "result.content.0.text") == null) return error.AssertionFailed;
     }
+    {
+        // The command moved the counters: the update follows the reply,
+        // tagged with the stream's id.
+        const frame = try nextFrame(client, "notifications/resources/updated");
+        defer client.allocator.free(frame);
+        const parsed = try parse(client, frame);
+        defer parsed.deinit();
+        try expectPath(client, parsed.value, "params.uri", .{ .string = "zigars://metrics" });
+        const id = paramsMeta(parsed.value, "io.modelcontextprotocol/subscriptionId") orelse return error.AssertionFailed;
+        try smoke.expectJsonEq(client.io, id, .{ .string = "listen-1" }, "update subscriptionId");
+    }
+    // Cancelling ends the stream; it never gets a response.
+    try client.notify("notifications/cancelled", "{\"requestId\":\"listen-1\"}");
     {
         const frame = try modern(client, "resources/read", ",\"uri\":\"zigars://jobs\"");
         defer client.allocator.free(frame);
@@ -180,6 +202,81 @@ fn expectModernEra(client: anytype) !void {
         defer parsed.deinit();
         try expectPath(client, parsed.value, "error.code", .{ .integer = -32002 });
     }
+}
+
+/// `params._meta[key]` of a notification.
+fn paramsMeta(root: JsonValue, key: []const u8) ?JsonValue {
+    const meta = valueAt(root, "params._meta") orelse return null;
+    if (meta != .object) return null;
+    return meta.object.get(key);
+}
+
+/// Reads frames until one whose `method` is `method` (skipping others) and
+/// returns it. The caller frees it.
+fn nextFrame(client: anytype, method: []const u8) ![]u8 {
+    while (true) {
+        const line = try client.readLine();
+        const parsed = parse(client, line) catch |err| {
+            client.allocator.free(line);
+            return err;
+        };
+        defer parsed.deinit();
+        if (valueAt(parsed.value, "method")) |value| {
+            if (value == .string and std.mem.eql(u8, value.string, method)) return line;
+        }
+        client.allocator.free(line);
+    }
+}
+
+/// Opens a `subscriptions/listen` stream with JSON id `id_json` and filter
+/// `filter_json`, and expects its acknowledgment to honor exactly the
+/// resources `honored_uris` (and no list-change type).
+fn openListen(client: anytype, id_json: []const u8, filter_json: []const u8, honored_uris: []const []const u8) !void {
+    const frame = try std.fmt.allocPrint(client.allocator, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"method\":\"subscriptions/listen\",\"params\":{{{s},\"notifications\":{s}}}}}\n", .{ id_json, modern_meta, filter_json });
+    defer client.allocator.free(frame);
+    try client.write(frame);
+    const ack = try nextFrame(client, "notifications/subscriptions/acknowledged");
+    defer client.allocator.free(ack);
+    const parsed = try parse(client, ack);
+    defer parsed.deinit();
+    const expected_id = try std.json.parseFromSlice(JsonValue, client.allocator, id_json, .{});
+    defer expected_id.deinit();
+    const id = paramsMeta(parsed.value, "io.modelcontextprotocol/subscriptionId") orelse return error.AssertionFailed;
+    try smoke.expectJsonEq(client.io, id, expected_id.value, "acknowledged subscriptionId");
+    const honored = valueAt(parsed.value, "params.notifications") orelse return error.AssertionFailed;
+    if (honored != .object) return error.AssertionFailed;
+    if (honored_uris.len == 0) {
+        if (honored.object.count() != 0) return error.AssertionFailed;
+        return;
+    }
+    if (honored.object.count() != 1) return error.AssertionFailed;
+    const uris = (honored.object.get("resourceSubscriptions") orelse return error.AssertionFailed).array.items;
+    if (uris.len != honored_uris.len) return error.AssertionFailed;
+    for (uris, honored_uris) |uri, expected| try smoke.expectStringEq(client.io, uri.string, expected, "honored resourceSubscriptions");
+}
+
+/// After stdin closes, reads the remaining output and expects the graceful
+/// closure of stream `id`: its `subscriptions/listen` result.
+fn expectGracefulClosure(client: anytype, id: i64) !void {
+    var closed = false;
+    while (true) {
+        const line = client.readLine() catch |err| switch (err) {
+            error.EndOfStream => break,
+            else => return err,
+        };
+        defer client.allocator.free(line);
+        const parsed = try parse(client, line);
+        defer parsed.deinit();
+        const response_id = valueAt(parsed.value, "id") orelse continue;
+        // The cancelled stream must not be answered.
+        if (response_id == .string and std.mem.eql(u8, response_id.string, "listen-1")) return error.AssertionFailed;
+        if (response_id != .integer or response_id.integer != id) continue;
+        try expectStamped(client, parsed.value);
+        const subscription = resultMeta(parsed.value, "io.modelcontextprotocol/subscriptionId") orelse return error.AssertionFailed;
+        try smoke.expectJsonEq(client.io, subscription, .{ .integer = id }, "closure subscriptionId");
+        closed = true;
+    }
+    if (!closed) return error.AssertionFailed;
 }
 
 /// Number of manifest tools the core profile registers.
