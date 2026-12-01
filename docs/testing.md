@@ -109,6 +109,38 @@ Both drivers send the server's stderr to a capture file under `.zig-cache/`
 without changing its exit code, so a clean exit alone would hide per-request
 leaks. On any failure the captured stderr tail is echoed into the smoke output.
 
+## MCP SDK Contract And Conformance
+
+The smoke drivers above speak raw JSON-RPC. The `MCP SDK contract and
+conformance` CI job also checks a Debug build against the official MCP
+TypeScript SDKs and the official conformance suite, all pinned in
+[`packages/@zigars/contract-tests`](../packages/@zigars/contract-tests/README.md):
+
+```sh
+zig build
+cd packages/@zigars/contract-tests
+npm ci --ignore-scripts
+npm test
+node src/contract.mjs ../../../zig-out/bin/zigars
+node src/conformance.mjs ../../../zig-out/bin/zigars
+```
+
+`src/contract.mjs` uses SDK v1 to check `initialize` and `tools/list` for the
+default and full profiles (counts, byte sizes, and a ratchet in
+`baseline.json` on tools whose title equals their name and on
+`"Tool argument."` descriptions), every `outputSchema` tool's
+`structuredContent`, `ping` and `tools/list` during a slow `zig_build`,
+cancellation without orphaned processes, leak-free resource reads, and resource
+templates expanded with the SDK `UriTemplate`. It also connects the SDK v2
+client in default and dual-era mode, and in modern-only mode once zigars
+implements `server/discover`.
+
+`src/conformance.mjs` starts one `zigars --transport http` server and runs the
+generic `@modelcontextprotocol/conformance` server scenarios against it. It
+skips `logging-set-level`, `resources-subscribe`, and `resources-unsubscribe`,
+because zigars advertises `logging` and `resources.subscribe` only over stdio,
+and fails if the advertised capabilities stop matching that skip list.
+
 ## Real Backend Conformance
 
 Default CI does not require real optional backend binaries. Before claiming real

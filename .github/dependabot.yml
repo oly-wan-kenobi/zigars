@@ -28,6 +28,7 @@ updates:
       - /packages/@zigars/mcp
       - /packages/@zigars/mcpb
       - /packages/@zigars/skills
+      - /packages/@zigars/contract-tests
     schedule:
       interval: weekly
       day: monday

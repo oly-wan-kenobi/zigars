@@ -135,6 +135,78 @@ jobs:
       - name: Transport smoke
         run: zig build smoke stdio-fixtures
 
+  mcp-contract:
+    # Checks a Debug zigars build against the official MCP TypeScript SDKs
+    # and the official conformance suite, pinned in
+    # packages/@zigars/contract-tests/package-lock.json. Debug, so the
+    # DebugAllocator reports leaks when the server exits.
+    name: MCP SDK contract and conformance
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: packages/@zigars/contract-tests
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+
+      - name: Build zigars (Debug)
+        working-directory: .
+        run: zig build
+
+      - name: Setup Node
+        uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: '22'
+
+      - name: Install pinned SDKs and conformance suite
+        id: install
+        run: npm ci --ignore-scripts
+
+      - name: Runner unit tests
+        run: npm test
+
+      - name: SDK contract test (stdio)
+        # Checks a-g: tools/list for the default and full profiles, every
+        # outputSchema tool, ping and tools/list during a slow build, no
+        # orphaned processes after cancel, leak-free resource reads, resource
+        # templates via the SDK UriTemplate, and the SDK v2 client in default
+        # and dual-era mode (modern-only once server/discover exists). Runs
+        # even when the unit tests failed, so every test step reports.
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node src/contract.mjs ../../../zig-out/bin/zigars --json "${RUNNER_TEMP}/contract-report.json"
+
+      - name: Official conformance scenarios (one HTTP server)
+        # Runs server-initialize, ping, completion-complete, tools-list,
+        # resources-list, prompts-list, and dns-rebinding-protection back to
+        # back against one `zigars --transport http` instance. Skipped on
+        # purpose: logging-set-level, resources-subscribe, and
+        # resources-unsubscribe. zigars advertises logging and
+        # resources.subscribe only over stdio, because its HTTP transport has
+        # no SSE stream to carry the notifications. The runner fails if the
+        # advertised capabilities stop matching that skip list. Runs even
+        # when an earlier test step failed.
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node src/conformance.mjs ../../../zig-out/bin/zigars --json "${RUNNER_TEMP}/conformance-report.json"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zigars-mcp-contract
+          path: |
+            ${{ runner.temp }}/contract-report.json
+            ${{ runner.temp }}/conformance-report.json
+          if-no-files-found: ignore
+
   npm-shim:
     # The @zigars/mcp launcher is the default install path for most MCP
     # clients, so it runs on every supported runtime and on Windows, where
