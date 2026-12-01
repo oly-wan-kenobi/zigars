@@ -18,6 +18,7 @@ test {
     _ = @import("testing/mcp/server_tests.zig");
     _ = @import("testing/mcp/server_internal_tests.zig");
     _ = @import("testing/mcp/server_protocol_tests.zig");
+    _ = @import("testing/mcp/server_era_tests.zig");
     _ = @import("testing/mcp/server_task_tests.zig");
     _ = @import("testing/mcp/server_notification_tests.zig");
     _ = @import("testing/mcp/tool_call_memory_tests.zig");

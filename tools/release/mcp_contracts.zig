@@ -41,6 +41,11 @@ pub fn checkAdvertisedCapabilityContract(allocator: Allocator, io: Io) !bool {
     ok = (try checkPresent(allocator, io, "MCP tasks extension contract", "src/adapters/mcp/server/tasks.zig", &.{ "handleGet", "handleResult", "handleList", "handleCancel", "taskValue" })) and ok;
     ok = (try checkPresent(allocator, io, "MCP completion extension contract", "src/adapters/mcp/server/completion.zig", &.{ "completion", "ref/prompt", "ref/resource", "appendManifestArgumentCompletions", "completion_source" })) and ok;
     ok = (try checkPresent(allocator, io, "MCP pagination extension contract", "src/adapters/mcp/server/pagination.zig", &.{ "fromParams", "shouldIncludeIndex", "maybePutNextCursor" })) and ok;
+    // MCP 2026-07-28 next to 2025-11-25: per-request era detection, discovery,
+    // the modern error codes, the result stamp, and the cache hints.
+    ok = (try checkPresent(allocator, io, "MCP dual-era contract", "src/adapters/mcp/server/era.zig", &.{ "io.modelcontextprotocol/protocolVersion", "io.modelcontextprotocol/clientCapabilities", "io.modelcontextprotocol/serverInfo", "\"2026-07-28\"", "-32022", "-32021", "resultType", "ttlMs", "cacheScope" })) and ok;
+    ok = (try checkPresent(allocator, io, "MCP dual-era contract", "src/adapters/mcp/server/modern.zig", &.{ "handleDiscover", "supportedVersions", "sendUnsupportedProtocolVersion" })) and ok;
+    ok = (try checkPresent(allocator, io, "MCP dual-era contract", "src/adapters/mcp/server.zig", &.{ "server/discover", "era.detect", "modernProjection" })) and ok;
     return ok;
 }
 

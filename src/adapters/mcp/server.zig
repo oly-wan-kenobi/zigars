@@ -13,6 +13,8 @@ const prompts_mod = mcp.prompts;
 const resources_mod = mcp.resources;
 const completion_ext = @import("server/completion.zig");
 const dispatch_mod = @import("server/dispatch.zig");
+const era = @import("server/era.zig");
+const modern_ext = @import("server/modern.zig");
 const http_runner = @import("server/http_runner.zig");
 const json_helpers = @import("server/json_helpers.zig");
 const mcp_result = @import("result.zig");
@@ -68,6 +70,11 @@ pub const Icon = types.Icon;
 
 /// MCP log severity (`notifications/message` level, `logging/setLevel`).
 pub const LogLevel = protocol.LogLevel;
+
+/// Protocol era of a request: `handshake` (the specification's legacy era:
+/// `initialize`, 2025-11-25 and earlier) or `modern` (per-request `_meta`,
+/// 2026-07-28). See server/era.zig.
+pub const ProtocolEra = era.Era;
 
 /// `_meta` key on the `initialize` result that links the connection-time trust
 /// manifest resource. Vendor data lives under `_meta` with a reverse-DNS
@@ -691,13 +698,22 @@ pub const Server = struct {
     ///
     /// Establishes per-request bookkeeping for the duration of the call:
     /// correlation context, an `active_request` cancellation slot, observability
-    /// timing, and a completed-request ring entry. Enforces the lifecycle gate —
-    /// before the handshake completes only `initialize` is accepted, and a second
-    /// `initialize` is rejected — and answers an unknown method with
-    /// method-not-found. `raw_payload` is the original frame bytes, forwarded to
-    /// the audit sink only.
+    /// timing, and a completed-request ring entry.
+    ///
+    /// Serves both protocol eras (server/era.zig). A request carrying the
+    /// modern `_meta` (2026-07-28) needs no handshake: an unsupported version
+    /// gets `UnsupportedProtocolVersionError`, a malformed envelope
+    /// invalid-params, and a method outside the modern surface
+    /// method-not-found; its result is stamped with `resultType` and
+    /// `_meta` serverInfo in `sendResponse`. Any other request, and always
+    /// `initialize`, follows the legacy lifecycle gate — before the handshake
+    /// completes only `initialize` is accepted, and a second `initialize` is
+    /// rejected. An unknown method gets method-not-found. `raw_payload` is the
+    /// original frame bytes, forwarded to the audit sink only.
     pub fn handleRequest(self: *Self, io: std.Io, allocator: std.mem.Allocator, request: jsonrpc.Request, raw_payload: ?[]const u8) !void {
         const started_ns = monotonicNowNs(io);
+        // `initialize` always selects legacy semantics, whatever `_meta` it carries.
+        const detection: era.Detection = if (std.mem.eql(u8, request.method, "initialize")) .handshake else era.detect(request.params);
         var request_correlation = self.nextCorrelation(correlation.RequestId.from(request.id), request.method, null);
         const correlation_restore = self.installCorrelation(&request_correlation);
         defer correlation_restore.restore();
@@ -715,6 +731,7 @@ pub const Server = struct {
             .method = request.method,
             .cancellable = worker != null,
             .state = state_ptr,
+            .request_era = detection.context(),
         };
         defer active_slot.* = previous_active;
 
@@ -748,17 +765,44 @@ pub const Server = struct {
         });
         self.logWithCorrelation(io, &request_correlation, "Received request");
 
-        if (self.state == .uninitialized and !std.mem.eql(u8, request.method, "initialize")) {
-            self.logWithCorrelation(io, &request_correlation, "Server not initialized");
-            request_is_error = true;
-            const error_response = jsonrpc.createErrorResponse(
-                request.id,
-                jsonrpc.ErrorCode.SERVER_NOT_INITIALIZED,
-                "Server not initialized",
-                null,
-            );
-            try self.sendResponse(io, allocator, .{ .error_response = error_response });
-            return;
+        switch (detection) {
+            .handshake => {
+                if (era.requiresModernMeta(request.method)) {
+                    request_is_error = true;
+                    return self.sendInvalidParams(io, allocator, request.id, era.modern_meta_required_message);
+                }
+                if (self.state == .uninitialized and !std.mem.eql(u8, request.method, "initialize")) {
+                    self.logWithCorrelation(io, &request_correlation, "Server not initialized");
+                    request_is_error = true;
+                    const error_response = jsonrpc.createErrorResponse(
+                        request.id,
+                        jsonrpc.ErrorCode.SERVER_NOT_INITIALIZED,
+                        "Server not initialized",
+                        null,
+                    );
+                    try self.sendResponse(io, allocator, .{ .error_response = error_response });
+                    return;
+                }
+            },
+            .modern => if (!era.servesModern(request.method)) {
+                // Removed in 2026-07-28 (`ping`, `logging/setLevel`, resource
+                // subscriptions, tasks) or never implemented.
+                self.logWithCorrelation(io, &request_correlation, "Method not found in protocol 2026-07-28");
+                request_is_error = true;
+                const error_response = jsonrpc.createMethodNotFound(request.id, request.method);
+                try self.sendResponse(io, allocator, .{ .error_response = error_response });
+                return;
+            },
+            .unsupported_version => |requested| {
+                self.logWithCorrelation(io, &request_correlation, "Unsupported protocol version");
+                request_is_error = true;
+                return modern_ext.sendUnsupportedProtocolVersion(self, io, allocator, request.id, requested);
+            },
+            .invalid => |message| {
+                self.logWithCorrelation(io, &request_correlation, "Malformed MCP 2026-07-28 request _meta");
+                request_is_error = true;
+                return self.sendInvalidParams(io, allocator, request.id, message);
+            },
         }
 
         // Handlers that read shared runtime state (resources, retained jobs) run
@@ -780,6 +824,8 @@ pub const Server = struct {
                 return;
             }
             try self.handleInitialize(io, allocator, request);
+        } else if (std.mem.eql(u8, request.method, "server/discover")) {
+            try modern_ext.handleDiscover(self, io, allocator, request);
         } else if (std.mem.eql(u8, request.method, "shutdown")) {
             try self.handleShutdown(io, allocator, request);
         } else if (std.mem.eql(u8, request.method, "ping")) {
@@ -857,7 +903,7 @@ pub const Server = struct {
                     }
                 }
                 if (obj.get("capabilities")) |capabilities_val| {
-                    self.client_capabilities = parseClientCapabilities(capabilities_val);
+                    self.client_capabilities = era.parseClientCapabilities(capabilities_val);
                 }
             }
         }
@@ -921,40 +967,67 @@ pub const Server = struct {
         }
         try result.put(response_allocator, "capabilities", .{ .object = caps });
 
-        var server_info: std.json.ObjectMap = .empty;
-        try server_info.put(response_allocator, "name", .{ .string = self.config.name });
-        try server_info.put(response_allocator, "version", .{ .string = self.config.version });
-        if (self.config.title) |t| {
-            try server_info.put(response_allocator, "title", .{ .string = t });
-        }
-        if (self.config.description) |d| {
-            try server_info.put(response_allocator, "description", .{ .string = d });
-        }
-        if (self.config.websiteUrl) |u| {
-            try server_info.put(response_allocator, "websiteUrl", .{ .string = u });
-        }
-        if (self.config.icons) |icons| {
-            try server_info.put(response_allocator, "icons", try iconsValue(response_allocator, icons));
-        }
-        try result.put(response_allocator, "serverInfo", .{ .object = server_info });
+        try result.put(response_allocator, "serverInfo", try self.serverInfoValue(response_allocator));
 
         if (self.config.instructions) |inst| {
             try result.put(response_allocator, "instructions", .{ .string = inst });
         }
-        // Vendor data stays out of the result's top level: the trust manifest
-        // link is `_meta["dev.zigars/trustManifest"]`.
-        if (self.config.trustManifestUri) |uri| {
-            var trust_manifest: std.json.ObjectMap = .empty;
-            try trust_manifest.put(response_allocator, "uri", .{ .string = uri });
-            try trust_manifest.put(response_allocator, "mimeType", .{ .string = "application/json" });
-
-            var meta: std.json.ObjectMap = .empty;
-            try meta.put(response_allocator, trust_manifest_meta_key, .{ .object = trust_manifest });
-            try result.put(response_allocator, "_meta", .{ .object = meta });
-        }
+        try self.putTrustManifestMeta(response_allocator, &result);
 
         const response = jsonrpc.createResponse(request.id, .{ .object = result });
         try self.sendResponse(io, allocator, .{ .response = response });
+    }
+
+    /// The server's `Implementation` (name, version, and the optional title,
+    /// description, website, and icons): `serverInfo` in the `initialize`
+    /// result and `_meta["io.modelcontextprotocol/serverInfo"]` in every
+    /// modern result. Containers live in `allocator` (a response arena).
+    pub fn serverInfoValue(self: *const Self, allocator: std.mem.Allocator) !std.json.Value {
+        var server_info: std.json.ObjectMap = .empty;
+        try server_info.put(allocator, "name", .{ .string = self.config.name });
+        try server_info.put(allocator, "version", .{ .string = self.config.version });
+        if (self.config.title) |t| try server_info.put(allocator, "title", .{ .string = t });
+        if (self.config.description) |d| try server_info.put(allocator, "description", .{ .string = d });
+        if (self.config.websiteUrl) |u| try server_info.put(allocator, "websiteUrl", .{ .string = u });
+        if (self.config.icons) |icons| try server_info.put(allocator, "icons", try iconsValue(allocator, icons));
+        return .{ .object = server_info };
+    }
+
+    /// Links the connection-time trust manifest from `result._meta`. Vendor
+    /// data stays out of the result's top level: the link is
+    /// `_meta["dev.zigars/trustManifest"]`. No-op without a configured URI.
+    pub fn putTrustManifestMeta(self: *const Self, allocator: std.mem.Allocator, result: *std.json.ObjectMap) !void {
+        const uri = self.config.trustManifestUri orelse return;
+        var trust_manifest: std.json.ObjectMap = .empty;
+        try trust_manifest.put(allocator, "uri", .{ .string = uri });
+        try trust_manifest.put(allocator, "mimeType", .{ .string = "application/json" });
+
+        var meta: std.json.ObjectMap = .empty;
+        try meta.put(allocator, trust_manifest_meta_key, .{ .object = trust_manifest });
+        try result.put(allocator, "_meta", .{ .object = meta });
+    }
+
+    /// Protocol era of the request running on the calling thread; `handshake`
+    /// outside a request (notification handling, startup).
+    pub fn requestEra(self: *Self) ProtocolEra {
+        const active = self.activeRequestSlot().* orelse return .handshake;
+        return active.request_era.era;
+    }
+
+    /// Adds `ttlMs` and `cacheScope` to a cacheable result when the running
+    /// request is modern; legacy results stay unchanged.
+    fn putModernCacheHint(self: *Self, allocator: std.mem.Allocator, result: *std.json.ObjectMap, hint: era.CacheHint) !void {
+        if (self.requestEra() != .modern) return;
+        try era.putCacheHint(allocator, result, hint);
+    }
+
+    /// Sends `MissingRequiredClientCapabilityError` (-32021) for a modern
+    /// request that needs a client capability it did not declare;
+    /// `required_capabilities` is a `ClientCapabilities` object. No zigars
+    /// request needs one today (elicitation and sampling fall back
+    /// deterministically); this keeps the error shape in one place.
+    pub fn sendMissingClientCapability(self: *Self, io: std.Io, allocator: std.mem.Allocator, id: types.RequestId, required_capabilities: std.json.Value) !void {
+        return modern_ext.sendMissingClientCapability(self, io, allocator, id, required_capabilities);
     }
 
     /// Handles the shutdown request and sends the JSON-RPC response or error.
@@ -975,12 +1048,19 @@ pub const Server = struct {
     }
 
     /// Handles the tools list request and sends the JSON-RPC response or error.
+    ///
+    /// The order is deterministic: registration order (`tools` is an array
+    /// hash map, and registration walks the manifest in a fixed order), the
+    /// same for every request and every process with the same `--profile`, as
+    /// MCP 2026-07-28 asks for client-side and prompt caching. A modern result
+    /// carries cache hints and no `execution` member (removed in 2026-07-28).
     fn handleToolsList(self: *Self, io: std.Io, allocator: std.mem.Allocator, request: jsonrpc.Request) !void {
         // Translate internal outcomes into protocol-facing responses without leaking internal details.
         var response_arena = std.heap.ArenaAllocator.init(allocator);
         defer response_arena.deinit();
         const response_allocator = response_arena.allocator();
         const page = pagination.fromParams(request.params) catch return self.sendInvalidParams(io, allocator, request.id, pagination.invalid_cursor_message);
+        const modern = self.requestEra() == .modern;
 
         var tools_array: std.json.Array = .init(response_allocator);
 
@@ -1019,7 +1099,9 @@ pub const Server = struct {
                 try tool_obj.put(response_allocator, "annotations", .{ .object = ann_obj });
             }
 
-            if (tool.execution) |exec| {
+            // `execution` (task support) is legacy vocabulary; 2026-07-28 removed it.
+            const execution = if (modern) null else tool.execution;
+            if (execution) |exec| {
                 var exec_obj: std.json.ObjectMap = .empty;
                 if (exec.taskSupport) |ts| {
                     try exec_obj.put(response_allocator, "taskSupport", .{ .string = ts });
@@ -1033,6 +1115,7 @@ pub const Server = struct {
         var result: std.json.ObjectMap = .empty;
         try result.put(response_allocator, "tools", .{ .array = tools_array });
         try pagination.maybePutNextCursor(response_allocator, &result, page, self.tools.count());
+        try self.putModernCacheHint(response_allocator, &result, era.registry_hint);
 
         const response = jsonrpc.createResponse(request.id, .{ .object = result });
         try self.sendResponse(io, allocator, .{ .response = response });
@@ -1170,6 +1253,7 @@ pub const Server = struct {
         var result: std.json.ObjectMap = .empty;
         try result.put(response_allocator, "resources", .{ .array = resources_array });
         try pagination.maybePutNextCursor(response_allocator, &result, page, self.resources.count());
+        try self.putModernCacheHint(response_allocator, &result, era.resource_list_hint);
 
         const response = jsonrpc.createResponse(request.id, .{ .object = result });
         try self.sendResponse(io, allocator, .{ .response = response });
@@ -1251,6 +1335,7 @@ pub const Server = struct {
 
         var result: std.json.ObjectMap = .empty;
         try result.put(response_allocator, "contents", .{ .array = contents_array });
+        try self.putModernCacheHint(response_allocator, &result, era.resourceReadHint(uri));
 
         const response = jsonrpc.createResponse(id, .{ .object = result });
         try self.sendResponse(io, allocator, .{ .response = response });
@@ -1303,6 +1388,7 @@ pub const Server = struct {
         var result: std.json.ObjectMap = .empty;
         try result.put(response_allocator, "resourceTemplates", .{ .array = templates_array });
         try pagination.maybePutNextCursor(response_allocator, &result, page, self.resource_templates.count());
+        try self.putModernCacheHint(response_allocator, &result, era.registry_hint);
 
         const response = jsonrpc.createResponse(request.id, .{ .object = result });
         try self.sendResponse(io, allocator, .{ .response = response });
@@ -1355,6 +1441,7 @@ pub const Server = struct {
         var result: std.json.ObjectMap = .empty;
         try result.put(response_allocator, "prompts", .{ .array = prompts_array });
         try pagination.maybePutNextCursor(response_allocator, &result, page, self.prompts.count());
+        try self.putModernCacheHint(response_allocator, &result, era.registry_hint);
 
         const response = jsonrpc.createResponse(request.id, .{ .object = result });
         try self.sendResponse(io, allocator, .{ .response = response });
@@ -1456,7 +1543,7 @@ pub const Server = struct {
         if (level_json != .string) {
             return self.sendInvalidParams(io, allocator, request.id, shape_error);
         }
-        const level = parseLogLevel(level_json.string) orelse {
+        const level = era.parseLogLevel(level_json.string) orelse {
             return self.sendInvalidParams(io, allocator, request.id, "Unsupported logging level");
         };
         @atomicStore(protocol.LogLevel, &self.log_level, level, .monotonic);
@@ -1472,58 +1559,6 @@ pub const Server = struct {
         try self.sendResponse(io, allocator, .{ .error_response = error_response });
     }
 
-    /// Parses log level, returning null when the field is absent.
-    fn parseLogLevel(level: []const u8) ?protocol.LogLevel {
-        // Normalize input here so downstream paths can rely on validated shape.
-        if (std.mem.eql(u8, level, "debug")) return .debug;
-        if (std.mem.eql(u8, level, "info")) return .info;
-        if (std.mem.eql(u8, level, "notice")) return .notice;
-        if (std.mem.eql(u8, level, "warning")) return .warning;
-        if (std.mem.eql(u8, level, "error")) return .@"error";
-        if (std.mem.eql(u8, level, "critical")) return .critical;
-        if (std.mem.eql(u8, level, "alert")) return .alert;
-        if (std.mem.eql(u8, level, "emergency")) return .emergency;
-        return null;
-    }
-
-    /// Parses the subset of client capabilities needed by protocol helper scaffolds.
-    fn parseClientCapabilities(value: std.json.Value) types.ClientCapabilities {
-        // Normalize input here so downstream paths can rely on validated shape.
-        if (value != .object) return .{};
-        const obj = value.object;
-        return .{
-            .roots = if (obj.get("roots")) |roots| parseRootsCapability(roots) else null,
-            .sampling = if (obj.get("sampling")) |sampling| parseSamplingCapability(sampling) else null,
-            .elicitation = if (obj.get("elicitation")) |elicitation| parseElicitationCapability(elicitation) else null,
-        };
-    }
-
-    /// Parses roots/listChanged support without retaining borrowed JSON.
-    fn parseRootsCapability(value: std.json.Value) ?types.RootsCapability {
-        if (value != .object) return .{};
-        return .{ .listChanged = if (value.object.get("listChanged")) |list_changed| list_changed == .bool and list_changed.bool else false };
-    }
-
-    /// Parses sampling support without retaining borrowed JSON.
-    fn parseSamplingCapability(value: std.json.Value) ?types.SamplingCapability {
-        if (value != .object) return .{};
-        const obj = value.object;
-        return .{
-            .context = if (obj.get("context")) |_| .{} else null,
-            .tools = if (obj.get("tools")) |_| .{} else null,
-        };
-    }
-
-    /// Parses elicitation support without retaining borrowed JSON.
-    fn parseElicitationCapability(value: std.json.Value) ?types.ElicitationCapability {
-        if (value != .object) return .{};
-        const obj = value.object;
-        return .{
-            .form = if (obj.get("form")) |_| .{} else null,
-            .url = if (obj.get("url")) |_| .{} else null,
-        };
-    }
-
     /// Handles inbound JSON-RPC notifications and updates local server state.
     pub fn handleNotification(self: *Self, io: std.Io, notification: jsonrpc.Notification, raw_payload: ?[]const u8) !void {
         var notification_correlation = self.nextCorrelation(correlation.RequestId.absent(), notification.method, null);
@@ -1535,7 +1570,12 @@ pub const Server = struct {
             .correlation = auditCorrelation(&notification_correlation),
             .payload = raw_payload,
         });
-        if (std.mem.eql(u8, notification.method, "notifications/initialized")) {
+        const modern = era.notificationIsModern(notification.params);
+        if (modern and (std.mem.eql(u8, notification.method, "notifications/initialized") or std.mem.eql(u8, notification.method, "notifications/roots/list_changed"))) {
+            // Neither exists in 2026-07-28; a modern-tagged one must not drive
+            // the legacy handshake or a roots/list round trip.
+            self.logWithCorrelation(io, &notification_correlation, "Ignoring legacy-only notification tagged with MCP 2026-07-28 _meta");
+        } else if (std.mem.eql(u8, notification.method, "notifications/initialized")) {
             // Honor the lifecycle transition only from .initializing (LOW-2). A
             // notifications/initialized that arrives before a successful
             // initialize (state == .uninitialized) — or after shutdown — must not
@@ -1792,15 +1832,26 @@ pub const Server = struct {
     /// logged to stderr and swallowed rather than propagated, so one bad write
     /// never aborts request handling. With no transport set the message is
     /// silently dropped (e.g. during teardown).
+    ///
+    /// The result of a modern (2026-07-28) request is stamped here, in one
+    /// place for every method: `resultType: "complete"` and
+    /// `_meta["io.modelcontextprotocol/serverInfo"]` (see `era.stampResult`).
+    /// Legacy results and every error response go out as built.
     pub fn sendResponse(self: *Self, io: std.Io, allocator: std.mem.Allocator, message: jsonrpc.Message) !void {
         // Keep this logic centralized so callers observe one consistent behavior path.
         if (self.transport) |t| {
-            const json = jsonrpc.serializeMessage(allocator, message) catch {
+            var stamp_arena = std.heap.ArenaAllocator.init(allocator);
+            defer stamp_arena.deinit();
+            const outbound = self.modernProjection(stamp_arena.allocator(), message) catch blk: {
+                self.logError(io, "Failed to stamp a 2026-07-28 result; sending it unstamped");
+                break :blk message;
+            };
+            const json = jsonrpc.serializeMessage(allocator, outbound) catch {
                 self.logError(io, "Failed to serialize response");
                 return;
             };
             defer allocator.free(json);
-            self.appendAudit(allocator, self.auditEventForOutboundMessage(message, json));
+            self.appendAudit(allocator, self.auditEventForOutboundMessage(outbound, json));
             // Flag a worker's own response before it can reach the client, so a
             // cancel the client sends after seeing it is classified as late.
             if (dispatch_mod.currentWorker(self)) |worker| dispatch_mod.noteResponse(worker, message);
@@ -1812,6 +1863,21 @@ pub const Server = struct {
                 return;
             };
         }
+    }
+
+    /// `message` as the client sees it: the stamped result when it answers the
+    /// modern request running on this thread, else `message` unchanged. New
+    /// containers live in `allocator` (an arena freed after the send).
+    fn modernProjection(self: *Self, allocator: std.mem.Allocator, message: jsonrpc.Message) !jsonrpc.Message {
+        const response = switch (message) {
+            .response => |value| value,
+            else => return message,
+        };
+        const active = self.activeRequestSlot().* orelse return message;
+        if (active.request_era.era != .modern) return message;
+        if (!correlation.RequestId.from(response.id).eql(active.request_id)) return message;
+        const stamped = try era.stampResult(allocator, response.result, try self.serverInfoValue(allocator));
+        return .{ .response = jsonrpc.createResponse(response.id, stamped) };
     }
 
     /// Classifies and applies an MCP cancellation notification: to the running

@@ -1,4 +1,11 @@
 //! Optional MCP client protocol helper requests.
+//!
+//! These are server-to-client JSON-RPC requests, which only the legacy era
+//! has. A modern (2026-07-28) request never gets one: that revision carries
+//! such interactions in `input_required` results (multi round-trip
+//! requests), which zigars does not implement, so a helper called while a
+//! modern request runs reports `unsupported` and the tool takes its
+//! deterministic fallback.
 const std = @import("std");
 const mcp = @import("mcp");
 
@@ -62,20 +69,29 @@ pub fn classifySamplingResponse(response: ?std.json.Value) ResponseStatus {
     return .malformed;
 }
 
-/// Returns whether the initialized client advertised elicitation support.
+/// Returns whether the initialized client advertised elicitation support
+/// (always false for a modern request; see the module comment).
 pub fn supportsElicitation(server: anytype) bool {
+    if (server.requestEra() == .modern) return false;
     return server.client_capabilities != null and server.client_capabilities.?.elicitation != null;
 }
 
-/// Returns whether the initialized client advertised sampling support.
+/// Returns whether the initialized client advertised sampling support
+/// (always false for a modern request).
 pub fn supportsSampling(server: anytype) bool {
+    if (server.requestEra() == .modern) return false;
     return server.client_capabilities != null and server.client_capabilities.?.sampling != null;
 }
 
-/// Returns whether the initialized client advertised roots support.
+/// Returns whether the initialized client advertised roots support
+/// (always false for a modern request).
 pub fn supportsRoots(server: anytype) bool {
+    if (server.requestEra() == .modern) return false;
     return server.client_capabilities != null and server.client_capabilities.?.roots != null;
 }
+
+/// Why a helper is unavailable to a modern request.
+pub const modern_unsupported_reason = "MCP 2026-07-28 requests receive no server-to-client requests and zigars does not implement input_required results; continue with the deterministic fallback";
 
 /// Classifies a roots/list response without mutating server state. Accepted iff
 /// the result carries a `roots` array (possibly empty, which is a valid "no
@@ -95,7 +111,7 @@ pub fn classifyRootsResponse(response: ?std.json.Value) ResponseStatus {
 /// deadline-bounded round trip.
 pub fn tryElicitationCreate(server: anytype, io: std.Io, allocator: std.mem.Allocator, params: std.json.Value) !std.json.Value {
     if (!supportsElicitation(server)) {
-        return fallbackValue(allocator, "elicitation", "elicitation/create");
+        return fallbackValue(allocator, "elicitation", "elicitation/create", fallbackResolution(server));
     }
     return sendClientRequestValue(server, io, allocator, "elicitation", "elicitation/create", params);
 }
@@ -104,7 +120,7 @@ pub fn tryElicitationCreate(server: anytype, io: std.Io, allocator: std.mem.Allo
 /// Returns a request descriptor when supported, else an "unsupported" fallback.
 pub fn trySamplingCreateMessage(server: anytype, io: std.Io, allocator: std.mem.Allocator, params: std.json.Value) !std.json.Value {
     if (!supportsSampling(server)) {
-        return fallbackValue(allocator, "sampling", "sampling/createMessage");
+        return fallbackValue(allocator, "sampling", "sampling/createMessage", fallbackResolution(server));
     }
     return sendClientRequestValue(server, io, allocator, "sampling", "sampling/createMessage", params);
 }
@@ -127,7 +143,7 @@ pub fn requestClientProtocol(server: anytype, io: std.Io, allocator: std.mem.All
             .supported = false,
             .used = false,
             .status = .unsupported,
-            .unavailable_reason = unsupportedProtocolReason(request.feature),
+            .unavailable_reason = if (server.requestEra() == .modern) modern_unsupported_reason else unsupportedProtocolReason(request.feature),
         };
     }
     if (server.transport == null) {
@@ -408,7 +424,7 @@ fn matchesOptionalRequestId(response_id: ?types.RequestId, expected: i64) bool {
     return if (response_id) |id| matchesRequestId(id, expected) else false;
 }
 
-fn fallbackValue(allocator: std.mem.Allocator, feature: []const u8, method: []const u8) !std.json.Value {
+fn fallbackValue(allocator: std.mem.Allocator, feature: []const u8, method: []const u8, resolution: []const u8) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var obj: std.json.ObjectMap = .empty;
     errdefer obj.deinit(allocator);
@@ -416,8 +432,14 @@ fn fallbackValue(allocator: std.mem.Allocator, feature: []const u8, method: []co
     try obj.put(allocator, "feature", .{ .string = feature });
     try obj.put(allocator, "method", .{ .string = method });
     try obj.put(allocator, "supported", .{ .bool = false });
-    try obj.put(allocator, "resolution", .{ .string = "Client did not advertise this optional MCP capability; continue with deterministic zigars arguments and structured tool results." });
+    try obj.put(allocator, "resolution", .{ .string = resolution });
     return .{ .object = obj };
+}
+
+/// `resolution` of a helper fallback for the request running now.
+fn fallbackResolution(server: anytype) []const u8 {
+    if (server.requestEra() == .modern) return modern_unsupported_reason;
+    return "Client did not advertise this optional MCP capability; continue with deterministic zigars arguments and structured tool results.";
 }
 
 /// Sends one server→client request and returns a descriptor of it (feature,

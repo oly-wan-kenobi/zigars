@@ -181,6 +181,32 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
 - Read-only tool calls start on one of two side workers instead of waiting
   behind a running command-backed call.
 
+### MCP 2026-07-28 next to 2025-11-25
+
+- One stdio process serves both protocol eras. A request that carries
+  `_meta["io.modelcontextprotocol/protocolVersion"]` needs no `initialize`:
+  its version is checked per request (an unknown one, or a 2025-era one sent
+  this way, gets `UnsupportedProtocolVersionError` -32022 listing every
+  supported version), its required `clientCapabilities` and optional
+  `clientInfo`/`logLevel` are validated (-32602 when missing or malformed),
+  and they apply to that request only. `initialize` and requests without that
+  key keep the 2025-11-25 behavior unchanged.
+- `server/discover` returns the supported versions (2026-07-28 first), the
+  capabilities a 2026-07-28 request gets (tools, resources without
+  subscriptions, prompts, completions, `extensions: {}`), the instructions,
+  and the trust manifest link.
+- 2026-07-28 results carry `resultType: "complete"` and
+  `_meta["io.modelcontextprotocol/serverInfo"]`; `tools/list` drops
+  `execution`; `tools/list`, `prompts/list`, and `resources/templates/list`
+  are public for an hour, `resources/list` private for an hour, and
+  `resources/read` private and immediately stale except the tool catalog
+  resources.
+- `ping`, `logging/setLevel`, resource subscriptions, and `tasks/*` are
+  method-not-found for 2026-07-28 requests and unchanged for 2025-era
+  sessions; a 2026-07-28 request never gets a server-to-client request
+  (elicitation and sampling fall back deterministically). The HTTP transport
+  still serves only 2025-era sessions.
+
 ### Distribution and CI
 
 - npm shim: bounded download deadlines (`ZIGARS_MCP_DOWNLOAD_TIMEOUT_MS`),

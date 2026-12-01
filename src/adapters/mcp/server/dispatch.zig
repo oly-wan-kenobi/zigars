@@ -19,6 +19,7 @@ const mcp = @import("mcp");
 const cancellation = @import("cancellation");
 
 const correlation = @import("../correlation.zig");
+const era = @import("era.zig");
 const inbox_mod = @import("inbox.zig");
 const progress_mod = @import("progress.zig");
 
@@ -37,6 +38,8 @@ pub const ActiveRequest = struct {
     method: []const u8,
     cancellable: bool,
     state: *cancellation.State,
+    /// Protocol era and per-request client declarations (modern requests).
+    request_era: era.RequestContext = .{},
 };
 
 /// Dispatcher scheduling state embedded in `Server`. Fields documented as
@@ -622,18 +625,19 @@ fn freeSideSlot(d: *State) ?*?*Worker {
     return null;
 }
 
-/// Whether a call may run on a side worker: a `tools/call` after the
-/// handshake for a registered tool whose derived `readOnlyHint` is true. Such
+/// Whether a call may run on a side worker: a servable `tools/call` (see
+/// `servable`) for a registered tool whose derived `readOnlyHint` is true. Such
 /// tools write nothing, run no command, project code, or backend (ZLS
 /// included), and do not touch ZLS document state; their handlers still run
 /// under the runtime lock, so they only overlap the main worker's blocking
 /// sections.
 fn runsAlongside(server: anytype, message: jsonrpc.Message) bool {
-    if (server.state != .ready or server.dispatch.inbox == null) return false;
+    if (server.dispatch.inbox == null) return false;
     const request = switch (message) {
         .request => |value| value,
         else => return false,
     };
+    if (!servable(server, request)) return false;
     if (!std.mem.eql(u8, request.method, "tools/call")) return false;
     const tool_name = mcp.tools.getString(request.params, "name") orelse return false;
     const tool = server.tools.get(tool_name) orelse return false;
@@ -681,17 +685,27 @@ fn spawnWorker(server: anytype, io: std.Io, allocator: std.mem.Allocator, frame:
     return worker;
 }
 
-/// A worker is used only for a cancellable `tools/call` after the handshake.
+/// A worker is used only for a cancellable `tools/call` that may run now
+/// (see `servable`).
 fn wantsWorker(server: anytype, message: jsonrpc.Message) bool {
-    if (server.state != .ready or server.dispatch.inbox == null) return false;
+    if (server.dispatch.inbox == null) return false;
     const request = switch (message) {
         .request => |value| value,
         else => return false,
     };
+    if (!servable(server, request)) return false;
     if (!std.mem.eql(u8, request.method, "tools/call")) return false;
     const tool_name = mcp.tools.getString(request.params, "name") orelse return false;
     const tool = server.tools.get(tool_name) orelse return false;
     return tool.cancellable;
+}
+
+/// Whether a request may start tool work: after the legacy handshake, or at
+/// any time when it carries the modern (2026-07-28) per-request `_meta`,
+/// which needs no handshake. An invalid modern request still gets its error
+/// from the handler on whichever thread runs it.
+fn servable(server: anytype, request: jsonrpc.Request) bool {
+    return server.state == .ready or era.declaresModern(request.params);
 }
 
 /// Thread entry points for a worker of a concrete `*Server` type.

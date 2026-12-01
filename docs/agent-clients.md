@@ -91,6 +91,43 @@ support completions can
 use `completion/complete` for workflow names, resource URIs, command names, and
 client names.
 
+## Protocol Revisions
+
+One stdio process serves both MCP eras, request by request:
+
+- **2025-11-25 and earlier** (the handshake era): the client sends
+  `initialize` and `notifications/initialized`, and the session keeps the
+  negotiated version, client capabilities, and log level. Every method
+  described in this guide is available, including `ping`, `logging/setLevel`,
+  resource subscriptions, and `tasks/*`.
+- **2026-07-28**: there is no handshake. Every request carries
+  `params._meta["io.modelcontextprotocol/protocolVersion"]` and
+  `params._meta["io.modelcontextprotocol/clientCapabilities"]` (optionally
+  `clientInfo` and `logLevel`). `server/discover` returns the supported
+  versions (2026-07-28 first, then 2025-11-25, 2025-06-18, 2025-03-26, and
+  2024-11-05), capabilities, instructions, and cache hints. Results carry
+  `resultType: "complete"` and `_meta["io.modelcontextprotocol/serverInfo"]`;
+  `tools/list`, `prompts/list`, and `resources/templates/list` are cacheable
+  for an hour and public, `resources/list` for an hour and private, and
+  `resources/read` is private and immediately stale (`ttlMs: 0`) except for
+  the tool catalog resources, which do not change while the process runs.
+
+A 2026-07-28 request may use `server/discover`, `tools/list`, `tools/call`,
+`resources/list`, `resources/read`, `resources/templates/list`,
+`prompts/list`, `prompts/get`, and `completion/complete`. Everything else,
+including `ping` and `logging/setLevel` (removed in 2026-07-28), resource
+subscriptions (zigars does not implement `subscriptions/listen`), and the
+tasks methods, is method-not-found (-32601) for that request while it keeps
+working for a handshake session. An unknown version, or a handshake-era
+version sent in `_meta`, gets `UnsupportedProtocolVersionError` (-32022)
+listing every supported version; a missing or malformed required `_meta` field
+gets -32602. A 2026-07-28 request never receives a server-to-client request,
+so the elicitation and sampling features below take their deterministic
+fallback for it. Dual-era clients find all this through `server/discover`; the
+TypeScript SDK v2 client (`@modelcontextprotocol/client` 2.4.0) negotiates
+only with `versionNegotiation: { mode: "auto" }`. The HTTP transport still requires the
+`initialize` session described below.
+
 ## Protocol Feature Fallbacks
 
 Zigars publishes richer MCP metadata when a client can use it, but keeps older

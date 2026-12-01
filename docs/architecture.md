@@ -203,9 +203,9 @@ The build has no package dependencies. The `mcp` module is the vendored subset
 of `mcp.zig` 0.0.5 under `src/adapters/mcp/protocol/`; there is no patched MCP
 server in the build graph. The first-party adapter in
 `src/adapters/mcp/server.zig` keeps zigars' supported MCP surface explicit:
-`initialize`, `ping`, tools, resources, resource subscriptions, prompts,
-completion requests, tasks, logging level, stdio transport, and loopback HTTP
-transport.
+`initialize`, `server/discover`, `ping`, tools, resources, resource
+subscriptions, prompts, completion requests, tasks, logging level, stdio
+transport, and loopback HTTP transport.
 
 The task methods are backed by retained zigars runtime jobs. `tasks/list`,
 `tasks/get`, `tasks/result`, and `tasks/cancel` expose the same bounded
@@ -233,6 +233,25 @@ the subscribed resources under the runtime lock and sends
 filesystem watcher. The HTTP transport answers every POST with one JSON body
 and has no SSE stream, so its `initialize` omits `logging` and reports
 `resources.subscribe: false`.
+
+The adapter serves two protocol eras on one stdio process
+(`src/adapters/mcp/server/era.zig`, `server/modern.zig`). A request whose
+`params._meta` carries `io.modelcontextprotocol/protocolVersion` is a
+2026-07-28 (modern) request: it needs no handshake, its version and required
+`_meta` fields are validated per request, and its client capabilities and
+client info are recorded in the request's `ActiveRequest` slot only, never in
+the session. Any other request, and always `initialize`, follows the
+2025-11-25 handshake lifecycle unchanged. Modern requests reach only
+`server/discover`, the tool, resource, prompt, and completion methods;
+`sendResponse` stamps their results with `resultType` and
+`_meta["io.modelcontextprotocol/serverInfo"]`, and the list and read handlers
+add `ttlMs`/`cacheScope`. The stdio dispatcher starts a modern `tools/call` on
+the tool worker without a handshake, and the protocol helpers report
+`unsupported` for a modern request because 2026-07-28 carries no
+server-to-client requests. `tools/list` is in registration order, the same for
+every request and every process with the same profile. The code calls the
+older era `handshake` because the architecture guard reserves the
+specification's word for it.
 
 `tools/call`, `resources/read`, and `prompts/get` are the lifetime-sensitive
 paths. zigars handlers may return owned `mcp.tools.ToolResult`,

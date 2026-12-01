@@ -318,6 +318,37 @@ test "cancellation reaches the running tool and later cancels are completed_late
     try std.testing.expectEqualStrings("completed_late", snapshot.cancellation_events[1].status);
 }
 
+test "a modern tools/call runs on the worker without a handshake and observes cancellation" {
+    // No initialize: the 2026-07-28 request carries its own _meta, so the
+    // dispatcher must still start it on the worker (where a cancel reaches it)
+    // and the reply must be stamped for the modern era.
+    var transport = initTransport(&.{
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cancellable","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+        },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2,"reason":"user stopped"}}
+        },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+        , .after_sent = "\"id\":2" },
+    }, "\"id\":3");
+    defer transport.deinit();
+    var fixture: Fixture = .{ .transport = &transport };
+    var server = Server.init(std.testing.allocator, .{ .name = "dispatch", .version = "1" });
+    defer server.deinit();
+    try addTool(&server, "cancellable", true, &fixture, cancellableTool);
+
+    try server.runWithTransport(std.testing.io, std.testing.allocator, transport.transport());
+
+    try std.testing.expect(!transport.hold_timed_out);
+    try expectSentContains(&transport, "observed-cancellation");
+    try expectSentContains(&transport, "\"resultType\":\"complete\"");
+    try expectSentContains(&transport, "\"ttlMs\":3600000");
+    try std.testing.expectEqual(server_mod.ServerState.stopped, server.state);
+    try std.testing.expect(server.client_info == null);
+}
+
 test "cancelling a queued tool call drops it without a response" {
     var transport = initTransport(&.{
         .{ .frame =

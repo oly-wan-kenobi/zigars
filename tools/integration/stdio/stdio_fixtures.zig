@@ -12,6 +12,7 @@ const coverage_config = @import("../../coverage/coverage_config.zig");
 const smoke = @import("../smoke_support.zig");
 const stdio_core_fixtures = @import("stdio_core_fixtures.zig");
 const stdio_environment_fixtures = @import("stdio_environment_fixtures.zig");
+const stdio_modern_fixtures = @import("stdio_modern_fixtures.zig");
 const stdio_protocol_fixtures = @import("stdio_protocol_fixtures.zig");
 const stdio_profile_fixtures = @import("stdio_profile_fixtures.zig");
 const stdio_runtime_ux_fixtures = @import("stdio_runtime_ux_fixtures.zig");
@@ -111,6 +112,8 @@ pub fn run(allocator: std.mem.Allocator, io: Io, self_arg0: []const u8, args: []
     try stderr_capture.expectNoLeaks(allocator, io, "stdio-fixtures");
     // A second server without --profile must register only the core profile.
     try stdio_profile_fixtures.runDefaultProfile(StdioClient, allocator, io, options.binary, options.zig_path, workspace);
+    // A third server serves only MCP 2026-07-28 requests, with no handshake.
+    try stdio_modern_fixtures.runModernEra(StdioClient, allocator, io, options.binary, options.zig_path, workspace);
     try stdoutWrite(io, "stdio fixtures ok\n");
 }
 
@@ -499,6 +502,30 @@ pub const StdioClient = struct {
                 if (parsed.value.object.get("error")) |_| return error.McpError;
                 const result = parsed.value.object.get("result").?;
                 return jsonStringifyAlloc(self.allocator, result, .{ .whitespace = .minified });
+            }
+        }
+    }
+
+    /// Sends a JSON-RPC request like `request`, but returns the whole
+    /// response frame (result or error) minified, so error codes and data
+    /// can be asserted. The caller frees the returned slice.
+    pub fn requestFrame(self: *StdioClient, method: []const u8, params: ?[]const u8) ![]u8 {
+        const id = self.next_id;
+        self.next_id += 1;
+        const payload = if (params) |p|
+            try std.fmt.allocPrint(self.allocator, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"{s}\",\"params\":{s}}}\n", .{ id, method, p })
+        else
+            try std.fmt.allocPrint(self.allocator, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"{s}\"}}\n", .{ id, method });
+        defer self.allocator.free(payload);
+        try self.write(payload);
+        while (true) {
+            const line = try self.readLine();
+            defer self.allocator.free(line);
+            const parsed = try std.json.parseFromSlice(JsonValue, self.allocator, line, .{});
+            defer parsed.deinit();
+            const response_id = parsed.value.object.get("id") orelse continue;
+            if (response_id == .integer and response_id.integer == id) {
+                return jsonStringifyAlloc(self.allocator, parsed.value, .{ .whitespace = .minified });
             }
         }
     }
