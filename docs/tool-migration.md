@@ -9,7 +9,7 @@ the message names the replacement call and `error.data` carries it as
 `retired_tool`, `replacement`, `replacement_arguments`, and `note`, so a client
 can retry without reading this page.
 
-The registered tool count drops from 304 to 274. Use the table below to
+The registered tool count drops from 304 to 271. Use the table below to
 rewrite each old call. Arguments not listed in the "Replacement call" column
 keep their old names and meaning. Every merged tool validates its selector
 argument and rejects unknown values with an argument error that names the
@@ -67,6 +67,9 @@ arguments.
 | `zig_diagnostics_all` `{file, content}` | `zig_diagnostics` `{file, content}` | It called the `zig_diagnostics` handler under another name: the same ZLS pull diagnostics with the `zig ast-check` fallback. |
 | `zig_failure_history` `{history, path, limit}` | `zigars_validation_history` `{"view":"failures", history, path, limit}` | Same history parse and `recurring_failures`/`run_count` payload, now with `kind: "zigars_validation_history"` and `view: "failures"`. |
 | `zig_test_flake_history` `{history, path, limit}` | `zigars_validation_history` `{"view":"flakes", history, path, limit}` | Same `flakes`, `confidence`, and `limitations` payload, now with `kind: "zigars_validation_history"` and `view: "flakes"`. |
+| `zig_std_signature` `{name, limit}` | `zig_std_item` `{"mode":"signature", name, limit}` | Same evidence envelope (`name`, `signature`, `source`, `confidence`, `limitations`), now with `kind: "zig_std_item"` and `mode: "signature"`. |
+| `zig_langref_item` `{query, limit}` | `zig_lang_ref_search` `{"mode":"item", query, limit}` | Same evidence envelope (`query`, `item`, `confidence`, `limitations`) and the same smaller default limit, now with `kind: "zig_lang_ref_search"` and `mode: "item"`. |
+| `zig_project_docs_query` `{query, scope, autodoc, limit}` | `zig_docs_query` `{query, scope, autodoc, limit}` | It called the `zig_docs_query` handler under another name; only `kind` changes. |
 | `zigars_capability_match` `{goal, error, diff, limit}` | `zigars_next_action` `{"mode":"match", goal, limit}` | Same ranked `matches`, `confidence`, and `limitations`, now with `kind: "zigars_next_action"` and `mode: "match"`. `goal` is required: pass error or diff text as `goal` (the old tool used `error` or `diff` only when `goal` was absent). |
 | `zigars_tool_sequence_plan` `{goal, error, diff, changed_files}` | `zigars_next_action` `{"mode":"sequence", goal, changed_files}` | Same `sequence` and `stop_condition`, now with `kind: "zigars_next_action"` and `mode: "sequence"`. Pass error or diff text as `goal`. |
 | `zigars_handoff_pack` `{goal, changed_files, diff, validation, last_error}` | `zigars_session_snapshot` `{"handoff":true, goal, changed_files, diff, validation, last_error}` | Same pack (`snapshot`, `recommended_next_steps`, `portable`, `limitations`), now with `kind: "zigars_session_snapshot"` and `handoff: true`. The embedded `snapshot.kind` is `zigars_session_snapshot` instead of `zigars_handoff_pack`. |

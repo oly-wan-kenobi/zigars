@@ -171,10 +171,9 @@ test "removed diagnostics wait_ms and timeout_ms are rejected as unknown" {
     try std.testing.expect(try unknownArgRejected("zig_diagnostics", "timeout_ms", .{ .integer = 1000 }));
 }
 
-test "advertised autodoc is honored on both docs query tools" {
-    // The shared docsQueryTool reads autodoc; both query tools must advertise it.
+test "advertised autodoc is honored on the docs query tool" {
+    // docsQueryTool reads autodoc, so zig_docs_query must advertise it.
     try std.testing.expect(try advertisedArgAccepted("zig_docs_query", "autodoc", .{ .string = "[]" }));
-    try std.testing.expect(try advertisedArgAccepted("zig_project_docs_query", "autodoc", .{ .string = "[]" }));
 }
 
 test "advertised filter is honored on test-event tools and failure fusion" {

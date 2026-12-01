@@ -39,8 +39,8 @@ concerns route to their own skills so this one stays sharp.
    - `build.zig.zon` hash mismatch — switch to `zigars-zon-hash-sync`.
 5. For `build.zig` API changes (build steps, options, package definitions,
    install/output declarations), check the active version's docs with
-   `zig_lang_ref_search`, `zig_langref_item`, and `zig_std_signature`
-   before editing.
+   `zig_lang_ref_search` (including `mode: "item"`) and `zig_std_item` with
+   `mode: "signature"` before editing.
 6. For non-IO stdlib re-paths (e.g. `std.fmt`, `std.heap`, `std.debug`
    reorganizations across releases), use `zig_std_search` and
    `zig_std_item` to confirm the new path before updating call sites.

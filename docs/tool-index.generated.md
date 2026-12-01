@@ -40,7 +40,7 @@ Keywords: `zls`, `lsp`, `diagnostics`, `hover`, `definition`, `references`, `com
 
 ### docs
 
-Tools: `zig_builtin_list`, `zig_builtin_doc`, `zig_std_search`, `zig_std_item`, `zig_lang_ref_search`, `zig_docs_index_build`, `zig_docs_query`, `zig_std_signature`, `zig_langref_item`, `zig_autodoc_ingest`, `zig_project_docs_query`, `zig_doc_example_check`, `zig_snippet_check`, `zig_readme_command_check`
+Tools: `zig_builtin_list`, `zig_builtin_doc`, `zig_std_search`, `zig_std_item`, `zig_lang_ref_search`, `zig_docs_index_build`, `zig_docs_query`, `zig_autodoc_ingest`, `zig_doc_example_check`, `zig_snippet_check`, `zig_readme_command_check`
 
 Keywords: `docs`, `stdlib`, `builtin`, `langref`, `language reference`, `autodoc`, `snippet`, `readme examples`
 
@@ -182,7 +182,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - ingest CI failure evidence: prefer `zig_ci_ingest, zig_ci_repro_plan, zig_ci_failure_map`
 - plan release readiness: prefer `zig_release_plan, zig_semver_suggest, zig_release_notes_draft, zig_release_evidence_pack`
 - manage public API lifecycle evidence: prefer `zig_api_baseline_init, zig_api_check, zig_api_docs_diff`
-- verify docs examples and snippets: prefer `zig_docs_query, zig_project_docs_query, zig_doc_example_check, zig_snippet_check, zig_readme_command_check`
+- verify docs examples and snippets: prefer `zig_docs_query, zig_doc_example_check, zig_snippet_check, zig_readme_command_check`
 - audit dependency and security evidence: prefer `zig_dependency_update_plan, zig_dependency_fetch_check, zig_dependency_lock_audit, zig_sbom, zig_osv_scan, zig_zat_scan, zig_dependency_security_report, zig_dependency_provenance`
 - manage build.zig.zon dependencies: prefer `zig_zon_dep_sync, zig_deps_add, zig_deps_remove, zig_deps_upgrade, zig_dependency_migrate`
 - find symbol information: prefer `zig_hover, zig_definition, zig_references, zig_document_symbols`
@@ -303,8 +303,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_insertion_sites`: required `topic: string`; optional `path: string`, `limit: integer`
 - `zig_io_migration_scan`: optional `path: string`, `limit: integer`, `migration: string`
 - `zig_junit`: optional `file: string`, `filter: string`, `args: string`, `timeout_ms: integer`
-- `zig_lang_ref_search`: required `query: string`; optional `limit: integer`, `output_format: string`
-- `zig_langref_item`: required `query: string`; optional `limit: integer`
+- `zig_lang_ref_search`: required `query: string`; optional `mode: string`, `limit: integer`, `output_format: string`
 - `zig_leak_triage`: optional `text: string`, `path: string`, `limit: integer`
 - `zig_libfuzzer_run`: required `command: string`; optional `output: string`, `apply: boolean`, `timeout_ms: integer`
 - `zig_lint_baseline`: required `findings: string`; optional `baseline: string`, `output: string`, `apply: boolean`
@@ -332,7 +331,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_profile_plan`: optional `binary: string`, `platform: string`, `output_prefix: string`
 - `zig_profile_regression`: optional `comparison: string`, `backend: string`, `command: string`, `threshold_pct: integer`
 - `zig_profile_run`: required `command: string`; optional `apply: boolean`, `timeout_ms: integer`
-- `zig_project_docs_query`: required `query: string`; optional `scope: string`, `autodoc: string`, `limit: integer`
 - `zig_qemu_test`: optional `target: string`, `targets: string`, `command: string`, `binary: string`, `qemu_path: string`, `apply: boolean`, `timeout_ms: integer`
 - `zig_readme_command_check`: optional `path: string`, `content: string`, `limit: integer`
 - `zig_references`: required `file: string`, `line: integer`, `character: integer`; optional `content: string`, `include_declaration: boolean`
@@ -357,9 +355,8 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_signature_help`: required `file: string`, `line: integer`, `character: integer`; optional `content: string`
 - `zig_snippet_check`: required `content: string`
 - `zig_static_fusion`: required `query: string`; optional `zlint_findings: string`, `zwanzig_findings: string`, `limit: integer`
-- `zig_std_item`: required `name: string`; optional `limit: integer`, `output_format: string`
+- `zig_std_item`: required `name: string`; optional `mode: string`, `limit: integer`, `output_format: string`
 - `zig_std_search`: required `query: string`; optional `limit: integer`, `output_format: string`
-- `zig_std_signature`: required `name: string`; optional `limit: integer`
 - `zig_symbol_dossier`: required `symbol: string`; optional `limit: integer`
 - `zig_symbolize`: required `path: string`; optional `baseline: string`, `objdump_path: string`, `dwarfdump_path: string`, `symbolizer_path: string`, `addresses: string`, `apply: boolean`, `timeout_ms: integer`
 - `zig_target_matrix_plan`: optional `targets: string`, `steps: string`
@@ -567,7 +564,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_io_migration_scan`: `pure_analysis` read-only analysis
 - `zig_junit`: `dynamic_command` runtime-dependent backend plan
 - `zig_lang_ref_search`: `pure_analysis` read-only analysis
-- `zig_langref_item`: `pure_analysis` read-only analysis
 - `zig_leak_triage`: `pure_analysis` read-only analysis
 - `zig_libfuzzer_run`: `apply_gated_mutation` preview/apply mutation
 - `zig_lint_baseline`: `workspace_artifact` explicit workspace artifact
@@ -595,7 +591,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_profile_plan`: `pure_analysis` read-only analysis
 - `zig_profile_regression`: `pure_analysis` read-only analysis
 - `zig_profile_run`: `apply_gated_mutation` preview/apply mutation
-- `zig_project_docs_query`: `pure_analysis` read-only analysis
 - `zig_qemu_test`: `apply_gated_mutation` preview/apply mutation
 - `zig_readme_command_check`: `pure_analysis` read-only analysis
 - `zig_references`: `zls_request` `textDocument/references`
@@ -623,7 +618,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_static_fusion`: `pure_analysis` read-only analysis
 - `zig_std_item`: `pure_analysis` read-only analysis
 - `zig_std_search`: `pure_analysis` read-only analysis
-- `zig_std_signature`: `pure_analysis` read-only analysis
 - `zig_symbol_dossier`: `pure_analysis` read-only analysis
 - `zig_symbolize`: `apply_gated_mutation` preview/apply mutation
 - `zig_target_matrix_plan`: `pure_analysis` read-only analysis

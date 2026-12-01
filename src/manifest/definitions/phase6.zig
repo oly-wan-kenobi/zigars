@@ -162,26 +162,8 @@ pub const zig_docs_index_build = tool(.{
 
 /// Query the local docs index across workspace docs, README, source comments, stdlib, and language-reference evidence.
 pub const zig_docs_query = tool(.{
-    .description = "Query the local docs index across workspace docs, README, source comments, stdlib, and language-reference evidence.",
+    .description = "Query workspace README, docs files, and source comments (scope workspace, docs, src, or all), plus optional inline autodoc text, with provenance and confidence fields. For stdlib or language-reference lookups use zig_std_item or zig_lang_ref_search.",
     .input_schema = schemaWithHints(&.{ .{ "query", "string", true }, .{ "scope", "string", false }, .{ "autodoc", "string", false }, .{ "limit", "integer", false } }, &.{docs_scope_hint}),
-    .read_only = true,
-    .group = .docs,
-    .plan = .{ .pure_analysis = docs_plan },
-});
-
-/// Look up a Zig stdlib declaration signature with source-scan provenance and explicit limitations.
-pub const zig_std_signature = tool(.{
-    .description = "Look up a Zig stdlib declaration signature with source-scan provenance and explicit limitations.",
-    .input_schema = schema(&.{ .{ "name", "string", true }, .{ "limit", "integer", false } }),
-    .read_only = true,
-    .group = .docs,
-    .plan = .{ .pure_analysis = docs_plan },
-});
-
-/// Look up a language reference item with source/completeness metadata and no-result guidance.
-pub const zig_langref_item = tool(.{
-    .description = "Look up a language reference item in the installed langref or the bundled langref of the project Zig release (0.16 or 0.17), with source, version, completeness metadata, and no-result guidance.",
-    .input_schema = schema(&.{ .{ "query", "string", true }, .{ "limit", "integer", false } }),
     .read_only = true,
     .group = .docs,
     .plan = .{ .pure_analysis = docs_plan },
@@ -191,15 +173,6 @@ pub const zig_langref_item = tool(.{
 pub const zig_autodoc_ingest = tool(.{
     .description = "Ingest a project autodoc artifact or inline JSON/text into searchable project-doc evidence.",
     .input_schema = schema(&.{ .{ "path", "string", false }, .{ "content", "string", false }, .{ "limit", "integer", false } }),
-    .read_only = true,
-    .group = .docs,
-    .plan = .{ .pure_analysis = docs_plan },
-});
-
-/// Query project README/docs/source-comment/autodoc evidence with provenance and confidence fields.
-pub const zig_project_docs_query = tool(.{
-    .description = "Query project README/docs/source-comment/autodoc evidence with provenance and confidence fields.",
-    .input_schema = schemaWithHints(&.{ .{ "query", "string", true }, .{ "scope", "string", false }, .{ "autodoc", "string", false }, .{ "limit", "integer", false } }, &.{docs_scope_hint}),
     .read_only = true,
     .group = .docs,
     .plan = .{ .pure_analysis = docs_plan },

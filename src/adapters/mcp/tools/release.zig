@@ -149,29 +149,47 @@ pub fn zigStdSearch(allocator: std.mem.Allocator, context: app_context.ReleaseDo
 }
 
 /// Handles MCP `zig_std_item` requests by delegating to app logic and shaping owned results/errors.
+/// mode=matches (default) lists exact declaration-name matches as text or
+/// JSON; mode=signature returns the first match's signature in an evidence
+/// envelope.
 pub fn zigStdItem(allocator: std.mem.Allocator, context: app_context.ReleaseDocsContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const name = argString(args, "name") orelse return mcp_errors.missingArgument(allocator, "zig_std_item", "name", "string");
+    const mode = argString(args, "mode") orelse "matches";
+    if (std.mem.eql(u8, mode, "signature")) return stdSignature(allocator, context, args, name);
+    if (!std.mem.eql(u8, mode, "matches")) return mcp_errors.invalidArgument(allocator, "zig_std_item", "mode", "one of matches, signature", mode, "Set mode to matches (declaration-name matches) or signature (first match's signature with evidence), or omit it.");
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
     const result = docs_usecases.stdItem(scratch, context, name, normalizedLimit(args, "limit", docs_usecases.default_std_limit)) catch |err| return docsError(allocator, "zig_std_item", "std_item", "scan_std_sources", "search_failed", err, name, "Confirm the Zig standard-library directory is readable, then retry with a fully qualified std item.");
-    const value = stdItemValue(scratch, result) catch return error.OutOfMemory;
-    if (wantsJson(args)) return mcp_result.structured(allocator, value);
+    var value = stdItemValue(scratch, result) catch return error.OutOfMemory;
+    if (wantsJson(args)) {
+        value.object.put(scratch, "mode", .{ .string = "matches" }) catch return error.OutOfMemory;
+        return mcp_result.structured(allocator, value);
+    }
     const output = stdItemTextFromValue(scratch, value) catch return error.OutOfMemory;
     return structuredText(allocator, "zig_std_item", output);
 }
 
 /// Handles MCP `zig_lang_ref_search` requests by delegating to app logic and shaping owned results/errors.
+/// mode=search (default) returns ranked langref matches as text or JSON;
+/// mode=item returns them under `item` in a language-reference evidence
+/// envelope.
 pub fn zigLangRefSearch(allocator: std.mem.Allocator, context: app_context.ReleaseDocsContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const query = argString(args, "query") orelse return mcp_errors.missingArgument(allocator, "zig_lang_ref_search", "query", "string");
+    const mode = argString(args, "mode") orelse "search";
+    if (std.mem.eql(u8, mode, "item")) return langrefItem(allocator, context, args, query);
+    if (!std.mem.eql(u8, mode, "search")) return mcp_errors.invalidArgument(allocator, "zig_lang_ref_search", "mode", "one of search, item", mode, "Set mode to search (ranked langref search) or item (language-reference item evidence), or omit it.");
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
     const result = docs_usecases.langrefSearch(scratch, context, query, normalizedLimit(args, "limit", docs_usecases.default_std_limit)) catch |err| return docsError(allocator, "zig_lang_ref_search", "search_langref", "scan_langref", "search_failed", err, query, "Confirm the Zig language reference is readable, then retry with a narrower query if needed.");
-    const value = langrefValue(scratch, result) catch return error.OutOfMemory;
-    if (wantsJson(args)) return mcp_result.structured(allocator, value);
+    var value = langrefValue(scratch, result) catch return error.OutOfMemory;
+    if (wantsJson(args)) {
+        value.object.put(scratch, "mode", .{ .string = "search" }) catch return error.OutOfMemory;
+        return mcp_result.structured(allocator, value);
+    }
     const output = langrefTextFromValue(scratch, value) catch return error.OutOfMemory;
     return structuredText(allocator, "zig_lang_ref_search", output);
 }
@@ -192,44 +210,38 @@ pub fn zigDocsQuery(allocator: std.mem.Allocator, context: app_context.ReleaseDo
     return docsQueryTool(allocator, context, args, "zig_docs_query", query);
 }
 
-/// Handles MCP `zig_project_docs_query` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigProjectDocsQuery(allocator: std.mem.Allocator, context: app_context.ReleaseDocsContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    const query = argString(args, "query") orelse return mcp_errors.missingArgument(allocator, "zig_project_docs_query", "query", "project docs query");
-    return docsQueryTool(allocator, context, args, "zig_project_docs_query", query);
-}
-
-/// Handles MCP `zig_std_signature` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigStdSignature(allocator: std.mem.Allocator, context: app_context.ReleaseDocsContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const name = argString(args, "name") orelse return mcp_errors.missingArgument(allocator, "zig_std_signature", "name", "stdlib item name");
+/// `zig_std_item` mode=signature: the first declaration match's signature in
+/// an evidence envelope, with the full match payload under `source`.
+fn stdSignature(allocator: std.mem.Allocator, context: app_context.ReleaseDocsContext, args: ?std.json.Value, name: []const u8) mcp.tools.ToolError!mcp.tools.ToolResult {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const result = docs_usecases.stdItem(scratch, context, name, normalizedLimit(args, "limit", docs_usecases.default_std_limit)) catch |err| return docsBackendError(allocator, "zig_std_signature", "std_item", err, name);
+    const result = docs_usecases.stdItem(scratch, context, name, normalizedLimit(args, "limit", docs_usecases.default_std_limit)) catch |err| return docsBackendError(allocator, "zig_std_item", "std_item", err, name);
     const source = stdItemValue(scratch, result) catch return error.OutOfMemory;
     var obj = std.json.ObjectMap.empty;
-    try putBase(scratch, &obj, "zig_std_signature", "Local Zig stdlib source declaration scan", "medium", &.{
+    try putBase(scratch, &obj, "zig_std_item", "Local Zig stdlib source declaration scan", "medium", &.{
         "Signatures come from source scanning, not rendered autodoc or semantic type resolution.",
     });
+    try obj.put(scratch, "mode", .{ .string = "signature" });
     try obj.put(scratch, "name", .{ .string = name });
     try obj.put(scratch, "signature", .{ .string = if (result.matches.len > 0) result.matches[0].snippet else "" });
     try obj.put(scratch, "source", source);
     return mcp_result.structured(allocator, .{ .object = obj });
 }
 
-/// Handles MCP `zig_langref_item` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigLangrefItem(allocator: std.mem.Allocator, context: app_context.ReleaseDocsContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const query = argString(args, "query") orelse return mcp_errors.missingArgument(allocator, "zig_langref_item", "query", "language reference item query");
+/// `zig_lang_ref_search` mode=item: the langref matches under `item` in an
+/// evidence envelope, with a smaller default limit than mode=search.
+fn langrefItem(allocator: std.mem.Allocator, context: app_context.ReleaseDocsContext, args: ?std.json.Value, query: []const u8) mcp.tools.ToolError!mcp.tools.ToolResult {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const result = docs_usecases.langrefSearch(scratch, context, query, normalizedLimit(args, "limit", docs_usecases.default_langref_item_limit)) catch |err| return docsBackendError(allocator, "zig_langref_item", "langref_item", err, query);
+    const result = docs_usecases.langrefSearch(scratch, context, query, normalizedLimit(args, "limit", docs_usecases.default_langref_item_limit)) catch |err| return docsBackendError(allocator, "zig_lang_ref_search", "langref_item", err, query);
     const item = langrefValue(scratch, result) catch return error.OutOfMemory;
     var obj = std.json.ObjectMap.empty;
-    try putBase(scratch, &obj, "zig_langref_item", "Installed langref or bundled fallback search", "medium", &.{
+    try putBase(scratch, &obj, "zig_lang_ref_search", "Installed langref or bundled fallback search", "medium", &.{
         "Result quality depends on installed langref availability; fallback data is intentionally partial.",
     });
+    try obj.put(scratch, "mode", .{ .string = "item" });
     try obj.put(scratch, "query", .{ .string = query });
     try obj.put(scratch, "item", item);
     return mcp_result.structured(allocator, .{ .object = obj });

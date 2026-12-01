@@ -176,10 +176,13 @@ test "release docs adapters exercise public wrappers through ports" {
     var signature_args = std.json.ObjectMap.empty;
     defer signature_args.deinit(allocator);
     try signature_args.put(allocator, "name", .{ .string = "std.mem.Allocator" });
+    try signature_args.put(allocator, "mode", .{ .string = "signature" });
     try expectStdScan(&toolchain, &scanner, "release_docs.std_item", std_source);
-    const signature = try release.zigStdSignature(allocator, context, .{ .object = signature_args });
+    const signature = try release.zigStdItem(allocator, context, .{ .object = signature_args });
     defer mcp_result.deinitToolResult(allocator, signature);
-    try expectStructuredKind(signature, "zig_std_signature");
+    try expectStructuredKind(signature, "zig_std_item");
+    try std.testing.expectEqualStrings("signature", signature.structuredContent.?.object.get("mode").?.string);
+    try std.testing.expect(signature.structuredContent.?.object.get("source").? == .object);
 
     const langref_probe = "Zig Language Reference";
     const langref_html =
@@ -205,10 +208,13 @@ test "release docs adapters exercise public wrappers through ports" {
     var langref_item_args = std.json.ObjectMap.empty;
     defer langref_item_args.deinit(allocator);
     try langref_item_args.put(allocator, "query", .{ .string = "Pointer" });
+    try langref_item_args.put(allocator, "mode", .{ .string = "item" });
     try expectLangref(&toolchain, &scanner, langref_probe, langref_html);
-    const langref_item = try release.zigLangrefItem(allocator, context, .{ .object = langref_item_args });
+    const langref_item = try release.zigLangRefSearch(allocator, context, .{ .object = langref_item_args });
     defer mcp_result.deinitToolResult(allocator, langref_item);
-    try expectStructuredKind(langref_item, "zig_langref_item");
+    try expectStructuredKind(langref_item, "zig_lang_ref_search");
+    try std.testing.expectEqualStrings("item", langref_item.structuredContent.?.object.get("mode").?.string);
+    try std.testing.expect(langref_item.structuredContent.?.object.get("item").? == .object);
 
     var index_args = std.json.ObjectMap.empty;
     defer index_args.deinit(allocator);
@@ -237,9 +243,9 @@ test "release docs adapters exercise public wrappers through ports" {
     try project_query_args.put(allocator, "autodoc", .{ .string = "Autodoc match" });
     try scanner.expectWorkspaceScan(.{ .max_files = docs_domain.default_path_scan_limit, .provenance = "release_docs.workspace_docs_scan" }, &.{"README.md"});
     try workspace.expectRead(.{ .path = "README.md", .max_bytes = docs_domain.std_source_read_limit, .provenance = "release_docs.workspace_docs_read" }, "No match\n");
-    const project_query = try release.zigProjectDocsQuery(allocator, context, .{ .object = project_query_args });
+    const project_query = try release.zigDocsQuery(allocator, context, .{ .object = project_query_args });
     defer mcp_result.deinitToolResult(allocator, project_query);
-    try expectStructuredKind(project_query, "zig_project_docs_query");
+    try expectStructuredKind(project_query, "zig_docs_query");
 
     var autodoc_args = std.json.ObjectMap.empty;
     defer autodoc_args.deinit(allocator);

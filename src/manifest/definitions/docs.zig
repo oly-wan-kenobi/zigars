@@ -24,7 +24,29 @@ pub const zig_builtin_list = tool(.{ .description = "List the Zig builtins of th
 pub const zig_builtin_doc = tool(.{ .description = "Search the Zig builtins of the project toolchain (installed BuiltinFn.zig names or the bundled 0.16/0.17 catalog) by name; reports renames such as @intFromEnum to @backingInt and builtins that exist only in another Zig release. Set output_format=json for source, release selection, query, limit, result-count, no-result, and ranking metadata.", .input_schema = schemaWithHints(&.{ .{ "query", "string", true }, .{ "limit", "integer", false }, .{ "output_format", "string", false } }, &.{output_format_hint}), .read_only = true, .group = .docs, .plan = .{ .pure_analysis = docs_plan } });
 /// Search local Zig stdlib .zig source files; results note that this is source scanning, not rendered stdlib docs.
 pub const zig_std_search = tool(.{ .description = "Search local Zig stdlib .zig source files; this is source scanning, not rendered stdlib documentation. Set output_format=json for source-scan provenance, query, limit, result-count, no-result, and ranking metadata.", .input_schema = schemaWithHints(&.{ .{ "query", "string", true }, .{ "limit", "integer", false }, .{ "output_format", "string", false } }, &.{output_format_hint}), .read_only = true, .group = .docs, .plan = .{ .pure_analysis = docs_plan } });
-/// Look up exact Zig stdlib declaration-name matches in local .zig source; not rendered stdlib documentation.
-pub const zig_std_item = tool(.{ .description = "Look up exact Zig stdlib declaration-name matches in local .zig source; not rendered stdlib documentation. Set output_format=json for source-scan provenance, query, limit, result-count, no-result, and ranking metadata.", .input_schema = schemaWithHints(&.{ .{ "name", "string", true }, .{ "limit", "integer", false }, .{ "output_format", "string", false } }, &.{output_format_hint}), .read_only = true, .group = .docs, .plan = .{ .pure_analysis = docs_plan } });
-/// Search installed langref HTML or the bundled langref of the project Zig release.
-pub const zig_lang_ref_search = tool(.{ .description = "Search the installed langref HTML (including a release archive doc/langref.html) or the bundled partial langref of the project Zig release (0.16 or 0.17); text includes source, version, and completeness metadata. Set output_format=json for source, release selection, query, limit, result-count, no-result, and ranking metadata.", .input_schema = schemaWithHints(&.{ .{ "query", "string", true }, .{ "limit", "integer", false }, .{ "output_format", "string", false } }, &.{output_format_hint}), .read_only = true, .group = .docs, .plan = .{ .pure_analysis = docs_plan } });
+/// Look up exact Zig stdlib declaration-name matches in local .zig source
+/// (mode=matches), or the first match as a signature evidence envelope
+/// (mode=signature); not rendered stdlib documentation.
+pub const zig_std_item = tool(.{
+    .description = "Look up exact Zig stdlib declaration-name matches in local .zig source; not rendered stdlib documentation. mode=matches (default) lists the matches (set output_format=json for source-scan provenance, query, limit, result-count, no-result, and ranking metadata); mode=signature returns the first match's signature in a structured evidence envelope with confidence and limitations.",
+    .input_schema = schemaWithHints(&.{ .{ "name", "string", true }, .{ "mode", "string", false }, .{ "limit", "integer", false }, .{ "output_format", "string", false } }, &.{
+        fieldHint("mode", .{ .description = "Lookup: \"matches\" (default) declaration-name matches; \"signature\" the first match's signature with evidence and limitations (always JSON).", .default_string = "matches", .enum_values = &.{ "matches", "signature" } }),
+        output_format_hint,
+    }),
+    .read_only = true,
+    .group = .docs,
+    .plan = .{ .pure_analysis = docs_plan },
+});
+/// Search installed langref HTML or the bundled langref of the project Zig
+/// release (mode=search), or return the matches as a language-reference item
+/// evidence envelope (mode=item).
+pub const zig_lang_ref_search = tool(.{
+    .description = "Search the installed langref HTML (including a release archive doc/langref.html) or the bundled partial langref of the project Zig release (0.16 or 0.17). mode=search (default) returns text with source, version, and completeness metadata (set output_format=json for source, release selection, query, limit, result-count, no-result, and ranking metadata); mode=item returns the best language-reference matches under `item` in a structured evidence envelope with confidence and limitations.",
+    .input_schema = schemaWithHints(&.{ .{ "query", "string", true }, .{ "mode", "string", false }, .{ "limit", "integer", false }, .{ "output_format", "string", false } }, &.{
+        fieldHint("mode", .{ .description = "Lookup: \"search\" (default) ranked langref search; \"item\" language-reference item evidence envelope (always JSON, fewer matches by default).", .default_string = "search", .enum_values = &.{ "search", "item" } }),
+        output_format_hint,
+    }),
+    .read_only = true,
+    .group = .docs,
+    .plan = .{ .pure_analysis = docs_plan },
+});

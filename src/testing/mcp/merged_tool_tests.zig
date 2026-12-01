@@ -226,6 +226,15 @@ const cases = [_]Case{
     .{ .id = .zigars_next_action, .args = "{\"mode\":\"guess\",\"goal\":\"x\"}", .expect_error = true, .checks = &.{
         .{ "field", "mode" },
     } },
+    .{ .id = .zig_std_item, .args = "{\"name\":\"std.mem.eql\",\"mode\":\"bogus\"}", .expect_error = true, .checks = &.{
+        .{ "field", "mode" },
+    } },
+    // The fixture has no Zig toolchain, so the std and langref lookups
+    // themselves are covered by release_tests with fake scanners; only the
+    // selector validation runs here.
+    .{ .id = .zig_lang_ref_search, .args = "{\"query\":\"defer\",\"mode\":\"bogus\"}", .expect_error = true, .checks = &.{
+        .{ "field", "mode" },
+    } },
     // The fixture's zig path does not exist, so the job fails to spawn; the
     // result still reports the job, the selector echo, and the events page.
     .{ .id = .zigars_job_start, .args = "{\"command\":\"fmt-check\",\"file\":\"src/root.zig\",\"include_events\":true}", .checks = &.{
@@ -296,6 +305,8 @@ test "merged tool selector arguments are advertised enums" {
         .{ .zigars_impact, "mode", "semantic" },
         .{ .zigars_validation_history, "view", "runs" },
         .{ .zigars_next_action, "mode", "route" },
+        .{ .zig_std_item, "mode", "matches" },
+        .{ .zig_lang_ref_search, "mode", "search" },
     };
     for (selectors) |selector| {
         const meta = manifest.entryFor(selector[0]).meta;

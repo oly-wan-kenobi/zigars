@@ -73,10 +73,10 @@ pub fn run(allocator: std.mem.Allocator, io: Io, port: u16, expected: JsonValue,
 
     try assertToolFields(allocator, io, port, 151, "zig_docs_index_build", &.{ str("scope", "docs"), intv("limit", 1) }, expected, "phase6_docs_index_build_paths", scenario_count);
     try assertToolFields(allocator, io, port, 152, "zig_docs_query", &.{ str("query", "zigars"), str("scope", "all"), intv("limit", 1) }, expected, "phase6_docs_query_paths", scenario_count);
-    try assertToolFields(allocator, io, port, 153, "zig_std_signature", &.{ str("name", "std.mem.eql"), intv("limit", 1) }, expected, "phase6_std_signature_paths", scenario_count);
-    try assertToolFields(allocator, io, port, 154, "zig_langref_item", &.{ str("query", "defer"), intv("limit", 1) }, expected, "phase6_langref_item_paths", scenario_count);
+    try assertToolFields(allocator, io, port, 153, "zig_std_item", &.{ str("mode", "signature"), str("name", "std.mem.eql"), intv("limit", 1) }, expected, "phase6_std_signature_paths", scenario_count);
+    try assertToolFields(allocator, io, port, 154, "zig_lang_ref_search", &.{ str("mode", "item"), str("query", "defer"), intv("limit", 1) }, expected, "phase6_langref_item_paths", scenario_count);
     try assertToolFields(allocator, io, port, 155, "zig_autodoc_ingest", &.{ str("content", autodoc_json), intv("limit", 5) }, expected, "phase6_autodoc_ingest_paths", scenario_count);
-    try assertToolFields(allocator, io, port, 156, "zig_project_docs_query", &.{ str("query", "FixtureSymbol"), str("scope", "docs"), str("autodoc", "FixtureSymbol docs"), intv("limit", 5) }, expected, "phase6_project_docs_query_paths", scenario_count);
+    try assertToolFields(allocator, io, port, 156, "zig_docs_query", &.{ str("query", "FixtureSymbol"), str("scope", "docs"), str("autodoc", "FixtureSymbol docs"), intv("limit", 5) }, expected, "phase6_project_docs_query_paths", scenario_count);
     try assertToolFields(allocator, io, port, 157, "zig_doc_example_check", &.{str("content", docs_example)}, expected, "phase6_doc_example_check_paths", scenario_count);
     try assertToolFields(allocator, io, port, 158, "zig_snippet_check", &.{str("content", "pub fn bad() void { const x = ; _ = x; }")}, expected, "phase6_snippet_check_paths", scenario_count);
     try assertToolFields(allocator, io, port, 159, "zig_readme_command_check", &.{str("content", readme_commands)}, expected, "phase6_readme_command_check_paths", scenario_count);

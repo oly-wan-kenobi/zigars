@@ -487,12 +487,12 @@ proofs.
 
 Docs-oracle tools expose local documentation evidence without network access.
 `zig_docs_index_build` and `zig_docs_query` scan README, docs files, and source
-comments with source-family labels and skipped-file counts. `zig_std_signature`
-and `zig_langref_item` wrap local Zig stdlib and language-reference lookup with
-the same evidence/limitations envelope. `zig_autodoc_ingest` normalizes supplied
-autodoc JSON or text into response-local entries, and
-`zig_project_docs_query` can query that inline autodoc together with workspace
-docs.
+comments with source-family labels and skipped-file counts; its `autodoc`
+argument adds inline autodoc text to the query. `zig_std_item` with
+`mode: "signature"` and `zig_lang_ref_search` with `mode: "item"` wrap local
+Zig stdlib and language-reference lookup in the same evidence/limitations
+envelope. `zig_autodoc_ingest` normalizes supplied autodoc JSON or text into
+response-local entries.
 
 Example-validation tools parse text but do not execute it.
 `zig_doc_example_check` extracts fenced Zig snippets from supplied docs content
