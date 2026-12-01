@@ -624,12 +624,23 @@ pub const workflow_permission_rules = [_]WorkflowPermissionRule{
         },
     },
     .{
+        // Read-only build job, separate attest/publish jobs behind the release
+        // environment, no persisted checkout credentials, lockfile installs
+        // without lifecycle scripts, and provenance for every release asset.
         .path = ".github/workflows/release.yml",
         .required = &.{
-            "permissions:",
+            "permissions: {}",
+            "contents: read",
             "contents: write",
             "id-token: write",
             "attestations: write",
+            "environment: release",
+            "persist-credentials: false",
+            "ci --ignore-scripts",
+            "dist/assets/*.mcpb",
+            "dist/assets/zigars-checksums.txt",
+            "zigars-sbom.spdx.json",
+            "--provenance",
         },
     },
 };

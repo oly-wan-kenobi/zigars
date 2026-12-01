@@ -204,16 +204,17 @@ MCPB build tooling lives in `packages/@zigars/mcpb/`. It consumes the
 `server/zigars.exe`, README/LICENSE files, and `.mcpbignore`, then runs:
 
 ```sh
-npm --prefix packages/@zigars/mcpb ci
+npm --prefix packages/@zigars/mcpb ci --ignore-scripts
 npm --prefix packages/@zigars/mcpb run pack
 ```
 
 The package is TypeScript and supports both npm/Node and Bun. The npm path
 compiles `src/build.ts` to `dist/build.js`; the Bun path runs
 `bun run --cwd packages/@zigars/mcpb pack:bun` directly against the TypeScript
-source. The scripts use the current npm-published MCPB CLI package
-`@anthropic-ai/mcpb`; `mcpb` and `@modelcontextprotocol/mcpb` are not published
-npm package names at the time of this plan. The pack step validates each
+source. The scripts run the npm-published MCPB CLI package
+`@anthropic-ai/mcpb` (`mcpb` and `@modelcontextprotocol/mcpb` are not published
+npm package names at the time of this plan), installed as an exact-version
+devDependency from the committed lockfiles rather than fetched at run time. The pack step validates each
 manifest, writes the `.mcpb` files under `dist/assets`, runs `mcpb info`, and
 writes `zigars-mcpb-checksums.txt` with SHA-256 hashes for registry
 `fileSha256` values.
@@ -374,7 +375,7 @@ Remaining before or after publication of a given version:
    VS Code, Gemini CLI, and one generic MCP JSON client.
 8. Produce `zigars-darwin-universal.mcpb`, `zigars-linux-x64.mcpb`, and
    `zigars-windows-x64.mcpb` from verified release binaries with
-   `npm --prefix packages/@zigars/mcpb ci && npm --prefix packages/@zigars/mcpb run pack`.
+   `npm --prefix packages/@zigars/mcpb ci --ignore-scripts && npm --prefix packages/@zigars/mcpb run pack`.
 9. Inspect `dist/assets/zigars-mcpb-checksums.txt` and copy the final hash of
    each published `.mcpb` into MCP Registry `fileSha256` metadata.
 10. Smoke-test MCPB installation in Claude Desktop on each package platform that

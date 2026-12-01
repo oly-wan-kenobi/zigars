@@ -5,26 +5,55 @@ on:
     tags:
       - "v*.*.*"
 
-permissions:
-  contents: write
-  id-token: write
-  attestations: write
+# Every job declares its own permissions. The build job runs the repository's
+# build scripts and third-party tooling with a read-only token; attestation,
+# the GitHub release upload, and npm publishing run in separate jobs that only
+# consume the build job's artifacts and run no repository build code.
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
-    name: Publish release
+  build:
+    name: Build and verify release assets
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout
-        # actions/checkout@v4
+        # actions/checkout@v4.3.1
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+
+      # Generated before anything is built or installed, so the SBOM describes
+      # the tagged source tree: the committed npm lockfiles, the GitHub Actions
+      # the workflows use, and any other manifest syft recognizes. The zigars
+      # binary has no Zig package dependencies (NOTICE.md lists vendored code).
+      - name: Generate SBOM (SPDX)
+        # anchore/sbom-action@v0.24.4
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56
+        with:
+          path: .
+          format: spdx-json
+          output-file: ${{ runner.temp }}/zigars-sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
 
       - name: Setup Zig
-        # mlugg/setup-zig@v2
+        # mlugg/setup-zig@v2.2.1
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
         with:
           version: 0.17.1
+
+      - name: Setup Node
+        # actions/setup-node@v4.1.0
+        uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af
+        with:
+          node-version: 22
 
       - name: Install kcov
         run: bash .github/scripts/install-kcov.sh
@@ -37,13 +66,18 @@ jobs:
             echo "::error::build.zig.zon version ${zig_version} does not match tag ${tag_version}"
             exit 1
           fi
-          for pkg in packages/@zigars/mcp packages/@zigars/skills; do
-            pkg_version="$(node -p "require('./${pkg}/package.json').version")"
-            if [ "${pkg_version}" != "${tag_version}" ]; then
-              echo "::error::${pkg} version ${pkg_version} does not match tag ${tag_version}"
+          for manifest in packages/@zigars/mcp/package.json packages/@zigars/skills/package.json packages/@zigars/mcpb/package.json server.json; do
+            manifest_version="$(node -p "require('./${manifest}').version")"
+            if [ "${manifest_version}" != "${tag_version}" ]; then
+              echo "::error::${manifest} version ${manifest_version} does not match tag ${tag_version}"
               exit 1
             fi
           done
+          registry_package_version="$(node -p "require('./server.json').packages[0].version")"
+          if [ "${registry_package_version}" != "${tag_version}" ]; then
+            echo "::error::server.json npm package version ${registry_package_version} does not match tag ${tag_version}"
+            exit 1
+          fi
 
       - name: Release gate
         run: zig build release-check
@@ -56,21 +90,109 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y llvm
 
+      # The MCPB CLI is a pinned devDependency installed from the lockfile, and
+      # dependency lifecycle scripts never run.
       - name: Install MCPB package dependencies
-        run: npm --prefix packages/@zigars/mcpb ci
+        run: npm --prefix packages/@zigars/mcpb ci --ignore-scripts
 
       - name: Build MCPB bundles
         run: npm --prefix packages/@zigars/mcpb run pack
 
-      - name: Attest release archives
-        if: ${{ !github.event.repository.private }}
+      - name: Test and pack npm packages
+        run: |
+          (cd packages/@zigars/mcp && npm ci --ignore-scripts && npm run test:node)
+          # The tests rebuilt dist/ from src/; the committed output must match.
+          git diff --exit-code -- packages/@zigars/mcp/dist
+          (cd packages/@zigars/skills && npm ci --ignore-scripts && npm test)
+          mkdir -p dist/npm
+          npm pack --ignore-scripts --pack-destination dist/npm ./packages/@zigars/mcp ./packages/@zigars/skills
+          ls -l dist/npm
+
+      - name: Stage SBOM with release assets
+        run: cp "${RUNNER_TEMP}/zigars-sbom.spdx.json" dist/assets/zigars-sbom.spdx.json
+
+      - name: Upload release assets
+        # actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-assets
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            dist/assets/*.tar.gz
+            dist/assets/*.mcpb
+            dist/assets/zigars-checksums.txt
+            dist/assets/zigars-mcpb-checksums.txt
+            dist/assets/zigars-sbom.spdx.json
+
+      - name: Upload npm packages
+        # actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: npm-packages
+          if-no-files-found: error
+          retention-days: 7
+          path: dist/npm/*.tgz
+
+  attest:
+    name: Attest release assets
+    needs: build
+    # GitHub attestations need a public repository (or a plan that supports
+    # them); user-owned private repositories skip this job.
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Download release assets
+        # actions/download-artifact@v4.3.0
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: release-assets
+          path: dist/assets
+
+      - name: Attest archives, MCPB bundles, checksum files, and SBOM
         # actions/attest-build-provenance@v4.1.0
         uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32
         with:
-          subject-checksums: dist/assets/zigars-checksums.txt
+          subject-path: |
+            dist/assets/*.tar.gz
+            dist/assets/*.mcpb
+            dist/assets/zigars-checksums.txt
+            dist/assets/zigars-mcpb-checksums.txt
+            dist/assets/zigars-sbom.spdx.json
+
+  release:
+    name: Publish GitHub release
+    needs: [build, attest]
+    # Runs after a successful attestation, or when attestation was skipped
+    # because the repository is private.
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.attest.result == 'success' || needs.attest.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    # Add required reviewers to the `release` environment (Settings >
+    # Environments) to make publication wait for a human approval.
+    environment: release
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        # actions/checkout@v4.3.1
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+
+      - name: Download release assets
+        # actions/download-artifact@v4.3.0
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: release-assets
+          path: dist/assets
 
       - name: Upload GitHub release
-        # softprops/action-gh-release@v2
+        # softprops/action-gh-release@v2.6.2
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
         with:
           files: |
@@ -78,39 +200,72 @@ jobs:
             dist/assets/*.mcpb
             dist/assets/zigars-checksums.txt
             dist/assets/zigars-mcpb-checksums.txt
+            dist/assets/zigars-sbom.spdx.json
 
       # Gate npm publish on the release actually being installable: confirm the
       # uploaded GitHub release exposes every archive the shim resolves for each
       # supported host target and that each archive matches zigars-checksums.txt.
-      # This closes the window where the package version is publishable but its
-      # download targets are missing or corrupt. Runs only when public, since the
-      # check fetches the release assets over unauthenticated HTTPS.
+      # Runs only when public, since the check fetches the release assets over
+      # unauthenticated HTTPS.
       - name: Verify published release assets
         if: ${{ !github.event.repository.private }}
         env:
           TAG: ${{ github.ref_name }}
         run: node .github/scripts/verify-release-assets.mjs
 
-      # npm publishing runs after the GitHub release upload so the shim's
-      # download target (release archives + zigars-checksums.txt) exists the
-      # moment the package version becomes installable. Requires the NPM_TOKEN
-      # repository secret (granular automation token with publish access to the
-      # @zigars scope). npm provenance needs a public repository, so publishing
-      # is skipped while the repository is private, like attestation above.
+  # npm publishing runs after the GitHub release upload so the shim's download
+  # target (release archives + zigars-checksums.txt) exists the moment the
+  # package version becomes installable. It publishes the exact tarballs the
+  # build job tested.
+  #
+  # Authentication: npm trusted publishing (OIDC; npm >= 11.5.1) is tried
+  # first. Configure a trusted publisher for @zigars/mcp and @zigars/skills on
+  # npmjs.com with repository oly-wan-kenobi/zigars, workflow release.yml, and
+  # environment release. Until then npm falls back to the NPM_TOKEN secret (a
+  # granular token with publish access to the @zigars scope) exposed as
+  # NODE_AUTH_TOKEN; delete that secret once trusted publishing works. npm
+  # provenance needs a public repository, so publishing is skipped while the
+  # repository is private.
+  publish-npm:
+    name: Publish npm packages
+    needs: [build, release]
+    if: ${{ !cancelled() && !github.event.repository.private && needs.release.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Download npm packages
+        # actions/download-artifact@v4.3.0
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: npm-packages
+          path: dist/npm
+
       - name: Setup Node for npm publish
-        if: ${{ !github.event.repository.private }}
         # actions/setup-node@v4.1.0
         uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
 
+      - name: Install npm with trusted publishing support
+        run: |
+          npm install --global --ignore-scripts npm@11.6.2
+          npm --version
+
       - name: Publish npm packages
-        if: ${{ !github.event.repository.private }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          (cd packages/@zigars/mcp && npm install && npm run test:node)
-          (cd packages/@zigars/skills && npm test)
-          (cd packages/@zigars/mcp && npm publish --provenance --access public)
-          (cd packages/@zigars/skills && npm publish --provenance --access public)
+          shopt -s nullglob
+          tarballs=(dist/npm/zigars-mcp-*.tgz dist/npm/zigars-skills-*.tgz)
+          if [ "${#tarballs[@]}" -ne 2 ]; then
+            echo "::error::expected the @zigars/mcp and @zigars/skills tarballs, found: ${tarballs[*]}"
+            exit 1
+          fi
+          for tarball in "${tarballs[@]}"; do
+            npm publish "${tarball}" --provenance --access public --ignore-scripts
+          done

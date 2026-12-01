@@ -6,9 +6,11 @@ It consumes the ReleaseSafe archives produced by `zig build dist` and writes
 
 The current MCPB CLI package on npm is `@anthropic-ai/mcpb`; `mcpb` and
 `@modelcontextprotocol/mcpb` are not published package names at the time this
-tooling was added. The TypeScript build script shells through npm or Bun to run
-`@anthropic-ai/mcpb@2.1.2`, so maintainers do not need a global MCPB CLI
-install.
+tooling was added. `@anthropic-ai/mcpb` is an exact-version devDependency
+(`2.1.2`) locked by `package-lock.json` and `bun.lock`. The build script runs
+that locally installed CLI with the runtime that runs the script, refuses to
+run when the installed version differs from the pin, and never downloads a CLI
+at run time, so maintainers do not need a global MCPB CLI install.
 
 ## Artifact Strategy
 
@@ -63,7 +65,7 @@ From the repository root:
 
 ```sh
 zig build dist
-npm --prefix packages/@zigars/mcpb ci
+npm --prefix packages/@zigars/mcpb ci --ignore-scripts
 npm --prefix packages/@zigars/mcpb run pack
 ```
 
@@ -71,7 +73,7 @@ The npm/Node path compiles `src/build.ts` to `dist/build.js` before running.
 Bun can run the same TypeScript source directly:
 
 ```sh
-bun --cwd packages/@zigars/mcpb install
+bun --cwd packages/@zigars/mcpb install --frozen-lockfile --ignore-scripts
 bun run --cwd packages/@zigars/mcpb pack:bun
 ```
 
