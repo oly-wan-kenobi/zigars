@@ -72,6 +72,14 @@ back against that one instance: `server-initialize`, `ping`,
 `completion-complete`, `tools-list`, `resources-list`, `prompts-list`, and
 `dns-rebinding-protection`.
 
+zigars requires `Authorization: Bearer <token>` on every HTTP request by
+default, and the conformance CLI has no option to send a header, so the
+scenario server runs with `--http-no-auth`. The bearer gate is checked first,
+as the `zigars-bearer-auth` result: a second server started with
+`--http-token-file` must answer 401 with `WWW-Authenticate: Bearer
+realm="zigars"` without the token, add `error="invalid_token"` for a wrong
+token, and answer 200 with the right one.
+
 Three scenarios are skipped on purpose. zigars advertises `logging` and
 `resources.subscribe` only over stdio, because its HTTP transport answers each
 POST with one JSON body and has no SSE stream to carry `notifications/message`

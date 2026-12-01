@@ -559,6 +559,10 @@ pub const Server = struct {
 
     /// Options for running the server
     pub const HttpRunConfig = http_runner.RunConfig;
+    /// Authentication the HTTP transport enforces.
+    pub const HttpAuth = http_runner.Auth;
+    /// Callback run once the HTTP listener is bound.
+    pub const HttpBoundHook = http_runner.BoundHook;
 
     /// Transport choices supported by the standalone server loop.
     pub const RunOptions = union(enum) {

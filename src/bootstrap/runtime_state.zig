@@ -2,6 +2,7 @@
 //! App use cases receive a projected Context snapshot, never a direct pointer to App.
 const std = @import("std");
 
+const app_context = @import("../app/context.zig");
 const app_ports = @import("../app/ports.zig");
 const child_env_mod = @import("../infra/process/child_env.zig");
 const config_mod = @import("config.zig");
@@ -59,6 +60,10 @@ pub const App = struct {
     /// test process environment and untrusted commands get an empty one.
     child_env: ?child_env_mod.ChildEnv = null,
     temp_counter: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    /// HTTP bearer-token posture (mode, token source, token file path) for
+    /// the trust manifest and HTTP status. Borrows bootstrap/http_auth.zig
+    /// state that outlives the runtime; never holds the token.
+    http_auth: app_context.HttpAuthView = .{},
 
     /// Releases runtime-owned caches, ZLS state, and parsed configuration.
     /// Deinit order matches reverse dependency: caches before ZLS state before config.

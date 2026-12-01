@@ -53,7 +53,7 @@ test("skips the values of every value-taking server flag", () => {
       ["--transport", "stdio", flag, "--transport", "--workspace", "/tmp/example"],
     );
   }
-  for (const flag of ["--audit-log", "--audit-log-mode", "--profile", "--backend-path", "--extra-zig-path", "--zlint-path"]) {
+  for (const flag of ["--audit-log", "--audit-log-mode", "--profile", "--backend-path", "--extra-zig-path", "--zlint-path", "--http-token-file"]) {
     assert.equal(VALUE_TAKING_FLAGS.has(flag), true, `${flag} missing from VALUE_TAKING_FLAGS`);
   }
 });
@@ -61,6 +61,16 @@ test("skips the values of every value-taking server flag", () => {
 test("boolean server flags do not consume the next argument", () => {
   assert.equal(hasTransport(["--inherit-env", "--transport", "http"]), true);
   assert.equal(hasTransport(["--allow-broad-workspace", "--transport", "http"]), true);
+  assert.equal(hasTransport(["--http-no-auth", "--transport", "http"]), true);
+  assert.equal(VALUE_TAKING_FLAGS.has("--http-no-auth"), false);
+});
+
+test("the HTTP token file path is never mistaken for a transport flag", () => {
+  assert.equal(hasTransport(["--http-token-file", "--transport"]), false);
+  assert.deepEqual(
+    normalizeZigarsArgs(["--transport", "http", "--http-token-file", "/run/user/1000/zigars.token"]),
+    ["--transport", "http", "--http-token-file", "/run/user/1000/zigars.token"],
+  );
 });
 
 // Reads the server's usage text so a new value-taking flag in

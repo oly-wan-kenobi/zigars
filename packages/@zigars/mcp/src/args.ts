@@ -14,6 +14,7 @@ export const VALUE_TAKING_FLAGS: ReadonlySet<string> = new Set([
   "--diff-folded-path",
   "--host",
   "--port",
+  "--http-token-file",
   "--timeout-ms",
   "--audit-log",
   "--audit-log-mode",

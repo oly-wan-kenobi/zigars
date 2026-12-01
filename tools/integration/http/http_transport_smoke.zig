@@ -1,14 +1,17 @@
 //! Streamable HTTP transport contract smoke (MCP 2025-11-25). Drives the
 //! `transport_cases` matrix from the HTTP smoke fixture over raw sockets —
-//! status codes, headers, body framing, the session and protocol-version gate,
-//! and the Origin/Host/media-type rejections — then checks that a second
-//! `initialize` opens an independent session that DELETE ends.
+//! status codes, headers, body framing, the bearer-token gate, the session and
+//! protocol-version gate, and the Origin/Host/media-type rejections — then
+//! checks that a second `initialize` opens an independent session that DELETE
+//! ends.
 //!
 //! A case builds `<method> / HTTP/1.1` with `Host` (default `127.0.0.1:{port}`),
-//! its `headers`, body framing (`length` with an optional `content_length`
-//! override, `chunked`, or `none`), and `Connection: close`; `raw` sends bytes
-//! verbatim. Header, host, and `contains` templates expand `{session}` (the
-//! recorded smoke session) and `{port}`. The reply must start with
+//! `Authorization: Bearer <token>` (the smoke server's per-launch token;
+//! `"auth": false` leaves it out), its `headers`, body framing (`length` with
+//! an optional `content_length` override, `chunked`, or `none`), and
+//! `Connection: close`; `raw` sends bytes verbatim. Header, host, and
+//! `contains` templates expand `{session}` (the recorded smoke session),
+//! `{port}`, and `{token}` (the bearer token). The reply must start with
 //! `HTTP/1.1 <status> ` and contain every `contains` needle.
 
 const std = @import("std");
@@ -75,6 +78,10 @@ fn buildRequest(allocator: std.mem.Allocator, port: u16, case: JsonValue) ![]u8 
     try w.print("{s} / HTTP/1.1\r\nHost: ", .{stringField(case, "method") orelse "POST"});
     try writeTemplate(w, stringField(case, "host") orelse "127.0.0.1:{port}", port);
     try w.writeAll("\r\n");
+    const send_token = if (case.object.get("auth")) |auth| auth != .bool or auth.bool else true;
+    if (send_token) {
+        if (smoke.httpBearerToken()) |token| try w.print("Authorization: Bearer {s}\r\n", .{token});
+    }
     if (case.object.get("headers")) |headers| {
         if (headers != .array) return error.AssertionFailed;
         for (headers.array.items) |header| {
@@ -98,7 +105,7 @@ fn buildRequest(allocator: std.mem.Allocator, port: u16, case: JsonValue) ![]u8 
     return out.toOwnedSlice();
 }
 
-/// Writes `template`, expanding `{session}` and `{port}`.
+/// Writes `template`, expanding `{session}`, `{port}`, and `{token}`.
 fn writeTemplate(w: *Io.Writer, template: []const u8, port: u16) !void {
     var rest = template;
     while (std.mem.indexOfScalar(u8, rest, '{')) |open| {
@@ -110,6 +117,9 @@ fn writeTemplate(w: *Io.Writer, template: []const u8, port: u16) !void {
         } else if (std.mem.startsWith(u8, tail, "{port}")) {
             try w.print("{d}", .{port});
             rest = tail["{port}".len..];
+        } else if (std.mem.startsWith(u8, tail, "{token}")) {
+            try w.writeAll(smoke.httpBearerToken() orelse return error.AssertionFailed);
+            rest = tail["{token}".len..];
         } else {
             try w.writeByte('{');
             rest = tail[1..];
@@ -146,6 +156,7 @@ fn sessionRequest(allocator: std.mem.Allocator, io: Io, port: u16, method: []con
     defer out.deinit();
     const w = &out.writer;
     try w.print("{s} / HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\n", .{ method, port });
+    if (smoke.httpBearerToken()) |token| try w.print("Authorization: Bearer {s}\r\n", .{token});
     if (session) |id| try w.print("Mcp-Session-Id: {s}\r\n", .{id});
     if (body.len > 0) try w.print("Content-Type: application/json\r\nContent-Length: {d}\r\n", .{body.len});
     try w.print("Connection: close\r\n\r\n{s}", .{body});

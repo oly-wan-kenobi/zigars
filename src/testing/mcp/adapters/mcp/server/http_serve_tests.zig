@@ -3,10 +3,12 @@
 //! missing session or bad protocol version, 404 for an unknown session, 403 for
 //! a foreign Origin, 415 for a non-JSON media type, 405 with Allow, 413),
 //! independent sessions with DELETE, chunked bodies, idle-connection deadlines,
-//! backpressure at the connection cap, and a clean stop on `shutdown`.
+//! backpressure at the connection cap, a clean stop on `shutdown`, and the
+//! bearer-token gate (401 with `WWW-Authenticate`) when authentication is on.
 
 const std = @import("std");
 
+const http_auth = @import("../../../../../adapters/mcp/server/http_auth.zig");
 const http_runner = @import("../../../../../adapters/mcp/server/http_runner.zig");
 const server_mod = @import("../../../../../adapters/mcp/server.zig");
 
@@ -27,6 +29,12 @@ const Running = struct {
     result: ?anyerror = null,
     task: ?Io.Future(void) = null,
     port: u16 = 0,
+    /// Authentication the server enforces; most tests run without it.
+    auth: http_runner.Auth = .disabled,
+    /// Whole header lines `stop` sends with `shutdown` (the bearer token).
+    stop_headers: []const u8 = "",
+    /// Port the post-bind hook received.
+    bound_port: u16 = 0,
 
     fn start(self: *Running, io: Io, timeouts: http_runner.Timeouts) !void {
         self.task = try io.concurrent(serveTask, .{ self, io, timeouts });
@@ -40,11 +48,18 @@ const Running = struct {
         http_runner.serve(&self.server, io, std.testing.allocator, .{
             .host = "127.0.0.1",
             .port = 0,
+            .auth = self.auth,
             .timeouts = timeouts,
+            .on_bound = .{ .context = self, .call = onBound },
             .on_listen = &self.notice,
         }) catch |err| {
             self.result = err;
         };
+    }
+
+    fn onBound(context: *anyopaque, port: u16) anyerror!void {
+        const self: *Running = @ptrCast(@alignCast(context));
+        self.bound_port = port;
     }
 
     /// Cancels a server a failed test left running, so the test runner can exit.
@@ -57,7 +72,7 @@ const Running = struct {
     fn stop(self: *Running, io: Io, session: []const u8) !void {
         var attempts: usize = 0;
         while (true) : (attempts += 1) {
-            const reply = try post(io, self.port, session, "",
+            const reply = try post(io, self.port, session, self.stop_headers,
                 \\{"jsonrpc":"2.0","id":99,"method":"shutdown"}
             );
             defer std.testing.allocator.free(reply);
@@ -334,4 +349,102 @@ test "connections beyond the cap wait for a slot instead of failing" {
     }
     try expectPost(io, port, session, "", ping_body, 200);
     try running.stop(io, session);
+}
+
+const test_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const auth_line = "Authorization: Bearer " ++ test_token ++ "\r\n";
+
+fn expectChallenge(response: []const u8, challenge: []const u8) !void {
+    try expectStatus(response, 401);
+    const value = headerValue(response, "WWW-Authenticate") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings(challenge, value);
+    try std.testing.expect(std.mem.indexOf(u8, bodyOf(response), "Unauthorized") != null);
+}
+
+test "http transport requires the bearer token on every request when auth is on" {
+    const io = std.testing.io;
+    var running: Running = .{
+        .server = .init(std.testing.allocator, .{ .name = "test-server", .version = "1.0.0" }),
+        .auth = .{ .bearer = .fromToken(test_token) },
+        .stop_headers = auth_line,
+    };
+    defer running.server.deinit();
+    try running.start(io, .{ .idle_ms = 300, .body_ms = 2_000, .write_ms = 2_000 });
+    defer running.abort(io);
+    const port = running.port;
+    try std.testing.expectEqual(port, running.bound_port);
+
+    // No credential: 401 with a bare challenge, before the method or body is looked at.
+    {
+        const reply = try post(io, port, "", "", initialize_body);
+        defer std.testing.allocator.free(reply);
+        try expectChallenge(reply, http_auth.challenge_missing);
+    }
+    {
+        const request = try std.fmt.allocPrint(std.testing.allocator, "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\nConnection: close\r\n\r\n", .{port});
+        defer std.testing.allocator.free(request);
+        const reply = try roundTrip(io, port, request);
+        defer std.testing.allocator.free(reply);
+        try expectChallenge(reply, http_auth.challenge_missing);
+    }
+    // Another scheme counts as no bearer credential.
+    {
+        const reply = try post(io, port, "", "Authorization: Basic dXNlcjpwYXNz\r\n", initialize_body);
+        defer std.testing.allocator.free(reply);
+        try expectChallenge(reply, http_auth.challenge_missing);
+    }
+    // A wrong, empty, or repeated credential is an invalid token.
+    const invalid_cases = [_][]const u8{
+        "Authorization: Bearer " ++ test_token[0..63] ++ "0\r\n",
+        "Authorization: Bearer " ++ test_token[1..] ++ "\r\n",
+        "Authorization: Bearer\r\n",
+        auth_line ++ auth_line,
+    };
+    for (invalid_cases) |extra| {
+        const reply = try post(io, port, "", extra, initialize_body);
+        defer std.testing.allocator.free(reply);
+        try expectChallenge(reply, http_auth.challenge_invalid);
+    }
+
+    // The token opens a session; the scheme name is case-insensitive.
+    const session = blk: {
+        const reply = try post(io, port, "", "authorization: bearer " ++ test_token ++ "\r\n", initialize_body);
+        defer std.testing.allocator.free(reply);
+        try expectStatus(reply, 200);
+        const id = headerValue(reply, "Mcp-Session-Id") orelse return error.TestUnexpectedResult;
+        break :blk try std.testing.allocator.dupe(u8, id);
+    };
+    defer std.testing.allocator.free(session);
+    try expectPost(io, port, session, auth_line, ping_body, 200);
+    // Every request needs it, including ones inside an open session.
+    try expectPost(io, port, session, "", ping_body, 401);
+    // Host and Origin are still checked first.
+    try expectPost(io, port, session, auth_line ++ "Origin: http://localhost:5173\r\n", ping_body, 403);
+    // DELETE needs the token too.
+    {
+        const request = try std.fmt.allocPrint(std.testing.allocator, "DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\nMcp-Session-Id: {s}\r\nConnection: close\r\n\r\n", .{ port, session });
+        defer std.testing.allocator.free(request);
+        const reply = try roundTrip(io, port, request);
+        defer std.testing.allocator.free(reply);
+        try expectChallenge(reply, http_auth.challenge_missing);
+    }
+    try running.stop(io, session);
+}
+
+test "a failing post-bind hook stops serve with its error" {
+    const io = std.testing.io;
+    var server: Server = .init(std.testing.allocator, .{ .name = "test-server", .version = "1.0.0" });
+    defer server.deinit();
+    const Hook = struct {
+        fn fail(_: *anyopaque, _: u16) anyerror!void {
+            return error.TokenFileUnwritable;
+        }
+    };
+    var context: u8 = 0;
+    try std.testing.expectError(error.TokenFileUnwritable, http_runner.serve(&server, io, std.testing.allocator, .{
+        .host = "127.0.0.1",
+        .port = 0,
+        .auth = .disabled,
+        .on_bound = .{ .context = &context, .call = Hook.fail },
+    }));
 }

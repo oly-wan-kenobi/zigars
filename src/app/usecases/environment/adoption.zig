@@ -33,6 +33,9 @@ const max_evidence_bytes = 16 * 1024 * 1024;
 const default_config_output = ".zigars-cache/adoption/zigars-mcp.json";
 const default_conformance_input = ".zigars-cache/backend-conformance/report.json";
 const default_conformance_output = ".zigars-cache/adoption/conformance-report.json";
+/// Header value generated HTTP client configs send; the client fills the
+/// variable with the server's bearer token (src/domain/http_auth.zig).
+const http_authorization_header = "Bearer ${ZIGARS_HTTP_TOKEN}";
 
 /// Carries source evidence data across use case and port boundaries.
 const SourceEvidence = struct {
@@ -569,13 +572,22 @@ fn configContent(allocator: std.mem.Allocator, a: *App, client: []const u8, tran
         try server.put(allocator, "args", try support.argvValue(allocator, argv[1..]));
         try server.put(allocator, "transport", .{ .string = transport });
         try server.put(allocator, "workspace", .{ .string = a.workspace.root });
-        if (std.mem.eql(u8, transport, "http")) try server.put(allocator, "url", .{ .string = try std.fmt.allocPrint(allocator, "http://{s}:{d}", .{ a.config.host, a.config.port }) });
+        const http = std.mem.eql(u8, transport, "http");
+        if (http) {
+            try server.put(allocator, "url", .{ .string = try std.fmt.allocPrint(allocator, "http://{s}:{d}", .{ a.config.host, a.config.port }) });
+            var headers = std.json.ObjectMap.empty;
+            try headers.put(allocator, "Authorization", .{ .string = http_authorization_header });
+            try server.put(allocator, "headers", .{ .object = headers });
+        }
         try servers.put(allocator, "zigars", .{ .object = server });
         // mcp-json, claude-json, and gemini-json all nest servers under
         // "mcpServers" (Gemini CLI's ~/.gemini/settings.json uses it too).
         try root.put(allocator, "mcpServers", .{ .object = servers });
         try root.put(allocator, "generated_for", .{ .string = client });
-        try root.put(allocator, "notes", .{ .string = "Review paths before use; zigars does not install backend tools." });
+        try root.put(allocator, "notes", .{ .string = if (http)
+            try std.fmt.allocPrint(allocator, "Review paths before use; zigars does not install backend tools. Every HTTP request needs Authorization: Bearer <token>: set ZIGARS_HTTP_TOKEN to the token zigars writes to {s}/http-{d}.token at each launch, or start zigars with --http-token-file <path> for a fixed token.", .{ a.workspace.cache_root, a.config.port })
+        else
+            "Review paths before use; zigars does not install backend tools." });
         return stringifyAlloc(allocator, .{ .object = root }, .{ .whitespace = .indent_2 });
     }
     if (std.mem.eql(u8, kind, "codex-toml")) return codexTomlContent(allocator, a, transport, server_path);
@@ -1025,6 +1037,9 @@ test "adoption client config and smoke plans cover apply writes and timeout prev
     const generated = try zigarsClientConfigGenerate(&app, allocator, .{ .object = config_args });
     try std.testing.expect(generated.value.object.get("applied").?.bool);
     try std.testing.expect(std.mem.indexOf(u8, generated.value.object.get("content").?.string, "http://127.0.0.1:9090") != null);
+    // Generated HTTP configs carry the bearer header and say where the token is.
+    try std.testing.expect(std.mem.indexOf(u8, generated.value.object.get("content").?.string, "\"Authorization\": \"Bearer ${ZIGARS_HTTP_TOKEN}\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, generated.value.object.get("content").?.string, "/work/.zigars-cache/http-9090.token") != null);
 
     const markdown = try configContent(allocator, &app, "claude", "stdio", "markdown", "zigars");
     try std.testing.expect(std.mem.indexOf(u8, markdown, "Client: claude") != null);

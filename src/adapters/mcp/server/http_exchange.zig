@@ -2,7 +2,8 @@
 //! (MCP 2025-11-25 sessions and 2026-07-28 session-less requests): the request
 //! gate, body framing, session resolution, and the JSON-RPC dispatch.
 //!
-//! Gate order: loopback `Host` and same-origin `Origin` (403), method (405 with
+//! Gate order: loopback `Host` and same-origin `Origin` (403), the bearer
+//! token (401 with `WWW-Authenticate`, see http_auth.zig), method (405 with
 //! `Allow`), JSON media type (415), body framing and size (411/400/413). A POST
 //! body that is not JSON-RPC is answered with the server's parse error (400).
 //! A 2026-07-28 message (per-request `_meta`, or a 2026-07-28
@@ -37,6 +38,7 @@ pub const allowed_methods = "POST, DELETE";
 /// JSON-RPC error bodies (no `id`) for transport-level rejections.
 pub const bodies = struct {
     pub const forbidden = rpcError(-32000, "Forbidden: Host must be a loopback host and Origin, when sent, must be this server's own origin");
+    pub const unauthorized = rpcError(-32000, "Unauthorized: send Authorization: Bearer <token>; zigars prints the path of the file holding the token on stderr at startup");
     pub const method_not_allowed = rpcError(-32000, "Method Not Allowed: POST JSON-RPC messages and DELETE to end a session; this server offers no SSE stream");
     pub const unsupported_media_type = rpcError(-32000, "Unsupported Media Type: Content-Type must be application/json");
     pub const unsupported_encoding = rpcError(-32000, "Unsupported Media Type: Content-Encoding is not supported");
@@ -62,6 +64,8 @@ pub const Reply = struct {
     session_id: ?[]const u8 = null,
     /// Send the `Allow` header (405 replies).
     allow: bool = false,
+    /// `WWW-Authenticate` challenge (401 replies).
+    www_authenticate: ?[]const u8 = null,
     /// The connection may serve another request: false whenever the request
     /// body was not consumed, so a rejected upload is never read to its end.
     keep_alive: bool = true,
@@ -71,9 +75,12 @@ pub const Reply = struct {
 /// connection may carry another request. `runner` provides the server, the
 /// session table, the dispatch lock, and the connection phase hooks.
 pub fn handle(runner: anytype, slot: anytype, request: *http.Server.Request) bool {
-    const headers = http_policy.collect(request, runner.port);
+    const headers = http_policy.collect(request, runner.port, &runner.auth);
     if (!headers.host_ok or !headers.origin_ok) {
         return send(request, .{ .status = .forbidden, .body = bodies.forbidden, .keep_alive = false });
+    }
+    if (headers.auth.challenge()) |challenge| {
+        return send(request, .{ .status = .unauthorized, .body = bodies.unauthorized, .www_authenticate = challenge, .keep_alive = false });
     }
     return switch (request.head.method) {
         .POST => handlePost(runner, slot, request, &headers),
@@ -94,7 +101,7 @@ pub fn rejectMalformedHead(writer: *std.Io.Writer, err: anyerror) void {
 pub fn send(request: *http.Server.Request, reply: Reply) bool {
     // A rejection must not first grant an `Expect: 100-continue` upload.
     request.head.expect = null;
-    var extra: [3]http.Header = undefined;
+    var extra: [4]http.Header = undefined;
     var count: usize = 0;
     if (reply.body.len > 0) {
         extra[count] = .{ .name = "Content-Type", .value = "application/json" };
@@ -106,6 +113,10 @@ pub fn send(request: *http.Server.Request, reply: Reply) bool {
     }
     if (reply.allow) {
         extra[count] = .{ .name = "Allow", .value = allowed_methods };
+        count += 1;
+    }
+    if (reply.www_authenticate) |challenge| {
+        extra[count] = .{ .name = "WWW-Authenticate", .value = challenge };
         count += 1;
     }
     request.respond(reply.body, .{

@@ -12,6 +12,7 @@ const std = @import("std");
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
 const command_timeouts = @import("../../../domain/command_timeouts.zig");
+const http_token = @import("../../../domain/http_auth.zig");
 const process_env = @import("../../../domain/process_env.zig");
 const trust_domain = @import("../../../domain/trust.zig");
 const support = @import("../usecase_support.zig");
@@ -385,7 +386,7 @@ fn outputBodyLimitsValue(allocator: std.mem.Allocator) !std.json.Value {
     return .{ .object = obj };
 }
 
-/// Serializes local-only HTTP posture.
+/// Serializes local-only HTTP posture, including the bearer-token mode.
 fn httpPostureValue(allocator: std.mem.Allocator, workspace: app_context.WorkspaceView) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var obj = std.json.ObjectMap.empty;
@@ -395,7 +396,34 @@ fn httpPostureValue(allocator: std.mem.Allocator, workspace: app_context.Workspa
     try obj.put(allocator, "host", .{ .string = workspace.host });
     try obj.put(allocator, "port", .{ .integer = workspace.port });
     try obj.put(allocator, "local_only", .{ .bool = true });
-    try obj.put(allocator, "authentication", .{ .string = "none; bind HTTP only to loopback and prefer stdio for agent clients" });
+    try obj.put(allocator, "authentication", .{ .string = workspace.http_auth.mode });
+    try obj.put(allocator, "bearer_token", try bearerTokenPostureValue(allocator, workspace.http_auth));
+    obj_owned = false;
+    return .{ .object = obj };
+}
+
+/// Serializes the HTTP bearer-token policy and this run's token location
+/// (never the token itself).
+pub fn bearerTokenPostureValue(allocator: std.mem.Allocator, auth: app_context.HttpAuthView) !std.json.Value {
+    var obj = std.json.ObjectMap.empty;
+    var obj_owned = true;
+    defer if (obj_owned) obj.deinit(allocator);
+    const required = std.mem.eql(u8, auth.mode, "bearer");
+    try obj.put(allocator, "required", .{ .bool = required });
+    try obj.put(allocator, "header", .{ .string = "Authorization: Bearer <token>" });
+    try obj.put(allocator, "token_source", if (auth.token_source) |source| .{ .string = source } else .null);
+    try obj.put(allocator, "token_file", if (auth.token_file) |path| .{ .string = path } else .null);
+    try obj.put(allocator, "generated_token", .{ .string = "32 random bytes as 64 hex characters, new on every launch, written to <cache_root>/http-<port>.token with mode 0600 and removed on clean shutdown" });
+    try obj.put(allocator, "comparison", .{ .string = "SHA-256 digests compared in constant time" });
+    try obj.put(allocator, "rejection", .{ .string = "401 with WWW-Authenticate: Bearer realm=\"zigars\" (plus error=\"invalid_token\" for a wrong token)" });
+    try obj.put(allocator, "token_file_flag", .{ .string = http_token.token_file_flag });
+    try obj.put(allocator, "opt_out_flag", .{ .string = http_token.no_auth_flag });
+    try obj.put(allocator, "note", .{ .string = if (std.mem.eql(u8, auth.mode, "none"))
+        "Started with --http-no-auth: any local process or user that can reach the loopback port can call every tool, including apply=true writes. Use it only for local testing."
+    else if (required)
+        "Every HTTP request must carry the token. The token keeps other local processes and users out; it is not network authentication, so HTTP still binds loopback only."
+    else
+        "The server runs over stdio, which needs no token; the policy applies when it is started with --transport http." });
     obj_owned = false;
     return .{ .object = obj };
 }
@@ -1041,4 +1069,34 @@ test "command provenance propagates allocation failures" {
     var app = testApp(std.testing.allocator, manifest.port(), &test_ports);
     var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
     try std.testing.expectError(error.OutOfMemory, zigarsCommandProvenance(&app, failing.allocator(), null));
+}
+
+test "trust manifest http posture reports the bearer token mode without the token" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const bearer = try httpPostureValue(allocator, .{
+        .transport = "http",
+        .port = 9191,
+        .http_auth = .{ .mode = "bearer", .token_source = "generated", .token_file = "/w/.zigars-cache/http-9191.token" },
+    });
+    try std.testing.expectEqualStrings("bearer", bearer.object.get("authentication").?.string);
+    const token = bearer.object.get("bearer_token").?.object;
+    try std.testing.expect(token.get("required").?.bool);
+    try std.testing.expectEqualStrings("generated", token.get("token_source").?.string);
+    try std.testing.expectEqualStrings("/w/.zigars-cache/http-9191.token", token.get("token_file").?.string);
+    try std.testing.expectEqualStrings("--http-no-auth", token.get("opt_out_flag").?.string);
+    try std.testing.expectEqualStrings("--http-token-file", token.get("token_file_flag").?.string);
+
+    const disabled = try httpPostureValue(allocator, .{ .transport = "http", .http_auth = .{ .mode = "none" } });
+    try std.testing.expectEqualStrings("none", disabled.object.get("authentication").?.string);
+    const open = disabled.object.get("bearer_token").?.object;
+    try std.testing.expect(!open.get("required").?.bool);
+    try std.testing.expect(open.get("token_file").? == .null);
+    try std.testing.expect(std.mem.indexOf(u8, open.get("note").?.string, "--http-no-auth") != null);
+
+    const stdio = try httpPostureValue(allocator, .{ .transport = "stdio" });
+    try std.testing.expectEqualStrings("not_applicable", stdio.object.get("authentication").?.string);
+    try std.testing.expect(!stdio.object.get("bearer_token").?.object.get("required").?.bool);
 }

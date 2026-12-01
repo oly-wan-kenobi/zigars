@@ -1,12 +1,15 @@
 //! Pure request policy for the Streamable HTTP transport: loopback Host and
-//! same-origin `Origin` checks (DNS-rebinding defense), the JSON media-type
-//! gate, `MCP-Protocol-Version` validation, and `Mcp-Session-Id` shape rules,
+//! same-origin `Origin` checks (DNS-rebinding defense), the bearer-token
+//! verdict (http_auth.zig), the JSON media-type gate, `MCP-Protocol-Version`
+//! validation, and `Mcp-Session-Id` shape rules,
 //! plus collection of the MCP 2026-07-28 standard request headers
 //! (`Mcp-Method`, `Mcp-Name`) that http_modern.zig validates. Nothing here
 //! touches sockets or server state, so every rule is unit-testable.
 const std = @import("std");
 const http = std.http;
 const mcp = @import("mcp");
+
+const http_auth = @import("http_auth.zig");
 
 /// Maximum accepted JSON-RPC POST body size; larger bodies get 413.
 pub const max_body_size: usize = 4 * 1024 * 1024;
@@ -73,6 +76,8 @@ pub const RequestHeaders = struct {
     host_ok: bool = true,
     /// Every `Origin` header is this server's own origin (true when absent).
     origin_ok: bool = true,
+    /// The `Authorization` check (always `ok` when authentication is disabled).
+    auth: http_auth.Verdict = .missing,
     /// `Content-Type` is `application/json` (parameters such as charset allowed).
     json_content_type: bool = false,
     session_id: Copied(max_session_id_len) = .{},
@@ -84,12 +89,17 @@ pub const RequestHeaders = struct {
 };
 
 /// Collects the policy-relevant headers of `request`. `port` is the port the
-/// server listens on; a present `Origin` must name it.
-pub fn collect(request: *const http.Server.Request, port: u16) RequestHeaders {
+/// server listens on; a present `Origin` must name it. `auth` decides the
+/// `Authorization` verdict, which is computed here because header values are
+/// only valid until the body is read.
+pub fn collect(request: *const http.Server.Request, port: u16, auth: *const http_auth.Auth) RequestHeaders {
     var headers: RequestHeaders = .{};
+    var auth_check: http_auth.Check = .{ .auth = auth };
     var it = request.iterateHeaders();
     while (it.next()) |header| {
-        if (std.ascii.eqlIgnoreCase(header.name, "host")) {
+        if (std.ascii.eqlIgnoreCase(header.name, "authorization")) {
+            auth_check.add(header.value);
+        } else if (std.ascii.eqlIgnoreCase(header.name, "host")) {
             if (!hostHeaderIsLoopback(header.value)) headers.host_ok = false;
         } else if (std.ascii.eqlIgnoreCase(header.name, "origin")) {
             if (!originMatchesServer(header.value, port)) headers.origin_ok = false;
@@ -105,6 +115,7 @@ pub fn collect(request: *const http.Server.Request, port: u16) RequestHeaders {
             headers.mcp_name.set(header.value);
         }
     }
+    headers.auth = auth_check.verdict();
     return headers;
 }
 

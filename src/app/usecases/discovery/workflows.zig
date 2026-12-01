@@ -292,7 +292,9 @@ pub fn httpStatusValue(allocator: std.mem.Allocator, context: app_context.Contex
     try obj.put(allocator, "host", .{ .string = context.workspace.host });
     try obj.put(allocator, "port", .{ .integer = context.workspace.port });
     try obj.put(allocator, "http_available", .{ .bool = true });
-    try obj.put(allocator, "reason", .{ .string = "HTTP transport and rich tools/list schemas are enabled through mcp.zig 0.0.5; zigars only supports loopback HTTP by default and stdio remains the safest default for Codex" });
+    try obj.put(allocator, "authentication", .{ .string = context.workspace.http_auth.mode });
+    try obj.put(allocator, "token_file", if (context.workspace.http_auth.token_file) |path| .{ .string = path } else .null);
+    try obj.put(allocator, "reason", .{ .string = "HTTP transport and rich tools/list schemas are enabled through mcp.zig 0.0.5; zigars only supports loopback HTTP, every HTTP request must send Authorization: Bearer <token> unless the server runs with --http-no-auth, and stdio remains the safest default for Codex" });
     obj_owned = false;
     return .{ .object = obj };
 }

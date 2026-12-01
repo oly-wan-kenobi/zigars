@@ -19,6 +19,7 @@ exports.VALUE_TAKING_FLAGS = new Set([
     "--diff-folded-path",
     "--host",
     "--port",
+    "--http-token-file",
     "--timeout-ms",
     "--audit-log",
     "--audit-log-mode",

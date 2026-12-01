@@ -44,6 +44,7 @@ pub const runtime_field_inventory = [_]RuntimeFieldRecord{
     .{ .name = "active_trace", .concern = .bootstrap, .migration_note = "per-call W3C trace context from the MCP request _meta, projected into command runners as TRACEPARENT/TRACESTATE" },
     .{ .name = "child_env", .concern = .bootstrap, .migration_note = "allowlisted child-process environments built at startup from the parent environment; command runners and backend spawns borrow them" },
     .{ .name = "temp_counter", .concern = .infra_state, .migration_note = "temporary id state; app code should use ClockAndIds" },
+    .{ .name = "http_auth", .concern = .app_context, .migration_note = "HTTP bearer-token posture (mode, token source, token file path) projected read-only into the workspace view; the token itself stays in bootstrap and the transport" },
 };
 
 /// Looks up the ownership concern for a runtime field name.
@@ -69,6 +70,7 @@ pub fn fromRuntime(runtime: *runtime_mod.App, port_bindings: app_context.PortSet
             },
             .host = runtime.config.host,
             .port = runtime.config.port,
+            .http_auth = runtime.http_auth,
         },
         .tool_paths = .{
             .zig = runtime.config.zig_path,

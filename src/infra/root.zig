@@ -5,6 +5,7 @@
 pub const artifacts = @import("artifacts/root.zig");
 pub const backends = @import("backends/root.zig");
 pub const clock = @import("clock/root.zig");
+pub const http = @import("http/root.zig");
 pub const observability = @import("observability/root.zig");
 pub const process = @import("process/root.zig");
 pub const release = @import("release/root.zig");
@@ -17,6 +18,7 @@ test {
     _ = artifacts;
     _ = backends;
     _ = clock;
+    _ = http;
     _ = observability;
     _ = process;
     _ = release;

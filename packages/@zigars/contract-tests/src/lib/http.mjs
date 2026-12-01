@@ -32,15 +32,27 @@ export function freePort() {
   });
 }
 
-/** Sends one JSON-RPC request over Streamable HTTP and returns the response message. */
-export async function postJsonRpc(url, message, { timeoutMs = 5000 } = {}) {
+/** Request headers for a JSON-RPC POST, with `Authorization: Bearer <token>` when a token is given. */
+export function jsonRpcHeaders(token) {
+  const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+  if (token) headers.authorization = `Bearer ${token}`;
+  return headers;
+}
+
+/** POSTs one JSON-RPC message and returns the raw reply: status, headers, and body text. */
+export async function postJsonRpcRaw(url, message, { timeoutMs = 5000, token, headers = {} } = {}) {
   const response = await fetch(url, {
     method: "POST",
-    headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+    headers: { ...jsonRpcHeaders(token), ...headers },
     body: JSON.stringify(message),
     signal: AbortSignal.timeout(timeoutMs),
   });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`HTTP ${response.status}: ${text.slice(0, 200)}`);
-  return parseJsonRpcBody(response.headers.get("content-type"), text);
+  return { status: response.status, headers: response.headers, text: await response.text() };
+}
+
+/** Sends one JSON-RPC request over Streamable HTTP and returns the response message. */
+export async function postJsonRpc(url, message, { timeoutMs = 5000, token } = {}) {
+  const response = await postJsonRpcRaw(url, message, { timeoutMs, token });
+  if (response.status < 200 || response.status > 299) throw new Error(`HTTP ${response.status}: ${response.text.slice(0, 200)}`);
+  return parseJsonRpcBody(response.headers.get("content-type"), response.text);
 }

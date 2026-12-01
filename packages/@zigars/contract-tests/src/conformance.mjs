@@ -4,14 +4,22 @@
 // back against ONE zigars HTTP server. Scenarios whose capability zigars
 // deliberately does not advertise over HTTP are skipped with their reason;
 // see src/lib/conformance-plan.mjs.
+//
+// zigars requires `Authorization: Bearer <token>` on every HTTP request by
+// default, but the conformance CLI has no option to send a header, so the
+// scenario server runs with --http-no-auth. Before the scenarios, a second
+// server started with --http-token-file checks the bearer gate itself
+// (zigars-bearer-auth): 401 with WWW-Authenticate without the token or with a
+// wrong one, 200 with it.
 // Usage: node src/conformance.mjs <zigars-binary> [fixture-dir] [options]
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { GENERIC_SCENARIOS, planScenarios } from "./lib/conformance-plan.mjs";
 import { DEFAULT_FIXTURE, PACKAGE_ROOT, makeRunRoot, materializeWorkspace, removeRunRoot } from "./lib/fixtures.mjs";
-import { freePort, postJsonRpc } from "./lib/http.mjs";
+import { freePort, postJsonRpc, postJsonRpcRaw } from "./lib/http.mjs";
 
 const pkg = JSON.parse(readFileSync(join(PACKAGE_ROOT, "package.json"), "utf8"));
 const CONFORMANCE_CLI = join(PACKAGE_ROOT, "node_modules", "@modelcontextprotocol", "conformance", "dist", "index.js");
@@ -32,8 +40,8 @@ class UsageError extends Error {}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function startServer(bin, port, workspace) {
-  const child = spawn(bin, ["--transport", "http", "--port", String(port), "--workspace", workspace], { stdio: ["ignore", "pipe", "pipe"] });
+function startServer(bin, port, workspace, authArgs) {
+  const child = spawn(bin, ["--transport", "http", "--port", String(port), "--workspace", workspace, ...authArgs], { stdio: ["ignore", "pipe", "pipe"] });
   const state = { child, output: "", exit: null };
   const keep = (chunk) => {
     state.output = (state.output + chunk.toString()).slice(-200000);
@@ -61,19 +69,21 @@ async function stopServer(state) {
   return state.exited;
 }
 
+const initializeRequest = () => ({
+  jsonrpc: "2.0",
+  id: 1,
+  method: "initialize",
+  params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "zigars-conformance-runner", version: pkg.version } },
+});
+
 /** Polls with initialize until the server answers; returns its InitializeResult. */
-async function waitForInitialize(url, state, timeoutMs = 30000) {
+async function waitForInitialize(url, state, { token, timeoutMs = 30000 } = {}) {
   const deadline = Date.now() + timeoutMs;
   let lastError;
   while (Date.now() < deadline) {
     if (state.exit) throw new Error(`zigars exited before it answered (${JSON.stringify(state.exit)})`);
     try {
-      const response = await postJsonRpc(url, {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "initialize",
-        params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "zigars-conformance-runner", version: pkg.version } },
-      });
+      const response = await postJsonRpc(url, initializeRequest(), { token });
       if (response.error) throw new Error(`initialize failed: ${JSON.stringify(response.error)}`);
       return response.result;
     } catch (error) {
@@ -82,6 +92,42 @@ async function waitForInitialize(url, state, timeoutMs = 30000) {
     }
   }
   throw new Error(`zigars did not answer initialize within ${timeoutMs / 1000} s: ${lastError?.message}`);
+}
+
+/**
+ * Checks the bearer-token gate that the scenario server runs without: a
+ * server started with --http-token-file must answer 401 with
+ * `WWW-Authenticate: Bearer realm="zigars"` without the token, add
+ * `error="invalid_token"` for a wrong one, and serve the right one.
+ */
+async function checkBearerGate(bin, workspace, root) {
+  const started = Date.now();
+  const token = randomBytes(32).toString("hex");
+  const tokenFile = join(root, "http-bearer.token");
+  writeFileSync(tokenFile, `${token}\n`, { mode: 0o600 });
+  const port = await freePort();
+  const url = `http://127.0.0.1:${port}/mcp`;
+  const server = startServer(bin, port, workspace, ["--http-token-file", tokenFile]);
+  const problems = [];
+  try {
+    await waitForInitialize(url, server, { token });
+    const missing = await postJsonRpcRaw(url, initializeRequest());
+    if (missing.status !== 401 || missing.headers.get("www-authenticate") !== 'Bearer realm="zigars"') {
+      problems.push(`no token: expected 401 with WWW-Authenticate: Bearer realm="zigars", got ${missing.status} ${missing.headers.get("www-authenticate")}`);
+    }
+    const wrong = await postJsonRpcRaw(url, initializeRequest(), { token: "0".repeat(64) });
+    if (wrong.status !== 401 || !(wrong.headers.get("www-authenticate") ?? "").includes('error="invalid_token"')) {
+      problems.push(`wrong token: expected 401 with error="invalid_token", got ${wrong.status} ${wrong.headers.get("www-authenticate")}`);
+    }
+    const right = await postJsonRpcRaw(url, initializeRequest(), { token });
+    if (right.status !== 200) problems.push(`right token: expected 200, got ${right.status}`);
+  } catch (error) {
+    problems.push(error.message);
+  } finally {
+    await stopServer(server);
+  }
+  if (problems.length > 0) console.log(`zigars server output (tail):\n${server.output.slice(-4000)}`);
+  return { name: "zigars-bearer-auth", passed: problems.length === 0, seconds: (Date.now() - started) / 1000, ...(problems.length > 0 ? { error: problems.join("; ") } : {}) };
 }
 
 function runScenario(url, name, cwd) {
@@ -130,8 +176,13 @@ async function main() {
   console.log(`zigars conformance run: ${bin}`);
   console.log(`server: ${url} (workspace ${workspace})`);
 
-  const server = startServer(bin, port, workspace);
   const results = [];
+  console.log("\n=== zigars-bearer-auth");
+  results.push(await checkBearerGate(bin, workspace, root));
+
+  // The conformance CLI cannot send an Authorization header, so the scenario
+  // server runs without the bearer-token check.
+  const server = startServer(bin, port, workspace, ["--http-no-auth"]);
   let plan = { run: [], skip: [], problems: [] };
   let fatal = null;
   try {

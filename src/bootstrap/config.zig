@@ -54,6 +54,13 @@ pub const Config = struct {
     /// Additional Zig toolchains from repeatable `--extra-zig-path` that
     /// zig_matrix_check may run. The slice and every path are allocator-owned.
     extra_zig_paths: []const []const u8 = &.{},
+    /// `--http-token-file`: a file whose contents are the HTTP bearer token
+    /// (src/domain/http_auth.zig). Null: the server generates a token per
+    /// launch. Allocator-owned.
+    http_token_file: ?[]const u8 = null,
+    /// `--http-no-auth`: serve HTTP without the bearer-token check, for local
+    /// testing only.
+    http_no_auth: bool = false,
 
     /// Frees every owned string captured by parse or ownedDefaults.
     pub fn deinit(self: *Config, allocator: std.mem.Allocator) void {
@@ -68,6 +75,7 @@ pub const Config = struct {
         allocator.free(self.host);
         if (self.cache_dir) |cache_dir| allocator.free(cache_dir);
         if (self.audit_log_path) |audit_log_path| allocator.free(audit_log_path);
+        if (self.http_token_file) |token_file| allocator.free(token_file);
         freeBackendPaths(allocator, self.backend_paths);
         freeStrings(allocator, self.extra_zig_paths);
         self.* = undefined;
@@ -138,6 +146,8 @@ pub const ParseError = error{
     InvalidProfile,
     EmptyFlagValue,
     UnsafeHttpHost,
+    /// `--http-no-auth` together with `--http-token-file`.
+    ConflictingHttpAuth,
     /// `--backend-path` value is not `<name>=<path>` with both parts non-empty.
     InvalidBackendPath,
     /// `--backend-path` names a backend zigars does not run per call.
@@ -159,6 +169,7 @@ pub fn parseErrorHint(err: anyerror) ?[]const u8 {
         error.UnexpandedPlaceholder => "a flag value is an unsubstituted launcher placeholder such as ${user_config.zig_path}; set that option in the client's extension settings (or drop the flag) so it receives a real value",
         error.EmptyFlagValue => "a flag that takes a path or name was given an empty value; drop the flag to use its default",
         error.InvalidProfile => "--profile accepts core (the default), standard, or full",
+        error.ConflictingHttpAuth => "--http-no-auth turns the HTTP bearer-token check off, so it cannot be combined with --http-token-file",
         else => null,
     };
 }
@@ -226,6 +237,16 @@ pub fn parse(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const
             const value = try dupeNext(allocator, raw_args, &i);
             defer allocator.free(value);
             result.audit_log_mode = audit.parseMode(value) orelse return ParseError.InvalidAuditLogMode;
+        } else if (std.mem.eql(u8, arg, "--http-token-file")) {
+            const value = try dupeNext(allocator, raw_args, &i);
+            if (value.len == 0) {
+                allocator.free(value);
+                return ParseError.EmptyFlagValue;
+            }
+            if (result.http_token_file) |old| allocator.free(old);
+            result.http_token_file = value;
+        } else if (std.mem.eql(u8, arg, "--http-no-auth")) {
+            result.http_no_auth = true;
         } else if (std.mem.eql(u8, arg, "--inherit-env")) {
             result.inherit_env = true;
         } else if (std.mem.eql(u8, arg, "--allow-broad-workspace")) {
@@ -274,6 +295,7 @@ pub fn parse(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const
     }
 
     if (result.transport == .http and !isLoopbackHttpHost(result.host)) return ParseError.UnsafeHttpHost;
+    if (result.http_no_auth and result.http_token_file != null) return ParseError.ConflictingHttpAuth;
     result.backend_paths = try backends.toOwnedSlice(allocator);
     result.extra_zig_paths = try extra_zig.toOwnedSlice(allocator);
     return result;
@@ -395,6 +417,7 @@ pub fn usage() []const u8 {
     \\        [--zlint-path <path>] [--zwanzig-path <path>] [--zflame-path <path>]
     \\        [--diff-folded-path <path>]
     \\        [--transport stdio|http] [--host 127.0.0.1|localhost|::1] [--port 8080]
+    \\        [--http-token-file <path>] [--http-no-auth]
     \\        [--cache-dir <path>] [--timeout-ms <n>] [--zls-timeout-ms <n>]
     \\        [--audit-log <workspace-path>] [--audit-log-mode metadata|redacted|full]
     \\        [--profile core|standard|full] [--inherit-env] [--allow-broad-workspace]
@@ -403,6 +426,11 @@ pub fn usage() []const u8 {
     \\  zigars cli doctor --workspace <path> --probe-backends=false --json
     \\
     \\stdio is the safest default for Codex. http is local-only and must bind loopback.
+    \\Every HTTP request must send Authorization: Bearer <token>. The token is
+    \\generated per launch and written to <cache-dir>/http-<port>.token (mode 0600,
+    \\removed at exit); its path is printed on stderr. --http-token-file reads the
+    \\token from a file instead (32-512 characters: letters, digits, -._~+/ and
+    \\trailing =). --http-no-auth turns the check off, for local testing only.
     \\--profile picks the registered tools: core (default) is the everyday build, test,
     \\format, ZLS, docs, and agent workflow loop; standard adds static analysis, lint,
     \\API, CI-report, and trust tools; full registers every tool. In any profile

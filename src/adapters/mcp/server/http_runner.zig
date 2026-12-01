@@ -9,9 +9,12 @@
 //! JSON-RPC dispatch stays serialized: one dispatch lock guards the server and
 //! the session table (see http_exchange.zig and http_sessions.zig). A
 //! `shutdown` request stops the loop once its response has been written.
+//! Unless `RunConfig.auth` is `.disabled`, every request must carry the
+//! per-launch bearer token (http_auth.zig).
 const std = @import("std");
 
 const dispatch_mod = @import("dispatch.zig");
+const http_auth = @import("http_auth.zig");
 const http_exchange = @import("http_exchange.zig");
 const http_listener = @import("http_listener.zig");
 const http_policy = @import("http_policy.zig");
@@ -40,23 +43,41 @@ pub const Timeouts = struct {
 /// Most unread request bytes discarded before a connection is closed.
 const max_drain_bytes: usize = 2 * max_body_size;
 
+/// Authentication the HTTP transport enforces (see http_auth.zig).
+pub const Auth = http_auth.Auth;
+
 /// Options for running the HTTP server.
 ///
-/// The built-in HTTP transport is loopback-only by design: it has no
-/// authentication, so it must never be exposed to a network. `host` defaults to
-/// `localhost` (resolved to `127.0.0.1`). Binding any non-loopback address
-/// requires `allow_non_loopback_bind = true`, an explicit operator opt-in that
-/// acknowledges the unauthenticated exposure.
+/// The built-in HTTP transport is loopback-only by design: its bearer token
+/// keeps other local processes and users out, but it is a local secret, not
+/// network authentication, so the server must never be exposed to a network.
+/// `host` defaults to `localhost` (resolved to `127.0.0.1`). Binding any
+/// non-loopback address requires `allow_non_loopback_bind = true`, an explicit
+/// operator opt-in that acknowledges the exposure.
 pub const RunConfig = struct {
     port: u16 = 8080,
     host: []const u8 = "localhost",
+    /// Required, so every caller decides: the per-launch bearer token, or
+    /// `.disabled` for `--http-no-auth` and in-process tests.
+    auth: Auth,
     /// Opt-in escape hatch to bind a non-loopback host. Off by default so a
     /// misconfigured `host` (e.g. `0.0.0.0`) cannot silently expose the server.
     allow_non_loopback_bind: bool = false,
     timeouts: Timeouts = .{},
+    /// Runs once the listener is bound, before the first connection is
+    /// accepted. Bootstrap publishes the token file here, so a server that
+    /// cannot bind its port never replaces another server's token file. An
+    /// error stops `serve` with that error.
+    on_bound: ?BoundHook = null,
     /// Receives the bound port once the listener is up (port 0 binds an
     /// ephemeral port, which in-process tests use).
     on_listen: ?*ListenNotice = null,
+};
+
+/// Callback run with the bound port before serving starts.
+pub const BoundHook = struct {
+    context: *anyopaque,
+    call: *const fn (context: *anyopaque, port: u16) anyerror!void,
 };
 
 /// Signals that the listener is accepting and which port it bound.
@@ -72,8 +93,9 @@ pub fn bindHostFor(config: RunConfig) []const u8 {
 }
 
 /// Whether a bind must be refused: a non-loopback host without the explicit
-/// opt-in. The built-in HTTP transport has no auth, so a non-loopback bind is a
-/// network-exposure risk (MEDIUM-3); loopback-only is the default contract.
+/// opt-in. The bearer token is a local secret sent in clear text, so a
+/// non-loopback bind is a network-exposure risk (MEDIUM-3); loopback-only is
+/// the default contract.
 pub fn bindRefused(config: RunConfig) bool {
     return !http_policy.isLoopbackHost(bindHostFor(config)) and !config.allow_non_loopback_bind;
 }
@@ -89,6 +111,7 @@ pub fn serve(server: anytype, io: std.Io, base_allocator: std.mem.Allocator, con
     };
     var listener = try http_listener.listen(io, &address);
     defer listener.deinit(io);
+    if (config.on_bound) |hook| try hook.call(hook.context, listener.socket.address.getPort());
     server.transport_name = "http";
     server.recordStartupPhaseRange("transport_bind", bind_started_ns, monotonicNowNs(io));
 
@@ -105,6 +128,7 @@ pub fn serve(server: anytype, io: std.Io, base_allocator: std.mem.Allocator, con
         .io = io,
         .allocator = allocator,
         .port = listener.socket.address.getPort(),
+        .auth = config.auth,
         .timeouts = config.timeouts,
         .listener = &listener,
     };
@@ -149,6 +173,8 @@ pub fn Runner(comptime ServerPtr: type) type {
         allocator: std.mem.Allocator,
         /// Port the listener bound; a present `Origin` must name it.
         port: u16,
+        /// Bearer-token check applied to every request.
+        auth: Auth,
         timeouts: Timeouts,
         listener: *std.Io.net.Server,
         /// Serializes JSON-RPC dispatch and guards `sessions`.

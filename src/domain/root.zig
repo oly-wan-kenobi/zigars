@@ -15,6 +15,8 @@ pub const process_env = @import("process_env.zig");
 /// W3C Trace Context and Baggage rules for the reserved request `_meta` keys.
 pub const trace_context = @import("trace_context.zig");
 pub const backend_paths = @import("backend_paths.zig");
+/// Bearer-token rules for the HTTP transport (token syntax, token files).
+pub const http_auth = @import("http_auth.zig");
 pub const command_timeouts = @import("command_timeouts.zig");
 /// Upper bounds for caller-chosen result sizes (limit, max_bytes).
 pub const result_limits = @import("result_limits.zig");
@@ -37,6 +39,7 @@ test {
     _ = process_env;
     _ = trace_context;
     _ = backend_paths;
+    _ = http_auth;
     _ = command_timeouts;
     _ = shell_words;
     _ = tool_search;
@@ -45,6 +48,7 @@ test {
     _ = @import("trust_tests.zig");
     _ = @import("resource_uri_tests.zig");
     _ = @import("backend_paths_tests.zig");
+    _ = @import("http_auth_tests.zig");
     _ = @import("artifact_paths_tests.zig");
     _ = @import("workspace_paths_tests.zig");
     _ = @import("workspace_scope_tests.zig");

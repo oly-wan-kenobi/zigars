@@ -42,6 +42,10 @@ pub const initializeHttpSession = smoke_http.initializeSession;
 pub const httpSession = smoke_http.session;
 /// Extracts the `Mcp-Session-Id` header from a raw HTTP response.
 pub const sessionHeader = smoke_http.sessionHeader;
+/// Records the HTTP bearer token that `rpc` sends.
+pub const setHttpBearerToken = smoke_http.setBearerToken;
+/// The HTTP bearer token recorded by `setHttpBearerToken`, if any.
+pub const httpBearerToken = smoke_http.bearerToken;
 /// Sends a raw HTTP request to the smoke server and returns the response bytes.
 pub const rawHttp = smoke_http.rawHttp;
 /// Asserts that a raw HTTP response contains an expected byte sequence.

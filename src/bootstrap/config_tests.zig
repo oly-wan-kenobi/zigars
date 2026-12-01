@@ -357,3 +357,34 @@ fn parseDefaultsWithAllocator(allocator: std.mem.Allocator) !void {
     var cfg = try parse(allocator, std.testing.io, &.{"zigars"});
     defer cfg.deinit(allocator);
 }
+
+test "parse defaults to HTTP bearer auth with a generated token" {
+    var cfg = try parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--transport", "http" });
+    defer cfg.deinit(std.testing.allocator);
+    try std.testing.expect(!cfg.http_no_auth);
+    try std.testing.expect(cfg.http_token_file == null);
+}
+
+test "parse accepts --http-token-file and --http-no-auth but not both" {
+    var with_file = try parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--transport", "http", "--http-token-file", "/tmp/a.token", "--http-token-file", "/tmp/b.token" });
+    defer with_file.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("/tmp/b.token", with_file.http_token_file.?);
+    try std.testing.expect(!with_file.http_no_auth);
+
+    var no_auth = try parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--transport", "http", "--http-no-auth" });
+    defer no_auth.deinit(std.testing.allocator);
+    try std.testing.expect(no_auth.http_no_auth);
+
+    try std.testing.expectError(ParseError.ConflictingHttpAuth, parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--http-no-auth", "--http-token-file", "/tmp/a.token" }));
+    try std.testing.expectError(ParseError.EmptyFlagValue, parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--http-token-file", "" }));
+    try std.testing.expectError(ParseError.MissingValue, parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--http-token-file" }));
+    try std.testing.expectError(ParseError.UnexpandedPlaceholder, parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--http-token-file", "${user_config.http_token_file}" }));
+    try std.testing.expect(subject.parseErrorHint(error.ConflictingHttpAuth) != null);
+}
+
+test "usage documents the HTTP bearer token flags" {
+    const text = usage();
+    try std.testing.expect(std.mem.indexOf(u8, text, "[--http-token-file <path>] [--http-no-auth]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "Authorization: Bearer <token>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "http-<port>.token") != null);
+}

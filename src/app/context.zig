@@ -18,11 +18,26 @@ pub const WorkspaceView = struct {
     transport: []const u8 = "unknown",
     host: []const u8 = "127.0.0.1",
     port: u16 = 8080,
+    /// HTTP bearer-token posture (never the token itself).
+    http_auth: HttpAuthView = .{},
 
     /// True when a concrete workspace root was projected into the context.
     pub fn configured(self: WorkspaceView) bool {
         return self.root.len > 0;
     }
+};
+
+/// HTTP transport authentication posture projected from bootstrap: how
+/// requests authenticate and where the token file is. Never holds the token.
+pub const HttpAuthView = struct {
+    /// "bearer": every HTTP request must send `Authorization: Bearer <token>`;
+    /// "none": started with `--http-no-auth`; "not_applicable": stdio.
+    mode: []const u8 = "not_applicable",
+    /// "generated" (per-launch token written to the cache directory) or
+    /// "file" (`--http-token-file`); null unless `mode` is "bearer".
+    token_source: ?[]const u8 = null,
+    /// The file holding the token; null unless `mode` is "bearer".
+    token_file: ?[]const u8 = null,
 };
 
 /// Borrowed command paths used by app use cases when constructing backend argv.

@@ -4,6 +4,12 @@
 //! checked here; the Streamable HTTP status/session/framing matrix lives in
 //! http_transport_smoke.zig, and per-tool-family result path checks are
 //! delegated to focused sibling modules to keep this file readable.
+//!
+//! The main server runs with its default per-launch bearer token: the smoke
+//! reads it from `<workspace>/.zigars-cache/http-<port>.token` and sends it on
+//! every request, checks the file is owner-only and removed at shutdown, and
+//! that stderr names the file but never the token. A second, short server run
+//! with `--http-no-auth` checks that the opt-out serves without a token.
 
 const std = @import("std");
 const cli_io = @import("../../common/cli_io.zig");
@@ -56,13 +62,16 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     const expected = try parseJsonFile(allocator, io, options.expect);
     defer expected.deinit();
 
+    const abs_workspace = try smoke.absolutePath(allocator, io, options.workspace);
+    defer allocator.free(abs_workspace);
+
     var scenarios: usize = 0;
     // Reserve a verified-free loopback port (LOW-9): the port is derived
     // deterministically from the process id rather than the wall clock, and is
     // bind-checked at selection time so a lingering socket from a previous run is
     // skipped instead of flaking. A bounded spawn retry absorbs the residual
     // bind/rebind race between releasing the probe socket and the child binding.
-    const started = try startHttpServer(allocator, io, options);
+    const started = try startHttpServer(allocator, io, options, .bearer);
     const port = started.port;
     var child = started.child;
     var child_done = false;
@@ -97,8 +106,6 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
         const parsed = try std.json.parseFromSlice(JsonValue, allocator, doctor_json, .{});
         defer parsed.deinit();
         const workspace = valueAt(parsed.value, "workspace").?.string;
-        const abs_workspace = try smoke.absolutePath(allocator, io, options.workspace);
-        defer allocator.free(abs_workspace);
         try smoke.expectStringEq(io, workspace, abs_workspace, "doctor.workspace");
     }
     scenarios += 1;
@@ -117,14 +124,101 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     // A Debug server reports DebugAllocator leaks on stderr at exit without
     // changing its exit code, so the clean exit above is not enough.
     try stderr_capture.expectNoLeaks(allocator, io, "http-smoke");
+    try expectTokenFileReported(allocator, io, abs_workspace, port, &stderr_capture);
+    try runNoAuthServer(allocator, io, options, abs_workspace);
     try stdoutWrite(io, "http smoke ok\n");
+}
+
+/// How the smoke server authenticates HTTP requests.
+const AuthMode = enum {
+    /// Default: the per-launch bearer token from the cache directory.
+    bearer,
+    /// `--http-no-auth`.
+    none,
+};
+
+/// Path of the generated token file for a server on `port`; caller frees.
+fn tokenFilePath(allocator: std.mem.Allocator, abs_workspace: []const u8, port: u16) ![]u8 {
+    var name: [32]u8 = undefined;
+    const file_name = try std.fmt.bufPrint(&name, "http-{d}.token", .{port});
+    return std.fs.path.join(allocator, &.{ abs_workspace, ".zigars-cache", file_name });
+}
+
+/// Reads the server's token file into the smoke's bearer-token slot. Fails
+/// while the server has not written it yet.
+fn loadBearerToken(allocator: std.mem.Allocator, io: Io, abs_workspace: []const u8, port: u16) !void {
+    const path = try tokenFilePath(allocator, abs_workspace, port);
+    defer allocator.free(path);
+    const contents = try Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(4096));
+    defer allocator.free(contents);
+    const token = std.mem.trim(u8, contents, " \t\r\n");
+    if (token.len != 64) return error.TokenFileIncomplete;
+    try smoke.setHttpBearerToken(token);
+    if (@hasDecl(Io.File.Permissions, "toMode")) {
+        const stat = try Io.Dir.cwd().statFile(io, path, .{});
+        if (stat.permissions.toMode() & 0o077 != 0) {
+            try stderrPrint(io, "http-smoke: token file {s} is accessible to group or others\n", .{path});
+            return error.AssertionFailed;
+        }
+    }
+}
+
+/// After a clean shutdown the token file is gone, and stderr named it
+/// without ever printing the token.
+fn expectTokenFileReported(allocator: std.mem.Allocator, io: Io, abs_workspace: []const u8, port: u16, capture: *const smoke.StderrCapture) !void {
+    const path = try tokenFilePath(allocator, abs_workspace, port);
+    defer allocator.free(path);
+    if (Io.Dir.cwd().statFile(io, path, .{})) |_| {
+        try stderrPrint(io, "http-smoke: token file {s} was not removed at shutdown\n", .{path});
+        return error.AssertionFailed;
+    } else |_| {}
+    const text = try capture.read(allocator, io);
+    defer allocator.free(text);
+    const announced = try std.fmt.allocPrint(allocator, "HTTP bearer token written to {s}", .{path});
+    defer allocator.free(announced);
+    if (std.mem.indexOf(u8, text, announced) == null) {
+        try stderrPrint(io, "http-smoke: stderr does not name the token file {s}\n", .{path});
+        return error.AssertionFailed;
+    }
+    const token = smoke.httpBearerToken() orelse return error.AssertionFailed;
+    if (std.mem.indexOf(u8, text, token) != null) {
+        try stderrPrint(io, "http-smoke: stderr printed the bearer token\n", .{});
+        return error.AssertionFailed;
+    }
+}
+
+/// `--http-no-auth` serves requests without a token, writes no token file,
+/// and warns on stderr.
+fn runNoAuthServer(allocator: std.mem.Allocator, io: Io, options: HttpSmokeOptions, abs_workspace: []const u8) !void {
+    try smoke.setHttpBearerToken("");
+    const started = try startHttpServer(allocator, io, options, .none);
+    var child = started.child;
+    var child_done = false;
+    defer if (!child_done) child.kill(io);
+    var capture = started.stderr;
+    defer capture.deinit(allocator, io);
+    errdefer capture.echo(allocator, io, "http-smoke --http-no-auth");
+    const path = try tokenFilePath(allocator, abs_workspace, started.port);
+    defer allocator.free(path);
+    if (Io.Dir.cwd().statFile(io, path, .{})) |_| {
+        try stderrPrint(io, "http-smoke: --http-no-auth wrote a token file {s}\n", .{path});
+        return error.AssertionFailed;
+    } else |_| {}
+    try shutdownHttpServer(allocator, io, started.port, &child, &child_done);
+    try capture.expectNoLeaks(allocator, io, "http-smoke --http-no-auth");
+    const text = try capture.read(allocator, io);
+    defer allocator.free(text);
+    if (std.mem.indexOf(u8, text, "WARNING: --http-no-auth") == null) {
+        try stderrPrint(io, "http-smoke: --http-no-auth printed no warning\n", .{});
+        return error.AssertionFailed;
+    }
 }
 
 /// Builds the server argv slice, prepending kcov when `options.server_kcov_dir`
 /// is set. The ZLS and zlint paths are intentionally set to nonexistent paths so
 /// optional backends do not interfere with transport-level smoke assertions.
 /// Caller owns the returned `ArrayList` and must free it.
-fn httpServerArgv(allocator: std.mem.Allocator, options: HttpSmokeOptions, port_text: []const u8) !std.ArrayList([]const u8) {
+fn httpServerArgv(allocator: std.mem.Allocator, options: HttpSmokeOptions, port_text: []const u8, auth: AuthMode) !std.ArrayList([]const u8) {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var argv: std.ArrayList([]const u8) = .empty;
     errdefer argv.deinit(allocator);
@@ -157,6 +251,7 @@ fn httpServerArgv(allocator: std.mem.Allocator, options: HttpSmokeOptions, port_
         "--zlint-path",
         "/definitely/missing/zlint",
     });
+    if (auth == .none) try argv.append(allocator, "--http-no-auth");
     return argv;
 }
 
@@ -202,7 +297,9 @@ const StartedServer = struct {
 /// child exiting and `waitForInitialize` timing out), the whole spawn is retried
 /// on a new port. The terminal attempt keeps the original 30s diagnostic wait so
 /// a genuine startup failure still surfaces the child's stderr.
-fn startHttpServer(allocator: std.mem.Allocator, io: Io, options: HttpSmokeOptions) !StartedServer {
+fn startHttpServer(allocator: std.mem.Allocator, io: Io, options: HttpSmokeOptions, auth: AuthMode) !StartedServer {
+    const abs_workspace = try smoke.absolutePath(allocator, io, options.workspace);
+    defer allocator.free(abs_workspace);
     const max_attempts: usize = 3;
     var attempt: usize = 0;
     while (true) : (attempt += 1) {
@@ -210,7 +307,7 @@ fn startHttpServer(allocator: std.mem.Allocator, io: Io, options: HttpSmokeOptio
         const port = try smoke.reserveLoopbackPort(io);
         var port_buf: [16]u8 = undefined;
         const port_text = try std.fmt.bufPrint(&port_buf, "{d}", .{port});
-        var server_argv = try httpServerArgv(allocator, options, port_text);
+        var server_argv = try httpServerArgv(allocator, options, port_text, auth);
         defer server_argv.deinit(allocator);
         // stderr goes to a capture file rather than a pipe: a file never fills,
         // so a chatty child cannot block on an unread pipe, and the smoke can
@@ -229,7 +326,7 @@ fn startHttpServer(allocator: std.mem.Allocator, io: Io, options: HttpSmokeOptio
         // manifest URI). On a non-terminal attempt a startup failure (e.g. the
         // child lost the rebind race) is absorbed by retrying on a new port; the
         // terminal attempt propagates the diagnostic error.
-        if (waitForInitialize(allocator, io, port)) |_| {
+        if (waitForInitialize(allocator, io, port, if (auth == .bearer) abs_workspace else null)) |_| {
             capture_owned = false;
             return .{ .child = child, .port = port, .stderr = capture };
         } else |err| {
@@ -243,17 +340,17 @@ fn startHttpServer(allocator: std.mem.Allocator, io: Io, options: HttpSmokeOptio
 }
 
 /// Polls the server with an initialize request until it responds or the 30-second
-/// deadline expires. The session the server issues is recorded for every later
-/// smoke request. On timeout it logs the connection error and returns it; the
-/// caller kills the child and echoes the captured stderr. A retry sleep failure
-/// is also logged and propagated; the sleep error is intentionally visible
-/// rather than silently discarded.
-fn waitForInitialize(allocator: std.mem.Allocator, io: Io, port: u16) !void {
+/// deadline expires. With `token_workspace`, the bearer token is first read
+/// from that workspace's cache directory once the server has written it. The
+/// session the server issues is recorded for every later smoke request. On
+/// timeout it logs the connection error and returns it; the caller kills the
+/// child and echoes the captured stderr. A retry sleep failure is also logged
+/// and propagated; the sleep error is intentionally visible rather than
+/// silently discarded.
+fn waitForInitialize(allocator: std.mem.Allocator, io: Io, port: u16, token_workspace: ?[]const u8) !void {
     const deadline = smoke.nowNs(io) + 30 * std.time.ns_per_s;
     while (true) {
-        const init_response = smoke.initializeHttpSession(allocator, io, port,
-            \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"zigars-smoke","version":"0"}}}
-        ) catch |err| {
+        const init_response = initializeWithToken(allocator, io, port, token_workspace) catch |err| {
             if (smoke.nowNs(io) > deadline) {
                 try stderrPrint(io, "initialize timed out after 30s ({s})\n", .{@errorName(err)});
                 return err;
@@ -284,6 +381,15 @@ fn waitForInitialize(allocator: std.mem.Allocator, io: Io, port: u16) !void {
         }
         return;
     }
+}
+
+/// Loads the bearer token (when `token_workspace` is set) and sends the
+/// smoke's `initialize`, recording the session it opens.
+fn initializeWithToken(allocator: std.mem.Allocator, io: Io, port: u16, token_workspace: ?[]const u8) ![]u8 {
+    if (token_workspace) |workspace| try loadBearerToken(allocator, io, workspace, port);
+    return smoke.initializeHttpSession(allocator, io, port,
+        \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"zigars-smoke","version":"0"}}}
+    );
 }
 
 test "http smoke command exposes run entrypoint" {

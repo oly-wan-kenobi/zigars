@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { freePort, parseJsonRpcBody } from "../src/lib/http.mjs";
+import { freePort, jsonRpcHeaders, parseJsonRpcBody } from "../src/lib/http.mjs";
 
 test("parseJsonRpcBody reads a plain JSON body", () => {
   assert.deepEqual(parseJsonRpcBody("application/json", '{"jsonrpc":"2.0","id":1,"result":{}}'), { jsonrpc: "2.0", id: 1, result: {} });
@@ -25,4 +25,11 @@ test("parseJsonRpcBody finds the response among SSE events", () => {
 test("freePort returns a usable TCP port", async () => {
   const port = await freePort();
   assert.ok(Number.isInteger(port) && port > 0 && port < 65536);
+});
+
+test("jsonRpcHeaders adds the bearer token only when one is given", () => {
+  assert.equal(jsonRpcHeaders().authorization, undefined);
+  assert.equal(jsonRpcHeaders("").authorization, undefined);
+  assert.equal(jsonRpcHeaders("abc").authorization, "Bearer abc");
+  assert.equal(jsonRpcHeaders("abc")["content-type"], "application/json");
 });

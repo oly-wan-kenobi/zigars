@@ -6,6 +6,8 @@
 //! The server issues an `Mcp-Session-Id` on `initialize` and requires it on
 //! every later request. `initializeSession` records it and `rpc` sends it; the
 //! smoke drivers are single-threaded, so one module-level slot is enough.
+//! The per-launch HTTP bearer token works the same way: `setBearerToken`
+//! records it and every `rpc` sends `Authorization: Bearer <token>`.
 
 const std = @import("std");
 const cli_io = @import("../../common/cli_io.zig");
@@ -18,6 +20,22 @@ const stderrPrint = smoke_assert.stderrPrint;
 
 var session_buf: [128]u8 = undefined;
 var session_len: usize = 0;
+
+var token_buf: [512]u8 = undefined;
+var token_len: usize = 0;
+
+/// Records the bearer token every later `rpc` sends; an empty token sends none
+/// (a server started with `--http-no-auth`).
+pub fn setBearerToken(token: []const u8) !void {
+    if (token.len > token_buf.len) return error.TokenTooLong;
+    @memcpy(token_buf[0..token.len], token);
+    token_len = token.len;
+}
+
+/// The bearer token recorded by `setBearerToken`, if any.
+pub fn bearerToken() ?[]const u8 {
+    return if (token_len == 0) null else token_buf[0..token_len];
+}
 
 /// The session id recorded by the last `initializeSession`, if any.
 pub fn session() ?[]const u8 {
@@ -134,6 +152,7 @@ fn postJson(allocator: std.mem.Allocator, io: Io, port: u16, body: []const u8, c
     var writer = stream.writer(io, &writer_buffer);
     try writer.interface.print("POST / HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\nContent-Type: application/json\r\n", .{port});
     if (session()) |id| try writer.interface.print("Mcp-Session-Id: {s}\r\n", .{id});
+    if (bearerToken()) |token| try writer.interface.print("Authorization: Bearer {s}\r\n", .{token});
     try writer.interface.print("Content-Length: {d}\r\nConnection: close\r\n\r\n", .{body.len});
     try writer.interface.writeAll(body);
     try writer.interface.flush();

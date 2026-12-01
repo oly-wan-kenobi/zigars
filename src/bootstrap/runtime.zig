@@ -8,6 +8,7 @@ const audit = @import("../infra/observability/audit.zig");
 const cli_adapter = @import("../adapters/cli/root.zig");
 const command_mod = @import("../infra/process/command.zig");
 const doctor_usecase = @import("../app/usecases/environment/doctor.zig");
+const http_auth_mod = @import("http_auth.zig");
 const logging = @import("../infra/observability/logging.zig");
 const mcp_server = @import("../adapters/mcp/server.zig");
 const runtime_mod = @import("runtime_state.zig");
@@ -95,6 +96,18 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
     startup.end("workspace_resolution", workspace_started);
     defer ws.deinit();
 
+    // HTTP bearer auth is resolved before anything slow starts, so a bad
+    // --http-token-file fails at once. The token file itself is written only
+    // after the listener binds (see http_auth.zig).
+    var http_auth: ?http_auth_mod.HttpAuth = null;
+    defer if (http_auth) |*auth| auth.deinit();
+    if (cfg.transport == .http) {
+        http_auth = prepareHttpAuthToStderr(allocator, init.io, &cfg, ws.cache_root) catch |err| switch (err) {
+            error.InvalidHttpTokenFile => return .invalid_args,
+            else => |e| return e,
+        };
+    }
+
     // ZLS process/client/document state are infra-owned and must outlive app runtime references.
     // The nullable optionals start nil; zls_session.start fills them on first successful connect.
     // Slots pass pointers-to-optionals so the session layer can replace them on restart.
@@ -125,6 +138,7 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
         // Runtime jobs stamp wall-clock creation/update times so MCP task
         // `createdAt`/`lastUpdatedAt` are real RFC 3339 timestamps.
         .runtime_ux = .{ .wall_clock = .{ .io = init.io } },
+        .http_auth = if (http_auth) |*auth| auth.view() else .{},
     };
     startup.end("runtime_state_init", runtime_started);
     cfg_owned = false;
@@ -216,7 +230,16 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
     // Transport selection is the final bootstrap contract boundary before entering request serving.
     switch (cfg.transport) {
         .stdio => try server.run(init.io, allocator, .stdio),
-        .http => try server.run(init.io, allocator, .{ .http = .{ .host = cfg.host, .port = cfg.port } }),
+        .http => {
+            // Resolved above for every HTTP run.
+            const auth = &http_auth.?;
+            try server.run(init.io, allocator, .{ .http = .{
+                .host = cfg.host,
+                .port = cfg.port,
+                .auth = auth.auth,
+                .on_bound = auth.boundHook(),
+            } });
+        },
     }
     return .success;
 }
@@ -273,6 +296,14 @@ fn runCli(init: std.process.Init, args: []const []const u8) !cli_adapter.ExitCod
         return .fatal_internal;
     };
     return .success;
+}
+
+/// `http_auth_mod.prepare` with its diagnostics written to stderr.
+fn prepareHttpAuthToStderr(allocator: std.mem.Allocator, io: std.Io, cfg: *const config_mod.Config, cache_root: []const u8) http_auth_mod.PrepareError!http_auth_mod.HttpAuth {
+    var buffer: [2048]u8 = undefined;
+    var writer = std.Io.File.stderr().writerStreaming(io, &buffer);
+    defer writer.interface.flush() catch {};
+    return http_auth_mod.prepare(allocator, io, cfg, cache_root, &writer.interface);
 }
 
 /// The user's home directory as the environment reports it: `USERPROFILE`
@@ -361,6 +392,7 @@ fn cliConfigExitCode(err: anyerror) cli_adapter.ExitCode {
         error.InvalidProfile,
         error.EmptyFlagValue,
         error.UnsafeHttpHost,
+        error.ConflictingHttpAuth,
         error.UnexpandedPlaceholder,
         => .invalid_args,
         else => .fatal_internal,
