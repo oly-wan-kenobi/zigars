@@ -9,7 +9,7 @@ the message names the replacement call and `error.data` carries it as
 `retired_tool`, `replacement`, `replacement_arguments`, and `note`, so a client
 can retry without reading this page.
 
-The registered tool count drops from 304 to 278. Use the table below to
+The registered tool count drops from 304 to 276. Use the table below to
 rewrite each old call. Arguments not listed in the "Replacement call" column
 keep their old names and meaning. Every merged tool validates its selector
 argument and rejects unknown values with an argument error that names the
@@ -67,6 +67,8 @@ arguments.
 | `zig_diagnostics_all` `{file, content}` | `zig_diagnostics` `{file, content}` | It called the `zig_diagnostics` handler under another name: the same ZLS pull diagnostics with the `zig ast-check` fallback. |
 | `zig_failure_history` `{history, path, limit}` | `zigars_validation_history` `{"view":"failures", history, path, limit}` | Same history parse and `recurring_failures`/`run_count` payload, now with `kind: "zigars_validation_history"` and `view: "failures"`. |
 | `zig_test_flake_history` `{history, path, limit}` | `zigars_validation_history` `{"view":"flakes", history, path, limit}` | Same `flakes`, `confidence`, and `limitations` payload, now with `kind: "zigars_validation_history"` and `view: "flakes"`. |
+| `zigars_handoff_pack` `{goal, changed_files, diff, validation, last_error}` | `zigars_session_snapshot` `{"handoff":true, goal, changed_files, diff, validation, last_error}` | Same pack (`snapshot`, `recommended_next_steps`, `portable`, `limitations`), now with `kind: "zigars_session_snapshot"` and `handoff: true`. The embedded `snapshot.kind` is `zigars_session_snapshot` instead of `zigars_handoff_pack`. |
+| `zigars_project_notes` `{content, path, query, category, limit}` | `zigars_project_memory` `{"include_builtins":false, content, path, query, category, limit}` | Same filtered notes (`notes`, `note_count`, `memory_available`), now with `kind: "zigars_project_memory"` and `include_builtins: false`. Omit `include_builtins` to also get `built_in_project_policies`. |
 | `zigars_run_stream` `{command, file, args, timeout_ms, mode}` | `zigars_job_start` `{"include_events":true, command, file, args, timeout_ms, mode}` | Same run, job record, and fields; `include_events: true` adds the `events` page (up to 50) that `zigars_run_stream` always returned. Results now carry `kind: "zigars_job_start"` and echo `include_events`. |
 | `zig_command_plan` `{tool, file, path, args, timeout_ms}` | `zig_tool_plan` `{tool, file, path, args, timeout_ms}` | For command-backed tools both returned the same exact plan (`argv`, `cwd`, `timeout_ms`, `args_policy`, `argv_exact: true`); only `kind` changes to `zig_tool_plan`. For other tools `zig_command_plan` answered `supported: false` with a `supported_tools` list; `zig_tool_plan` returns the dispatch policy with `command_backed` and `argv_exact` instead. |
 | `zig_code_action_apply` `{file, content, start_line, start_char, end_line, end_char, action_index}` | `zig_code_action_preview` `{file, content, start_line, start_char, end_line, end_char, action_index}` | Renamed only. It always returned the selected ZLS code action as a preview and never wrote source; the new name says so. |

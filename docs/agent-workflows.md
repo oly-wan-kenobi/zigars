@@ -131,16 +131,17 @@ require broad grep. Treat the outputs as bounded evidence and keep
 
 ## Handoff And Memory
 
-Use `zigars_session_snapshot` and `zigars_handoff_pack` to capture the current
-goal, changed files, validation status, profile state, workspace facts, and
+Use `zigars_session_snapshot` to capture the current goal, changed files,
+validation status, profile state, workspace facts, and recommended next
+action; `handoff: true` wraps the snapshot in a portable handoff pack with
 recommended next steps for another client or later run. Handoff output describes
 observed state; it does not freeze the workspace or prove unrun validation.
 
 Use `zigars_decision_record` to preview or append a workspace-local project
-decision record. Writes require `apply=true`. `zigars_project_notes` reads
-structured notes with query/category filters, and `zigars_project_memory` adds
-the built-in zigars policies that matter to agents, including generated-path and
-apply-gate rules.
+decision record. Writes require `apply=true`. `zigars_project_memory` reads
+those structured notes with query/category filters and, unless
+`include_builtins: false`, adds the built-in zigars policies that matter to
+agents, including generated-path and apply-gate rules.
 
 Use `zigars_capability_match` to rank zigars tools for a goal, error, or diff.
 Use `zigars_tool_sequence_plan` when a client needs an ordered tool sequence with
@@ -212,8 +213,8 @@ evidence reproducible.
   zigars_patch_session_validate`.
 - Retained test evidence: `zigars_prompt_pack -> zig_test_select ->
   zigars_job_start -> zigars_job_result -> tasks/result`.
-- Handoff after an interrupted run: `zigars_session_snapshot ->
-  zigars_handoff_pack -> zigars_tool_sequence_plan`.
+- Handoff after an interrupted run: `zigars_session_snapshot` (with
+  `handoff: true`) `-> zigars_tool_sequence_plan`.
 - Reproducible setup: `zigars_setup_guidance -> zigars_project_profile_v2 ->
   zigars_env_pack -> zig_zls_match_check -> zigars_backend_conformance`.
 - Profiling workflow routing: `zigars_next_action -> zig_profile_plan ->

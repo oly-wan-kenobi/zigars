@@ -408,12 +408,14 @@ failure summary), `view: "failures"` (recurring failure fingerprints), or
 availability. They are workflow memory over observed records, not a
 replacement for CI logs.
 
-`zigars_session_snapshot` and `zigars_handoff_pack` package current goal,
-changed files, validation state, profile state, workspace metadata, recommended
-next steps, and limitations for client handoff. `zigars_decision_record`
+`zigars_session_snapshot` packages current goal, changed files, validation
+state, profile state, workspace metadata, a recommended next action, and
+limitations; `handoff: true` wraps it in a portable handoff pack with
+recommended next steps. `zigars_decision_record`
 previews or appends structured decision records only with `apply=true`;
-`zigars_project_notes` and `zigars_project_memory` read those records and expose
-built-in zigars policies such as generated-path and apply-gate rules.
+`zigars_project_memory` reads those records and, unless
+`include_builtins: false`, exposes built-in zigars policies such as
+generated-path and apply-gate rules.
 
 `zigars_capability_match` ranks registered zigars tools for a goal, error, or
 diff using manifest descriptions, keywords, risk, and confidence metadata.

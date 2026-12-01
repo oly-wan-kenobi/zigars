@@ -65,9 +65,10 @@ pub fn run(client: anytype) !void {
     try client.expectPathString(session_snapshot, "kind", "zigars_session_snapshot");
     try client.expectPathString(session_snapshot, "goal", "handoff validation");
 
-    const handoff_pack = try client.callTool("zigars_handoff_pack", "{\"goal\":\"handoff validation\",\"changed_files\":\"src/main.zig\"}");
+    const handoff_pack = try client.callTool("zigars_session_snapshot", "{\"goal\":\"handoff validation\",\"changed_files\":\"src/main.zig\",\"handoff\":true}");
     defer client.allocator.free(handoff_pack);
-    try client.expectPathString(handoff_pack, "kind", "zigars_handoff_pack");
+    try client.expectPathString(handoff_pack, "kind", "zigars_session_snapshot");
+    try client.expectPathJson(handoff_pack, "handoff", .{ .bool = true });
     try client.expectPathJson(handoff_pack, "portable", .{ .bool = true });
 
     const decision = try client.callTool("zigars_decision_record", "{\"title\":\"Use apply gates\",\"decision\":\"Writes require apply=true\",\"apply\":false}");
@@ -75,9 +76,10 @@ pub fn run(client: anytype) !void {
     try client.expectPathString(decision, "kind", "zigars_decision_record");
     try client.expectPathJson(decision, "applied", .{ .bool = false });
 
-    const notes = try client.callTool("zigars_project_notes", "{\"content\":\"{\\\"category\\\":\\\"architecture\\\",\\\"title\\\":\\\"Apply gates\\\",\\\"decision\\\":\\\"Writes need apply=true\\\"}\\n\",\"query\":\"apply\"}");
+    const notes = try client.callTool("zigars_project_memory", "{\"include_builtins\":false,\"content\":\"{\\\"category\\\":\\\"architecture\\\",\\\"title\\\":\\\"Apply gates\\\",\\\"decision\\\":\\\"Writes need apply=true\\\"}\\n\",\"query\":\"apply\"}");
     defer client.allocator.free(notes);
-    try client.expectPathString(notes, "kind", "zigars_project_notes");
+    try client.expectPathString(notes, "kind", "zigars_project_memory");
+    try client.expectPathJson(notes, "include_builtins", .{ .bool = false });
     try client.expectPathJson(notes, "note_count", .{ .integer = 1 });
 
     const memory = try client.callTool("zigars_project_memory", "{\"content\":\"{\\\"category\\\":\\\"architecture\\\",\\\"title\\\":\\\"Apply gates\\\",\\\"decision\\\":\\\"Writes need apply=true\\\"}\\n\",\"query\":\"apply\"}");

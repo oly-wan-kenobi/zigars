@@ -345,11 +345,16 @@ test "project intelligence snapshots handoff and decision records with preimage 
     try std.testing.expect(snapshot.get("profile_state").?.object.get("profile_v2_present").?.bool);
 
     const handoff = (try project_intelligence.handoffPackValue(allocator, context, .{
-        .kind = "ignored",
+        .kind = "zigars_session_snapshot",
         .goal = "finish ARCH-109",
         .changed_files = "src/app/usecases/validation/project_intelligence.zig",
     })).object;
-    try std.testing.expectEqualStrings("zigars_handoff_pack", handoff.get("kind").?.string);
+    try std.testing.expectEqualStrings("zigars_session_snapshot", handoff.get("kind").?.string);
+    try std.testing.expect(handoff.get("handoff").?.bool);
+    // The embedded snapshot keeps its kind but not the pack-level handoff echo.
+    const embedded = handoff.get("snapshot").?.object;
+    try std.testing.expectEqualStrings("zigars_session_snapshot", embedded.get("kind").?.string);
+    try std.testing.expect(embedded.get("handoff") == null);
 
     const decision = (try project_intelligence.decisionRecordValue(allocator, context, .{
         .title = "Move project intelligence",

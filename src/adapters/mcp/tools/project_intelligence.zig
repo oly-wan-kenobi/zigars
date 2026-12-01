@@ -226,14 +226,12 @@ fn historyTool(allocator: std.mem.Allocator, context: app_context.ProjectIntelli
     };
 }
 
-/// Handles MCP `zigars_session_snapshot` requests by delegating to app logic and shaping owned results/errors.
+/// Handles MCP `zigars_session_snapshot` requests: a point-in-time snapshot,
+/// or with handoff=true a portable handoff pack that wraps it.
 pub fn zigarsSessionSnapshot(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return structured(allocator, "zigars_session_snapshot", "snapshot", pi.sessionSnapshotValue(allocator, context, snapshotRequest(args, "zigars_session_snapshot")));
-}
-
-/// Handles MCP `zigars_handoff_pack` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsHandoffPack(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return structured(allocator, "zigars_handoff_pack", "handoff", pi.handoffPackValue(allocator, context, snapshotRequest(args, "zigars_handoff_pack")));
+    const request = snapshotRequest(args, "zigars_session_snapshot");
+    if (argBool(args, "handoff", false)) return structured(allocator, "zigars_session_snapshot", "handoff", pi.handoffPackValue(allocator, context, request));
+    return structured(allocator, "zigars_session_snapshot", "snapshot", pi.sessionSnapshotValue(allocator, context, request));
 }
 
 /// Builds the project-intelligence snapshot request from MCP arguments.
@@ -264,14 +262,10 @@ pub fn zigarsDecisionRecord(allocator: std.mem.Allocator, context: app_context.P
     }));
 }
 
-/// Handles MCP `zigars_project_notes` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsProjectNotes(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return projectMemoryTool(allocator, context, args, "zigars_project_notes", false);
-}
-
-/// Handles MCP `zigars_project_memory` requests by delegating to app logic and shaping owned results/errors.
+/// Handles MCP `zigars_project_memory` requests: workspace project notes, plus
+/// the built-in project policies unless include_builtins=false.
 pub fn zigarsProjectMemory(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return projectMemoryTool(allocator, context, args, "zigars_project_memory", true);
+    return projectMemoryTool(allocator, context, args, "zigars_project_memory", argBool(args, "include_builtins", true));
 }
 
 /// Invokes the project-intelligence memory workflow.

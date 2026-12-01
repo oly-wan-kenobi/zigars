@@ -16,7 +16,7 @@ Keywords: `capabilities`, `tool index`, `schema`, `doctor`, `health`, `workspace
 
 ### agent_workflows
 
-Tools: `zigars_context_pack`, `zigars_next_action`, `zigars_agent_guide`, `zigars_validate_patch`, `zigars_failure_fusion`, `zigars_impact`, `zigars_project_profile`, `zigars_patch_guard`, `zigars_validation_plan`, `zigars_validation_run`, `zigars_validation_history`, `zig_build_events`, `zig_test_events`, `zig_test_timing`, `zigars_session_snapshot`, `zigars_handoff_pack`, `zigars_decision_record`, `zigars_project_notes`, `zigars_project_memory`, `zigars_capability_match`, `zigars_tool_sequence_plan`, `zigars_patch_session_create`, `zigars_patch_session_validate`
+Tools: `zigars_context_pack`, `zigars_next_action`, `zigars_agent_guide`, `zigars_validate_patch`, `zigars_failure_fusion`, `zigars_impact`, `zigars_project_profile`, `zigars_patch_guard`, `zigars_validation_plan`, `zigars_validation_run`, `zigars_validation_history`, `zig_build_events`, `zig_test_events`, `zig_test_timing`, `zigars_session_snapshot`, `zigars_decision_record`, `zigars_project_memory`, `zigars_capability_match`, `zigars_tool_sequence_plan`, `zigars_patch_session_create`, `zigars_patch_session_validate`
 
 Keywords: `agent`, `agent client`, `mcp client`, `codex`, `claude`, `gemini`, `hermes`, `context pack`, `next action`, `validate patch`, `patch session`, `transactional editing`, `validation plan`, `validation run`, `build events`, `test events`, `validation history`, `flake history`, `failure history`, `handoff`, `project memory`, `capability match`, `tool sequence`, `failure fusion`, `impact analysis`, `project profile`, `patch guard`, `done check`, `readiness`
 
@@ -165,8 +165,8 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - analyze Zig migration, comptime, memory, and unsafe-operation pain points: prefer `zig_io_migration_scan, zig_comptime_diagnose, zig_leak_triage, zig_memory_layout, zig_unsafe_operations_audit, zig_abi_layout_diff`
 - risk-rank a planned source change: prefer `zigars_impact, zig_changed_files_plan, zig_test_select`
 - summarize validation history: prefer `zigars_validation_history`
-- prepare an agent handoff: prefer `zigars_session_snapshot, zigars_handoff_pack`
-- read project memory: prefer `zigars_project_memory, zigars_project_notes, zigars_decision_record`
+- prepare an agent handoff: prefer `zigars_session_snapshot`
+- read project memory: prefer `zigars_project_memory, zigars_decision_record`
 - match goals to zigars tools: prefer `zigars_capability_match, zigars_tool_sequence_plan`
 - check formatting without writing: prefer `zig_format_check`
 - understand compiler errors: prefer `zig_explain_errors`
@@ -423,7 +423,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_env_pack`: optional `probe_backends: boolean`, `include_hashes: boolean`, `timeout_ms: integer`
 - `zigars_failure_fusion`: optional `text: string`, `command: string`, `file: string`, `filter: string`, `args: string`, `timeout_ms: integer`, `summarize: boolean`
 - `zigars_generated_route`: required `path: string`; optional `goal: string`
-- `zigars_handoff_pack`: optional `goal: string`, `changed_files: string`, `diff: string`, `validation: string`, `last_error: string`
 - `zigars_impact`: optional `mode: string`, `files: string`, `symbols: string`, `diff: string`, `limit: integer`
 - `zigars_job_cancel`: required `job_id: string`; optional `reason: string`
 - `zigars_job_result`: required `job_id: string`; optional `cursor: string`, `limit: integer`, `mode: string`
@@ -443,8 +442,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_profile_import`: required `content: string`; optional `apply: boolean`
 - `zigars_profile_read`: optional `path: string`
 - `zigars_profile_validate`: optional `content: string`, `path: string`
-- `zigars_project_memory`: optional `content: string`, `path: string`, `query: string`, `category: string`, `limit: integer`
-- `zigars_project_notes`: optional `content: string`, `path: string`, `query: string`, `category: string`, `limit: integer`
+- `zigars_project_memory`: optional `content: string`, `path: string`, `query: string`, `category: string`, `limit: integer`, `include_builtins: boolean`
 - `zigars_project_profile`: optional `apply: boolean`, `content: string`
 - `zigars_project_profile_v2`: optional `apply: boolean`, `content: string`
 - `zigars_prompt_pack`: optional `workflow: string`
@@ -456,7 +454,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_risk_audit`: optional `include_none: boolean`
 - `zigars_roots_sync`: optional `roots: string`, `apply: boolean`
 - `zigars_run_events`: optional `job_id: string`, `cursor: string`, `limit: integer`
-- `zigars_session_snapshot`: optional `goal: string`, `changed_files: string`, `diff: string`, `validation: string`, `last_error: string`
+- `zigars_session_snapshot`: optional `goal: string`, `changed_files: string`, `diff: string`, `validation: string`, `last_error: string`, `handoff: boolean`
 - `zigars_session_view`: required `kind: string`, `id: string`
 - `zigars_setup_guidance`: optional `topic: string`, `mode: string`
 - `zigars_smoke_plan`: optional `client: string`, `transport: string`, `backend: string`, `platform: string`, `timeout_ms: integer`
@@ -695,7 +693,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_env_pack`: `dynamic_command` runtime-dependent backend plan
 - `zigars_failure_fusion`: `dynamic_command` runtime-dependent backend plan
 - `zigars_generated_route`: `pure_analysis` read-only analysis
-- `zigars_handoff_pack`: `pure_analysis` read-only analysis
 - `zigars_http_status`: `pure_analysis` read-only analysis
 - `zigars_impact`: `dynamic_command` runtime-dependent backend plan
 - `zigars_job_cancel`: `not_plannable` unsupported
@@ -719,7 +716,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_profile_read`: `pure_analysis` read-only analysis
 - `zigars_profile_validate`: `pure_analysis` read-only analysis
 - `zigars_project_memory`: `pure_analysis` read-only analysis
-- `zigars_project_notes`: `pure_analysis` read-only analysis
 - `zigars_project_profile`: `apply_gated_mutation` preview/apply mutation
 - `zigars_project_profile_v2`: `apply_gated_mutation` preview/apply mutation
 - `zigars_prompt_pack`: `pure_analysis` read-only analysis

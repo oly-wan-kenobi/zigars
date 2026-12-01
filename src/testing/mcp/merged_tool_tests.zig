@@ -185,6 +185,29 @@ const cases = [_]Case{
     .{ .id = .zigars_validation_history, .args = "{\"view\":\"timeline\"}", .expect_error = true, .checks = &.{
         .{ "field", "view" },
     } },
+    .{ .id = .zigars_session_snapshot, .args = "{\"goal\":\"resume\"}", .checks = &.{
+        .{ "kind", "zigars_session_snapshot" },
+        .{ "handoff", "false" },
+        .{ "goal", "resume" },
+    } },
+    .{ .id = .zigars_session_snapshot, .args = "{\"goal\":\"resume\",\"handoff\":true}", .checks = &.{
+        .{ "kind", "zigars_session_snapshot" },
+        .{ "handoff", "true" },
+        .{ "portable", "true" },
+        .{ "snapshot.kind", "zigars_session_snapshot" },
+        .{ "snapshot.goal", "resume" },
+    } },
+    .{ .id = .zigars_project_memory, .args = "{\"content\":\"{\\\"category\\\":\\\"architecture\\\",\\\"title\\\":\\\"Gates\\\"}\\n\"}", .checks = &.{
+        .{ "kind", "zigars_project_memory" },
+        .{ "include_builtins", "true" },
+        .{ "notes.0.title", "Gates" },
+        .{ "built_in_project_policies.0.name", "generated_paths" },
+    } },
+    .{ .id = .zigars_project_memory, .args = "{\"include_builtins\":false,\"content\":\"{\\\"category\\\":\\\"architecture\\\",\\\"title\\\":\\\"Gates\\\"}\\n\"}", .checks = &.{
+        .{ "kind", "zigars_project_memory" },
+        .{ "include_builtins", "false" },
+        .{ "notes.0.title", "Gates" },
+    } },
     // The fixture's zig path does not exist, so the job fails to spawn; the
     // result still reports the job, the selector echo, and the events page.
     .{ .id = .zigars_job_start, .args = "{\"command\":\"fmt-check\",\"file\":\"src/root.zig\",\"include_events\":true}", .checks = &.{

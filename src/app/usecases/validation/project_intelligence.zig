@@ -782,6 +782,7 @@ pub fn sessionSnapshotValue(
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", try ownedString(allocator, request.kind));
+    try obj.put(allocator, "handoff", .{ .bool = false });
     try obj.put(allocator, "schema_version", .{ .integer = schema_version });
     try obj.put(allocator, "goal", if (request.goal) |goal| try ownedString(allocator, goal) else .null);
     try obj.put(allocator, "changed_files", .{ .array = files });
@@ -801,21 +802,17 @@ pub fn handoffPackValue(
     request: SessionSnapshotRequest,
 ) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const snapshot = try sessionSnapshotValue(allocator, context, .{
-        .kind = "zigars_handoff_pack",
-        .goal = request.goal,
-        .changed_files = request.changed_files,
-        .diff = request.diff,
-        .validation = request.validation,
-        .last_error = request.last_error,
-    });
+    var snapshot = try sessionSnapshotValue(allocator, context, request);
+    // The pack itself carries the handoff echo; the embedded snapshot does not.
+    _ = snapshot.object.orderedRemove("handoff");
     var steps = std.json.Array.init(allocator);
     try steps.append(try toolStepValue(allocator, "zigars_validation_history", "read recent validation state before rerunning expensive checks"));
     try steps.append(try toolStepValue(allocator, "zigars_capability_match", "route the next goal to a focused tool sequence"));
     try steps.append(try toolStepValue(allocator, "zigars_validation_plan", "recompute checks after any additional edits"));
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zigars_handoff_pack" });
+    try obj.put(allocator, "kind", try ownedString(allocator, request.kind));
+    try obj.put(allocator, "handoff", .{ .bool = true });
     try obj.put(allocator, "schema_version", .{ .integer = schema_version });
     try obj.put(allocator, "snapshot", snapshot);
     try obj.put(allocator, "recommended_next_steps", .{ .array = steps });
@@ -883,6 +880,7 @@ pub fn projectMemoryValue(
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", try ownedString(allocator, request.tool_name));
+    try obj.put(allocator, "include_builtins", .{ .bool = request.include_builtins });
     try obj.put(allocator, "path", try ownedString(allocator, request.path));
     try obj.put(allocator, "notes", filtered);
     try obj.put(allocator, "note_count", .{ .integer = @intCast(filtered.array.items.len) });
@@ -934,8 +932,7 @@ pub fn toolSequencePlanValue(allocator: std.mem.Allocator, goal: []const u8, cha
         try steps.append(try sequenceStepValue(allocator, "zig_test_select", "Choose focused tests from semantic evidence.", false));
         try steps.append(try sequenceStepValue(allocator, "zigars_validation_plan", "Escalate to risk-aware validation.", false));
     } else if (std.mem.indexOf(u8, lower, "handoff") != null or std.mem.indexOf(u8, lower, "resume") != null) {
-        try steps.append(try sequenceStepValue(allocator, "zigars_session_snapshot", "Capture current workspace and validation state.", false));
-        try steps.append(try sequenceStepValue(allocator, "zigars_handoff_pack", "Package recommended next steps.", false));
+        try steps.append(try sequenceStepValue(allocator, "zigars_session_snapshot", "Capture current workspace and validation state and package recommended next steps (handoff=true).", false));
     } else {
         try steps.append(try sequenceStepValue(allocator, "zigars_capability_match", "Find the strongest zigars tools for the goal.", false));
         try steps.append(try sequenceStepValue(allocator, "zigars_validation_plan", "Plan checks before handing work back.", false));
@@ -1682,7 +1679,7 @@ fn projectIntelligenceAllocationScenario(allocator: std.mem.Allocator) !void {
 
     _ = try testTimingValue(allocator, "PASS util_test 12ms\nslow case 340ms\n");
     _ = try sessionSnapshotValue(allocator, context, .{ .kind = "zigars_session_snapshot", .goal = "finish", .changed_files = "src/main.zig", .validation = "{\"ok\":false}", .last_error = "error: bad" });
-    _ = try handoffPackValue(allocator, context, .{ .kind = "zigars_handoff_pack", .goal = "resume", .changed_files = "src/main.zig" });
+    _ = try handoffPackValue(allocator, context, .{ .kind = "zigars_session_snapshot", .goal = "resume", .changed_files = "src/main.zig" });
     _ = try decisionRecordValue(allocator, context, .{ .title = "Decision", .decision = "Use ports", .rationale = "tests", .apply = false });
     _ = try projectMemoryValue(allocator, context, .{ .query = "ports", .category = "architecture", .limit = 5, .include_builtins = true, .tool_name = "zigars_project_memory" });
 

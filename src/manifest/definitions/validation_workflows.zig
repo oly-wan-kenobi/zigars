@@ -87,19 +87,14 @@ pub const zigars_validation_history = tool(.{
     .plan = .{ .pure_analysis = workflow_state },
 });
 
-/// Capture current goal, changed files, validation status, profile state, workspace metadata, and recommended next action for handoff.
+/// Capture current goal, changed files, validation status, profile state,
+/// workspace metadata, and recommended next action; handoff=true wraps the
+/// snapshot in a portable handoff pack with recommended next workflow steps.
 pub const zigars_session_snapshot = tool(.{
-    .description = "Capture current goal, changed files, validation status, profile state, workspace metadata, and recommended next action for handoff.",
-    .input_schema = schema(&.{ .{ "goal", "string", false }, .{ "changed_files", "string", false }, .{ "diff", "string", false }, .{ "validation", "string", false }, .{ "last_error", "string", false } }),
-    .read_only = true,
-    .group = .agent_workflows,
-    .plan = .{ .pure_analysis = workflow_state },
-});
-
-/// Package a portable handoff snapshot with recommended next zigars workflow steps and limitations.
-pub const zigars_handoff_pack = tool(.{
-    .description = "Package a portable handoff snapshot with recommended next zigars workflow steps and limitations.",
-    .input_schema = schema(&.{ .{ "goal", "string", false }, .{ "changed_files", "string", false }, .{ "diff", "string", false }, .{ "validation", "string", false }, .{ "last_error", "string", false } }),
+    .description = "Capture current goal, changed files, validation status, profile state, workspace metadata, and recommended next action. handoff=true wraps the snapshot in a portable handoff pack with recommended next zigars workflow steps and limitations.",
+    .input_schema = schemaWithHints(&.{ .{ "goal", "string", false }, .{ "changed_files", "string", false }, .{ "diff", "string", false }, .{ "validation", "string", false }, .{ "last_error", "string", false }, .{ "handoff", "boolean", false } }, &.{
+        fieldHint("handoff", .{ .description = "Return a portable handoff pack: the snapshot under `snapshot` plus recommended next steps.", .default_bool = false }),
+    }),
     .read_only = true,
     .group = .agent_workflows,
     .plan = .{ .pure_analysis = workflow_state },
@@ -115,19 +110,13 @@ pub const zigars_decision_record = tool(.{
     .plan = .{ .workspace_artifact = project_memory },
 });
 
-/// Read workspace-local structured project notes with optional query/category filtering.
-pub const zigars_project_notes = tool(.{
-    .description = "Read workspace-local structured project notes with optional query/category filtering.",
-    .input_schema = schema(&.{ .{ "content", "string", false }, .{ "path", "string", false }, .{ "query", "string", false }, .{ "category", "string", false }, .{ "limit", "integer", false } }),
-    .read_only = true,
-    .group = .agent_workflows,
-    .plan = .{ .pure_analysis = workflow_state },
-});
-
-/// Read project memory plus built-in zigars project policies such as generated-path, validation, and apply-gate rules.
+/// Read workspace-local structured project notes with optional query/category
+/// filtering, plus (by default) the built-in zigars project policies.
 pub const zigars_project_memory = tool(.{
-    .description = "Read project memory plus built-in zigars project policies such as generated-path, validation, and apply-gate rules.",
-    .input_schema = schema(&.{ .{ "content", "string", false }, .{ "path", "string", false }, .{ "query", "string", false }, .{ "category", "string", false }, .{ "limit", "integer", false } }),
+    .description = "Read workspace-local structured project notes (decision records) with optional query/category filtering, plus built-in zigars project policies such as generated-path, validation, and apply-gate rules. include_builtins=false returns the notes only.",
+    .input_schema = schemaWithHints(&.{ .{ "content", "string", false }, .{ "path", "string", false }, .{ "query", "string", false }, .{ "category", "string", false }, .{ "limit", "integer", false }, .{ "include_builtins", "boolean", false } }, &.{
+        fieldHint("include_builtins", .{ .description = "Also return the built-in zigars project policies under built_in_project_policies.", .default_bool = true }),
+    }),
     .read_only = true,
     .group = .agent_workflows,
     .plan = .{ .pure_analysis = workflow_state },
