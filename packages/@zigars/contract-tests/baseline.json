@@ -1,0 +1,13 @@
+{
+  "$comment": "Allowed counts of tools whose title equals their name and of input-schema descriptions that are the placeholder \"Tool argument.\", per profile. The contract test fails when a count rises above its allowance (the problem reappeared) and when it falls below (the allowance is stale: lower it to the new count). Both should reach 0.",
+  "toolsList": {
+    "default": {
+      "titleEqualsName": 89,
+      "placeholderDescriptions": 86
+    },
+    "full": {
+      "titleEqualsName": 306,
+      "placeholderDescriptions": 342
+    }
+  }
+}
