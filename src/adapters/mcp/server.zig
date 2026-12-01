@@ -19,6 +19,7 @@ const mcp_result = @import("result.zig");
 const pagination = @import("server/pagination.zig");
 const protocol_client = @import("server/protocol_client.zig");
 const resource_subscriptions = @import("server/resource_subscriptions.zig");
+const retired_tools = @import("server/retired_tools.zig");
 const tasks_ext = @import("server/tasks.zig");
 const app_ports = @import("../../app/ports.zig");
 const cancellation = @import("cancellation");
@@ -980,7 +981,14 @@ pub const Server = struct {
             try self.sendResponse(io, allocator, .{ .response = response });
         } else {
             self.logWithCorrelation(io, request_correlation, "Tool not found");
-            const error_response = jsonrpc.createInvalidParams(request.id, "Tool not found");
+            // A retired id keeps the same error code but names its replacement call.
+            var answer_arena = std.heap.ArenaAllocator.init(allocator);
+            defer answer_arena.deinit();
+            const retired = try retired_tools.answer(answer_arena.allocator(), tool_name);
+            const error_response = if (retired) |found|
+                jsonrpc.createErrorResponse(request.id, jsonrpc.ErrorCode.INVALID_PARAMS, found.message, found.data)
+            else
+                jsonrpc.createInvalidParams(request.id, "Tool not found");
             try self.sendResponse(io, allocator, .{ .error_response = error_response });
         }
     }

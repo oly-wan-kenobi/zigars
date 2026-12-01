@@ -46,5 +46,6 @@ test {
     _ = @import("../../testing/mcp/adapters/mcp/server/dispatch_tests.zig");
     _ = @import("../../testing/mcp/adapters/mcp/server/inbox_tests.zig");
     _ = @import("../../testing/mcp/adapters/mcp/server/pagination_tests.zig");
+    _ = @import("server/retired_tools.zig");
     _ = @import("../../testing/mcp/adapters/mcp/tools/all_tests.zig");
 }

@@ -30,7 +30,6 @@ const optional_security_plan = "Ingests caller-supplied scanner reports or retur
 /// Dependency mutation plan: preview-first, apply-gated, preimage-checked source writes.
 const dependency_mutation_plan = "Previews build.zig.zon dependency edits and applies them only when apply=true using patch-session preimage checks.";
 /// Dependency registry plan: returns provider metadata; network-backed paths return structured unavailable when unconfigured.
-const dependency_registry_plan = "Returns deterministic dependency provider metadata; network-backed providers report structured unavailable states unless bounded backends are configured.";
 /// Dependency migration plan: session-envelope over update/fetch/audit/impact/security/validation steps.
 const dependency_migration_plan = "Builds or resumes a dependency migration session envelope over update, fetch, audit, impact, security, and validation steps.";
 
@@ -47,7 +46,6 @@ const deps_add_hash_hint = fieldHint("hash", .{ .description = "Package hash for
 /// Package hash for the upgraded URL; omitted means the current hash stays.
 const deps_upgrade_hash_hint = fieldHint("hash", .{ .description = "Package hash for the new URL, as printed by zig fetch (for example name-version-<digest>). Omit it to keep the current hash text, then run zig_zon_dep_sync to refresh it." });
 /// Shared field hint for selecting a dependency package provider.
-const package_provider_hint = fieldHint("provider", .{ .description = "Dependency package provider.", .default_string = "direct", .enum_values = &.{ "direct", "zigistry" } });
 /// Shared field hint for the dependency migration session lifecycle mode.
 const migration_mode_hint = fieldHint("mode", .{ .description = "Dependency migration session mode.", .default_string = "plan", .enum_values = &.{ "plan", "inspect", "resume", "close" } });
 
@@ -383,46 +381,6 @@ pub const zig_deps_upgrade = tool(.{
     .group = .dependency_security,
     .risk = .{ .writes_source = true, .writes_require_apply = true, .preview_by_default = true },
     .plan = .{ .apply_gated_mutation = dependency_mutation_plan },
-});
-
-/// Search dependency provider metadata with direct URL/ref support and structured provider-unavailable states.
-pub const zig_pkg_search = tool(.{
-    .description = "Search dependency provider metadata with direct URL/ref support and structured provider-unavailable states.",
-    .input_schema = schemaWithHints(&.{ .{ "query", "string", false }, .{ "url", "string", false }, .{ "provider", "string", false }, .{ "offline", "boolean", false }, .{ "limit", "integer", false } }, &.{package_provider_hint}),
-    .output_schema = outputSchema(.analysis_result),
-    .read_only = true,
-    .group = .dependency_security,
-    .plan = .{ .pure_analysis = dependency_registry_plan },
-});
-
-/// Inspect one dependency package provider record without mutating build.zig.zon.
-pub const zig_pkg_info = tool(.{
-    .description = "Inspect one dependency package provider record without mutating build.zig.zon.",
-    .input_schema = schemaWithHints(&.{ .{ "name", "string", false }, .{ "url", "string", false }, .{ "query", "string", false }, .{ "provider", "string", false }, .{ "offline", "boolean", false } }, &.{package_provider_hint}),
-    .output_schema = outputSchema(.analysis_result),
-    .read_only = true,
-    .group = .dependency_security,
-    .plan = .{ .pure_analysis = dependency_registry_plan },
-});
-
-/// List deterministic version/ref metadata for a dependency provider record.
-pub const zig_pkg_versions = tool(.{
-    .description = "List deterministic version/ref metadata for a dependency provider record.",
-    .input_schema = schemaWithHints(&.{ .{ "name", "string", false }, .{ "url", "string", false }, .{ "query", "string", false }, .{ "provider", "string", false }, .{ "offline", "boolean", false } }, &.{package_provider_hint}),
-    .output_schema = outputSchema(.analysis_result),
-    .read_only = true,
-    .group = .dependency_security,
-    .plan = .{ .pure_analysis = dependency_registry_plan },
-});
-
-/// Report package README availability without unbounded network access.
-pub const zig_pkg_readme = tool(.{
-    .description = "Report package README availability without unbounded network access.",
-    .input_schema = schemaWithHints(&.{ .{ "name", "string", false }, .{ "url", "string", false }, .{ "query", "string", false }, .{ "provider", "string", false }, .{ "offline", "boolean", false } }, &.{package_provider_hint}),
-    .output_schema = outputSchema(.analysis_result),
-    .read_only = true,
-    .group = .dependency_security,
-    .plan = .{ .pure_analysis = dependency_registry_plan },
 });
 
 /// Plan, persist, inspect, or resume a dependency migration session envelope.

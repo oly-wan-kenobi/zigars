@@ -24,7 +24,7 @@ const migration_session_kind = "dependency_migration";
 const dependency_elicitation_reason = "MCP elicitation is not invoked by this deterministic dependency workflow; apply=true and expected preimages remain the fallback confirmation contract.";
 /// Shared caveats for every dependency lifecycle result. Emitted as a JSON
 /// array of strings to match the `limitations` type declared by the
-/// analysis_result outputSchema that the zig_pkg_* tools advertise.
+/// analysis_result-style `limitations` contract (an array of strings).
 const dependency_limitations = [_][]const u8{
     "build.zig.zon edits are text-preserving for common Zig 0.16 and 0.17 dependency literals; unsupported computed expressions are reported as diagnostics.",
 };
@@ -129,46 +129,6 @@ pub fn zigDepsRemove(a: *App, allocator: std.mem.Allocator, args: ?std.json.Valu
 /// Previews or applies upgrading one direct URL dependency.
 pub fn zigDepsUpgrade(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     return directMutation(a, allocator, args, .upgrade);
-}
-
-/// Searches deterministic provider metadata for dependency packages.
-pub fn zigPkgSearch(_: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    const scratch = arena.allocator();
-    const query = support.argString(args, "query") orelse support.argString(args, "url") orelse "";
-    const provider = support.argString(args, "provider") orelse "direct";
-    return support.structured(allocator, try registryResult(scratch, "zig_pkg_search", provider, query, support.argBool(args, "offline", false), .search));
-}
-
-/// Returns deterministic package metadata for direct URL/ref inputs, or provider unavailable metadata.
-pub fn zigPkgInfo(_: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    const scratch = arena.allocator();
-    const query = support.argString(args, "name") orelse support.argString(args, "url") orelse support.argString(args, "query") orelse "";
-    const provider = support.argString(args, "provider") orelse "direct";
-    return support.structured(allocator, try registryResult(scratch, "zig_pkg_info", provider, query, support.argBool(args, "offline", false), .info));
-}
-
-/// Returns deterministic version/ref metadata for direct URL/ref inputs.
-pub fn zigPkgVersions(_: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    const scratch = arena.allocator();
-    const query = support.argString(args, "name") orelse support.argString(args, "url") orelse support.argString(args, "query") orelse "";
-    const provider = support.argString(args, "provider") orelse "direct";
-    return support.structured(allocator, try registryResult(scratch, "zig_pkg_versions", provider, query, support.argBool(args, "offline", false), .versions));
-}
-
-/// Returns README availability metadata without unbounded network access.
-pub fn zigPkgReadme(_: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    const scratch = arena.allocator();
-    const query = support.argString(args, "name") orelse support.argString(args, "url") orelse support.argString(args, "query") orelse "";
-    const provider = support.argString(args, "provider") orelse "direct";
-    return support.structured(allocator, try registryResult(scratch, "zig_pkg_readme", provider, query, support.argBool(args, "offline", false), .readme));
 }
 
 /// Builds, persists, inspects, or resumes a dependency migration session envelope.
@@ -484,55 +444,6 @@ fn syncCommandFailure(
     return support.structured(allocator, .{ .object = obj });
 }
 
-/// Controls which registry response fields `registryResult` populates.
-const RegistryMode = enum { search, info, versions, readme };
-
-/// Builds the structured provider result for search/info/versions/readme tools.
-/// Only the "direct" provider is active; all others return `unavailable=true`
-/// to avoid unbounded external network calls from within the MCP server.
-fn registryResult(allocator: std.mem.Allocator, tool_name: []const u8, provider: []const u8, query: []const u8, offline: bool, mode: RegistryMode) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var obj = std.json.ObjectMap.empty;
-    try putBase(allocator, &obj, tool_name, "dependency registry provider result", "medium");
-    try obj.put(allocator, "query", .{ .string = query });
-    try obj.put(allocator, "provider", try providerMetadataValue(allocator, provider, query, offline));
-    var packages = std.json.Array.init(allocator);
-    var unavailable = false;
-    if (std.mem.eql(u8, provider, "direct")) {
-        if (looksLikeUrl(query)) {
-            var pkg = std.json.ObjectMap.empty;
-            try pkg.put(allocator, "name", .{ .string = packageNameFromUrl(query) });
-            try pkg.put(allocator, "url", .{ .string = query });
-            try pkg.put(allocator, "version", .{ .string = refFromUrl(query) orelse "direct-url" });
-            try pkg.put(allocator, "confidence", .{ .string = "medium" });
-            try pkg.put(allocator, "trust_basis", .{ .string = "caller supplied direct URL/ref; zigars did not fetch registry metadata" });
-            try packages.append(.{ .object = pkg });
-        }
-    } else {
-        unavailable = true;
-    }
-    try obj.put(allocator, "packages", .{ .array = packages });
-    try obj.put(allocator, "package_count", .{ .integer = @intCast(packages.items.len) });
-    try obj.put(allocator, "versions", if (mode == .versions and packages.items.len > 0) try stringArray(allocator, &.{refFromUrl(query) orelse "direct-url"}) else .{ .array = std.json.Array.init(allocator) });
-    try obj.put(allocator, "readme", if (mode == .readme and !unavailable) .{ .string = "" } else .null);
-    try obj.put(allocator, "unavailable", .{ .bool = unavailable or (offline and !std.mem.eql(u8, provider, "direct")) });
-    try obj.put(allocator, "offline", .{ .bool = offline });
-    try obj.put(allocator, "resolution", .{ .string = if (unavailable) "The selected registry provider is not contacted by this deterministic build; use direct URL/ref inputs or retry when a bounded provider backend is configured." else "Review provider metadata and verify the package with zig fetch before mutating build.zig.zon." });
-    return .{ .object = obj };
-}
-
-/// Builds the nested `provider` metadata object that describes trust basis and
-/// cache behavior so callers can assess registry result provenance.
-fn providerMetadataValue(allocator: std.mem.Allocator, provider: []const u8, query: []const u8, offline: bool) !std.json.Value {
-    var obj = std.json.ObjectMap.empty;
-    try obj.put(allocator, "id", .{ .string = provider });
-    try obj.put(allocator, "trust_basis", .{ .string = if (std.mem.eql(u8, provider, "direct")) "caller supplied direct URL/ref" else "community index metadata; not authoritative package provenance" });
-    try obj.put(allocator, "retrieved_url", if (std.mem.eql(u8, provider, "zigistry")) .{ .string = "https://zigistry.dev/" } else if (looksLikeUrl(query)) .{ .string = query } else .null);
-    try obj.put(allocator, "cache_behavior", .{ .string = "no persistent network cache; direct provider is input-only" });
-    try obj.put(allocator, "offline_behavior", .{ .string = if (offline) "offline requested; network providers return structured unavailable results" else "network providers remain unavailable unless a bounded backend is configured" });
-    return .{ .object = obj };
-}
-
 /// Builds the initial migration session envelope with a "planned" event. The
 /// envelope records the plan only; actual mutations are applied by individual
 /// dependency tools that each use patch-session preimage rollback.
@@ -571,31 +482,6 @@ fn migrationEnvelopeValue(allocator: std.mem.Allocator, workspace_root: []const 
     try obj.put(allocator, "dependency_count", .{ .integer = @intCast(model.entries.len) });
     try obj.put(allocator, "diagnostics", try diagnosticsValue(allocator, model.diagnostics));
     return .{ .object = obj };
-}
-
-/// Heuristically identifies a value as a URL (https, http, or git+https prefix).
-fn looksLikeUrl(value: []const u8) bool {
-    return std.mem.startsWith(u8, value, "https://") or std.mem.startsWith(u8, value, "http://") or std.mem.startsWith(u8, value, "git+https://");
-}
-
-/// Extracts a display name from a URL by taking the last path segment and
-/// stripping common archive suffixes (.tar.gz, .tgz). Returns the full URL
-/// if there is no path component.
-fn packageNameFromUrl(url: []const u8) []const u8 {
-    const without_query = if (std.mem.indexOfScalar(u8, url, '?')) |idx| url[0..idx] else url;
-    const slash = std.mem.lastIndexOfScalar(u8, without_query, '/') orelse return without_query;
-    var name = without_query[slash + 1 ..];
-    if (std.mem.endsWith(u8, name, ".tar.gz")) name = name[0 .. name.len - ".tar.gz".len];
-    if (std.mem.endsWith(u8, name, ".tgz")) name = name[0 .. name.len - ".tgz".len];
-    return name;
-}
-
-/// Extracts a version ref from a URL using the `?ref=` query parameter or a
-/// `#fragment`. Returns null when neither is present.
-fn refFromUrl(url: []const u8) ?[]const u8 {
-    if (std.mem.indexOf(u8, url, "?ref=")) |idx| return url[idx + "?ref=".len ..];
-    if (std.mem.indexOf(u8, url, "#")) |idx| return url[idx + 1 ..];
-    return null;
 }
 
 /// Writes the common result envelope fields (kind, ok, schema_version,

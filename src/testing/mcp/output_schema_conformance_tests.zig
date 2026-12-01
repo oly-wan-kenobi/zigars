@@ -160,21 +160,6 @@ const cases = [_]Case{
     .{ .id = .zig_deps_upgrade, .args =
     \\{"dependency":"remote","url":"https://example.invalid/remote-2.0.0.tar.gz"}
     },
-    .{ .id = .zig_pkg_search, .args =
-    \\{"query":"https://example.invalid/pkg-1.0.0.tar.gz"}
-    },
-    .{ .id = .zig_pkg_search, .args =
-    \\{"query":"zap","provider":"zigistry","offline":true}
-    },
-    .{ .id = .zig_pkg_info, .args =
-    \\{"name":"zap"}
-    },
-    .{ .id = .zig_pkg_versions, .args =
-    \\{"url":"https://example.invalid/pkg.tar.gz?ref=v1"}
-    },
-    .{ .id = .zig_pkg_readme, .args =
-    \\{"url":"https://example.invalid/pkg-1.0.0.tar.gz"}
-    },
     .{ .id = .zig_dependency_migrate, .args =
     \\{"mode":"plan","dependency":"remote","migration_session_id":"conformance-mig","apply":true}
     },

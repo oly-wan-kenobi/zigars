@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Breaking tool-surface change: overlapping static-analysis, lint, semantic, and
+test tools were merged into tools that take a `mode`, `engine`, or `format`
+argument, and stub tools that could never return real data were removed. See
+[docs/tool-migration.md](docs/tool-migration.md) for every old call and its
+replacement.
+
 ## 0.2.0 - 2026-05-19
 
 Adoption hardening release focused on safer defaults, clearer tool contracts,

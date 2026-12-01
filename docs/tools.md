@@ -445,8 +445,8 @@ Refactor helpers are intentionally conservative and diff-first.
 `zig_move_decl` moves a heuristic top-level declaration between files, and
 `zig_extract_decl` extracts an explicit line range to another file. Each writes
 only with `apply=true` and returns limitations plus validation guidance.
-`zig_code_action_batch` reports ZLS unavailability or unsupported transaction
-state rather than guessing when safe batch code actions are not available.
+Batched code actions are not offered: inspect actions with `zig_code_actions`
+and apply them one at a time with `zig_code_action_apply`.
 
 ## CI, Release, And API Evidence
 
@@ -761,7 +761,6 @@ Source-mutating tools are preview-first and require `apply=true` to write:
 - `zig_extract_decl`
 - `zig_update_imports`
 - `zig_organize_imports`
-- `zig_code_action_batch`
 - `zig_rename`
 - `zig_code_action_apply`
 - `zig_zlint_fix`

@@ -16,9 +16,9 @@ scope here.
 
 1. Inspect the current dependency state with `zig_dependency_inspect`,
    `zig_package_cache_doctor`, and `zig_dependency_lock_audit` when available.
-2. For candidate discovery, use `zig_pkg_search`, `zig_pkg_info`,
-   `zig_pkg_versions`, or `zig_pkg_readme`. Treat registry metadata as
-   discovery, not authoritative provenance.
+2. zigars does not query package registries. Take candidate URLs from the
+   project or its maintainers and preview them with `zig_deps_add` (no
+   `apply`); a URL alone is not provenance.
 3. Plan adds, removes, and upgrades with `zig_dependency_update_plan`,
    `zig_dependency_migrate`, `zig_deps_add`, `zig_deps_remove`, or
    `zig_deps_upgrade`. Apply only through preview-first, `apply=true` paths.

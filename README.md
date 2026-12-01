@@ -567,8 +567,7 @@ optional-backend support is claimed only from a release evidence artifact.
 - Formatting and transactional edits: `zig_format`, `zig_format_check`,
   `zig_patch_preview`, `zigars_patch_session_preview`,
   `zigars_patch_session_apply`, `zigars_patch_session_revert`, `zig_move_decl`,
-  `zig_extract_decl`, `zig_update_imports`, `zig_organize_imports`,
-  `zig_code_action_batch`
+  `zig_extract_decl`, `zig_update_imports`, `zig_organize_imports`
 - ZLS intelligence: `zig_diagnostics`, `zig_diagnostics_all`,
   `zig_diagnostics_workspace`, `zig_hover`, `zig_definition`,
   `zig_references`, `zig_completion`, `zig_signature_help`,

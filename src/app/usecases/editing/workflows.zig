@@ -170,22 +170,6 @@ pub fn extractDeclValue(allocator: std.mem.Allocator, context: app_context.Editi
     return replacementSessionValue(allocator, context, "zig_extract_decl", &replacements, apply, "extract selected lines to a target file", "Extraction is text-range based and does not rewrite call sites or imports automatically.");
 }
 
-/// Serializes code action batch unavailable fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn codeActionBatchUnavailableValue(allocator: std.mem.Allocator) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var obj = std.json.ObjectMap.empty;
-    var obj_owned = true;
-    defer if (obj_owned) obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zig_code_action_batch" });
-    try obj.put(allocator, "schema_version", .{ .integer = schema_version });
-    try obj.put(allocator, "ok", .{ .bool = false });
-    try obj.put(allocator, "applied", .{ .bool = false });
-    try obj.put(allocator, "error_kind", .{ .string = "unsupported_state" });
-    try obj.put(allocator, "resolution", .{ .string = "Use zig_code_actions to inspect actions and zig_code_action_apply one action at a time until ZLS exposes transaction-safe batch edits." });
-    obj_owned = false;
-    return .{ .object = obj };
-}
-
 /// Formats `file` (or supplied `content`) and returns the diff as an
 /// allocator-owned JSON value. `zig fmt` runs against a throwaway cache copy,
 /// never the live file, so formatting has no write side effect on its own; the

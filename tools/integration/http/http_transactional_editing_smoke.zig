@@ -1,6 +1,6 @@
 //! HTTP smoke fixture for the transactional-editing tool family:
 //! patch-session create/preview/apply/validate/revert, generated-file trace,
-//! edit-policy check, and import-refactoring tools (IDs 118-130). Includes a
+//! edit-policy check, and import-refactoring tools (IDs 118-129). Includes a
 //! filesystem-level assertion that a blocked apply (cache-classified path) does
 //! not reach disk.
 
@@ -35,7 +35,6 @@ pub fn run(allocator: std.mem.Allocator, io: Io, port: u16, expected: JsonValue,
     try assertToolPaths(allocator, io, port, 127, "zig_update_imports", "{\"file\":\"tests/fixtures/static-analysis/tricky.zig\",\"old_import\":\"math.zig\",\"new_import\":\"math2.zig\",\"apply\":false}", expected, "update_imports_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 128, "zig_move_decl", "{\"source_file\":\"tests/fixtures/static-analysis/tricky.zig\",\"target_file\":\"tests/fixtures/static-analysis/usingnamespace.zig\",\"name\":\"LocalErrors\",\"apply\":false}", expected, "move_decl_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 129, "zig_extract_decl", "{\"file\":\"tests/fixtures/static-analysis/tricky.zig\",\"target_file\":\"tests/fixtures/static-analysis/usingnamespace.zig\",\"start_line\":25,\"end_line\":27,\"apply\":false}", expected, "extract_decl_paths", scenario_count);
-    try assertToolPaths(allocator, io, port, 130, "zig_code_action_batch", "{}", expected, "code_action_batch_paths", scenario_count);
 }
 
 /// Invokes `tool_name` via HTTP JSON-RPC and asserts every JSON path in the

@@ -312,7 +312,6 @@ const StdioClient = struct {
         try self.expectTool(tools, "zig_binary_size");
         try self.expectTool(tools, "zig_flash_plan");
         try self.expectTool(tools, "zig_deps_add");
-        try self.expectTool(tools, "zig_pkg_search");
         try self.expectTool(tools, "zig_dependency_migrate");
         try self.expectTool(tools, "zigars_adoption_pack");
         try self.expectTool(tools, "zigars_client_config_generate");
@@ -482,12 +481,6 @@ const StdioClient = struct {
         defer self.allocator.free(deps_add);
         try self.expectPathJson(deps_add, "applied", .{ .bool = false });
         try self.expectPathString(deps_add, "dependency", "stdio_dep");
-        const pkg_search = try self.callTool("zig_pkg_search", "{\"provider\":\"direct\",\"url\":\"https://example.invalid/stdio.tar.gz\"}");
-        defer self.allocator.free(pkg_search);
-        try self.expectPathString(pkg_search, "provider.id", "direct");
-        try self.expectPathJson(pkg_search, "package_count", .{ .integer = 1 });
-        // analysis_result outputSchema declares limitations as an array of strings.
-        try self.expectPathString(pkg_search, "limitations.0", "build.zig.zon edits are text-preserving for common Zig 0.16 and 0.17 dependency literals; unsupported computed expressions are reported as diagnostics.");
         const migrate = try self.callTool("zig_dependency_migrate", "{\"manifest\":\".{\\n    .dependencies = .{},\\n}\\n\",\"dependency\":\"stdio_dep\",\"target_url\":\"https://example.invalid/stdio-v2.tar.gz\",\"apply\":false}");
         defer self.allocator.free(migrate);
         try self.expectPathString(migrate, "session_kind", "dependency_migration");

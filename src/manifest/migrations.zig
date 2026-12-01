@@ -1,0 +1,38 @@
+//! Retired tool ids and the call that replaces each one.
+//!
+//! Tools were merged into selector-driven tools (`mode`, `engine`, `format`)
+//! or removed outright. This table is the machine-readable side of
+//! docs/tool-migration.md: manifest tests pin every `old` id as unregistered
+//! and every `replacement` as registered, and the artifact-hygiene gate checks
+//! that the doc lists every `old` id. Metadata only; no runtime behavior.
+const std = @import("std");
+
+/// One retired tool id and where its callers should go instead.
+pub const Migration = struct {
+    /// Tool id that is no longer registered.
+    old: []const u8,
+    /// Registered tool that replaces it, or null when nothing does.
+    replacement: ?[]const u8,
+    /// Selector arguments to pass to `replacement`, as compact JSON (`{}` when none).
+    replacement_args: []const u8 = "{}",
+    /// One-line guidance for callers, also returned for unknown-tool calls.
+    note: []const u8,
+};
+
+/// Every retired tool id, in docs/tool-migration.md order.
+pub const retired_tools = [_]Migration{
+    .{ .old = "zig_code_action_batch", .replacement = null, .note = "Removed: it never applied edits. Inspect actions with zig_code_actions and apply them one at a time with zig_code_action_apply." },
+    .{ .old = "zig_pkg_search", .replacement = null, .note = "Removed: zigars never queries package registries. Preview a known dependency URL with zig_deps_add (no apply)." },
+    .{ .old = "zig_pkg_info", .replacement = null, .note = "Removed: zigars never queries package registries. Preview a known dependency URL with zig_deps_add (no apply)." },
+    .{ .old = "zig_pkg_versions", .replacement = null, .note = "Removed: zigars never queries package registries. Preview a known dependency URL with zig_deps_add (no apply)." },
+    .{ .old = "zig_pkg_readme", .replacement = null, .note = "Removed: zigars never queries package registries or fetches READMEs." },
+};
+
+/// Returns the migration record for a retired tool id, or null when `name`
+/// was never retired.
+pub fn find(name: []const u8) ?Migration {
+    for (retired_tools) |migration| {
+        if (std.mem.eql(u8, migration.old, name)) return migration;
+    }
+    return null;
+}

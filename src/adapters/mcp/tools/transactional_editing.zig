@@ -184,20 +184,6 @@ pub fn zigExtractDecl(allocator: std.mem.Allocator, context: app_context.Context
     return structuredScratch(allocator, scratch, editing_workflows.extractDeclValue(scratch, context.editing() catch |err| return transactionalError(allocator, "zig_extract_decl", "build_app_context", err), file, target_file, @intCast(start_line), @intCast(end_line), argBool(args, "apply", false)) catch |err| return transactionalError(allocator, "zig_extract_decl", "run_workflow", err));
 }
 
-/// Reports that batched ZLS code-action application is not yet supported. A
-/// stopped ZLS returns a backend_error; a running ZLS still returns an
-/// `unsupported_state` result, since the batch workflow is intentionally unwired
-/// rather than performing edits.
-pub fn zigCodeActionBatch(allocator: std.mem.Allocator, context: app_context.Context, _: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    if (!context.zls_state.running) return backendUnavailableResult(allocator, "zls", "zig_code_action_batch", context.tool_paths.zls, context.zls_state.status, "Start or repair ZLS, then retry code action batching.");
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    const scratch = arena.allocator();
-    // Even with ZLS running this returns the unavailable/unsupported value: batch
-    // code-action application is deliberately not implemented (no source writes).
-    return structuredScratch(allocator, scratch, editing_workflows.codeActionBatchUnavailableValue(scratch) catch |err| return transactionalError(allocator, "zig_code_action_batch", "run_workflow", err));
-}
-
 /// Handles patch-session preview/apply requests that share replacement parsing.
 fn patchSessionReplacementTool(allocator: std.mem.Allocator, context: app_context.Context, args: ?std.json.Value, tool_name: []const u8, apply: bool) mcp.tools.ToolError!mcp.tools.ToolResult {
     const raw_edits = argString(args, "edits") orelse return mcp_errors.missingArgument(allocator, tool_name, "edits", "JSON array of {file, content} replacements");
@@ -887,12 +873,6 @@ test "transactional editing adapter covers create validate revert and code actio
     defer mcp_result.deinitToolResult(allocator, validation_failed);
     try std.testing.expectEqualStrings("tool_error", validation_failed.structuredContent.?.object.get("kind").?.string);
     try std.testing.expectEqual(@as(usize, 1), workspace.writeCalls().len);
-
-    var zls_running = context;
-    zls_running.zls_state = .{ .running = true, .status = "connected" };
-    const batch = try zigCodeActionBatch(allocator, zls_running, null);
-    defer mcp_result.deinitToolResult(allocator, batch);
-    try std.testing.expectEqualStrings("unsupported_state", batch.structuredContent.?.object.get("error_kind").?.string);
 
     try workspace.verify();
     try commands.verify();

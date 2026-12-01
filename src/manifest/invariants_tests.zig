@@ -267,3 +267,39 @@ test "manifest timeout classes cover the slow build, test, and fetch tools" {
         if (entry.risk.executes_project_code) try std.testing.expectEqual(manifest.TimeoutClass.long_running, entry.timeout_class);
     }
 }
+
+test "retired tool ids stay unregistered and point at registered replacements" {
+    // docs/tool-migration.md maps each retired id to its replacement call. A
+    // retired id must never come back as a second entry point next to the
+    // merged tool that replaced it, and its replacement call must be valid.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    for (manifest.migrations.retired_tools, 0..) |migration, index| {
+        try std.testing.expect(manifest.find(migration.old) == null);
+        try std.testing.expect(migration.note.len > 0);
+        for (manifest.migrations.retired_tools[0..index]) |earlier| {
+            try std.testing.expect(!std.mem.eql(u8, earlier.old, migration.old));
+        }
+        const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), migration.replacement_args, .{});
+        try std.testing.expect(parsed == .object);
+        const replacement = migration.replacement orelse {
+            try std.testing.expectEqual(@as(usize, 0), parsed.object.count());
+            continue;
+        };
+        const meta = manifest.find(replacement) orelse return error.MissingReplacementTool;
+        var it = parsed.object.iterator();
+        while (it.next()) |arg| {
+            const field = fieldByName(meta.input_schema, arg.key_ptr.*) orelse return error.ReplacementArgumentNotAdvertised;
+            if (arg.value_ptr.* == .string) {
+                const hint = tooling.hintFor(meta.input_schema, field);
+                if (hint.enum_values.len > 0) {
+                    var listed = false;
+                    for (hint.enum_values) |value| listed = listed or std.mem.eql(u8, value, arg.value_ptr.string);
+                    try std.testing.expect(listed);
+                }
+            }
+        }
+    }
+    try std.testing.expect(manifest.migrations.find("zig_pkg_search") != null);
+    try std.testing.expect(manifest.migrations.find("zig_build") == null);
+}

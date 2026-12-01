@@ -25,6 +25,7 @@ const hex_arch_inventory = @import("quality/hex_arch_inventory.zig");
 const json_query = @import("common/json_query.zig");
 const json_util = @import("common/json_util.zig");
 const mcp_contracts = @import("release/mcp_contracts.zig");
+const migration_checks = @import("release/migration_checks.zig");
 const public_claims = @import("release/public_claims.zig");
 const public_contracts = @import("release/public_contracts.zig");
 const release_docs = @import("release/release_docs.zig");
@@ -69,6 +70,7 @@ test {
     _ = json_query;
     _ = json_util;
     _ = mcp_contracts;
+    _ = migration_checks;
     _ = public_claims;
     _ = public_contracts;
     _ = release_docs;

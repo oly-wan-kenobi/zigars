@@ -28,7 +28,7 @@ Keywords: `zig`, `build`, `test`, `check`, `ast-check`, `compiler diagnostics`, 
 
 ### formatting_and_edits
 
-Tools: `zig_format`, `zig_format_check`, `zig_patch_preview`, `zig_rename`, `zig_code_actions`, `zig_code_action_apply`, `zigars_patch_session_preview`, `zigars_patch_session_apply`, `zigars_patch_session_revert`, `zig_move_decl`, `zig_extract_decl`, `zig_update_imports`, `zig_organize_imports`, `zig_code_action_batch`
+Tools: `zig_format`, `zig_format_check`, `zig_patch_preview`, `zig_rename`, `zig_code_actions`, `zig_code_action_apply`, `zigars_patch_session_preview`, `zigars_patch_session_apply`, `zigars_patch_session_revert`, `zig_move_decl`, `zig_extract_decl`, `zig_update_imports`, `zig_organize_imports`
 
 Keywords: `fmt`, `formatter`, `formatting`, `zig fmt`, `patch preview`, `patch session`, `transactional edit`, `rollback`, `unified diff`, `rename`, `refactor`, `move declaration`, `extract declaration`, `imports`, `code action`, `apply=true`, `zlint fix`
 
@@ -124,9 +124,9 @@ Keywords: `api lifecycle`, `api baseline`, `api check`, `api docs diff`, `breaki
 
 ### dependency_security
 
-Tools: `zig_dependency_update_plan`, `zig_dependency_fetch_check`, `zig_dependency_lock_audit`, `zig_dependency_impact`, `zig_sbom`, `zig_zat_scan`, `zig_osv_scan`, `zig_dependency_security_report`, `zig_dependency_provenance`, `zig_dependency_license_summary`, `zig_github_dependency_submit_plan`, `zig_zon_dep_sync`, `zig_deps_add`, `zig_deps_remove`, `zig_deps_upgrade`, `zig_pkg_search`, `zig_pkg_info`, `zig_pkg_versions`, `zig_pkg_readme`, `zig_dependency_migrate`
+Tools: `zig_dependency_update_plan`, `zig_dependency_fetch_check`, `zig_dependency_lock_audit`, `zig_dependency_impact`, `zig_sbom`, `zig_zat_scan`, `zig_osv_scan`, `zig_dependency_security_report`, `zig_dependency_provenance`, `zig_dependency_license_summary`, `zig_github_dependency_submit_plan`, `zig_zon_dep_sync`, `zig_deps_add`, `zig_deps_remove`, `zig_deps_upgrade`, `zig_dependency_migrate`
 
-Keywords: `dependency update`, `dependency fetch`, `lock audit`, `sbom`, `cyclonedx`, `security scan`, `osv`, `zat`, `license`, `dependency submission`, `provenance`, `build.zig.zon mutation`, `zig fetch hash`, `dependency add`, `dependency remove`, `dependency upgrade`, `dependency migration`, `package search`, `zigistry`, `direct url`, `registry provider`
+Keywords: `dependency update`, `dependency fetch`, `lock audit`, `sbom`, `cyclonedx`, `security scan`, `osv`, `zat`, `license`, `dependency submission`, `provenance`, `build.zig.zon mutation`, `zig fetch hash`, `dependency add`, `dependency remove`, `dependency upgrade`, `dependency migration`, `direct url`
 
 ### performance_workflows
 
@@ -185,7 +185,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - verify docs examples and snippets: prefer `zig_docs_query, zig_project_docs_query, zig_doc_example_check, zig_snippet_check, zig_readme_command_check`
 - audit dependency and security evidence: prefer `zig_dependency_update_plan, zig_dependency_fetch_check, zig_dependency_lock_audit, zig_sbom, zig_osv_scan, zig_zat_scan, zig_dependency_security_report, zig_dependency_provenance`
 - manage build.zig.zon dependencies: prefer `zig_zon_dep_sync, zig_deps_add, zig_deps_remove, zig_deps_upgrade, zig_dependency_migrate`
-- browse Zig package metadata: prefer `zig_pkg_search, zig_pkg_info, zig_pkg_versions, zig_pkg_readme`
 - find symbol information: prefer `zig_hover, zig_definition, zig_references, zig_document_symbols`
 - search Zig docs: prefer `zig_builtin_doc, zig_std_search, zig_std_item, zig_lang_ref_search`
 - query parser-backed Zig symbols: prefer `zig_semantic_query, zig_semantic_decl, zig_semantic_refs, zig_semantic_callers`
@@ -342,10 +341,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_patch_preview`: required `file: string`, `content: string`; optional `apply: boolean`
 - `zig_perf_budget_check`: optional `comparison: string`, `results: string`, `max_regression_pct: integer`
 - `zig_perf_evidence_pack`: optional `coverage: string`, `benchmarks: string`, `samply: string`, `tracy: string`, `flamegraph: string`, `validation: string`, `output: string`, `apply: boolean`
-- `zig_pkg_info`: optional `name: string`, `url: string`, `query: string`, `provider: string`, `offline: boolean`
-- `zig_pkg_readme`: optional `name: string`, `url: string`, `query: string`, `provider: string`, `offline: boolean`
-- `zig_pkg_search`: optional `query: string`, `url: string`, `provider: string`, `offline: boolean`, `limit: integer`
-- `zig_pkg_versions`: optional `name: string`, `url: string`, `query: string`, `provider: string`, `offline: boolean`
 - `zig_profile_open`: required `path: string`; optional `viewer: string`
 - `zig_profile_plan`: optional `binary: string`, `platform: string`, `output_prefix: string`
 - `zig_profile_regression`: optional `comparison: string`, `backend: string`, `command: string`, `threshold_pct: integer`
@@ -537,7 +532,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_ci_ingest`: `pure_analysis` read-only analysis
 - `zig_ci_repro_plan`: `pure_analysis` read-only analysis
 - `zig_code_action_apply`: `zls_request` `textDocument/codeAction`
-- `zig_code_action_batch`: `pure_analysis` read-only analysis
 - `zig_code_actions`: `zls_request` `textDocument/codeAction`
 - `zig_code_index_export`: `workspace_artifact` explicit workspace artifact
 - `zig_command_plan`: `pure_analysis` read-only analysis
@@ -635,10 +629,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_patch_preview`: `apply_gated_mutation` preview/apply mutation
 - `zig_perf_budget_check`: `pure_analysis` read-only analysis
 - `zig_perf_evidence_pack`: `apply_gated_mutation` preview/apply mutation
-- `zig_pkg_info`: `pure_analysis` read-only analysis
-- `zig_pkg_readme`: `pure_analysis` read-only analysis
-- `zig_pkg_search`: `pure_analysis` read-only analysis
-- `zig_pkg_versions`: `pure_analysis` read-only analysis
 - `zig_profile_open`: `pure_analysis` read-only analysis
 - `zig_profile_plan`: `pure_analysis` read-only analysis
 - `zig_profile_regression`: `pure_analysis` read-only analysis

@@ -259,20 +259,6 @@ test "zig_zon_dep_sync refuses a file url declared in build.zig.zon" {
     try fixture.workspace.verify();
 }
 
-test "zig_pkg_search returns structured unavailable provider state" {
-    var fixture = try Fixture.init();
-    defer fixture.deinit();
-    var args_tree = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"query\":\"alpha\",\"provider\":\"zigistry\",\"offline\":true}", .{});
-    defer args_tree.deinit();
-
-    var app = workflows.App.init(fixture.context(), std.testing.allocator);
-    const result = try workflows.zigPkgSearch(&app, std.testing.allocator, args_tree.value);
-    defer deinitResult(std.testing.allocator, result);
-    const obj = result.value.object;
-    try std.testing.expectEqual(true, obj.get("unavailable").?.bool);
-    try std.testing.expectEqualStrings("zigistry", obj.get("provider").?.object.get("id").?.string);
-}
-
 const Fixture = struct {
     runner: fakes.FakeCommandRunner,
     workspace: fakes.FakeWorkspaceStore,

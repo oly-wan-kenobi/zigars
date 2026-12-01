@@ -12,6 +12,8 @@ pub const tooling = @import("tooling.zig");
 pub const tool_catalog_render = @import("tool_catalog_render.zig");
 /// Manifest version constants.
 pub const version = @import("version.zig");
+/// Retired tool ids and their replacement calls (docs/tool-migration.md).
+pub const migrations = @import("migrations.zig");
 
 /// Stable tool group enum exposed to adapters and catalog renderers.
 pub const ToolGroup = types.ToolGroup;

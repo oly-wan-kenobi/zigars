@@ -381,10 +381,6 @@ const migrated_phase6 = struct {
     pub const zigDepsAdd = mcp_tools.dependencies.zigDepsAdd;
     pub const zigDepsRemove = mcp_tools.dependencies.zigDepsRemove;
     pub const zigDepsUpgrade = mcp_tools.dependencies.zigDepsUpgrade;
-    pub const zigPkgSearch = mcp_tools.dependencies.zigPkgSearch;
-    pub const zigPkgInfo = mcp_tools.dependencies.zigPkgInfo;
-    pub const zigPkgVersions = mcp_tools.dependencies.zigPkgVersions;
-    pub const zigPkgReadme = mcp_tools.dependencies.zigPkgReadme;
     pub const zigDependencyMigrate = mcp_tools.dependencies.zigDependencyMigrate;
 };
 

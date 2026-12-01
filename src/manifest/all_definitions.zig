@@ -223,7 +223,6 @@ pub const definitions = struct {
     pub const zig_extract_decl = transactional_editing.zig_extract_decl;
     pub const zig_update_imports = transactional_editing.zig_update_imports;
     pub const zig_organize_imports = transactional_editing.zig_organize_imports;
-    pub const zig_code_action_batch = transactional_editing.zig_code_action_batch;
     pub const zig_ci_annotations = ci.zig_ci_annotations;
     pub const zig_junit = ci.zig_junit;
     pub const zig_matrix_check = ci.zig_matrix_check;

@@ -1,0 +1,25 @@
+# Tool Migration
+
+zigars merged overlapping static-analysis, lint, semantic, and test tools into
+fewer tools that take a `mode`, `engine`, or `format` argument, and removed
+stub tools that could never return real data. This is a breaking change to the
+MCP tool surface: the old tool ids are no longer registered. A `tools/call` for
+a retired id still fails with the JSON-RPC `-32602` "Tool not found" error, but
+the message names the replacement call and `error.data` carries it as
+`retired_tool`, `replacement`, `replacement_arguments`, and `note`, so a client
+can retry without reading this page.
+
+Use the table below to rewrite each old call. Arguments not listed in the
+"Replacement call" column keep their old names and meaning. Every merged tool
+validates its selector argument and rejects unknown values with an
+`invalid_argument` error that names the accepted values.
+
+## Removed and renamed tools
+
+| Old tool and arguments | Replacement call | Notes |
+| --- | --- | --- |
+| `zig_code_action_batch` `{}` | none (removed) | It always reported an unavailable or unsupported state and never applied edits. Inspect actions with `zig_code_actions` and apply them one at a time with `zig_code_action_apply`. |
+| `zig_pkg_search` `{query, url, provider, offline, limit}` | none (removed) | zigars never contacted a package registry: the `zigistry` provider always answered `unavailable`, and the `direct` provider only echoed the URL it was given. Take candidate URLs from the project and preview them with `zig_deps_add` (no `apply`). |
+| `zig_pkg_info` `{name, url, query, provider, offline}` | none (removed) | Same as `zig_pkg_search`. |
+| `zig_pkg_versions` `{name, url, query, provider, offline}` | none (removed) | Same as `zig_pkg_search`; the only "version" it returned was the `?ref=` or `#fragment` of the URL you passed. |
+| `zig_pkg_readme` `{name, url, query, provider, offline}` | none (removed) | It never fetched a README (`readme` was always empty or null). |
