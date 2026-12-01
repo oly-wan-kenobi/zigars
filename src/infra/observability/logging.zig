@@ -176,12 +176,7 @@ pub const Logger = struct {
         message_writer.print(fmt, args) catch {};
         const message = message_writer.buffered();
 
-        if (stderr_io) |io| {
-            var buffer: [4096]u8 = undefined;
-            var writer = std.Io.File.stderr().writer(io, &buffer);
-            writer.interface.print("[zigars/{s}] {s}: {s}\n", .{ component, level.label(), message }) catch {};
-            writer.interface.flush() catch {};
-        }
+        if (stderr_io) |io| writeLine(io, std.Io.File.stderr(), component, level, message);
         if (forward) target.?.emit(target.?.context, level, component, message);
     }
 
@@ -191,6 +186,31 @@ pub const Logger = struct {
         return @backingInt(level) >= @backingInt(self.min_level);
     }
 };
+
+/// Writes one formatted log line to `file`, swallowing I/O failures. The
+/// writer streams (appends at the file offset), so lines from separate calls
+/// follow each other even when stderr is redirected to a regular file; a
+/// positional writer would start every call at offset 0 and overwrite the
+/// lines before it.
+fn writeLine(io: std.Io, file: std.Io.File, component: []const u8, level: Level, message: []const u8) void {
+    var buffer: [4096]u8 = undefined;
+    var writer = file.writerStreaming(io, &buffer);
+    writer.interface.print("[zigars/{s}] {s}: {s}\n", .{ component, level.label(), message }) catch {};
+    writer.interface.flush() catch {};
+}
+
+test "log lines written to a regular file follow each other" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    const file = try tmp.dir.createFile(io, "stderr.log", .{});
+    defer file.close(io);
+    writeLine(io, file, "main", .warn, "first line");
+    writeLine(io, file, "zls", .info, "second");
+    const text = try tmp.dir.readFileAlloc(io, "stderr.log", std.testing.allocator, .limited(1024));
+    defer std.testing.allocator.free(text);
+    try std.testing.expectEqualStrings("[zigars/main] warn: first line\n[zigars/zls] info: second\n", text);
+}
 
 test "logger level filtering is monotonic" {
     const logger = Logger.disabled().withLevel(.warn);

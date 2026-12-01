@@ -193,7 +193,7 @@ pub fn stdoutWrite(io: std.Io, bytes: []const u8) !void {
 /// Writes CLI diagnostics to stderr.
 pub fn stderrPrint(io: std.Io, comptime fmt: []const u8, args: anytype) !void {
     var buffer: [4096]u8 = undefined;
-    var writer = std.Io.File.stderr().writer(io, &buffer);
+    var writer = std.Io.File.stderr().writerStreaming(io, &buffer);
     try writer.interface.print(fmt, args);
     try writer.interface.flush();
 }

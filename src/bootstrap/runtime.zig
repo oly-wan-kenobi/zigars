@@ -287,7 +287,7 @@ fn homeDirectory(environ_map: *const std.process.Environ.Map) ?[]const u8 {
 /// `refuseBroadWorkspace` with its diagnostic written to stderr.
 fn refuseBroadWorkspaceToStderr(allocator: std.mem.Allocator, io: std.Io, home: ?[]const u8, cfg: *const config_mod.Config) !?cli_adapter.ExitCode {
     var buffer: [2048]u8 = undefined;
-    var writer = std.Io.File.stderr().writer(io, &buffer);
+    var writer = std.Io.File.stderr().writerStreaming(io, &buffer);
     defer writer.interface.flush() catch {};
     return refuseBroadWorkspace(allocator, io, home, cfg, &writer.interface);
 }
@@ -559,7 +559,7 @@ fn logZlsSession(logger: logging.Logger, client_present: bool, status: []const u
 /// Writes directly to stderr so startup diagnostics remain visible before server logging is fully active.
 fn stderrPrint(io: std.Io, comptime fmt: []const u8, args: anytype) !void {
     var buffer: [4096]u8 = undefined;
-    var writer = std.Io.File.stderr().writer(io, &buffer);
+    var writer = std.Io.File.stderr().writerStreaming(io, &buffer);
     try writer.interface.print(fmt, args);
     try writer.interface.flush();
 }
