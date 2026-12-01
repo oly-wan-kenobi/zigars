@@ -253,21 +253,48 @@ fn freeTestResult(allocator: Allocator, result: TestResult) void {
 }
 
 /// Scans combined stdout and stderr for the Zig test runner summary line and
-/// extracts the test count, returning null when no recognized summary exists.
+/// extracts the passed-test count, returning null when no recognized summary
+/// exists. The runner prints `All N tests passed.` when every test passed and
+/// `N passed; M skipped; K failed.` otherwise (for example when a test skips
+/// itself as root or on an unsupported OS); skipped tests do not count.
 fn parseTestCount(text: []const u8) ?i64 {
     // Normalize input here so downstream paths can rely on validated shape.
     const prefix = "All ";
     var start: usize = 0;
     while (std.mem.indexOfPos(u8, text, start, prefix)) |idx| {
         const n_start = idx + prefix.len;
-        const n_end_rel = std.mem.indexOfScalar(u8, text[n_start..], ' ') orelse return null;
+        const n_end_rel = std.mem.indexOfScalar(u8, text[n_start..], ' ') orelse break;
         const n_end = n_start + n_end_rel;
         if (std.mem.startsWith(u8, text[n_end..], " tests passed.")) {
             return std.fmt.parseInt(i64, text[n_start..n_end], 10) catch null;
         }
         start = n_start;
     }
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (parseMixedTestSummary(line)) |count| return count;
+    }
     return null;
+}
+
+/// Parses one `N passed; M skipped; K failed.` runner line and returns N.
+fn parseMixedTestSummary(raw_line: []const u8) ?i64 {
+    const line = if (std.mem.endsWith(u8, raw_line, "\r")) raw_line[0 .. raw_line.len - 1] else raw_line;
+    var parts = std.mem.splitSequence(u8, line, "; ");
+    const passed = summaryCount(parts.next() orelse return null, " passed") orelse return null;
+    _ = summaryCount(parts.next() orelse return null, " skipped") orelse return null;
+    _ = summaryCount(parts.next() orelse return null, " failed.") orelse return null;
+    if (parts.next() != null) return null;
+    return passed;
+}
+
+/// Parses `<digits><suffix>` and returns the number, or null on any mismatch.
+fn summaryCount(part: []const u8, suffix: []const u8) ?i64 {
+    if (!std.mem.endsWith(u8, part, suffix)) return null;
+    const digits = part[0 .. part.len - suffix.len];
+    if (digits.len == 0) return null;
+    for (digits) |c| if (!std.ascii.isDigit(c)) return null;
+    return std.fmt.parseInt(i64, digits, 10) catch null;
 }
 
 /// Reports whether a child process exited successfully.
@@ -541,6 +568,18 @@ test "parseTestCount extracts Zig test runner totals" {
     try std.testing.expectEqual(@as(?i64, 7), parseTestCount("noise\nAll 7 tests passed.\n"));
     try std.testing.expectEqual(@as(?i64, null), parseTestCount("1/1 test.foo...OK\n"));
     try std.testing.expectEqual(@as(?i64, null), parseTestCount("All tests passed.\n"));
+}
+
+test "parseTestCount counts passed tests when the runner reports skips" {
+    try std.testing.expectEqual(@as(?i64, 961), parseTestCount("noise\n961 passed; 1 skipped; 0 failed.\n"));
+    try std.testing.expectEqual(@as(?i64, 5), parseTestCount("5 passed; 0 skipped; 2 failed.\r\n"));
+    // A trailing "All " fragment without a summary must not hide the mixed line.
+    try std.testing.expectEqual(@as(?i64, 3), parseTestCount("3 passed; 4 skipped; 0 failed.\nAll x"));
+    try std.testing.expectEqual(@as(?i64, 3), parseTestCount("All done\n3 passed; 4 skipped; 0 failed.\n"));
+    try std.testing.expectEqual(@as(?i64, null), parseTestCount("x passed; 1 skipped; 0 failed.\n"));
+    try std.testing.expectEqual(@as(?i64, null), parseTestCount("3 passed; 1 skipped\n"));
+    try std.testing.expectEqual(@as(?i64, null), parseTestCount("3 passed; 1 skipped; 0 failed.; extra\n"));
+    try std.testing.expectEqual(@as(?i64, null), parseTestCount(" passed; 1 skipped; 0 failed.\n"));
 }
 
 test "coverage floors require measured kcov data when configured" {
