@@ -592,7 +592,7 @@ test "project intelligence covers failed validation command paths" {
     defer arena.deinit();
     const allocator = arena.allocator();
 
-    var fmt_runtime = StubRuntime{ .nonzero_on = "fmt --check src/main.zig" };
+    var fmt_runtime = StubRuntime{ .nonzero_on = "fmt --check /repo/src/main.zig" };
     const fmt_failed = (try project_intelligence.validatePatchValue(allocator, fmt_runtime.context(), .{
         .mode = "quick",
         .changed_files = "src/main.zig",

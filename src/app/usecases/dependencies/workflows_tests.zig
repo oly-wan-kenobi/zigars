@@ -72,6 +72,24 @@ test "zig_zon_dep_sync records exact zig fetch argv and previews hash replacemen
     try fixture.workspace.verify();
 }
 
+test "zig_zon_dep_sync refuses a url override that zig fetch would parse as a flag" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.workspace.expectRead(.{ .path = "build.zig.zon", .max_bytes = 2 * 1024 * 1024, .provenance = "zig_zon_dep_sync" }, manifest);
+
+    var args_tree = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"dependency\":\"alpha\",\"url\":\"--global-cache-dir=/tmp/escape\"}", .{});
+    defer args_tree.deinit();
+
+    var app = workflows.App.init(fixture.context(), std.testing.allocator);
+    const result = try workflows.zigZonDepSync(&app, std.testing.allocator, args_tree.value);
+    defer deinitResult(std.testing.allocator, result);
+    try std.testing.expect(result.is_error);
+    try std.testing.expectEqualStrings("url", result.value.object.get("field").?.string);
+    // Nothing was spawned.
+    try fixture.runner.verify();
+    try fixture.workspace.verify();
+}
+
 test "zig_pkg_search returns structured unavailable provider state" {
     var fixture = try Fixture.init();
     defer fixture.deinit();

@@ -3,6 +3,7 @@ const std = @import("std");
 
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
+const build_flags = @import("../../../domain/zig/build_flags.zig");
 const zig_analysis = @import("../../../domain/zig/analysis.zig");
 const project_values = @import("../static_analysis/project_values.zig");
 const semantic_usecase = @import("../static_analysis/semantic_index.zig");
@@ -102,7 +103,6 @@ const historyRecordValueFromUsecase = internals.historyRecordValueFromUsecase;
 const historyRunJsonValue = internals.historyRunJsonValue;
 const historyRunsArrayValue = internals.historyRunsArrayValue;
 const importMatchesTarget = internals.importMatchesTarget;
-const isDeniedBuildFlag = internals.isDeniedBuildFlag;
 const likelyFailureScopeValue = internals.likelyFailureScopeValue;
 const loadJsonLines = internals.loadJsonLines;
 const matchScore = internals.matchScore;
@@ -225,15 +225,21 @@ pub fn validatePatchValue(
         try files.append(try ownedString(allocator, path));
         if (std.mem.eql(u8, path, "build.zig") or std.mem.eql(u8, path, "build.zig.zon")) saw_build_file = true;
         if (!workspacePathExists(allocator, context, path)) continue;
-        if (std.mem.endsWith(u8, path, ".zig") or std.mem.endsWith(u8, path, ".zig.zon")) {
-            const fmt_ok = try appendValidationPhase(allocator, context, &phases, "format_check", &.{ context.tool_paths.zig, "fmt", "--check", path }, request.timeout_ms);
-            if (!fmt_ok) {
-                ok = false;
-                if (request.stop_on_failure) break;
-            }
+        if (!std.mem.endsWith(u8, path, ".zig") and !std.mem.endsWith(u8, path, ".zig.zon")) continue;
+        // Pass the sandbox-resolved absolute path so a changed file whose name
+        // starts with `-` can never be parsed by zig as a flag.
+        const resolved = try context.workspace_store.resolve(allocator, .{
+            .path = path,
+            .provenance = "zigars_validate_patch source phase",
+        });
+        defer resolved.deinit(allocator);
+        const fmt_ok = try appendValidationPhase(allocator, context, &phases, "format_check", &.{ context.tool_paths.zig, "fmt", "--check", resolved.path }, request.timeout_ms);
+        if (!fmt_ok) {
+            ok = false;
+            if (request.stop_on_failure) break;
         }
         if (std.mem.endsWith(u8, path, ".zig")) {
-            const check_ok = try appendValidationPhase(allocator, context, &phases, "ast_check", &.{ context.tool_paths.zig, "ast-check", path }, request.timeout_ms);
+            const check_ok = try appendValidationPhase(allocator, context, &phases, "ast_check", &.{ context.tool_paths.zig, "ast-check", resolved.path }, request.timeout_ms);
             if (!check_ok) {
                 ok = false;
                 if (request.stop_on_failure) break;
@@ -265,6 +271,22 @@ pub fn validatePatchValue(
     try obj.put(allocator, "workflow_contract", try workflowContractValue(allocator, "git/status changed files or user-supplied changed_files plus command exit status", "patch readiness from selected validation phases", if (ran_full_build) "high" else "medium", "quick mode and stop_on_failure can skip later phases; inspect skipped_phases", "rerun failed phase or run zigars_validate_patch mode=full", "stop when all selected phases pass", &.{ "zigars_failure_fusion", "zigars_validate_patch" }));
     try obj.put(allocator, "next_action", try validationNextActionValue(allocator, ok, phases));
     return .{ .object = obj };
+}
+
+/// Returns the first forwarded zig argument that the shared build-flag policy
+/// rejects for a failure-fusion request that runs a command, or null. Adapters
+/// call this first so the error names the token; the argv builder enforces the
+/// same check and fails with `error.UnsafeBuildFlag`.
+pub fn failureFusionArgsRejection(request: FailureFusionRequest) ?build_flags.Rejection {
+    if (request.text != null) return null;
+    return internals.extraArgsRejection(internals.explainCommandName(request), request.file != null, request.extra_args);
+}
+
+/// Returns the first forwarded zig argument that the shared build-flag policy
+/// rejects for a command-events request that runs a command, or null.
+pub fn commandEventsArgsRejection(request: CommandEventsRequest) ?build_flags.Rejection {
+    if (request.text != null) return null;
+    return internals.extraArgsRejection(internals.eventCommandName(request), request.file != null, request.extra_args);
 }
 
 /// Serializes failure fusion from command fields into an allocator-owned JSON value; allocation failures propagate.
@@ -1431,19 +1453,46 @@ test "buildZigArgv guards extra args against workspace-escaping build flags" {
         try std.testing.expect(!argvHasToken(argv.items, "--"));
     }
 
-    // `zig test`: a `--` separator is inserted before user tokens, so even a
-    // build-system flag is handed inert to the test binary instead of the
-    // compiler. Pre-fix the token followed `zig test <file>` directly.
+    // `zig test <file>`: extra tokens are compiler flags, so the compiler-mode
+    // policy applies. Zig rejects a `--` end-of-options mark after
+    // `zig test <file>`, so no separator is inserted; a denied flag or an
+    // outside path operand fails closed instead.
     {
-        var argv = try buildZigArgv(allocator, context, "test", "src/util.zig", null, &.{"-femit-bin=/tmp/escape"});
+        try std.testing.expectError(
+            error.UnsafeBuildFlag,
+            buildZigArgv(allocator, context, "test", "src/util.zig", null, &.{"-femit-bin=/tmp/escape"}),
+        );
+        try std.testing.expectError(
+            error.UnsafeBuildFlag,
+            buildZigArgv(allocator, context, "test", "src/util.zig", null, &.{ "--test-runner", "/tmp/runner.zig" }),
+        );
+        try std.testing.expectError(
+            error.UnsafeBuildFlag,
+            buildZigArgv(allocator, context, "check", "src/util.zig", null, &.{"/etc/passwd"}),
+        );
+        var argv = try buildZigArgv(allocator, context, "test", "src/util.zig", null, &.{ "-target", "x86_64-linux" });
         defer argv.deinit(allocator);
         try std.testing.expectEqual(@as(usize, 5), argv.items.len);
         try std.testing.expectEqualStrings("zig", argv.items[0]);
         try std.testing.expectEqualStrings("test", argv.items[1]);
         try std.testing.expectEqualStrings("/repo/src/util.zig", argv.items[2]);
-        try std.testing.expectEqualStrings("--", argv.items[3]);
-        try std.testing.expectEqualStrings("-femit-bin=/tmp/escape", argv.items[4]);
+        try std.testing.expectEqualStrings("-target", argv.items[3]);
+        try std.testing.expectEqualStrings("x86_64-linux", argv.items[4]);
+        try std.testing.expect(!argvHasToken(argv.items, "--"));
     }
+}
+
+test "validation rejection helpers name the offending token and skip captured text" {
+    const fusion = failureFusionArgsRejection(.{ .extra_args = &.{ "--prefix", "/tmp/escape" }, .timeout_ms = 1 }).?;
+    try std.testing.expectEqualStrings("--prefix", fusion.arg);
+    try std.testing.expectEqual(build_flags.Mode.build, fusion.mode);
+    // Captured text runs nothing, so nothing is rejected.
+    try std.testing.expect(failureFusionArgsRejection(.{ .text = "error: x", .extra_args = &.{"--prefix"}, .timeout_ms = 1 }) == null);
+    // Default test command with a file is a compiler command.
+    const events = commandEventsArgsRejection(.{ .kind = .test_cmd, .file = "src/a.zig", .extra_args = &.{"--test-cmd-bin"}, .timeout_ms = 1 }).?;
+    try std.testing.expectEqualStrings("--test-cmd-bin", events.arg);
+    try std.testing.expectEqual(build_flags.Mode.compiler, events.mode);
+    try std.testing.expect(commandEventsArgsRejection(.{ .kind = .build, .extra_args = &.{ "--summary", "all" }, .timeout_ms = 1 }) == null);
 }
 
 test "buildZigArgv denies -p prefix alias and --build-runner override" {

@@ -72,6 +72,16 @@ pub fn zigZonDepSync(a: *App, allocator: std.mem.Allocator, args: ?std.json.Valu
     const entry = model.find(dependency) orelse return dependencyFailure(allocator, "zig_zon_dep_sync", "dependency_not_found", "No dependency with that name exists in build.zig.zon.", dependency);
     const url = if (support.argString(args, "url")) |override| override else if (entry.url) |field| field.value else return dependencyFailure(allocator, "zig_zon_dep_sync", "missing_url", "The selected dependency does not have a URL and cannot be synced with zig fetch.", dependency);
 
+    // `zig fetch` takes the URL as a positional operand; a value starting with
+    // `-` would be parsed as a flag instead, so it is refused before spawning.
+    if (url.len == 0 or url[0] == '-') return support.invalidArgumentResult(
+        allocator,
+        "zig_zon_dep_sync",
+        "url",
+        "dependency URL or path that does not start with '-'",
+        url,
+        "Pass the dependency URL itself (for example https://...tar.gz); zigars does not forward zig fetch flags.",
+    );
     const argv = [_][]const u8{ a.context.tool_paths.zig, "fetch", url };
     const timeout_ms = support.toolTimeout(a, args);
     const command_result = support.runCommand(allocator, a, &argv, timeout_ms) catch |err| return dependencyError(allocator, "zig_zon_dep_sync", "zig_fetch", err);

@@ -1,6 +1,7 @@
 //! Shared helpers for usecase execution: workspace access, command launching,
 //! and common JSON/argument utilities across tool handlers.
 const std = @import("std");
+const build_flags = @import("../../domain/zig/build_flags.zig");
 const command_timeouts = @import("../../domain/command_timeouts.zig");
 
 const ports = @import("../ports.zig");
@@ -368,12 +369,31 @@ pub fn scratchApp(app: anytype, allocator: std.mem.Allocator) @TypeOf(app.*) {
 
 /// Builds a structured missing-argument error result.
 pub fn missingArgumentResult(allocator: std.mem.Allocator, tool_name: []const u8, field: []const u8, expected: []const u8) !Result {
-    return structuredError(allocator, try argumentValue(allocator, tool_name, "missing_required_argument", field, expected, "missing"));
+    var value = try argumentValue(allocator, tool_name, "missing_required_argument", field, expected, "missing");
+    // structuredError deep-copies; the temporary map only borrows its strings.
+    defer value.object.deinit(allocator);
+    return structuredError(allocator, value);
 }
 
 /// Builds a structured invalid-argument error result.
 pub fn invalidArgumentResult(allocator: std.mem.Allocator, tool_name: []const u8, field: []const u8, expected: []const u8, actual: []const u8, resolution: []const u8) !Result {
-    return structuredError(allocator, try invalidArgumentValue(allocator, tool_name, field, expected, actual, resolution));
+    var value = try invalidArgumentValue(allocator, tool_name, field, expected, actual, resolution);
+    defer value.object.deinit(allocator);
+    return structuredError(allocator, value);
+}
+
+/// Builds the structured invalid-argument result for a forwarded zig argument
+/// that the shared build-flag policy rejected. Same shape as the MCP adapter's
+/// `zigArgumentRejected`: field/expected/actual plus the denied flag, policy
+/// reason code, and zig parse mode.
+pub fn zigArgumentRejectedResult(allocator: std.mem.Allocator, tool_name: []const u8, rejection: build_flags.Rejection) !Result {
+    var value = try invalidArgumentValue(allocator, tool_name, "args", rejection.reason.expected(), rejection.arg, rejection.reason.resolution());
+    // structuredError deep-copies; the temporary map only borrows its strings.
+    defer value.object.deinit(allocator);
+    try value.object.put(allocator, "denied_flag", .{ .string = rejection.flag });
+    try value.object.put(allocator, "policy_reason", .{ .string = rejection.reason.code() });
+    try value.object.put(allocator, "zig_parse_mode", .{ .string = rejection.mode.text() });
+    return structuredError(allocator, value);
 }
 
 /// Converts shell-style argument splitting failures into structured errors.

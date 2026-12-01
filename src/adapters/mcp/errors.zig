@@ -2,6 +2,7 @@
 const std = @import("std");
 const mcp = @import("mcp");
 
+const build_flags = @import("../../domain/zig/build_flags.zig");
 const mcp_result = @import("result.zig");
 
 /// Additional JSON fields copied into a structured error object.
@@ -134,6 +135,34 @@ pub fn invalidArgument(
             .{ .key = "field", .value = if (field) |name| .{ .string = name } else .null },
             .{ .key = "expected", .value = .{ .string = expected } },
             .{ .key = "actual", .value = .{ .string = actual } },
+        },
+    });
+}
+
+/// Builds the invalid-argument result for a forwarded zig argument that the
+/// shared build-flag policy rejected. Besides field/expected/actual it names
+/// the denied flag, the policy reason code, and the zig parse mode, so a
+/// client can tell an install-prefix escape from an outside path operand.
+pub fn zigArgumentRejected(
+    allocator: std.mem.Allocator,
+    tool_name: []const u8,
+    rejection: build_flags.Rejection,
+) mcp.tools.ToolError!mcp.tools.ToolResult {
+    return result(allocator, .{
+        .kind = "argument_error",
+        .tool = tool_name,
+        .operation = "parse_arguments",
+        .phase = "validate_argument",
+        .code = "invalid_argument",
+        .category = "argument",
+        .resolution = rejection.reason.resolution(),
+        .details = &.{
+            .{ .key = "field", .value = .{ .string = "args" } },
+            .{ .key = "expected", .value = .{ .string = rejection.reason.expected() } },
+            .{ .key = "actual", .value = .{ .string = rejection.arg } },
+            .{ .key = "denied_flag", .value = .{ .string = rejection.flag } },
+            .{ .key = "policy_reason", .value = .{ .string = rejection.reason.code() } },
+            .{ .key = "zig_parse_mode", .value = .{ .string = rejection.mode.text() } },
         },
     });
 }

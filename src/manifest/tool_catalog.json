@@ -8,7 +8,7 @@
     "source_write_gate": "apply=true",
     "symlink_escapes": "rejected",
     "argument_validation": "typed metadata before handler execution",
-    "free_form_args": "split into argv without shell execution"
+    "free_form_args": "split into argv without shell execution; zig flags that redirect output, caches, toolchain, build or test logic, or system roots outside the workspace are rejected"
   },
   "common_intents": [
     {"intent": "format a Zig file", "prefer": "zig_format", "keywords": ["fmt", "formatter", "formatting", "zig fmt"]},

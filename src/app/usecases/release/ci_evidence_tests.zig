@@ -207,6 +207,40 @@ test "CI workflows render command runner errors as structured results" {
     try workspace_fake.verify();
 }
 
+test "CI workflows reject workspace-escaping zig args before running" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var command_fake = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer command_fake.deinit();
+    var workspace_fake = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace_fake.deinit();
+    var app = ci_evidence.App.init(releaseWorkflowTestContext(command_fake.port(), workspace_fake.port()), allocator);
+
+    const build_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"args\":\"--prefix /tmp/escape\"}", .{});
+    const junit_build = try ci_evidence.zigJunit(&app, allocator, build_args.value);
+    try std.testing.expect(junit_build.is_error);
+    try std.testing.expectEqualStrings("argument_error", junit_build.value.object.get("kind").?.string);
+    try std.testing.expectEqualStrings("--prefix", junit_build.value.object.get("actual").?.string);
+    try std.testing.expectEqualStrings("install_output", junit_build.value.object.get("policy_reason").?.string);
+
+    try workspace_fake.expectResolve(.{ .path = "tests/main_test.zig", .provenance = "arch110-workflow-resolve" }, "/repo/tests/main_test.zig");
+    const file_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"file\":\"tests/main_test.zig\",\"args\":\"--test-runner /tmp/runner.zig\"}", .{});
+    const junit_file = try ci_evidence.zigJunit(&app, allocator, file_args.value);
+    try std.testing.expect(junit_file.is_error);
+    try std.testing.expectEqualStrings("--test-runner", junit_file.value.object.get("actual").?.string);
+    try std.testing.expectEqualStrings("compiler", junit_file.value.object.get("zig_parse_mode").?.string);
+
+    const matrix_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"args\":\"--cache-dir=/tmp/cache\"}", .{});
+    const matrix = try ci_evidence.zigMatrixCheck(&app, allocator, matrix_args.value);
+    try std.testing.expect(matrix.is_error);
+    try std.testing.expectEqualStrings("--cache-dir=/tmp/cache", matrix.value.object.get("actual").?.string);
+
+    try command_fake.verify();
+    try workspace_fake.verify();
+}
+
 /// Returns a typed context backed by this fixture or runtime state.
 fn releaseWorkflowTestContext(command_runner: ports.CommandRunner, workspace_store: ports.WorkspaceStore) app_context.ReleaseWorkflowContext {
     // Route through a single workflow path so policy checks run in a consistent order.

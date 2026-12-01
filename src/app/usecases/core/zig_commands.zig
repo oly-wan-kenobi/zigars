@@ -1,6 +1,7 @@
 //! Core Zig command workflows with explicit argument parsing, workspace
 //! boundary checks, and normalized app error mapping.
 const std = @import("std");
+const build_flags = @import("../../../domain/zig/build_flags.zig");
 const command_timeouts = @import("../../../domain/command_timeouts.zig");
 
 const app_context = @import("../../context.zig");
@@ -106,6 +107,9 @@ pub const WorkspaceFailure = struct {
 /// Represents failure alternatives carried across the workflow boundary.
 pub const Failure = union(enum) {
     argument: app_errors.AppError,
+    /// A forwarded `args` token rejected by the shared build-flag policy;
+    /// `arg` borrows the caller's token.
+    zig_argument: build_flags.Rejection,
     workspace_path: WorkspaceFailure,
     command_run: CommandRunFailure,
 
@@ -285,9 +289,12 @@ pub fn targets(allocator: std.mem.Allocator, context: app_context.CoreCommandCon
     return runBuiltCommand(allocator, context, "zig targets", try builder.toOwned(), timeoutFor(context, request.timeout_ms));
 }
 
-/// Runs `zig build [extra_args...]`. Extra args are appended verbatim as
-/// individual argv elements (no shell interpolation). Caller owns the result.
+/// Runs `zig build [extra_args...]`. Extra args are appended as individual
+/// argv elements (no shell interpolation) after the shared build-flag policy
+/// accepts them; a workspace-escaping flag becomes an argument failure and
+/// nothing runs. Caller owns the result.
 pub fn build(allocator: std.mem.Allocator, context: app_context.CoreCommandContext, request: ExtraArgsRequest) !CommandOutcome {
+    if (rejectExtraArgs(.build, request.extra_args)) |failure| return .{ .err = failure };
     var builder = ArgvBuilder.init(allocator);
     defer builder.deinit();
     try builder.append(context.tool_paths.zig);
@@ -300,7 +307,8 @@ pub fn build(allocator: std.mem.Allocator, context: app_context.CoreCommandConte
 /// workspace store first), or `zig build test` for the whole project suite.
 /// An optional filter maps to `--test-filter`. Caller owns the result.
 pub fn testCommand(allocator: std.mem.Allocator, context: app_context.CoreCommandContext, request: TestRequest) !CommandOutcome {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    // `zig test <file>` parses compiler flags; `zig build test` parses build-runner flags.
+    if (rejectExtraArgs(if (request.file != null) .compiler else .build, request.extra_args)) |failure| return .{ .err = failure };
     var builder = ArgvBuilder.init(allocator);
     defer builder.deinit();
     try builder.append(context.tool_paths.zig);
@@ -349,7 +357,7 @@ pub fn check(allocator: std.mem.Allocator, context: app_context.CoreCommandConte
 /// Runs `zig translate-c <file> [extra_args...]` after resolving the file path
 /// through the workspace store. Caller owns the result.
 pub fn translateC(allocator: std.mem.Allocator, context: app_context.CoreCommandContext, request: FileCommandRequest) !CommandOutcome {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    if (rejectExtraArgs(.compiler, request.extra_args)) |failure| return .{ .err = failure };
     const resolved = try resolveWorkspacePath(allocator, context, "zig_translate_c", request.file, "zig_translate_c source file");
     switch (resolved) {
         .ok => |path_result| {
@@ -432,6 +440,9 @@ pub fn explainCommand(allocator: std.mem.Allocator, context: app_context.CoreCom
         ) } };
     }
 
+    // Every supported mode is known here; `test` without a file ran `zig build test`.
+    const arg_mode = build_flags.modeForKeyword(mode, request.file != null) orelse .compiler;
+    if (rejectExtraArgs(arg_mode, request.extra_args)) |failure| return .{ .err = failure };
     try builder.appendMany(request.extra_args);
     const owned_mode = try allocator.dupe(u8, mode);
     var mode_owned = true;
@@ -444,6 +455,14 @@ pub fn explainCommand(allocator: std.mem.Allocator, context: app_context.CoreCom
         },
         .err => |failure| .{ .err = failure },
     };
+}
+
+/// Applies the shared build-flag policy to caller-supplied extra args. Returns
+/// a failure naming the first rejected token, or null when every token may be
+/// forwarded to zig. The failure borrows the offending token.
+fn rejectExtraArgs(mode: build_flags.Mode, extra_args: []const []const u8) ?Failure {
+    const rejection = build_flags.check(mode, extra_args) orelse return null;
+    return .{ .zig_argument = rejection };
 }
 
 /// Takes ownership of `argv`, invokes the command runner, and returns either

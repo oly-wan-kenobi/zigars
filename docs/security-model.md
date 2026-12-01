@@ -24,6 +24,43 @@ The primary boundary is the configured workspace:
 - Tool arguments are validated against typed metadata before handlers run.
 - Free-form `args` are split into argv vectors and are not passed through a
   shell.
+- Forwarded `args` cannot carry Zig flags that move work outside the
+  workspace. One policy (`src/domain/zig/build_flags.zig`) covers every tool
+  that forwards `args` to `zig`: `zig_build`, `zig_test`,
+  `zig_explain_errors`, `zig_compile_error_index`, `zig_translate_c`,
+  `zig_junit`, `zig_matrix_check`, `zig_test_failure_triage`,
+  `zigars_failure_fusion`, `zig_build_events`, `zig_test_events`,
+  `zigars_job_start`, and `zigars_run_stream`. A rejected token returns an
+  `argument_error` on the `args` field that names the token (`actual`), the
+  denied flag, the policy reason, and the zig parse mode, and nothing runs.
+  `zig_command_plan` and `zig_tool_plan` report the same verdict under
+  `args_policy`. Rejected, in every operand form (`--flag value`,
+  `--flag=value`, glued):
+  - install output: `--prefix`, `-p`, `--prefix-lib-dir`, `--prefix-exe-dir`,
+    `--prefix-include-dir`;
+  - emitted files: `-femit-*`, `--verbose-llvm-ir=<file>`,
+    `--verbose-llvm-bc=<file>`;
+  - caches and toolchain: `--cache-dir`, `--global-cache-dir`,
+    `--zig-lib-dir`, `--zig-lib` (Zig 0.17);
+  - replaced build or test logic: `--build-file`, `--build-runner`, `--fork`,
+    and for direct compiler commands `--test-runner`, `--test-cmd`,
+    `--test-cmd-bin`, `--listen`, and `-M` module roots;
+  - system roots: `--sysroot`, `--libc`, `--search-prefix`, `--system`,
+    `--libc-runtimes`/`--glibc-runtimes`, and `--dynamic-linker`.
+
+  `zig build` stops checking at a standalone `--`, because the build runner
+  hands everything after it to run steps. Direct compiler commands
+  (`zig test <file>`, `zig ast-check`, `zig fmt --check`, `zig translate-c`)
+  also reject path operands that are absolute or contain `..`, including the
+  operands of `-I`, `-isystem`, `-L`, `-l`, `-rpath`, `-T`, `--embed-dir`, and
+  similar flags; workspace-relative operands such as `-I include` still pass.
+  Options such as `-D...`, `-O`, `-target`, `--summary`, and step names are
+  forwarded unchanged. Flags that only open a listener, such as `--webui`, are
+  outside this policy.
+- File operands that zigars passes to `zig` are always the resolved absolute
+  workspace path, never the caller's raw string, so a `file` such as
+  `-femit-bin=/x` cannot be parsed as a flag. `zig_zon_dep_sync` refuses a
+  `url` that starts with `-`.
 - argv is handed to the operating system verbatim. zigars never reads a
   script's `#!` line to choose an interpreter, so a configured backend or tool
   path must be a file the OS itself will execute (on POSIX: it must have an
@@ -92,7 +129,7 @@ cleanup of owned tool, resource, and prompt results.
 | Workspace paths | Canonical path checks reject symlink escapes and writes outside `--workspace`. | Choose the intended workspace and inspect generated artifacts before trusting them. |
 | Source writes | Mutating tools are preview-first and require `apply=true`; patch sessions also check preimage hashes. | Agents and users decide whether a preview is correct before applying it, and rerun previews after unrelated edits. |
 | Generated/vendor paths | Policy tools classify generated, cache, artifact, and vendored paths and route them to source or regeneration steps. | Maintainers still own generator behavior, dependency policy, and review of regenerated diffs. |
-| Command execution | Commands use argv vectors without shell expansion, bounded output/timeouts, and an allowlisted environment; timeouts, cancellation, and output limits terminate the whole process tree. | `zig build`, profilers, and user-provided commands still execute local project code. |
+| Command execution | Commands use argv vectors without shell expansion, bounded output/timeouts, and an allowlisted environment; timeouts, cancellation, and output limits terminate the whole process tree. Forwarded zig `args` cannot redirect output, caches, toolchain, build/test logic, or system roots outside the workspace. | `zig build`, profilers, and user-provided commands still execute local project code. |
 | MCP transport | stdio is local-process only; HTTP binds only loopback hosts. | Do not place the unauthenticated HTTP endpoint behind a remote proxy. |
 | Optional backends | Backend absence and unsupported capabilities are structured results. | Pin and validate backend versions when release or CI decisions depend on them. |
 

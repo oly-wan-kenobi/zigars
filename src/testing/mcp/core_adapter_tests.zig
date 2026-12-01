@@ -6,6 +6,8 @@
 
 const std = @import("std");
 
+const mcp = @import("mcp");
+
 const app_context = @import("../../app/context.zig");
 const ports = @import("../../app/ports.zig");
 const core_usecase = @import("../../app/usecases/core/zig_commands.zig");
@@ -436,4 +438,56 @@ fn testCoreContext(command_runner: ports.CommandRunner, workspace_store: ports.W
         .command_runner = command_runner,
         .workspace_store = workspace_store,
     };
+}
+
+test "core adapter reports workspace-escaping zig args as structured argument errors" {
+    const allocator = std.testing.allocator;
+    var commands = fake_command.FakeCommandRunner.init(allocator);
+    defer commands.deinit();
+    var workspace = fake_workspace.FakeWorkspaceStore.init(allocator);
+    defer workspace.deinit();
+
+    const Case = struct {
+        handler: *const fn (std.mem.Allocator, app_context.CoreCommandContext, ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult,
+        args: []const u8,
+        actual: []const u8,
+        reason: []const u8,
+        mode: []const u8,
+    };
+    const cases = [_]Case{
+        .{ .handler = mcp_core.zigBuild, .args = "install --prefix /tmp/outside", .actual = "--prefix", .reason = "install_output", .mode = "build" },
+        .{ .handler = mcp_core.zigTest, .args = "--global-cache-dir=/tmp/cache", .actual = "--global-cache-dir=/tmp/cache", .reason = "cache_location", .mode = "build" },
+        .{ .handler = mcp_core.zigExplainErrors, .args = "--build-runner /tmp/runner.zig", .actual = "--build-runner", .reason = "build_logic_override", .mode = "build" },
+        .{ .handler = mcp_core.zigCompileErrorIndex, .args = "--fork=/tmp/dep", .actual = "--fork=/tmp/dep", .reason = "dependency_override", .mode = "build" },
+    };
+    for (cases) |case| {
+        var args = std.json.ObjectMap.empty;
+        defer args.deinit(allocator);
+        try args.put(allocator, "args", .{ .string = case.args });
+        const result = try case.handler(allocator, testCoreContext(commands.port(), workspace.port()), .{ .object = args });
+        defer mcp_result.deinitToolResult(allocator, result);
+        try std.testing.expect(result.is_error);
+        const obj = result.structuredContent.?.object;
+        try std.testing.expectEqualStrings("argument_error", obj.get("kind").?.string);
+        try std.testing.expectEqualStrings("invalid_argument", obj.get("code").?.string);
+        try std.testing.expectEqualStrings("args", obj.get("field").?.string);
+        try std.testing.expectEqualStrings(case.actual, obj.get("actual").?.string);
+        try std.testing.expectEqualStrings(case.reason, obj.get("policy_reason").?.string);
+        try std.testing.expectEqualStrings(case.mode, obj.get("zig_parse_mode").?.string);
+    }
+
+    // `zig translate-c <file>` is a compiler command: outside include dirs are rejected.
+    var tc_args = std.json.ObjectMap.empty;
+    defer tc_args.deinit(allocator);
+    try tc_args.put(allocator, "file", .{ .string = "src/hdr.h" });
+    try tc_args.put(allocator, "args", .{ .string = "-I /usr/include" });
+    const tc = try mcp_core.zigTranslateC(allocator, testCoreContext(commands.port(), workspace.port()), .{ .object = tc_args });
+    defer mcp_result.deinitToolResult(allocator, tc);
+    try std.testing.expectEqualStrings("/usr/include", tc.structuredContent.?.object.get("actual").?.string);
+    try std.testing.expectEqualStrings("outside_path_operand", tc.structuredContent.?.object.get("policy_reason").?.string);
+    try std.testing.expectEqualStrings("compiler", tc.structuredContent.?.object.get("zig_parse_mode").?.string);
+
+    // Nothing ran and nothing resolved.
+    try commands.verify();
+    try workspace.verify();
 }

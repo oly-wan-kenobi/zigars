@@ -308,6 +308,7 @@ fn versionFailureResult(allocator: std.mem.Allocator, failure: core_usecase.Fail
     return switch (failure) {
         .command_run => |command_failure| backendErrorResult(allocator, "zig", "version", command_failure.err, "confirm --zig-path points to an executable Zig 0.16.0 binary"),
         .argument => |app_error| appArgumentErrorResult(allocator, "zig_version", app_error),
+        .zig_argument => |rejection| mcp_errors.zigArgumentRejected(allocator, "zig_version", rejection),
         .workspace_path => |workspace_failure| mcp_errors.workspacePath(allocator, "zig_version", workspace_failure.path, "", workspace_failure.err),
     };
 }
@@ -358,6 +359,7 @@ fn commandFailureResult(
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (failure) {
         .argument => |app_error| appArgumentErrorResult(allocator, tool_name, app_error),
+        .zig_argument => |rejection| mcp_errors.zigArgumentRejected(allocator, tool_name, rejection),
         .workspace_path => |workspace_failure| mcp_errors.workspacePath(allocator, tool_name, workspace_failure.path, context.workspace.root, workspace_failure.err),
         .command_run => |command_failure| blk: {
             var arena = std.heap.ArenaAllocator.init(allocator);

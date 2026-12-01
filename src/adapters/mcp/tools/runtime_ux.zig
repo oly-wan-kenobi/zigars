@@ -181,6 +181,7 @@ fn runJobTool(allocator: std.mem.Allocator, context: app_context.RuntimeUxContex
         .timeout_ms = timeoutMs(context, args),
         .include_events = include_events,
     };
+    if (runtime_ux.runJobArgsRejection(request)) |rejection| return mcp_errors.zigArgumentRejected(allocator, tool_name, rejection);
     const value = runtime_ux.runJobValue(arena.allocator(), context, request) catch |err| switch (err) {
         error.InvalidArguments => return mcp_errors.invalidArgument(allocator, tool_name, "command", "one of build, build-test, test, check, fmt-check", command_name, "Choose an allow-listed command; zigars does not accept arbitrary shell commands here."),
         error.MissingFile => return mcp_errors.missingArgument(allocator, tool_name, "file", "workspace-relative Zig file for test, check, or fmt-check"),

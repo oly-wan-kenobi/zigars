@@ -8,6 +8,7 @@ const command_timeouts = @import("../../../domain/command_timeouts.zig");
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
 const backend_contracts = @import("../../../domain/zig/backend_contracts.zig");
+const build_flags = @import("../../../domain/zig/build_flags.zig");
 const backend_catalog = @import("../environment/backend_catalog.zig");
 const env_doctor = @import("../environment/doctor.zig");
 const static_project = @import("../static_analysis/project_values.zig");
@@ -368,6 +369,10 @@ fn exactCommandPlanValue(
     }
     const extra = splitArgs(allocator, request.args) catch return error.InvalidExtraArgs;
     defer freeArgList(allocator, extra);
+    // The parse mode comes from the zigars-built prefix (`zig build ...` vs a
+    // direct compiler command), before caller tokens are appended.
+    const arg_mode = build_flags.modeForArgv(list.items);
+    const rejection = build_flags.check(arg_mode, extra);
     try list.appendSlice(allocator, extra);
 
     var obj = std.json.ObjectMap.empty;
@@ -379,7 +384,27 @@ fn exactCommandPlanValue(
     try obj.put(allocator, "cwd", .{ .string = context.workspace.root });
     try obj.put(allocator, "argv", try argvValue(allocator, list.items));
     try obj.put(allocator, "timeout_ms", .{ .integer = command_timeouts.clampPerCall(request.timeout_ms) });
+    try obj.put(allocator, "args_policy", try argsPolicyValue(allocator, arg_mode, rejection));
     obj_owned = false;
+    return .{ .object = obj };
+}
+
+/// Serializes the shared build-flag policy verdict for a planned argv: whether
+/// the tool would accept the caller's extra args, and if not, which token was
+/// denied and why. The real tool call returns an argument error for the same
+/// tokens. Strings are duplicated because the split tokens are freed after
+/// planning. The value is owned by `allocator`.
+fn argsPolicyValue(allocator: std.mem.Allocator, mode: build_flags.Mode, rejection: ?build_flags.Rejection) !std.json.Value {
+    var obj = std.json.ObjectMap.empty;
+    errdefer obj.deinit(allocator);
+    try obj.put(allocator, "allowed", .{ .bool = rejection == null });
+    try obj.put(allocator, "zig_parse_mode", .{ .string = mode.text() });
+    if (rejection) |found| {
+        try obj.put(allocator, "denied_arg", try ownedString(allocator, found.arg));
+        try obj.put(allocator, "denied_flag", .{ .string = found.flag });
+        try obj.put(allocator, "policy_reason", .{ .string = found.reason.code() });
+        try obj.put(allocator, "resolution", .{ .string = found.reason.resolution() });
+    }
     return .{ .object = obj };
 }
 

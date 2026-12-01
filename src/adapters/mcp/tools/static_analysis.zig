@@ -391,13 +391,20 @@ pub fn zigTestFailureTriage(
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const value = project_values.testFailureTriageFromWorkspaceValue(scratch, context, .{
+    const request: project_values.TestFailureTriageRequest = .{
         .text = argString(args, "text"),
         .file = argString(args, "file"),
         .filter = argString(args, "filter"),
         .args = argString(args, "args") orelse "",
         .timeout_ms = timeoutMs(context, args),
-    }) catch |err| switch (err) {
+    };
+    const rejection = project_values.testFailureTriageArgsRejection(scratch, request) catch |err| switch (err) {
+        error.InvalidArguments => return splitToolArgsError(allocator, "zig_test_failure_triage", "args", request.args, err),
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return staticToolError(allocator, "zig_test_failure_triage", "run_tests", "static_analysis", err),
+    };
+    if (rejection) |found| return mcp_errors.zigArgumentRejected(allocator, "zig_test_failure_triage", found);
+    const value = project_values.testFailureTriageFromWorkspaceValue(scratch, context, request) catch |err| switch (err) {
         error.InvalidArguments => return splitToolArgsError(allocator, "zig_test_failure_triage", "args", argString(args, "args") orelse "", err),
         error.PathOutsideWorkspace, error.EmptyPath => return staticPathError(allocator, context, "zig_test_failure_triage", argString(args, "file") orelse "", err),
         else => return staticToolError(allocator, "zig_test_failure_triage", "run_tests", "static_analysis", err),

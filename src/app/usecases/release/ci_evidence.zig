@@ -1,6 +1,7 @@
 //! Release workflow adapter for collecting and projecting CI evidence into structured values.
 const std = @import("std");
 const app_context = @import("../../context.zig");
+const build_flags = @import("../../../domain/zig/build_flags.zig");
 const support = @import("../usecase_support.zig");
 
 /// Aliases command execution helpers shared by workflow entrypoints.
@@ -254,6 +255,9 @@ pub fn zigJunit(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !R
     const raw_extra_args = argString(args, "args") orelse "";
     const extra = splitToolArgs(allocator, raw_extra_args) catch |err| return splitToolArgsErrorResult(allocator, "zig_junit", "args", raw_extra_args, err);
     defer freeArgList(allocator, extra);
+    // `zig test <file>` parses compiler flags; `zig build test` parses build-runner flags.
+    const arg_mode: build_flags.Mode = if (resolved_file != null) .compiler else .build;
+    if (build_flags.check(arg_mode, extra)) |rejection| return support.zigArgumentRejectedResult(allocator, "zig_junit", rejection);
     list.appendSlice(allocator, extra) catch return error.OutOfMemory;
     a.command_calls += 1;
     const timeout_ms = toolTimeout(a, args);
@@ -344,10 +348,11 @@ pub fn zigMatrixCheck(a: *App, allocator: std.mem.Allocator, args: ?std.json.Val
     var passed: i64 = 0;
     var failed: i64 = 0;
     const timeout_ms = toolTimeout(a, args);
+    const raw_extra_args = argString(args, "args") orelse "";
+    const extra = splitToolArgs(allocator, raw_extra_args) catch |err| return splitToolArgsErrorResult(allocator, "zig_matrix_check", "args", raw_extra_args, err);
+    defer freeArgList(allocator, extra);
+    if (build_flags.check(.build, extra)) |rejection| return support.zigArgumentRejectedResult(allocator, "zig_matrix_check", rejection);
     while (paths.next()) |zig_path| {
-        const raw_extra_args = argString(args, "args") orelse "";
-        const extra = splitToolArgs(allocator, raw_extra_args) catch |err| return splitToolArgsErrorResult(allocator, "zig_matrix_check", "args", raw_extra_args, err);
-        defer freeArgList(allocator, extra);
         const argv = command.joinArgv(allocator, &.{ zig_path, "build", "test" }, extra) catch return error.OutOfMemory;
         defer allocator.free(argv);
         a.command_calls += 1;

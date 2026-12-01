@@ -8,6 +8,7 @@
 const std = @import("std");
 const app_context = @import("../../../context.zig");
 const ports = @import("../../../ports.zig");
+const build_flags = @import("../../../../domain/zig/build_flags.zig");
 const zig_analysis = @import("../../../../domain/zig/analysis.zig");
 const project_values = @import("../../static_analysis/project_values.zig");
 const semantic_usecase = @import("../../static_analysis/semantic_index.zig");
@@ -472,16 +473,12 @@ pub fn parseDurationMs(line: []const u8) ?i64 {
 
 /// Constructs explain argv data from caller-owned inputs, propagating allocation failures.
 pub fn buildExplainArgv(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, request: FailureFusionRequest) !ArgvList {
-    return buildZigArgv(allocator, context, request.command orelse if (request.file == null) "build-test" else "check", request.file, request.filter, request.extra_args);
+    return buildZigArgv(allocator, context, explainCommandName(request), request.file, request.filter, request.extra_args);
 }
 
 /// Constructs event argv data from caller-owned inputs, propagating allocation failures.
 pub fn buildEventArgv(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, request: CommandEventsRequest) !ArgvList {
-    const command_name = request.command orelse switch (request.kind) {
-        .build => "build-test",
-        .test_cmd => "test",
-    };
-    return buildZigArgv(allocator, context, command_name, request.file, request.filter, request.extra_args);
+    return buildZigArgv(allocator, context, eventCommandName(request), request.file, request.filter, request.extra_args);
 }
 
 /// Constructs zig argv data from caller-owned inputs, propagating allocation failures.
@@ -543,97 +540,50 @@ pub fn buildZigArgv(
             try appendOwnedArg(allocator, &list, filter_value);
         }
     } else return error.InvalidCommand;
-    try appendExtraArgs(allocator, &list, command_name, extra_args);
+    try appendExtraArgs(allocator, &list, command_name, file != null, extra_args);
     return .{ .items = try list.toOwnedSlice(allocator) };
 }
 
-/// Path-bearing `zig build`-system flags that would redirect compilation,
-/// caching, emitted output, package/library resolution, or the build runner
-/// itself outside the workspace sandbox (the last enabling arbitrary code
-/// execution).
+/// Appends caller-supplied passthrough tokens to the assembled argv after the
+/// shared build-flag policy (src/domain/zig/build_flags.zig) accepts them.
 ///
-/// There is no shell on this surface, so user tokens cannot inject commands —
-/// but they can inject *flags* to the fixed `zig` binary. These flags take a
-/// filesystem operand (as `--flag value`, `--flag=value`, or, for `-femit-*`,
-/// `-femit-bin=path`) that escapes the write/exec boundary the rest of the
-/// server enforces, so they are denied in the passthrough.
-const denied_build_flag_prefixes = [_][]const u8{
-    "--build-file",
-    "--prefix",
-    "--cache-dir",
-    "--global-cache-dir",
-    "--zig-lib-dir",
-    "-femit-",
-    // `--prefix-lib-dir` / `--prefix-exe-dir` / `--prefix-include-dir` also
-    // redirect install output; they share the `--prefix` stem above only as a
-    // separate token, so list them explicitly.
-    "--prefix-lib-dir",
-    "--prefix-exe-dir",
-    "--prefix-include-dir",
-    // `-p` is the documented short alias of `--prefix` (`zig build -h`:
-    // "-p, --prefix [path]"), so it redirects install output just like
-    // `--prefix`. Zig only accepts its operand space-separated (`-p <path>`);
-    // the glued `-p<path>` and `-p=<path>` forms are rejected by the build
-    // runner as unrecognized, so the exact-token / `=` matching below is exactly
-    // the live surface.
-    "-p",
-    // `--build-runner [file]` overrides the build runner with an arbitrary Zig
-    // file, executing attacker-chosen code outside the workspace — strictly
-    // worse than the already-denied `--build-file`.
-    "--build-runner",
-    // System-integration flags that take a path operand (`zig build -h`,
-    // "System Integration Options"). Each points compilation, linking, libc, or
-    // package resolution at a directory or file outside the workspace, so they
-    // can both read host paths and pull in foreign build/link inputs.
-    "--search-prefix",
-    "--sysroot",
-    "--libc",
-    "--libc-runtimes",
-    "--system",
-};
-
-/// Returns true when `arg` is (or begins, for `--flag=value`/`-femit-*` forms) a
-/// denied path-bearing build-system flag.
-pub fn isDeniedBuildFlag(arg: []const u8) bool {
-    for (denied_build_flag_prefixes) |flag| {
-        if (std.mem.eql(u8, arg, flag)) return true;
-        // `--cache-dir=foo` and `-femit-bin=foo` carry the operand inline.
-        if (std.mem.startsWith(u8, arg, flag) and arg.len > flag.len) {
-            const next = arg[flag.len];
-            if (next == '=' or std.mem.startsWith(u8, flag, "-femit-")) return true;
-        }
-    }
-    return false;
-}
-
-/// Appends caller-supplied passthrough tokens to the assembled argv with a
-/// sandbox guard appropriate to the subcommand.
-///
-/// - `zig test`: a `--` end-of-options separator is inserted first, so every
-///   following token is handed to the compiled test binary rather than
-///   interpreted as a compiler flag. `zig test --` does not carry run-step
-///   semantics, so this is both safe and sufficient.
-/// - `zig build` / `zig build test` and the `zig ast-check` / `zig fmt`
-///   helpers: `--` is *not* added (for `zig build` it would mean "arguments to
-///   the run step"). Instead path-bearing build-system flags that escape the
-///   workspace are rejected outright, failing closed.
+/// `zig build` / `zig build test` use build-runner mode (tokens after `--`
+/// belong to run steps). `zig test <file>`, `zig ast-check`, and
+/// `zig fmt --check` use compiler mode, which also confines path operands to
+/// the workspace. A rejected token fails closed with `error.UnsafeBuildFlag`
+/// before anything is appended; `extraArgsRejection` names the token.
 pub fn appendExtraArgs(
     allocator: std.mem.Allocator,
     list: *std.ArrayList([]const u8),
     command_name: []const u8,
+    has_file: bool,
     extra_args: []const []const u8,
 ) !void {
     // Append in deterministic order so completion and snapshot output remain stable.
     if (extra_args.len == 0) return;
-    if (std.mem.eql(u8, command_name, "test")) {
-        try appendOwnedArg(allocator, list, "--");
-        for (extra_args) |arg| try appendOwnedArg(allocator, list, arg);
-        return;
-    }
-    for (extra_args) |arg| {
-        if (isDeniedBuildFlag(arg)) return error.UnsafeBuildFlag;
-        try appendOwnedArg(allocator, list, arg);
-    }
+    if (extraArgsRejection(command_name, has_file, extra_args) != null) return error.UnsafeBuildFlag;
+    for (extra_args) |arg| try appendOwnedArg(allocator, list, arg);
+}
+
+/// Returns the first extra token the build-flag policy rejects for this
+/// command keyword, or null. Unknown keywords are checked in compiler mode,
+/// the stricter of the two.
+pub fn extraArgsRejection(command_name: []const u8, has_file: bool, extra_args: []const []const u8) ?build_flags.Rejection {
+    const mode = build_flags.modeForKeyword(command_name, has_file) orelse .compiler;
+    return build_flags.check(mode, extra_args);
+}
+
+/// Command keyword a failure-fusion request runs when `command` is omitted.
+pub fn explainCommandName(request: FailureFusionRequest) []const u8 {
+    return request.command orelse if (request.file == null) "build-test" else "check";
+}
+
+/// Command keyword a command-events request runs when `command` is omitted.
+pub fn eventCommandName(request: CommandEventsRequest) []const u8 {
+    return request.command orelse switch (request.kind) {
+        .build => "build-test",
+        .test_cmd => "test",
+    };
 }
 
 /// Appends owned arg data into caller-provided storage, propagating allocation failures.
