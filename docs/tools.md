@@ -323,8 +323,14 @@ retained zigars job records as the tools above, so task ids are job ids.
 resources. The server exposes `zigars://trust/manifest` for the connection-time
 trust manifest, plus `zigars://jobs`, `zigars://run/events`, and
 `zigars://workspace/roots`, and the dynamic templates
-`zigars://file/{path}/symbols`, `zigars://file/{path}/diagnostics`, and
-`zigars://file/{path}/imports`. Dynamic file resources remain workspace-bound.
+`zigars://file/{+path}/symbols`, `zigars://file/{+path}/diagnostics`, and
+`zigars://file/{+path}/imports`. The templates use RFC 6570 reserved expansion,
+so `src/main.zig` expands to `zigars://file/src/main.zig/imports`; the
+percent-encoded form a simple `{path}` expansion produces
+(`zigars://file/src%2Fmain.zig/imports`) is accepted too. The path segment is
+percent-decoded exactly once, malformed escapes and `%00` are rejected, and the
+decoded path still resolves through the workspace sandbox. Dynamic file
+resources remain workspace-bound.
 Symbols and imports use parser-backed Zig source analysis; diagnostics are
 read-only static placeholders with explicit cross-check guidance for compiler or
 ZLS-backed diagnostics.
@@ -337,7 +343,11 @@ filesystem watcher. `zigars_roots_sync`, `zigars_workspace_map`, and
 to resolve paths inside the configured zigars workspace.
 
 `completion/complete` returns values for prompt names, resource URIs, workflow
-names, allow-listed command names, and client names. `zigars_agent_guide_v2`,
+names, allow-listed command names, and client names. A resource-template
+reference (`ref/resource` with `uri` set to a registered template such as
+`zigars://file/{+path}/imports`) that asks for a template variable like `path`
+returns an empty list rather than URI strings, which are never valid variable
+values. `zigars_agent_guide_v2`,
 `zigars_client_guide`, and `zigars_prompt_pack` summarize shipped workflows for
 compile errors, tests, refactors, API changes, releases, and performance work.
 

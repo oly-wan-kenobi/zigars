@@ -53,6 +53,7 @@ pub fn handle(server: anytype, io: std.Io, allocator: std.mem.Allocator, request
 
     var ref_type: []const u8 = "";
     var ref_name: []const u8 = "";
+    var ref_uri: []const u8 = "";
     var arg_name: []const u8 = "";
     var prefix: []const u8 = "";
     if (request.params) |params| {
@@ -66,6 +67,9 @@ pub fn handle(server: anytype, io: std.Io, allocator: std.mem.Allocator, request
                         if (n == .string) ref_name = n.string;
                     } else if (ref.object.get("id")) |id| {
                         if (id == .string) ref_name = id.string;
+                    }
+                    if (ref.object.get("uri")) |u| {
+                        if (u == .string) ref_uri = u.string;
                     }
                 }
             }
@@ -92,7 +96,14 @@ pub fn handle(server: anytype, io: std.Io, allocator: std.mem.Allocator, request
         var iter = server.prompts.iterator();
         while (iter.next()) |entry| try completions.append(prefix, entry.value_ptr.name);
     } else if (std.mem.eql(u8, ref_type, "ref/resource")) {
-        try appendResourceUris(server, &completions, prefix);
+        // An MCP `ResourceTemplateReference` (`ref.uri` = a registered
+        // template) asks for values of one template variable, e.g. `path` in
+        // `zigars://file/{+path}/imports`. URIs are never valid variable
+        // values, and zigars keeps no file index in the protocol adapter, so
+        // such a request gets an honest empty list instead of URI noise.
+        if (!isRegisteredTemplateVariable(server, ref_uri, arg_name)) {
+            try appendResourceUris(server, &completions, prefix);
+        }
     } else if (arg_name.len > 0 and try appendManifestArgumentCompletions(server, &completions, ref_name, arg_name, prefix)) {
         // Manifest-backed enum or dynamic argument completions handled the request.
     } else {
@@ -154,6 +165,36 @@ fn appendSpecArgumentCompletions(server: anytype, completions: *CompletionSet, s
     return false;
 }
 
+/// Reports whether `template_uri` is a registered resource template that
+/// declares `variable` (for example `path` in `zigars://file/{+path}/imports`).
+fn isRegisteredTemplateVariable(server: anytype, template_uri: []const u8, variable: []const u8) bool {
+    if (template_uri.len == 0 or variable.len == 0) return false;
+    var iter = server.resource_templates.iterator();
+    while (iter.next()) |entry| {
+        if (std.mem.eql(u8, entry.value_ptr.uriTemplate, template_uri)) return templateHasVariable(template_uri, variable);
+    }
+    return false;
+}
+
+/// Reports whether an RFC 6570 template declares `variable` in any `{…}`
+/// expression, ignoring operators (`+`, `#`, `.`, `/`, `;`, `?`, `&`),
+/// comma-separated variable lists, and `*`/`:n` modifiers.
+fn templateHasVariable(template: []const u8, variable: []const u8) bool {
+    var rest = template;
+    while (std.mem.indexOfScalar(u8, rest, '{')) |open| {
+        const close = std.mem.indexOfScalarPos(u8, rest, open, '}') orelse return false;
+        var expression = rest[open + 1 .. close];
+        if (expression.len > 0 and std.mem.indexOfScalar(u8, "+#./;?&", expression[0]) != null) expression = expression[1..];
+        var names = std.mem.splitScalar(u8, expression, ',');
+        while (names.next()) |raw_name| {
+            const name_end = std.mem.indexOfAny(u8, raw_name, "*:") orelse raw_name.len;
+            if (std.mem.eql(u8, raw_name[0..name_end], variable)) return true;
+        }
+        rest = rest[close + 1 ..];
+    }
+    return false;
+}
+
 /// Appends registered resources and resource templates from live server state.
 fn appendResourceUris(server: anytype, completions: *CompletionSet, prefix: []const u8) !void {
     var iter = server.resources.iterator();
@@ -182,4 +223,16 @@ test "completion set tracks total matches beyond response cap" {
     try completions.append("item-", "item-0");
     try completions.append("other-", "item-999");
     try std.testing.expectEqual(@as(usize, completion_cap + 5), completions.total);
+}
+
+test "template variable detection follows RFC 6570 expressions" {
+    try std.testing.expect(templateHasVariable("zigars://file/{+path}/imports", "path"));
+    try std.testing.expect(templateHasVariable("zigars://file/{path}/symbols", "path"));
+    try std.testing.expect(templateHasVariable("zigars://artifacts/{sha}", "sha"));
+    try std.testing.expect(templateHasVariable("x://{a,b:3}/{?q*}", "b"));
+    try std.testing.expect(templateHasVariable("x://{a,b:3}/{?q*}", "q"));
+    try std.testing.expect(!templateHasVariable("zigars://file/{+path}/imports", "uri"));
+    try std.testing.expect(!templateHasVariable("zigars://file/{+path}/imports", "imports"));
+    try std.testing.expect(!templateHasVariable("zigars://jobs", "path"));
+    try std.testing.expect(!templateHasVariable("broken://{path", "path"));
 }

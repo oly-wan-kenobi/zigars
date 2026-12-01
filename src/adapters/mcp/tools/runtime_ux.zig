@@ -229,7 +229,7 @@ fn workspaceMapThunk(allocator: std.mem.Allocator, context: app_context.RuntimeU
 /// Maps resource query error failures to structured MCP errors.
 fn resourceQueryError(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, uri: []const u8, err: anyerror) mcp.tools.ToolError!mcp.tools.ToolResult {
     switch (err) {
-        error.InvalidArguments => return mcp_errors.invalidArgument(allocator, "zigars_resource_query", "uri", "registered zigars URI or zigars://file/{path}/{symbols|diagnostics|imports}", uri, "Use resources/list, resources/templates/list, or zigars_workspace_map to discover supported URIs."),
+        error.InvalidArguments => return mcp_errors.invalidArgument(allocator, "zigars_resource_query", "uri", "registered zigars URI or zigars://file/{+path}/{symbols|diagnostics|imports}", uri, "Use resources/list, resources/templates/list, or zigars_workspace_map to discover supported URIs."),
         error.PathOutsideWorkspace, error.EmptyPath => return mcp_errors.workspacePath(allocator, "zigars_resource_query", filePathFromUri(uri) orelse uri, context.workspace.root, err),
         error.FileNotFound, error.AccessDenied, error.PermissionDenied => return mcp_errors.fromError(allocator, .{
             .tool = "zigars_resource_query",
@@ -304,10 +304,11 @@ fn clampLimit(value: i64, min: usize, max: usize) usize {
     return @intCast(value);
 }
 
-/// Extracts the `{path}` segment from a `zigars://file/{path}/{kind}` resource
-/// URI for use in workspace-path error reporting. The trailing `/{kind}`
-/// selector is dropped at the last slash; returns null for any other URI shape.
-/// The path is still re-resolved under the sandbox by the use case before any IO.
+/// Extracts the raw (still percent-encoded) path segment from a
+/// `zigars://file/{+path}/{kind}` resource URI for use in workspace-path error
+/// reporting. The trailing `/{kind}` selector is dropped at the last slash;
+/// returns null for any other URI shape. The use case decodes the segment and
+/// re-resolves it under the sandbox before any IO.
 fn filePathFromUri(uri: []const u8) ?[]const u8 {
     const prefix = "zigars://file/";
     if (!std.mem.startsWith(u8, uri, prefix)) return null;

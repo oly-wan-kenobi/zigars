@@ -594,6 +594,38 @@ test "Server dynamic resources cover fallback handler success and failure" {
     try std.testing.expect(std.mem.indexOf(u8, failure_sent, "Dynamic resource not found or could not be read") != null);
 }
 
+test "Server completes resource template variables without offering URIs as values" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var server: Server = .init(allocator, .{ .name = "template-completion-server", .version = "1.0.0" });
+    defer server.deinit();
+    server.enableCompletions();
+    try server.addResourceTemplate(.{ .uriTemplate = "zigars://file/{+path}/imports", .name = "File Imports" });
+    try server.addResourceWithDeinit(.{ .uri = "zigars://jobs", .name = "Jobs", .handler = testResourceHandler }, noopResourceDeinit);
+
+    const messages = [_][]const u8{
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"clientInfo\":{\"name\":\"tester\",\"version\":\"1\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+        // MCP ResourceTemplateReference: complete the `path` variable.
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"completion/complete\",\"params\":{\"ref\":{\"type\":\"ref/resource\",\"uri\":\"zigars://file/{+path}/imports\"},\"argument\":{\"name\":\"path\",\"value\":\"\"}}}",
+        // Completing a URI still lists registered resources and templates.
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"completion/complete\",\"params\":{\"ref\":{\"type\":\"ref/resource\"},\"argument\":{\"name\":\"uri\",\"value\":\"zigars://file\"}}}",
+        // An unregistered template falls back to URI completion.
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"completion/complete\",\"params\":{\"ref\":{\"type\":\"ref/resource\",\"uri\":\"other://{path}\"},\"argument\":{\"name\":\"path\",\"value\":\"zigars://j\"}}}",
+    };
+    var transport: ScriptTransport = .{ .messages = messages[0..] };
+    defer transport.deinit(allocator);
+    try server.runWithTransport(std.testing.io, allocator, transport.transport());
+
+    try std.testing.expectEqual(@as(usize, 4), transport.sent.items.len);
+    try std.testing.expect(std.mem.indexOf(u8, transport.sent.items[1], "\"values\":[]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, transport.sent.items[1], "zigars://jobs") == null);
+    try std.testing.expect(std.mem.indexOf(u8, transport.sent.items[2], "zigars://file/{+path}/imports") != null);
+    try std.testing.expect(std.mem.indexOf(u8, transport.sent.items[3], "zigars://jobs") != null);
+}
+
 test "Server discovery lists follow registration order" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

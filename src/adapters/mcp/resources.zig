@@ -103,19 +103,19 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
         .mimeType = "text/plain",
     });
     try server.addResourceTemplate(.{
-        .uriTemplate = "zigars://file/{path}/symbols",
+        .uriTemplate = "zigars://file/{+path}/symbols",
         .name = "File Symbols",
         .description = "Use zig_document_symbols or zig_decl_summary (output_format=json) for the given workspace file.",
         .mimeType = "application/json",
     });
     try server.addResourceTemplate(.{
-        .uriTemplate = "zigars://file/{path}/diagnostics",
+        .uriTemplate = "zigars://file/{+path}/diagnostics",
         .name = "File Diagnostics",
         .description = "Use zig_diagnostics_all for the given workspace file.",
         .mimeType = "application/json",
     });
     try server.addResourceTemplate(.{
-        .uriTemplate = "zigars://file/{path}/imports",
+        .uriTemplate = "zigars://file/{+path}/imports",
         .name = "File Imports",
         .description = "Use zig_import_graph (output_format=json) and filter by path for import data.",
         .mimeType = "application/json",
@@ -260,16 +260,17 @@ fn workspaceRootsResource(allocator: std.mem.Allocator, context: app_context.Run
     }, err);
 }
 
-/// Resolves zigars://file/{path}/{symbols|diagnostics|imports} URIs.
-/// The embedded path is validated against the workspace sandbox inside the use
-/// case; this handler only classifies the resulting error into a stable
-/// resource_error category (bad URI vs. path/filesystem vs. analysis failure) so
-/// a traversal attempt and a genuine read failure stay distinguishable.
+/// Resolves zigars://file/{+path}/{symbols|diagnostics|imports} URIs.
+/// The embedded path may be raw or percent-encoded (`src%2Fmain.zig`); the use
+/// case decodes it once and validates it against the workspace sandbox. This
+/// handler only classifies the resulting error into a stable resource_error
+/// category (bad URI vs. path/filesystem vs. analysis failure) so a traversal
+/// attempt and a genuine read failure stay distinguishable.
 fn dynamicResource(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, uri: []const u8) mcp.resources.ResourceError!mcp.resources.ResourceContent {
     if (!std.mem.startsWith(u8, uri, "zigars://file/")) return error.NotFound;
     const value = runtime_ux.dynamicResourceValue(allocator, context, uri) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidArguments => return resourceFailure(allocator, uri, dynamicResourceFailure("parse_dynamic_uri", "invalid_dynamic_resource_uri", "path_safety", "Use zigars://file/{path}/{symbols|diagnostics|imports} with a path inside the configured workspace."), err),
+        error.InvalidArguments => return resourceFailure(allocator, uri, dynamicResourceFailure("parse_dynamic_uri", "invalid_dynamic_resource_uri", "path_safety", "Use zigars://file/{+path}/{symbols|diagnostics|imports} with a path inside the configured workspace; percent-encode reserved characters as %XX (malformed escapes and %00 are rejected)."), err),
         error.PathOutsideWorkspace, error.EmptyPath, error.FileNotFound, error.AccessDenied, error.PermissionDenied => return resourceFailure(allocator, uri, dynamicResourceFailure("read_dynamic_file", "dynamic_resource_unavailable", "filesystem", "Confirm the file exists inside the configured workspace and retry the resource read."), err),
         else => return resourceFailure(allocator, uri, dynamicResourceFailure("build_dynamic_resource", "dynamic_resource_failed", "analysis", "Retry with zigars_resource_query for a structured tool_error and inspect the requested file."), err),
     };
@@ -542,9 +543,9 @@ const _resource_contract_tokens = [_][]const u8{
     "zigars://run/events",
     "zigars://workspace/roots",
     "zigars://artifacts/{sha}",
-    "zigars://file/{path}/symbols",
-    "zigars://file/{path}/diagnostics",
-    "zigars://file/{path}/imports",
+    "zigars://file/{+path}/symbols",
+    "zigars://file/{+path}/diagnostics",
+    "zigars://file/{+path}/imports",
 };
 
 test {
@@ -741,7 +742,9 @@ test "MCP dynamic resource handler maps success and app-layer errors" {
     var catalog = test_fakes.FakeToolCatalog.init("{}");
     var provider = ResourceTestProvider{ .context = resourceTestContext(&commands, &workspace, &scanner, &session, catalog.port()) };
 
-    try workspace.expectRead(.{
+    // Two reads of src/main.zig: the raw path and the RFC 6570 percent-encoded
+    // spelling resolve to the same workspace file.
+    for (0..2) |_| try workspace.expectRead(.{
         .path = "src/main.zig",
         .max_bytes = runtime_ux.max_resource_read,
         .provenance = "runtime_ux.dynamic_resource",
@@ -762,6 +765,16 @@ test "MCP dynamic resource handler maps success and app-layer errors" {
 
     const success = try handler(&provider, std.testing.io, allocator, "zigars://file/src/main.zig/imports");
     try std.testing.expect(std.mem.indexOf(u8, success.text.?, "\"resource_kind\": \"imports\"") != null);
+
+    const encoded = try handler(&provider, std.testing.io, allocator, "zigars://file/src%2Fmain.zig/imports");
+    try std.testing.expect(std.mem.indexOf(u8, encoded.text.?, "\"path\": \"src/main.zig\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, encoded.text.?, "\"uri\": \"zigars://file/src%2Fmain.zig/imports\"") != null);
+
+    // Malformed and NUL-producing escapes are rejected before any workspace IO.
+    for ([_][]const u8{ "zigars://file/src%2/imports", "zigars://file/src%zzmain.zig/imports", "zigars://file/src%00main.zig/imports" }) |bad_uri| {
+        const rejected = try handler(&provider, std.testing.io, allocator, bad_uri);
+        try std.testing.expect(std.mem.indexOf(u8, rejected.text.?, "invalid_dynamic_resource_uri") != null);
+    }
 
     try std.testing.expectError(error.NotFound, handler(&provider, std.testing.io, allocator, "zigars://metrics"));
 
@@ -912,6 +925,11 @@ test "MCP resource adapter maps remaining failure branches" {
     const import_error = try importGraphResource(arena.allocator(), context, "zigars://workspace/import-graph");
     try std.testing.expect(std.mem.indexOf(u8, import_error.text.?, "\"workspace\": \"/repo\"") != null);
 
+    // The first allocation decodes the URI path, so OOM there surfaces before
+    // any workspace IO; the second is the workspace read itself.
+    var failing_decode = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    try std.testing.expectError(error.OutOfMemory, dynamicResource(failing_decode.allocator(), context, "zigars://file/src%2Fmain.zig/imports"));
+
     try workspace.expectRead(.{
         .path = "src/main.zig",
         .max_bytes = runtime_ux.max_resource_read,
@@ -920,7 +938,7 @@ test "MCP resource adapter maps remaining failure branches" {
         \\const std = @import("std");
         \\pub fn main() void {}
     );
-    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 1 });
     try std.testing.expectError(error.OutOfMemory, dynamicResource(failing.allocator(), context, "zigars://file/src/main.zig/imports"));
 
     try scanner.verify();

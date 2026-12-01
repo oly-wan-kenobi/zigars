@@ -228,6 +228,7 @@ client's behavior.
   response.
 - Use `zigars_resource_query` or `resources/read` for `zigars://jobs`,
   `zigars://run/events`, `zigars://workspace/roots`, and dynamic
-  `zigars://file/{path}/...` resources.
+  `zigars://file/{+path}/...` resources (raw `src/main.zig` or encoded
+  `src%2Fmain.zig` paths both work).
 - Keep source writes explicit: source-mutating tools remain preview-first until
   `apply=true` is present in the tool arguments.

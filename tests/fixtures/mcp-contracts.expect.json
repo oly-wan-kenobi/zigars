@@ -19,9 +19,9 @@
     "zigars://workspace/roots"
   ],
   "resource_templates": [
-    "zigars://file/{path}/symbols",
-    "zigars://file/{path}/diagnostics",
-    "zigars://file/{path}/imports"
+    "zigars://file/{+path}/symbols",
+    "zigars://file/{+path}/diagnostics",
+    "zigars://file/{+path}/imports"
   ],
   "prompts": [
     "zigars_profile_workflow",

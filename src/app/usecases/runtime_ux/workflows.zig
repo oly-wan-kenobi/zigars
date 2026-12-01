@@ -4,6 +4,7 @@ const std = @import("std");
 
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
+const resource_uri = @import("../../../domain/resource_uri.zig");
 const zig_analysis = @import("../../../domain/zig/analysis.zig");
 const workspace_scans = @import("../static_analysis/workspace_scans.zig");
 
@@ -485,20 +486,25 @@ pub fn workspaceRootsResourceValue(allocator: std.mem.Allocator, context: app_co
     return .{ .object = obj };
 }
 
-/// Reads a zigars://file/<path>/<kind> resource: parses the path and kind from
+/// Reads a zigars://file/{+path}/<kind> resource: parses the path and kind from
 /// the URI, reads the file through the workspace store (sandbox-enforced), and
 /// returns the requested view (symbols, imports, or static diagnostics). Reads
-/// at most max_resource_read bytes.
+/// at most max_resource_read bytes. The path segment may be raw
+/// (`src/main.zig`) or percent-encoded (`src%2Fmain.zig`, as RFC 6570 simple
+/// expansion produces); malformed escapes and NUL bytes are rejected as
+/// invalid arguments. The decoded path is owned by `allocator` and referenced
+/// by the returned value.
 pub fn dynamicResourceValue(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, uri: []const u8) RuntimeUxError!std.json.Value {
-    const prefix = "zigars://file/";
-    if (!std.mem.startsWith(u8, uri, prefix)) return error.NotFound;
-    const rest = uri[prefix.len..];
-    // Split on the LAST slash so the file path may contain slashes; the trailing
-    // segment is the requested resource kind.
-    const slash = std.mem.lastIndexOfScalar(u8, rest, '/') orelse return error.InvalidArguments;
-    const path = rest[0..slash];
-    const kind = rest[slash + 1 ..];
-    if (path.len == 0) return error.InvalidArguments;
+    // The selector is split off at the LAST literal slash so the file path may
+    // contain slashes; the decoded path is still sandbox-resolved by the read.
+    const ref = resource_uri.parseFileResourceUri(allocator, uri) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.NotFileResource => return error.NotFound,
+        error.InvalidResourceUri => return error.InvalidArguments,
+    };
+    errdefer ref.deinit(allocator);
+    const path = ref.path;
+    const kind = ref.kind;
     const read = try context.workspace_store.read(allocator, .{
         .path = path,
         .max_bytes = max_resource_read,

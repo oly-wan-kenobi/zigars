@@ -240,6 +240,52 @@ test "runtime UX dynamic file resources read through workspace store" {
     try workspace.verify();
 }
 
+test "runtime UX dynamic resources decode percent-encoded paths before the sandboxed read" {
+    var commands = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer commands.deinit();
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner.deinit();
+    var session = fakes.FakeRuntimeSession{};
+    defer session.deinit(std.testing.allocator);
+    var catalog = fakes.FakeToolCatalog.init("{}");
+    const context = testContext(&commands, &workspace, &scanner, &session, &catalog);
+
+    // RFC 6570 simple expansion of {path} sends `src%2Fmain.zig`; the workspace
+    // store must see the decoded path, and an encoded traversal decodes to a
+    // path the sandbox (not the decoder) rejects.
+    try workspace.expectRead(.{
+        .path = "src/main.zig",
+        .max_bytes = workflows.max_resource_read,
+        .provenance = "runtime_ux.dynamic_resource",
+    }, "pub fn main() void {}\n");
+    try workspace.expectReadError(.{
+        .path = "../secret.zig",
+        .max_bytes = workflows.max_resource_read,
+        .provenance = "runtime_ux.dynamic_resource",
+    }, error.PathOutsideWorkspace);
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const value = try workflows.dynamicResourceValue(arena.allocator(), context, "zigars://file/src%2Fmain.zig/symbols");
+    try std.testing.expectEqualStrings("src/main.zig", value.object.get("path").?.string);
+    try std.testing.expectEqualStrings("symbols", value.object.get("resource_kind").?.string);
+    try std.testing.expectError(error.PathOutsideWorkspace, workflows.dynamicResourceValue(arena.allocator(), context, "zigars://file/..%2Fsecret.zig/imports"));
+    try std.testing.expectError(error.InvalidArguments, workflows.dynamicResourceValue(arena.allocator(), context, "zigars://file/src%2/imports"));
+    try std.testing.expectError(error.InvalidArguments, workflows.dynamicResourceValue(arena.allocator(), context, "zigars://file/a%00b.zig/imports"));
+    try workspace.verify();
+
+    // Without an arena, a failed read must not leak the decoded path.
+    try workspace.expectReadError(.{
+        .path = "src/gone.zig",
+        .max_bytes = workflows.max_resource_read,
+        .provenance = "runtime_ux.dynamic_resource",
+    }, error.FileNotFound);
+    try std.testing.expectError(error.FileNotFound, workflows.dynamicResourceValue(std.testing.allocator, context, "zigars://file/src%2Fgone.zig/imports"));
+    try workspace.verify();
+}
+
 test "runtime UX guidance, metrics, prompts, and import graph render from app layer" {
     var commands = fakes.FakeCommandRunner.init(std.testing.allocator);
     defer commands.deinit();

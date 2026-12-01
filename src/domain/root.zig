@@ -7,6 +7,7 @@ pub const diagnostics = @import("diagnostics/root.zig");
 pub const performance = @import("performance/root.zig");
 pub const release = @import("release/root.zig");
 pub const trust = @import("trust.zig");
+pub const resource_uri = @import("resource_uri.zig");
 pub const cancellation = @import("cancellation");
 
 test {
@@ -17,7 +18,9 @@ test {
     _ = performance;
     _ = release;
     _ = trust;
+    _ = resource_uri;
     _ = cancellation;
     _ = @import("evidence_tests.zig");
     _ = @import("trust_tests.zig");
+    _ = @import("resource_uri_tests.zig");
 }
