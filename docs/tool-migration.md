@@ -1,7 +1,9 @@
 # Tool Migration
 
-zigars merged overlapping static-analysis, lint, semantic, and test tools into
-fewer tools that take a `mode`, `engine`, or `format` argument, and removed
+zigars merged overlapping static-analysis, lint, semantic, test, discovery,
+agent-workflow, docs, and runtime tools into fewer tools that take a selector
+argument (`mode`, `engine`, `format`, `view`, or `topic`, or a boolean such as
+`include_events`), renamed tools whose names misdescribed them, and removed
 stub tools that could never return real data. This is a breaking change to the
 MCP tool surface: the old tool ids are no longer registered. A `tools/call` for
 a retired id still fails with the JSON-RPC `-32602` "Tool not found" error, but
@@ -18,9 +20,11 @@ accepted values.
 ## Merged tools at a glance
 
 Each merged tool reports its own id as the result `kind` and echoes the
-selector value that ran (`mode`, `engine`, or `format`). Selectors marked
-"inferred" have no fixed default: an omitted value follows the other
-arguments.
+selector value that ran (`mode`, `engine`, `format`, `view`, `topic`, or the
+boolean selector). The default text output of `zig_std_item` and
+`zig_lang_ref_search` carries only `kind` and `text`; their JSON and
+evidence-envelope results echo `mode`. Selectors marked "inferred" have no
+fixed default: an omitted value follows the other arguments.
 
 - `zig_decl_summary` `engine`: `ast` (default), `heuristic`; plus
   `public_only`.
@@ -35,6 +39,24 @@ arguments.
 - `zig_semantic_index_build` `engine`: `ast` (default), `heuristic`; plus
   `refresh` and `query`.
 - `zig_zlint` and `zig_zwanzig` `format`: `json` (default), `sarif`.
+- `zigars_capabilities` `view`: `index` (default), `arguments`, `planning`,
+  `contracts`, `full`.
+- `zigars_metrics` `view`: `summary` (default), `full`.
+- `zigars_agent_guide` `topic`: `tools` (default), `runtime`, `mcp`.
+- `zigars_project_profile` `mode`: `generate` (default), `read`.
+- `zigars_next_action` `mode`: `route` (default), `match`, `sequence`.
+- `zig_std_item` `mode`: `matches` (default), `signature`.
+- `zig_lang_ref_search` `mode`: `search` (default), `item`.
+- `zigars_validation_history` `view`: `runs` (default), `failures`, `flakes`.
+- `zig_panic_trace_analyze` `mode`: `panic` (default), `sanitizer`, `frames`.
+- `zigars_setup_guidance` `topic`: `setup` (default), `profile`, `backend`.
+- `zigars_job_start` `include_events` (default `false`).
+- `zigars_session_snapshot` `handoff` (default `false`).
+- `zigars_project_memory` `include_builtins` (default `true`).
+- `zig_tool_plan` absorbs `zig_command_plan`, `zig_diagnostics` absorbs
+  `zig_diagnostics_all`, and `zig_docs_query` absorbs
+  `zig_project_docs_query`, with no new argument.
+- `zig_code_action_apply` is renamed `zig_code_action_preview`.
 
 ## Removed and renamed tools
 

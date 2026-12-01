@@ -1,9 +1,10 @@
-//! Selector coverage for merged tools: every `mode`/`engine`/`format` value
-//! of a tool that replaced several retired tools runs through the real
-//! manifest handler (bound as registration binds it) against a temporary
-//! workspace, and its result must carry the surviving tool id as `kind`, the
-//! selector echo, and the evidence contract of the variant that ran. Unknown
-//! selector values must fail as structured argument errors.
+//! Selector coverage for merged tools: every `mode`/`engine`/`format`/`view`/
+//! `topic` value (or boolean selector) of a tool that replaced several retired
+//! tools runs through the real manifest handler (bound as registration binds
+//! it) against a temporary workspace, and its result must carry the surviving
+//! tool id as `kind`, the selector echo, and the evidence contract of the
+//! variant that ran. Unknown selector values must fail as structured argument
+//! errors.
 
 const std = @import("std");
 const zigars = @import("../../root.zig");
@@ -414,6 +415,29 @@ test "merged tool selector arguments are advertised enums" {
             } else {
                 try std.testing.expect(hint.default_string == null);
             }
+        }
+        try std.testing.expect(found);
+    }
+}
+
+test "merged tool boolean selectors are advertised with their defaults" {
+    // Survivors whose selector is a flag advertise it as an optional boolean
+    // whose default reproduces the survivor's own former behavior.
+    const selectors = [_]struct { manifest.ToolId, []const u8, bool }{
+        .{ .zigars_job_start, "include_events", false },
+        .{ .zigars_session_snapshot, "handoff", false },
+        .{ .zigars_project_memory, "include_builtins", true },
+    };
+    for (selectors) |selector| {
+        const meta = manifest.entryFor(selector[0]).meta;
+        var found = false;
+        for (meta.input_schema.fields) |field| {
+            if (!std.mem.eql(u8, field[0], selector[1])) continue;
+            found = true;
+            try std.testing.expectEqualStrings("boolean", field[1]);
+            try std.testing.expect(!field[2]);
+            const hint = manifest.tooling.hintFor(meta.input_schema, field);
+            try std.testing.expectEqual(selector[2], hint.default_bool.?);
         }
         try std.testing.expect(found);
     }
