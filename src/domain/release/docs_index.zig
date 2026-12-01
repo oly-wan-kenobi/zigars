@@ -1301,12 +1301,12 @@ pub fn docsQuery(allocator: std.mem.Allocator, query: []const u8, scope: []const
             defer allocator.free(lower_text);
             const hit = std.mem.indexOf(u8, lower_text, lower_query);
             if (hit) |index| {
-            const match = try docsMatch(allocator, "inline_autodoc", text, index, "autodoc");
-            matches.append(allocator, match) catch {
-                match.deinit(allocator);
-                return error.OutOfMemory;
-            };
-        }
+                const match = try docsMatch(allocator, "inline_autodoc", text, index, "autodoc");
+                matches.append(allocator, match) catch {
+                    match.deinit(allocator);
+                    return error.OutOfMemory;
+                };
+            }
         }
     }
     const owned_query = try allocator.dupe(u8, query);
