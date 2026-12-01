@@ -15,7 +15,8 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     const Provider = @TypeOf(context_provider);
     try server.addResourceWithDeinit(.{
         .uri = trust_usecase.trust_manifest_uri,
-        .name = "Zigars Trust Manifest",
+        .name = "trust-manifest",
+        .title = "Zigars Trust Manifest",
         .description = "Connection-time trust posture, source-write policy, backend identity, and setup guidance.",
         .mimeType = "application/json",
         .handler = jsonResourceHandler(Provider, trustManifestResource),
@@ -23,7 +24,8 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     }, mcp_result.deinitResourceContent);
     try server.addResourceWithDeinit(.{
         .uri = "zigars://workspace",
-        .name = "Zigars Workspace",
+        .name = "workspace",
+        .title = "Zigars Workspace",
         .description = "Current zigars workspace and backend configuration.",
         .mimeType = "text/plain",
         .handler = textResourceHandler(Provider, workspaceResource),
@@ -31,7 +33,8 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     }, mcp_result.deinitResourceContent);
     try server.addResourceWithDeinit(.{
         .uri = "zigars://zls/status",
-        .name = "ZLS Status",
+        .name = "zls-status",
+        .title = "ZLS Status",
         .description = "Current ZLS session state and capability summary.",
         .mimeType = "application/json",
         .handler = jsonResourceHandler(Provider, zlsStatusResource),
@@ -39,7 +42,8 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     }, mcp_result.deinitResourceContent);
     try server.addResourceWithDeinit(.{
         .uri = "zigars://tools/capabilities",
-        .name = "Zigars Tool Capabilities",
+        .name = "tool-capabilities",
+        .title = "Zigars Tool Capabilities",
         .description = "Deterministic capability summary for zigars tool groups.",
         .mimeType = "application/json",
         .handler = textResourceHandler(Provider, catalogResource),
@@ -47,7 +51,8 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     }, mcp_result.deinitResourceContent);
     try server.addResourceWithDeinit(.{
         .uri = "zigars://tools/schema",
-        .name = "Zigars Tool Schema",
+        .name = "tool-schema",
+        .title = "Zigars Tool Schema",
         .description = "Compact zigars tool catalog, safety defaults, and discovery hints.",
         .mimeType = "application/json",
         .handler = textResourceHandler(Provider, catalogResource),
@@ -55,7 +60,8 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     }, mcp_result.deinitResourceContent);
     try server.addResourceWithDeinit(.{
         .uri = "zigars://workspace/import-graph",
-        .name = "Workspace Import Graph",
+        .name = "workspace-import-graph",
+        .title = "Workspace Import Graph",
         .description = "Heuristic Zig import graph for the active workspace.",
         .mimeType = "text/plain",
         .handler = textResourceHandler(Provider, importGraphResource),
@@ -63,7 +69,8 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     }, mcp_result.deinitResourceContent);
     try server.addResourceWithDeinit(.{
         .uri = "zigars://metrics",
-        .name = "Zigars Metrics",
+        .name = "metrics",
+        .title = "Zigars Metrics",
         .description = "Process-local zigars counters and backend state.",
         .mimeType = "application/json",
         .handler = jsonResourceHandler(Provider, metricsResource),
@@ -71,7 +78,8 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     }, mcp_result.deinitResourceContent);
     try server.addResourceWithDeinit(.{
         .uri = "zigars://jobs",
-        .name = "Zigars Jobs",
+        .name = "jobs",
+        .title = "Zigars Jobs",
         .description = "Process-local zigars job status and output tails.",
         .mimeType = "application/json",
         .handler = jsonResourceHandler(Provider, jobsResource),
@@ -79,7 +87,8 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     }, mcp_result.deinitResourceContent);
     try server.addResourceWithDeinit(.{
         .uri = "zigars://run/events",
-        .name = "Zigars Run Events",
+        .name = "run-events",
+        .title = "Zigars Run Events",
         .description = "Process-local zigars job event ring.",
         .mimeType = "application/json",
         .handler = jsonResourceHandler(Provider, runEventsResource),
@@ -87,7 +96,8 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     }, mcp_result.deinitResourceContent);
     try server.addResourceWithDeinit(.{
         .uri = "zigars://workspace/roots",
-        .name = "Zigars Workspace Roots",
+        .name = "workspace-roots",
+        .title = "Zigars Workspace Roots",
         .description = "Configured and client-synced workspace root guidance.",
         .mimeType = "application/json",
         .handler = jsonResourceHandler(Provider, workspaceRootsResource),
@@ -98,25 +108,29 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     server.setDynamicResourceHandler(dynamicResourceHandler(Provider), context_provider, mcp_result.deinitResourceContent);
     try server.addResourceTemplate(.{
         .uriTemplate = "zigars://artifacts/{sha}",
-        .name = "Artifact By SHA",
+        .name = "artifact-by-sha",
+        .title = "Artifact By SHA",
         .description = "Read a registered workspace artifact by sha256 identity.",
         .mimeType = "text/plain",
     });
     try server.addResourceTemplate(.{
         .uriTemplate = "zigars://file/{+path}/symbols",
-        .name = "File Symbols",
+        .name = "file-symbols",
+        .title = "File Symbols",
         .description = "Use zig_document_symbols or zig_decl_summary (output_format=json) for the given workspace file.",
         .mimeType = "application/json",
     });
     try server.addResourceTemplate(.{
         .uriTemplate = "zigars://file/{+path}/diagnostics",
-        .name = "File Diagnostics",
+        .name = "file-diagnostics",
+        .title = "File Diagnostics",
         .description = "Use zig_diagnostics_all for the given workspace file.",
         .mimeType = "application/json",
     });
     try server.addResourceTemplate(.{
         .uriTemplate = "zigars://file/{+path}/imports",
-        .name = "File Imports",
+        .name = "file-imports",
+        .title = "File Imports",
         .description = "Use zig_import_graph (output_format=json) and filter by path for import data.",
         .mimeType = "application/json",
     });
@@ -982,5 +996,36 @@ test "MCP resource value failure and ZLS status clean up on allocation failure" 
         const context = resourceTestContext(&commands, &workspace, &scanner, &session, catalog.port());
 
         if (zlsStatusResource(allocator, context, "zigars://zls/status")) |_| {} else |err| try std.testing.expectEqual(error.OutOfMemory, err);
+    }
+}
+
+test "registered resources use identifier names and display titles" {
+    // Records what registerResources hands the server.
+    const Recorder = struct {
+        names: [32][]const u8 = undefined,
+        titles: [32]?[]const u8 = undefined,
+        count: usize = 0,
+
+        fn record(self: *@This(), name: []const u8, title: ?[]const u8) void {
+            self.names[self.count] = name;
+            self.titles[self.count] = title;
+            self.count += 1;
+        }
+        pub fn addResourceWithDeinit(self: *@This(), resource: mcp.resources.Resource, _: anytype) !void {
+            self.record(resource.name, resource.title);
+        }
+        pub fn addResourceTemplate(self: *@This(), template: mcp.resources.ResourceTemplate) !void {
+            self.record(template.name, template.title);
+        }
+        pub fn setDynamicResourceHandler(_: *@This(), _: anytype, _: anytype, _: anytype) void {}
+    };
+    var recorder: Recorder = .{};
+    var provider: ResourceTestProvider = undefined;
+    try registerResources(&recorder, &provider);
+    try std.testing.expectEqual(@as(usize, _resource_contract_tokens.len), recorder.count);
+    for (recorder.names[0..recorder.count], recorder.titles[0..recorder.count]) |name, title| {
+        try std.testing.expect(name.len > 0);
+        for (name) |c| try std.testing.expect(std.ascii.isLower(c) or std.ascii.isDigit(c) or c == '-');
+        try std.testing.expect(title != null and title.?.len > 0);
     }
 }

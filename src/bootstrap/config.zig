@@ -79,10 +79,49 @@ pub const Config = struct {
 /// meta-tools in every profile, or a restart with a larger `--profile`.
 pub fn serverInstructions(profile: ToolProfile) []const u8 {
     return switch (profile) {
-        .core => "Use zigars tools for Zig builds, tests, and checks, formatting and edits, ZLS code intelligence, docs, and agent workflows. This server registers the core tool profile: zigars_tool_search finds every zigars tool, including static analysis, linting, profiling, dependency, and release tools, and zigars_tool_call runs the read-only ones; restart zigars with --profile standard or --profile full to register the rest. Source writes require apply=true.",
-        .standard => "Use zigars tools for Zig builds, tests, and checks, formatting and edits, ZLS code intelligence, docs, agent workflows, static analysis, linting, API review, CI reports, and trust checks. This server registers the standard tool profile: zigars_tool_search finds every zigars tool, including profiling, dependency, and release tools, and zigars_tool_call runs the read-only ones; restart zigars with --profile full to register the rest. Source writes require apply=true.",
-        .full => "Use zigars tools for Zig docs, build/test/check, formatting, static analysis, linting, profiling, and flamegraph workflows. This server registers every zigars tool (--profile full); zigars_tool_search searches them by keyword. Source writes require apply=true.",
+        .core => instructions_intro ++
+            "Profile: this server registers the core tool profile (build, test, check, format and edit, ZLS code intelligence, docs, agent workflows). zigars_tool_search finds every zigars tool by keyword, including static analysis, linting, profiling, dependency, and release tools, with its input schema and the smallest profile that registers it; zigars_tool_call runs the read-only ones. Restart zigars with --profile standard or --profile full to register the rest. " ++
+            instructions_rules,
+        .standard => instructions_intro ++
+            "Profile: this server registers the standard tool profile (core plus static analysis, linting, API review, CI reports, and trust checks). zigars_tool_search finds every zigars tool by keyword, including profiling, dependency, and release tools, and zigars_tool_call runs the read-only ones; restart zigars with --profile full to register the rest. " ++
+            instructions_rules,
+        .full => instructions_intro ++
+            "Profile: this server registers every zigars tool (--profile full), including profiling, flamegraph, dependency, and release tools; zigars_tool_search searches them by keyword when the list is too long to scan. " ++
+            instructions_rules,
     };
+}
+
+/// Opening shared by every profile: what zigars is and which calls to make first.
+const instructions_intro =
+    "zigars runs deterministic Zig development tools against one workspace. " ++
+    "First calls: zigars_workspace_info shows the workspace, cache, Zig, and ZLS paths; zigars_doctor {\"probe_backends\":false} checks setup; then zig_check, zig_build, zig_test, or zig_format give compiler-backed results. ";
+
+/// Rules shared by every profile: write gating, evidence labels, toolchains.
+const instructions_rules =
+    "Writes: tools that change files return a preview unless called with apply=true; zig_build and zig_test run build.zig and project code. " ++
+    "Evidence: results are labeled command-backed, ZLS-backed, parser-backed, source-scan, or heuristic; confirm a fix with command-backed or ZLS-backed evidence and treat heuristic results as hints. " ++
+    "Toolchains: projects on Zig 0.16.x and 0.17.x are supported (0.17.1 recommended), each with the ZLS release that matches the project's Zig. " ++
+    "zigars://trust/manifest describes the path, write, and process policy.";
+
+/// Server icon that MCP clients show next to the server name: an orange tile
+/// with a white "Z", served as a data URI so clients never fetch it.
+pub const server_icon_svg =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\">" ++
+    "<rect width=\"64\" height=\"64\" rx=\"12\" fill=\"#f7a41d\"/>" ++
+    "<path d=\"M16 14h32v9L28 41h20v9H16v-9l20-18H16z\" fill=\"#fff\"/></svg>";
+
+/// `server_icon_svg` as a base64 `data:` URI for `serverInfo.icons[].src`.
+pub const server_icon_data_uri = "data:image/svg+xml;base64," ++ base64Comptime(server_icon_svg);
+
+/// Base64-encodes a comptime-known string into a static array.
+fn base64Comptime(comptime text: []const u8) *const [std.base64.standard.Encoder.calcSize(text.len)]u8 {
+    comptime {
+        @setEvalBranchQuota(20_000);
+        var buffer: [std.base64.standard.Encoder.calcSize(text.len)]u8 = undefined;
+        _ = std.base64.standard.Encoder.encode(&buffer, text);
+        const encoded = buffer;
+        return &encoded;
+    }
 }
 
 /// User-facing startup errors that map to process exits rather than tool results.

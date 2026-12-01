@@ -268,7 +268,8 @@ pub const StdioClient = struct {
             const parsed = try std.json.parseFromSlice(JsonValue, self.allocator, init, .{});
             defer parsed.deinit();
             try smoke.expectStringEq(self.io, valueAt(parsed.value, "serverInfo.name").?.string, "zigars", "stdio initialize serverInfo.name");
-            try smoke.expectStringEq(self.io, valueAt(parsed.value, "zigars.trust_manifest.uri").?.string, "zigars://trust/manifest", "stdio initialize trust manifest URI");
+            try smoke.expectStringEq(self.io, try smoke.trustManifestUri(parsed.value), "zigars://trust/manifest", "stdio initialize trust manifest URI");
+            if (valueAt(parsed.value, "serverInfo.icons.0.src") == null) return error.AssertionFailed;
             // Task management is advertised; task-augmented tools/call is not.
             if (valueAt(parsed.value, "capabilities.tasks.cancel") == null) return error.AssertionFailed;
             if (valueAt(parsed.value, "capabilities.tasks.requests") != null) return error.AssertionFailed;

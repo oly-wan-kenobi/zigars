@@ -27,6 +27,13 @@ const zls_session = @import("../infra/zls/session.zig");
 
 const App = runtime_mod.App;
 
+/// `serverInfo.icons` advertised in `initialize`.
+const server_icons = [_]mcp_server.Icon{.{
+    .src = config_mod.server_icon_data_uri,
+    .mimeType = "image/svg+xml",
+    .sizes = &.{"any"},
+}};
+
 /// Initializes runtime state and serves either explicit CLI mode or the default MCP transport.
 pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
     const allocator = init.gpa;
@@ -137,6 +144,7 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
         .version = version,
         .title = "Zigars",
         .description = "Comprehensive deterministic MCP server for Zig application development.",
+        .icons = &server_icons,
         .instructions = config_mod.serverInstructions(runtime.config.profile),
         .trustManifestUri = trust_usecase.trust_manifest_uri,
     });

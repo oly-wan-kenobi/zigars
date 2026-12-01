@@ -56,6 +56,14 @@ pub const Tool = struct {
     cancellable: bool = false,
 };
 
+/// Icon advertised in `serverInfo.icons` (MCP 2025-11-25 `Icon`).
+pub const Icon = types.Icon;
+
+/// `_meta` key on the `initialize` result that links the connection-time trust
+/// manifest resource. Vendor data lives under `_meta` with a reverse-DNS
+/// prefix, next to `dev.zigars/correlation` on tool results.
+pub const trust_manifest_meta_key = "dev.zigars/trustManifest";
+
 /// Callback for template-backed resource URIs that are resolved at read time.
 pub const DynamicResourceHandler = *const fn (user_data: ?*anyopaque, io: std.Io, allocator: std.mem.Allocator, uri: []const u8) mcp.resources.ResourceError!mcp.resources.ResourceContent;
 
@@ -812,19 +820,24 @@ pub const Server = struct {
         if (self.config.websiteUrl) |u| {
             try server_info.put(response_allocator, "websiteUrl", .{ .string = u });
         }
+        if (self.config.icons) |icons| {
+            try server_info.put(response_allocator, "icons", try iconsValue(response_allocator, icons));
+        }
         try result.put(response_allocator, "serverInfo", .{ .object = server_info });
 
         if (self.config.instructions) |inst| {
             try result.put(response_allocator, "instructions", .{ .string = inst });
         }
+        // Vendor data stays out of the result's top level: the trust manifest
+        // link is `_meta["dev.zigars/trustManifest"]`.
         if (self.config.trustManifestUri) |uri| {
             var trust_manifest: std.json.ObjectMap = .empty;
             try trust_manifest.put(response_allocator, "uri", .{ .string = uri });
             try trust_manifest.put(response_allocator, "mimeType", .{ .string = "application/json" });
 
-            var zigars: std.json.ObjectMap = .empty;
-            try zigars.put(response_allocator, "trust_manifest", .{ .object = trust_manifest });
-            try result.put(response_allocator, "zigars", .{ .object = zigars });
+            var meta: std.json.ObjectMap = .empty;
+            try meta.put(response_allocator, trust_manifest_meta_key, .{ .object = trust_manifest });
+            try result.put(response_allocator, "_meta", .{ .object = meta });
         }
 
         const response = jsonrpc.createResponse(request.id, .{ .object = result });
@@ -1895,6 +1908,25 @@ pub const Server = struct {
         self.log(io, formatted);
     }
 };
+
+/// Projects `Icon` values into the MCP JSON shape (`src`, optional `mimeType`,
+/// `sizes`, and `theme`). The containers live in `allocator` (a response arena).
+fn iconsValue(allocator: std.mem.Allocator, icons: []const types.Icon) !std.json.Value {
+    var array: std.json.Array = .init(allocator);
+    for (icons) |icon| {
+        var obj: std.json.ObjectMap = .empty;
+        try obj.put(allocator, "src", .{ .string = icon.src });
+        if (icon.mimeType) |mime| try obj.put(allocator, "mimeType", .{ .string = mime });
+        if (icon.sizes) |sizes| {
+            var sizes_array: std.json.Array = .init(allocator);
+            for (sizes) |size| try sizes_array.append(.{ .string = size });
+            try obj.put(allocator, "sizes", .{ .array = sizes_array });
+        }
+        if (icon.theme) |theme| try obj.put(allocator, "theme", .{ .string = @tagName(theme) });
+        try array.append(.{ .object = obj });
+    }
+    return .{ .array = array };
+}
 
 /// Returns whether a request handled on the dispatcher (or HTTP) thread can
 /// cooperatively observe cancellation.

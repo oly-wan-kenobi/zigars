@@ -381,6 +381,9 @@ resources remain workspace-bound.
 Symbols and imports use parser-backed Zig source analysis; diagnostics are
 read-only static placeholders with explicit cross-check guidance for compiler or
 ZLS-backed diagnostics.
+`resources/list` and `resources/templates/list` give each entry an
+identifier-style `name` (`trust-manifest`, `jobs`, `run-events`, `metrics`,
+`zls-status`, `file-imports`, ...) and a display `title`.
 
 Resource subscriptions are acknowledged through MCP and inspectable through
 `zigars_resource_subscribe` and `zigars_resource_unsubscribe`. They are

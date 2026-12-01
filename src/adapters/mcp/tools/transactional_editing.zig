@@ -454,26 +454,11 @@ fn requestApplyElicitation(allocator: std.mem.Allocator, client: ?ports.Protocol
         .status = .unsupported,
         .unavailable_reason = elicitation_apply_fallback_reason,
     };
-    var params = std.json.ObjectMap.empty;
-    params.put(allocator, "message", .{ .string = "Apply this zigars patch session to workspace source files?" }) catch return protocolFailureResponse();
-    var requested_schema = std.json.ObjectMap.empty;
-    requested_schema.put(allocator, "type", .{ .string = "object" }) catch return protocolFailureResponse();
-    var properties = std.json.ObjectMap.empty;
-    var confirm = std.json.ObjectMap.empty;
-    confirm.put(allocator, "type", .{ .string = "boolean" }) catch return protocolFailureResponse();
-    confirm.put(allocator, "description", .{ .string = "Set true to permit this apply=true source mutation." }) catch return protocolFailureResponse();
-    properties.put(allocator, "confirm", .{ .object = confirm }) catch return protocolFailureResponse();
-    requested_schema.put(allocator, "properties", .{ .object = properties }) catch return protocolFailureResponse();
-    var required = std.json.Array.init(allocator);
-    required.append(.{ .string = "confirm" }) catch return protocolFailureResponse();
-    requested_schema.put(allocator, "required", .{ .array = required }) catch return protocolFailureResponse();
-    params.put(allocator, "requestedSchema", .{ .object = requested_schema }) catch return protocolFailureResponse();
-    params.put(allocator, "session_id", .{ .string = session_id }) catch return protocolFailureResponse();
-    params.put(allocator, "changed_file_count", .{ .integer = @intCast(file_count) }) catch return protocolFailureResponse();
+    const params = applyElicitationParams(allocator, session_id, file_count) catch return protocolFailureResponse();
     return protocol_client.request(allocator, .{
         .feature = .elicitation,
         .method = "elicitation/create",
-        .params = .{ .object = params },
+        .params = params,
     }) catch |err| switch (err) {
         error.OutOfMemory => protocolFailureResponse(),
         else => .{
@@ -483,6 +468,39 @@ fn requestApplyElicitation(allocator: std.mem.Allocator, client: ?ports.Protocol
             .unavailable_reason = "MCP elicitation request failed before a client response was available.",
         },
     };
+}
+
+/// `_meta` key carrying the patch session an apply elicitation asks about.
+pub const patch_session_meta_key = "dev.zigars/patchSession";
+
+/// Builds form-mode `elicitation/create` params for a patch-session apply. The
+/// session id and file count are spelled out in `message` for the person
+/// answering and carried for clients under `_meta["dev.zigars/patchSession"]`;
+/// the params hold no fields the MCP schema does not define.
+fn applyElicitationParams(allocator: std.mem.Allocator, session_id: []const u8, file_count: usize) !std.json.Value {
+    var params = std.json.ObjectMap.empty;
+    try params.put(allocator, "mode", .{ .string = "form" });
+    const message = try std.fmt.allocPrint(allocator, "Apply zigars patch session {s} to {d} workspace source file{s}?", .{ session_id, file_count, if (file_count == 1) "" else "s" });
+    try params.put(allocator, "message", .{ .string = message });
+    var requested_schema = std.json.ObjectMap.empty;
+    try requested_schema.put(allocator, "type", .{ .string = "object" });
+    var properties = std.json.ObjectMap.empty;
+    var confirm = std.json.ObjectMap.empty;
+    try confirm.put(allocator, "type", .{ .string = "boolean" });
+    try confirm.put(allocator, "description", .{ .string = "Set true to permit this apply=true source mutation." });
+    try properties.put(allocator, "confirm", .{ .object = confirm });
+    try requested_schema.put(allocator, "properties", .{ .object = properties });
+    var required = std.json.Array.init(allocator);
+    try required.append(.{ .string = "confirm" });
+    try requested_schema.put(allocator, "required", .{ .array = required });
+    try params.put(allocator, "requestedSchema", .{ .object = requested_schema });
+    var session = std.json.ObjectMap.empty;
+    try session.put(allocator, "session_id", .{ .string = session_id });
+    try session.put(allocator, "changed_file_count", .{ .integer = @intCast(file_count) });
+    var meta = std.json.ObjectMap.empty;
+    try meta.put(allocator, patch_session_meta_key, .{ .object = session });
+    try params.put(allocator, "_meta", .{ .object = meta });
+    return .{ .object = params };
 }
 
 /// Fail-closed response for local allocation/construction failures: status
@@ -967,6 +985,30 @@ test "transactional editing adapter helper parsers and errors are explicit" {
     });
     try std.testing.expect(!declined.object.get("applied").?.bool);
     try std.testing.expectEqualStrings("declined", declined.object.get("elicitation_status").?.string);
+}
+
+test "apply elicitation params keep vendor fields under _meta and use form mode" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+
+    const params = (try applyElicitationParams(scratch, "patch-abc", 3)).object;
+    try std.testing.expectEqualStrings("form", params.get("mode").?.string);
+    try std.testing.expectEqualStrings("Apply zigars patch session patch-abc to 3 workspace source files?", params.get("message").?.string);
+    // Only fields from the MCP ElicitRequestFormParams schema sit at the top level.
+    for (params.keys()) |key| {
+        const allowed = [_][]const u8{ "mode", "message", "requestedSchema", "_meta" };
+        var known = false;
+        for (allowed) |name| known = known or std.mem.eql(u8, key, name);
+        try std.testing.expect(known);
+    }
+    const session = params.get("_meta").?.object.get(patch_session_meta_key).?.object;
+    try std.testing.expectEqualStrings("patch-abc", session.get("session_id").?.string);
+    try std.testing.expectEqual(@as(i64, 3), session.get("changed_file_count").?.integer);
+    try std.testing.expectEqualStrings("confirm", params.get("requestedSchema").?.object.get("required").?.array.items[0].string);
+
+    const single = (try applyElicitationParams(scratch, "patch-one", 1)).object;
+    try std.testing.expectEqualStrings("Apply zigars patch session patch-one to 1 workspace source file?", single.get("message").?.string);
 }
 
 /// Creates transactional test context from the ports required by the adapter.

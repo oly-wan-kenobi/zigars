@@ -201,6 +201,23 @@ test "server instructions describe the registered profile and the meta-tools" {
     try std.testing.expect(std.mem.indexOf(u8, subject.serverInstructions(.core), "zigars_tool_call") != null);
     try std.testing.expect(std.mem.indexOf(u8, subject.serverInstructions(.standard), "--profile full") != null);
     try std.testing.expect(std.mem.indexOf(u8, subject.serverInstructions(.full), "every zigars tool") != null);
+    // Every profile carries the same first-call, evidence, and toolchain guidance.
+    for ([_]ToolProfile{ .core, .standard, .full }) |profile| {
+        const text = subject.serverInstructions(profile);
+        for ([_][]const u8{ "zigars_workspace_info", "zigars_doctor", "command-backed", "heuristic", "Zig 0.16.x and 0.17.x", "zigars://trust/manifest" }) |needle| {
+            try std.testing.expect(std.mem.indexOf(u8, text, needle) != null);
+        }
+    }
+}
+test "server icon is a base64 SVG data URI that decodes to the icon source" {
+    const prefix = "data:image/svg+xml;base64,";
+    try std.testing.expect(std.mem.startsWith(u8, subject.server_icon_data_uri, prefix));
+    const encoded = subject.server_icon_data_uri[prefix.len..];
+    var decoded: [512]u8 = undefined;
+    const len = try std.base64.standard.Decoder.calcSizeForSlice(encoded);
+    try std.base64.standard.Decoder.decode(decoded[0..len], encoded);
+    try std.testing.expectEqualStrings(subject.server_icon_svg, decoded[0..len]);
+    try std.testing.expect(std.mem.startsWith(u8, subject.server_icon_svg, "<svg xmlns=\"http://www.w3.org/2000/svg\""));
 }
 test "parse rejects empty path-like flag values" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
