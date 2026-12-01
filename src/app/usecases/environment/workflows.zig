@@ -255,7 +255,7 @@ fn profileWriteResult(a: *App, allocator: std.mem.Allocator, args: ?std.json.Val
         if (!valid) return invalidArgumentResult(allocator, tool_name, "content", "valid profile v2 JSON", "invalid_profile", "Fix validation.findings before applying the profile.");
         a.workspace.putFile(profile_path, serialized.items) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.PathOutsideWorkspace, error.EmptyPath, error.AccessDenied, error.PermissionDenied => return workspacePathErrorResult(a, allocator, tool_name, profile_path, err),
+            error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath, error.AccessDenied, error.PermissionDenied => return workspacePathErrorResult(a, allocator, tool_name, profile_path, err),
             else => return toolErrorFromError(allocator, .{
                 .tool = tool_name,
                 .operation = "write_profile",
@@ -1099,7 +1099,7 @@ fn loadWorkspaceJson(a: *App, allocator: std.mem.Allocator, path: []const u8) !L
 fn jsonLoadErrorResult(a: *App, allocator: std.mem.Allocator, tool_name: []const u8, path: []const u8, err: anyerror) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath => workspacePathErrorResult(a, allocator, tool_name, path, err),
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => workspacePathErrorResult(a, allocator, tool_name, path, err),
         error.InvalidJson => invalidArgumentResult(allocator, tool_name, "path", "valid JSON file", "invalid_json", "Pass a valid JSON file path inside the workspace."),
         else => toolErrorFromError(allocator, .{
             .tool = tool_name,

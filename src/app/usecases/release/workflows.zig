@@ -434,7 +434,7 @@ fn readEvidenceInput(a: *App, allocator: std.mem.Allocator, args: ?std.json.Valu
     if (support.argString(args, "path")) |path| {
         const bytes = a.workspace.readFileAlloc(a.io, path, 8 * 1024 * 1024) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.PathOutsideWorkspace, error.EmptyPath => return err,
+            error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return err,
             else => return err,
         };
         return .{ .bytes = bytes, .source_kind = "workspace_path", .path = path, .owned = bytes };
@@ -477,7 +477,7 @@ fn evidenceInputError(a: *App, allocator: std.mem.Allocator, tool_name: []const 
     // Preserve a single error-shaping path so callers receive consistent metadata.
     return switch (err) {
         error.MissingEvidence => support.missingArgumentResult(allocator, tool_name, "content", "inline content or workspace path"),
-        error.PathOutsideWorkspace, error.EmptyPath => if (support.argString(args, "path")) |path| support.workspacePathErrorResult(a, allocator, tool_name, path, err) else support.missingArgumentResult(allocator, tool_name, "path", "workspace-relative path"),
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => if (support.argString(args, "path")) |path| support.workspacePathErrorResult(a, allocator, tool_name, path, err) else support.missingArgumentResult(allocator, tool_name, "path", "workspace-relative path"),
         error.OutOfMemory => error.OutOfMemory,
         else => support.toolErrorFromError(allocator, .{
             .tool = tool_name,

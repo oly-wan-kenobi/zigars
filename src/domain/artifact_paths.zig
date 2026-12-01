@@ -185,5 +185,6 @@ const workspace_boundary_resolution = "Run zigars_workspace_info to confirm the 
 pub fn pathErrorShape(err_name: []const u8) PathErrorShape {
     if (std.mem.eql(u8, err_name, "EmptyPath")) return .{ .phase = "validate_path", .code = "empty_path", .resolution = workspace_boundary_resolution };
     if (std.mem.eql(u8, err_name, "ProtectedSourcePath")) return .{ .phase = "artifact_output_policy", .code = "protected_source_path", .resolution = protected_source_resolution };
+    if (std.mem.eql(u8, err_name, "UnsafeWindowsPath")) return .{ .phase = "validate_path", .code = "unsafe_windows_path", .resolution = "Pass a plain workspace-relative path: no ':' (NTFS alternate data streams) and no reserved device names such as CON, NUL, COM1, or LPT1, with or without an extension." };
     return .{ .phase = "workspace_boundary", .code = "path_outside_workspace", .resolution = workspace_boundary_resolution };
 }

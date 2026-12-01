@@ -112,7 +112,9 @@ pub const Store = struct {
         if (!safeArtifactId(request.id)) return error.InvalidRequest;
         const resolved = self.workspace.resolve(request.id) catch |err| return mapPortError(err);
         defer self.workspace.allocator.free(resolved);
-        const bytes = std.Io.Dir.cwd().readFileAlloc(self.io, resolved, allocator, .limited(artifacts.default_read_limit)) catch |err| return mapPortError(err);
+        // Contained, no-follow open: a registry artifact swapped for a symlink
+        // after `resolve` is not followed out of the workspace.
+        const bytes = self.workspace.readResolvedAlloc(self.io, allocator, resolved, artifacts.default_read_limit) catch |err| return mapPortError(err);
         errdefer allocator.free(bytes);
         return .{
             .bytes = bytes,
@@ -130,8 +132,10 @@ pub const Store = struct {
         const bytes = if (request.bytes) |provided| provided else blk: {
             const resolved = self.workspace.resolve(request.path) catch |err| return mapPortError(err);
             defer self.workspace.allocator.free(resolved);
-            // Bound reads to avoid unbounded memory spikes when hashing large workspace files.
-            const data = std.Io.Dir.cwd().readFileAlloc(self.io, resolved, allocator, .limited(max_workspace_record_bytes)) catch |err| return mapPortError(err);
+            // Bound reads to avoid unbounded memory spikes when hashing large
+            // workspace files; the open is contained and does not follow a
+            // final-component symlink.
+            const data = self.workspace.readResolvedAlloc(self.io, allocator, resolved, max_workspace_record_bytes) catch |err| return mapPortError(err);
             break :blk data;
         };
         const owns_read = request.bytes == null;
@@ -282,6 +286,7 @@ pub fn mapPortError(err: anyerror) ports.PortError {
         error.PathOutsideWorkspace => error.PathOutsideWorkspace,
         error.EmptyPath => error.EmptyPath,
         error.ProtectedSourcePath => error.ProtectedSourcePath,
+        error.UnsafeWindowsPath => error.UnsafeWindowsPath,
         error.StreamTooLong => error.StreamTooLong,
         error.InvalidArguments => error.InvalidRequest,
         error.InvalidArtifactRegistryEntry => error.InvalidRequest,

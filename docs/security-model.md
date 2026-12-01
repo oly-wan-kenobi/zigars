@@ -10,6 +10,16 @@ The primary boundary is the configured workspace:
   parent are realpathed. Symlinks are supported only when the real target stays
   inside the workspace; symlink escapes are rejected even when the final output
   directory does not exist yet.
+- Reads, existence checks, directory scans, and deletes then open the
+  canonical path through its parent directory handle: the final component is
+  opened without following symlinks, and on Linux and macOS the parent
+  handle's own path is checked against the workspace. A file or directory
+  swapped for an outside-pointing symlink after the check is refused, not
+  followed. The artifact registry reads artifacts the same way.
+- On Windows, paths below the workspace may not contain `:` (NTFS alternate
+  data streams) or reserved device names (`CON`, `PRN`, `AUX`, `NUL`,
+  `COM1`-`COM9`, `LPT1`-`LPT9`, with or without an extension); such paths
+  return `unsafe_windows_path`. Containment compares case-insensitively there.
 - Source writes require `apply=true`.
 - Patch-session writes additionally require matching preimage hashes from the
   preview. Rollback is limited to recorded session files whose current hash still
@@ -164,7 +174,7 @@ cleanup of owned tool, resource, and prompt results.
 
 | Boundary | Guarantee | Remaining responsibility |
 | --- | --- | --- |
-| Workspace paths | Canonical path checks reject symlink escapes and writes outside `--workspace`. | Choose the intended workspace and inspect generated artifacts before trusting them. |
+| Workspace paths | Canonical path checks reject symlink escapes and writes outside `--workspace`; reads, scans, and deletes open through the checked parent without following a swapped final symlink. | Choose the intended workspace and inspect generated artifacts before trusting them. |
 | Source writes | Mutating tools are preview-first and require `apply=true`; patch sessions also check preimage hashes. | Agents and users decide whether a preview is correct before applying it, and rerun previews after unrelated edits. |
 | Generated/vendor paths | Policy tools classify generated, cache, artifact, and vendored paths and route them to source or regeneration steps. Artifact writers never write Zig, ZON, or C-family source or `.git/`. | Maintainers still own generator behavior, dependency policy, and review of regenerated diffs. An artifact written with `apply=true` may still replace an existing non-source file at the chosen path. |
 | Command execution | Commands use argv vectors without shell expansion, bounded output/timeouts, and an allowlisted environment; timeouts, cancellation, and output limits terminate the whole process tree. Forwarded zig `args` cannot redirect output, caches, toolchain, build/test logic, or system roots outside the workspace. | `zig build`, profilers, and user-provided commands still execute local project code. |

@@ -1124,7 +1124,7 @@ fn evidenceInputError(allocator: std.mem.Allocator, context: app_context.Release
     // Preserve a single error-shaping path so callers receive consistent metadata.
     return switch (err) {
         error.MissingEvidence => mcp_errors.missingArgument(allocator, tool_name, "content", "inline content or workspace path"),
-        error.PathOutsideWorkspace, error.EmptyPath => if (argString(args, "path")) |path| mcp_errors.workspacePath(allocator, tool_name, path, context.workspace.root, err) else mcp_errors.missingArgument(allocator, tool_name, "path", "workspace-relative path"),
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => if (argString(args, "path")) |path| mcp_errors.workspacePath(allocator, tool_name, path, context.workspace.root, err) else mcp_errors.missingArgument(allocator, tool_name, "path", "workspace-relative path"),
         error.OutOfMemory => error.OutOfMemory,
         else => mcp_errors.fromError(allocator, .{
             .tool = tool_name,

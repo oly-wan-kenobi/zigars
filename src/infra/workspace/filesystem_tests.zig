@@ -146,3 +146,46 @@ test "filesystem workspace store refuses artifact writes to source but allows so
     defer changed.deinit(allocator);
     try std.testing.expectEqualStrings("pub const ok = false;\n", changed.bytes);
 }
+
+test "filesystem workspace store existence and scans use contained directory opens" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    try tmp.dir.createDirPath(io, "root/src/nested");
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/src/main.zig", .data = "pub fn main() void {}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/src/nested/util.zig", .data = "pub const x = 1;\n" });
+    const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..], "root" });
+    defer allocator.free(base);
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(io, base, allocator);
+    defer allocator.free(root);
+
+    var workspace = try workspace_mod.Workspace.init(allocator, io, root, null);
+    defer workspace.deinit();
+    var store = Store.init(&workspace, io, .{});
+
+    // The root itself has no contained parent and still opens.
+    const root_exists = try store.port().exists(allocator, .{ .path = "." });
+    try std.testing.expect(root_exists.exists);
+    try std.testing.expectEqual(ports_kind.directory, root_exists.kind.?);
+    const dir_exists = try store.port().exists(allocator, .{ .path = "src" });
+    try std.testing.expectEqual(ports_kind.directory, dir_exists.kind.?);
+    try std.testing.expectEqual(@as(?usize, 2), dir_exists.entry_count);
+    const file_exists = try store.port().exists(allocator, .{ .path = "src/main.zig" });
+    try std.testing.expectEqual(ports_kind.file, file_exists.kind.?);
+    const missing = try store.port().exists(allocator, .{ .path = "src/missing.zig" });
+    try std.testing.expect(!missing.exists);
+
+    const root_scan = try store.port().scanDirectory(allocator, .{ .path = ".", .suffix = ".zig" });
+    defer root_scan.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 2), root_scan.entries.len);
+
+    // Zero-byte reads are openability checks through the same contained open.
+    const probe = try store.port().read(allocator, .{ .path = "src/main.zig", .max_bytes = 0 });
+    defer probe.deinit(allocator);
+    try std.testing.expectEqualStrings("", probe.bytes);
+    try std.testing.expectError(error.StreamTooLong, store.port().read(allocator, .{ .path = "src/main.zig", .max_bytes = 4 }));
+}
+
+const ports_kind = @import("../../app/ports.zig").WorkspaceEntryKind;

@@ -344,7 +344,7 @@ fn readSourceArgError(
     // Preserve a single error-shaping path so callers receive consistent metadata.
     return switch (err) {
         error.InvalidArguments, error.MissingFile => mcp_errors.missingArgument(allocator, tool_name, "file", "workspace-relative Zig source path"),
-        error.PathOutsideWorkspace, error.EmptyPath => if (argString(args, "file")) |file|
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => if (argString(args, "file")) |file|
             mcp_errors.workspacePath(allocator, tool_name, file, context.workspace.root, err)
         else
             mcp_errors.missingArgument(allocator, tool_name, "file", "workspace-relative Zig source path"),

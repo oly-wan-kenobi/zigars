@@ -330,7 +330,7 @@ fn elapsedMs(start_ns: i128, end_ns: i128) u64 {
 fn warnOnZigVersionPreflight(runtime: *App) void {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const build_zon = runtime.workspace.readFileAlloc(runtime.io, "build.zig.zon", 256 * 1024) catch |err| switch (err) {
-        error.FileNotFound, error.PathOutsideWorkspace, error.EmptyPath => return,
+        error.FileNotFound, error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return,
         else => {
             runtime.logger.warn("main", "zig_version_preflight unavailable: could not read build.zig.zon ({s})", .{@errorName(err)});
             return;

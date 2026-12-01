@@ -1087,7 +1087,7 @@ fn errorKind(err: anyerror) []const u8 {
         error.RequestTimeout, error.Timeout => "timeout",
         error.NotFound, error.FileNotFound => "not_found",
         error.AccessDenied, error.PermissionDenied => "permission",
-        error.PathOutsideWorkspace, error.EmptyPath => "workspace_path",
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
         error.InvalidRequest, error.InvalidArguments => "invalid_data",
         else => "execution_failed",
     };

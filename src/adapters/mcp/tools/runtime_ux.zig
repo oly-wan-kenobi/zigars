@@ -185,7 +185,7 @@ fn runJobTool(allocator: std.mem.Allocator, context: app_context.RuntimeUxContex
     const value = runtime_ux.runJobValue(arena.allocator(), context, request) catch |err| switch (err) {
         error.InvalidArguments => return mcp_errors.invalidArgument(allocator, tool_name, "command", "one of build, build-test, test, check, fmt-check", command_name, "Choose an allow-listed command; zigars does not accept arbitrary shell commands here."),
         error.MissingFile => return mcp_errors.missingArgument(allocator, tool_name, "file", "workspace-relative Zig file for test, check, or fmt-check"),
-        error.PathOutsideWorkspace, error.EmptyPath => return mcp_errors.workspacePath(allocator, tool_name, argString(args, "file") orelse "", context.workspace.root, err),
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return mcp_errors.workspacePath(allocator, tool_name, argString(args, "file") orelse "", context.workspace.root, err),
         else => return runtimeError(allocator, context, tool_name, "run_job", "execution", command_name, err),
     };
     return mcp_result.structured(allocator, value);
@@ -232,7 +232,7 @@ fn workspaceMapThunk(allocator: std.mem.Allocator, context: app_context.RuntimeU
 fn resourceQueryError(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, uri: []const u8, err: anyerror) mcp.tools.ToolError!mcp.tools.ToolResult {
     switch (err) {
         error.InvalidArguments => return mcp_errors.invalidArgument(allocator, "zigars_resource_query", "uri", "registered zigars URI or zigars://file/{path}/{symbols|diagnostics|imports}", uri, "Use resources/list, resources/templates/list, or zigars_workspace_map to discover supported URIs."),
-        error.PathOutsideWorkspace, error.EmptyPath => return mcp_errors.workspacePath(allocator, "zigars_resource_query", filePathFromUri(uri) orelse uri, context.workspace.root, err),
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return mcp_errors.workspacePath(allocator, "zigars_resource_query", filePathFromUri(uri) orelse uri, context.workspace.root, err),
         error.FileNotFound, error.AccessDenied, error.PermissionDenied => return mcp_errors.fromError(allocator, .{
             .tool = "zigars_resource_query",
             .operation = "read_dynamic_file_resource",

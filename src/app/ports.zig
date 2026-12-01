@@ -35,6 +35,9 @@ pub const PortError = error{
     EmptyPath,
     /// An artifact write targeted protected source (see WorkspaceWriteIntent).
     ProtectedSourcePath,
+    /// On Windows, a workspace path named an alternate data stream (`:`) or a
+    /// reserved device name such as `NUL` or `COM1`.
+    UnsafeWindowsPath,
     DocumentTooLarge,
     OpenDocumentLimitExceeded,
     RetainedContentLimitExceeded,
