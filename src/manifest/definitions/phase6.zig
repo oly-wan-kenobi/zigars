@@ -42,6 +42,10 @@ const docs_scope_hint = fieldHint("scope", .{ .description = "Documentation corp
 const apply_hint = fieldHint("apply", .{ .description = "Must be true before writing the generated artifact.", .default_bool = false });
 /// Shared field hint for the workspace-relative build.zig.zon path.
 const manifest_path_hint = fieldHint("manifest_path", .{ .description = "Workspace-relative build.zig.zon path.", .default_string = "build.zig.zon", .path_kind = "input_file" });
+/// Package hash for a new URL dependency; omitted means no `.hash` is written.
+const deps_add_hash_hint = fieldHint("hash", .{ .description = "Package hash for a URL dependency, as printed by zig fetch (for example name-version-<digest>). Omit it to add the URL without a hash, then run zig_zon_dep_sync to fill it in." });
+/// Package hash for the upgraded URL; omitted means the current hash stays.
+const deps_upgrade_hash_hint = fieldHint("hash", .{ .description = "Package hash for the new URL, as printed by zig fetch (for example name-version-<digest>). Omit it to keep the current hash text, then run zig_zon_dep_sync to refresh it." });
 /// Shared field hint for selecting a dependency package provider.
 const package_provider_hint = fieldHint("provider", .{ .description = "Dependency package provider.", .default_string = "direct", .enum_values = &.{ "direct", "zigistry" } });
 /// Shared field hint for the dependency migration session lifecycle mode.
@@ -351,7 +355,7 @@ pub const zig_zon_dep_sync = tool(.{
 /// Preview or apply adding a direct URL/hash or local path dependency to build.zig.zon.
 pub const zig_deps_add = tool(.{
     .description = "Preview or apply adding a direct URL/hash or local path dependency to build.zig.zon.",
-    .input_schema = schemaWithHints(&.{ .{ "dependency", "string", true }, .{ "manifest_path", "string", false }, .{ "manifest", "string", false }, .{ "url", "string", false }, .{ "hash", "string", false }, .{ "path", "string", false }, .{ "apply", "boolean", false }, .{ "expected_preimage_sha256", "string", false }, .{ "expected_preimage_bytes", "integer", false } }, &.{ manifest_path_hint, apply_hint }),
+    .input_schema = schemaWithHints(&.{ .{ "dependency", "string", true }, .{ "manifest_path", "string", false }, .{ "manifest", "string", false }, .{ "url", "string", false }, .{ "hash", "string", false }, .{ "path", "string", false }, .{ "apply", "boolean", false }, .{ "expected_preimage_sha256", "string", false }, .{ "expected_preimage_bytes", "integer", false } }, &.{ manifest_path_hint, apply_hint, deps_add_hash_hint }),
     .output_schema = outputSchema(.patch_session),
     .read_only = false,
     .group = .dependency_security,
@@ -373,7 +377,7 @@ pub const zig_deps_remove = tool(.{
 /// Preview or apply upgrading a direct URL dependency in build.zig.zon.
 pub const zig_deps_upgrade = tool(.{
     .description = "Preview or apply upgrading a direct URL dependency in build.zig.zon.",
-    .input_schema = schemaWithHints(&.{ .{ "dependency", "string", true }, .{ "manifest_path", "string", false }, .{ "manifest", "string", false }, .{ "url", "string", true }, .{ "hash", "string", false }, .{ "apply", "boolean", false }, .{ "expected_preimage_sha256", "string", false }, .{ "expected_preimage_bytes", "integer", false } }, &.{ manifest_path_hint, apply_hint }),
+    .input_schema = schemaWithHints(&.{ .{ "dependency", "string", true }, .{ "manifest_path", "string", false }, .{ "manifest", "string", false }, .{ "url", "string", true }, .{ "hash", "string", false }, .{ "apply", "boolean", false }, .{ "expected_preimage_sha256", "string", false }, .{ "expected_preimage_bytes", "integer", false } }, &.{ manifest_path_hint, apply_hint, deps_upgrade_hash_hint }),
     .output_schema = outputSchema(.patch_session),
     .read_only = false,
     .group = .dependency_security,

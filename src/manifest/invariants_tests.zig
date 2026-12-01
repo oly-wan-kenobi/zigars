@@ -18,6 +18,39 @@ test "manifest schema hints target declared fields and matching types" {
         }
     }
 }
+test "resolved schema hints, including name-based defaults, match their field types" {
+    // Regression: the name-based `hash` default (a zflame boolean) leaked a
+    // `default: false` and a zflame description onto the string `hash` field
+    // of zig_deps_add and zig_deps_upgrade. Check the hint every field
+    // actually renders, not only explicit overrides.
+    for (manifest.entries) |entry| {
+        for (entry.meta.input_schema.fields) |field| {
+            const hint = tooling.hintFor(entry.meta.input_schema, field);
+            errdefer std.debug.print("{s}.{s} ({s}) has a hint for another type\n", .{ entry.name, field[0], field[1] });
+            if (hint.default_bool != null) try expectFieldType(entry.name, field, "boolean");
+            if (hint.default_int != null or hint.minimum != null or hint.maximum != null) try expectFieldType(entry.name, field, "integer");
+            if (hint.default_string != null or hint.enum_values.len > 0 or hint.path_kind != null) try expectFieldType(entry.name, field, "string");
+        }
+    }
+}
+
+test "dependency hash inputs describe a package hash with no default" {
+    const ids = [_]manifest.ToolId{ .zig_deps_add, .zig_deps_upgrade };
+    for (ids) |id| {
+        const spec = manifest.entryFor(id).meta.input_schema;
+        const field = fieldByName(spec, "hash") orelse return error.MissingField;
+        try std.testing.expectEqualStrings("string", field[1]);
+        const hint = tooling.hintFor(spec, field);
+        try std.testing.expect(hint.default_bool == null and hint.default_string == null and hint.default_int == null);
+        try std.testing.expect(std.mem.indexOf(u8, hint.description, "zig fetch") != null);
+        try std.testing.expect(std.mem.indexOf(u8, hint.description, "zflame") == null);
+    }
+    // The zflame renderers keep their boolean hash-coloring flag.
+    const flame = manifest.entryFor(.zig_flamegraph).meta.input_schema;
+    const flame_hash = tooling.hintFor(flame, fieldByName(flame, "hash") orelse return error.MissingField);
+    try std.testing.expectEqual(@as(?bool, false), flame_hash.default_bool);
+}
+
 test "manifest side-effect metadata stays aligned with planning policy" {
     for (manifest.entries) |entry| {
         const risk = entry.risk;

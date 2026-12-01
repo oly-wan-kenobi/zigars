@@ -142,7 +142,9 @@ fn defaultHintFor(field: SchemaField) FieldHint {
     if (std.mem.eql(u8, name, "refresh")) return .{ .description = "Rebuild the cached workspace index.", .default_bool = false };
     if (std.mem.eql(u8, name, "stop_on_failure")) return .{ .description = "Stop validation after the first failed phase.", .default_bool = false };
     if (std.mem.eql(u8, name, "include_declaration")) return .{ .description = "Include the declaration location in reference results.", .default_bool = true };
-    if (std.mem.eql(u8, name, "hash")) return .{ .description = "Enable zflame hash coloring when supported.", .default_bool = false };
+    // Only the zflame renderers take a boolean `hash`; a string `hash` (a
+    // package hash) must declare its own hint instead of inheriting this one.
+    if (std.mem.eql(u8, name, "hash") and std.mem.eql(u8, field[1], "boolean")) return .{ .description = "Enable zflame hash coloring when supported.", .default_bool = false };
     return .{ .description = "Tool argument." };
 }
 
