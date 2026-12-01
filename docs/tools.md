@@ -649,4 +649,10 @@ emulator, and flash semantics remain with the selected backend.
 argv/backend/probe/compatibility metadata with the SVG path.
 `zig_flamegraph_diff` also reports the diff-folded intermediate, defaulting to
 `.zigars-cache/profile/diff-<n>.folded` unless an explicit workspace-local
-`intermediate` path is supplied.
+`intermediate` path is supplied. Without `apply=true`, `zig_flamegraph` and
+`zig_flamegraph_diff` write only `.svg` (and `.folded`) files under
+`.zigars-cache/` or `zig-out/`, and `zig_analysis_graphs` writes only into a
+directory under them; any other location returns
+`artifact_output_requires_apply`. No artifact writer overwrites Zig, ZON, or
+C-family source or `.git/`, even with `apply=true`; such a target returns
+`protected_source_path`.

@@ -13,6 +13,7 @@ const group = types.ToolGroup.runtime_diagnostics;
 const backend_read_risk = schemas.backend_read_risk;
 const backend_apply_risk = schemas.backend_apply_risk;
 const backend_run_risk = schemas.backend_run_risk;
+const backend_run_output_risk = schemas.backend_run_output_risk;
 const command_run_risk = schemas.command_run_risk;
 
 const evidence_schema = schemas.evidence_schema;
@@ -42,18 +43,18 @@ pub const zig_panic_trace_analyze = tool(.{ .description = "Analyze Zig panic tr
 pub const zig_crash_repro_plan = tool(.{ .description = "Build a crash reproduction plan from command, target, binary, and crash evidence.", .input_schema = evidence_schema, .group = group, .plan = .{ .pure_analysis = "Builds a repro plan from supplied crash evidence and command text." } });
 
 /// Preview or run heaptrack for a caller-supplied command with explicit unavailable-tool behavior.
-pub const zig_heaptrack_run = tool(.{ .description = "Preview or run heaptrack for a caller-supplied command with explicit unavailable-tool behavior.", .input_schema = memory_run_schema, .read_only = false, .group = group, .risk = backend_run_risk, .plan = .{ .apply_gated_mutation = "Runs heaptrack and registers an output artifact only with apply=true." } });
+pub const zig_heaptrack_run = tool(.{ .description = "Preview or run heaptrack for a caller-supplied command with explicit unavailable-tool behavior.", .input_schema = memory_run_schema, .read_only = false, .group = group, .risk = backend_run_output_risk, .plan = .{ .apply_gated_mutation = "Runs heaptrack and registers an output artifact only with apply=true." } });
 /// Summarize heaptrack text or exported JSON evidence.
 pub const zig_heaptrack_summary = tool(.{ .description = "Summarize heaptrack text or exported JSON evidence.", .input_schema = evidence_schema, .group = group, .plan = .{ .pure_analysis = "Parses supplied heaptrack evidence without invoking heaptrack." } });
 /// Preview or run Valgrind memcheck for a caller-supplied command.
-pub const zig_valgrind_memcheck = tool(.{ .description = "Preview or run Valgrind memcheck for a caller-supplied command.", .input_schema = memory_run_schema, .read_only = false, .group = group, .risk = backend_run_risk, .plan = .{ .apply_gated_mutation = "Runs valgrind memcheck and writes normalized evidence only with apply=true." } });
+pub const zig_valgrind_memcheck = tool(.{ .description = "Preview or run Valgrind memcheck for a caller-supplied command.", .input_schema = memory_run_schema, .read_only = false, .group = group, .risk = backend_run_output_risk, .plan = .{ .apply_gated_mutation = "Runs valgrind memcheck and writes normalized evidence only with apply=true." } });
 /// Summarize callgrind output or preview an apply-gated callgrind command.
-pub const zig_callgrind_report = tool(.{ .description = "Summarize callgrind output or preview an apply-gated callgrind command.", .input_schema = callgrind_schema, .read_only = false, .group = group, .risk = backend_run_risk, .plan = .{ .apply_gated_mutation = "Runs valgrind callgrind only with apply=true; supplied report parsing is read-only." } });
+pub const zig_callgrind_report = tool(.{ .description = "Summarize callgrind output or preview an apply-gated callgrind command.", .input_schema = callgrind_schema, .read_only = false, .group = group, .risk = backend_run_output_risk, .plan = .{ .apply_gated_mutation = "Runs valgrind callgrind only with apply=true; supplied report parsing is read-only." } });
 
 /// Plan AFL++ or libFuzzer harness execution, corpus layout, limits, and crash handling.
 pub const zig_fuzz_plan = tool(.{ .description = "Plan AFL++ or libFuzzer harness execution, corpus layout, limits, and crash handling.", .input_schema = evidence_schema, .group = group, .plan = .{ .pure_analysis = "Builds a fuzzing plan without running a fuzzer." } });
 /// Preview or run AFL++ with caller-provided command and corpus paths.
-pub const zig_afl_run = tool(.{ .description = "Preview or run AFL++ with caller-provided command and corpus paths.", .input_schema = afl_run_schema, .read_only = false, .group = group, .risk = backend_run_risk, .plan = .{ .apply_gated_mutation = "Runs afl-fuzz and writes fuzz evidence only with apply=true." } });
+pub const zig_afl_run = tool(.{ .description = "Preview or run AFL++ with caller-provided command and corpus paths.", .input_schema = afl_run_schema, .read_only = false, .group = group, .risk = backend_run_output_risk, .plan = .{ .apply_gated_mutation = "Runs afl-fuzz and writes fuzz evidence only with apply=true." } });
 /// Preview or run a libFuzzer-enabled binary command and normalize result evidence.
 pub const zig_libfuzzer_run = tool(.{ .description = "Preview or run a libFuzzer-enabled binary command and normalize result evidence.", .input_schema = libfuzzer_run_schema, .read_only = false, .group = group, .risk = command_run_risk, .plan = .{ .apply_gated_mutation = "Runs the caller-provided libFuzzer command and writes evidence only with apply=true." } });
 /// Plan deterministic minimization for AFL++ or libFuzzer crash inputs.

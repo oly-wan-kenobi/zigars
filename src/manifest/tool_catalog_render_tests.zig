@@ -26,6 +26,10 @@ test "registry arguments include risk metadata" {
     try std.testing.expect(format.get("risk").?.object.get("writes_artifacts").?.bool);
     const matrix = args.get("zig_matrix_check").?.object;
     try std.testing.expect(matrix.get("risk").?.object.get("executes_user_command").?.bool);
+    try std.testing.expect(!matrix.get("risk").?.object.get("overwrites_files").?.bool);
+    const flamegraph = args.get("zig_flamegraph").?.object;
+    try std.testing.expect(flamegraph.get("risk").?.object.get("overwrites_files").?.bool);
+    try std.testing.expectEqualStrings("boolean", flamegraph.get("fields").?.object.get("apply").?.object.get("type").?.string);
 
     const planning = catalog.value.object.get("registry_tool_planning").?.object;
     const hover = planning.get("zig_hover").?.object;

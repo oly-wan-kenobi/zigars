@@ -213,7 +213,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_abi_layout_diff`: optional `path: string`, `limit: integer`, `measure: boolean`, `targets: string`, `allow_project_comptime: boolean`, `timeout_ms: integer`
 - `zig_afl_run`: required `command: string`; optional `corpus: string`, `output: string`, `target: string`, `apply: boolean`, `timeout_ms: integer`, `afl_path: string`
 - `zig_allocations`: required `file: string`
-- `zig_analysis_graphs`: required `mode: string`, `path: string`, `output: string`; optional `args: string`, `timeout_ms: integer`
+- `zig_analysis_graphs`: required `mode: string`, `path: string`, `output: string`; optional `args: string`, `timeout_ms: integer`, `apply: boolean`
 - `zig_api_baseline_init`: optional `file: string`, `content: string`, `output: string`, `apply: boolean`, `limit: integer`
 - `zig_api_check`: optional `file: string`, `content: string`, `baseline: string`, `baseline_path: string`, `limit: integer`
 - `zig_api_diff_baseline`: optional `file: string`, `content: string`, `baseline: string`, `baseline_path: string`, `limit: integer`
@@ -290,8 +290,8 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_extract_decl`: required `file: string`, `target_file: string`, `start_line: integer`, `end_line: integer`; optional `apply: boolean`
 - `zig_failure_history`: optional `history: string`, `path: string`, `limit: integer`
 - `zig_file_owner`: required `file: string`
-- `zig_flamegraph`: required `format: string`, `input: string`, `output: string`; optional `title: string`, `subtitle: string`, `colors: string`, `width: integer`, `min_width: integer`, `hash: boolean`
-- `zig_flamegraph_diff`: required `before: string`, `after: string`, `output: string`; optional `intermediate: string`, `title: string`, `subtitle: string`, `colors: string`, `width: integer`, `min_width: integer`, `hash: boolean`
+- `zig_flamegraph`: required `format: string`, `input: string`, `output: string`; optional `title: string`, `subtitle: string`, `colors: string`, `width: integer`, `min_width: integer`, `hash: boolean`, `apply: boolean`
+- `zig_flamegraph_diff`: required `before: string`, `after: string`, `output: string`; optional `intermediate: string`, `title: string`, `subtitle: string`, `colors: string`, `width: integer`, `min_width: integer`, `hash: boolean`, `apply: boolean`
 - `zig_flash_plan`: optional `board: string`, `target: string`, `image: string`, `flash_tool: string`, `probe_backend: boolean`, `timeout_ms: integer`, `limit: integer`
 - `zig_format`: required `file: string`; optional `apply: boolean`, `content: string`, `timeout_ms: integer`
 - `zig_format_check`: required `path: string`; optional `timeout_ms: integer`

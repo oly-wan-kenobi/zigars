@@ -708,10 +708,12 @@ pub fn zigAnalysisGraphs(
         .output = output,
         .extra = extra,
         .timeout_ms = timeoutMs(context, args),
+        .apply = argBool(args, "apply", false),
     }) catch |err| return lintToolError(allocator, context, "zig_analysis_graphs", output, "generate_analysis_graphs", "run_backend", err);
     return switch (outcome) {
         .value => |value| structuredGraphValue(allocator, scratch, value),
         .error_value => |value| mcp_result.structuredError(allocator, value),
+        .output_requires_apply => |output_path| mcp_errors.artifactOutputRequiresApply(allocator, "zig_analysis_graphs", "output", output_path, ""),
     };
 }
 
@@ -1324,7 +1326,7 @@ fn lintToolError(
     // Preserve a single error-shaping path so callers receive consistent metadata.
     if (err == error.OutOfMemory) return error.OutOfMemory;
     return switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath => mcp_errors.workspacePath(allocator, tool_name, path, context.workspace.root, err),
+        error.PathOutsideWorkspace, error.EmptyPath, error.ProtectedSourcePath => mcp_errors.workspacePath(allocator, tool_name, path, context.workspace.root, err),
         error.InvalidRequest => mcp_errors.invalidArgument(
             allocator,
             tool_name,
@@ -1906,16 +1908,29 @@ test "static adapter public error branches preserve structured failures" {
     defer mcp_result.deinitToolResult(backing_allocator, analysis_resolve_error);
     try std.testing.expectEqualStrings("file_not_found", analysis_resolve_error.structuredContent.?.object.get("code").?.string);
 
+    // A graph directory outside the artifact roots needs apply=true, and
+    // `.git/` is refused even with it; neither reaches zwanzig.
     try store.expectResolve(.{ .path = "src/main.zig", .provenance = "static_analysis.zwanzig_graph_path" }, "/workspace/src/main.zig");
     try store.expectResolve(.{ .path = "graphs", .for_output = true, .provenance = "static_analysis.zwanzig_graph_output" }, "/workspace/graphs");
-    try store.expectEnsureDir(.{ .path = "graphs", .provenance = "static_analysis.zwanzig_graph_output" }, .{ .created_or_existing = true });
+    const analysis_requires_apply = try zigAnalysisGraphs(backing_allocator, context, try testArgs(allocator, "{\"mode\":\"cfg\",\"path\":\"src/main.zig\",\"output\":\"graphs\"}"));
+    defer mcp_result.deinitToolResult(backing_allocator, analysis_requires_apply);
+    try std.testing.expectEqualStrings("artifact_output_requires_apply", analysis_requires_apply.structuredContent.?.object.get("code").?.string);
+    try store.expectResolve(.{ .path = "src/main.zig", .provenance = "static_analysis.zwanzig_graph_path" }, "/workspace/src/main.zig");
+    try store.expectResolve(.{ .path = ".git/graphs", .for_output = true, .provenance = "static_analysis.zwanzig_graph_output" }, "/workspace/.git/graphs");
+    const analysis_git = try zigAnalysisGraphs(backing_allocator, context, try testArgs(allocator, "{\"mode\":\"cfg\",\"path\":\"src/main.zig\",\"output\":\".git/graphs\",\"apply\":true}"));
+    defer mcp_result.deinitToolResult(backing_allocator, analysis_git);
+    try std.testing.expectEqualStrings("protected_source_path", analysis_git.structuredContent.?.object.get("code").?.string);
+
+    try store.expectResolve(.{ .path = "src/main.zig", .provenance = "static_analysis.zwanzig_graph_path" }, "/workspace/src/main.zig");
+    try store.expectResolve(.{ .path = ".zigars-cache/graphs", .for_output = true, .provenance = "static_analysis.zwanzig_graph_output" }, "/workspace/.zigars-cache/graphs");
+    try store.expectEnsureDir(.{ .path = ".zigars-cache/graphs", .provenance = "static_analysis.zwanzig_graph_output" }, .{ .created_or_existing = true });
     try commands.expectRun(.{
-        .argv = &.{ "zwanzig-test", "--dump-cfg", "/workspace/graphs", "/workspace/src/main.zig" },
+        .argv = &.{ "zwanzig-test", "--dump-cfg", "/workspace/.zigars-cache/graphs", "/workspace/src/main.zig" },
         .cwd = "/workspace",
         .timeout_ms = 42,
         .provenance = "static_analysis.zwanzig_graph",
     }, .{ .exit_code = 1, .stderr = "graph failed\n" });
-    const analysis_backend_error = try zigAnalysisGraphs(backing_allocator, context, try testArgs(allocator, "{\"mode\":\"cfg\",\"path\":\"src/main.zig\",\"output\":\"graphs\"}"));
+    const analysis_backend_error = try zigAnalysisGraphs(backing_allocator, context, try testArgs(allocator, "{\"mode\":\"cfg\",\"path\":\"src/main.zig\",\"output\":\".zigars-cache/graphs\"}"));
     defer mcp_result.deinitToolResult(backing_allocator, analysis_backend_error);
     try std.testing.expect(analysis_backend_error.is_error);
     try std.testing.expectEqualStrings("zwanzig_graph_command_failed", analysis_backend_error.structuredContent.?.object.get("code").?.string);

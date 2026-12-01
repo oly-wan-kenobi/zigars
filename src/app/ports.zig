@@ -33,6 +33,8 @@ pub const PortError = error{
     Cancelled,
     PathOutsideWorkspace,
     EmptyPath,
+    /// An artifact write targeted protected source (see WorkspaceWriteIntent).
+    ProtectedSourcePath,
     DocumentTooLarge,
     OpenDocumentLimitExceeded,
     RetainedContentLimitExceeded,
@@ -263,6 +265,21 @@ pub const WorkspaceReadResult = struct {
     }
 };
 
+/// What a workspace write is for; decides whether it may touch source.
+pub const WorkspaceWriteIntent = enum {
+    /// Generated output: caches, sessions, reports, baselines, generated
+    /// configs, rendered graphs. The adapter refuses a target that
+    /// `domain/artifact_paths.zig` classifies as protected source (Zig, ZON,
+    /// C-family sources outside the artifact roots, or anything under `.git/`)
+    /// with `error.ProtectedSourcePath`. This is the default, so a new writer
+    /// cannot overwrite source by accident.
+    artifact,
+    /// An apply-gated source mutation (patch-session apply or revert, a
+    /// formatter or patch-preview apply). Only usecases that have already
+    /// checked apply=true and the edit path policy may use it.
+    source_mutation,
+};
+
 /// Workspace write request for already-buffered content.
 pub const WorkspaceWriteRequest = struct {
     path: []const u8,
@@ -270,6 +287,7 @@ pub const WorkspaceWriteRequest = struct {
     create_parent_dirs: bool = true,
     replace_existing: bool = true,
     provenance: []const u8 = "",
+    intent: WorkspaceWriteIntent = .artifact,
 };
 
 /// Workspace write outcome.
@@ -403,6 +421,7 @@ pub const WorkspaceStore = struct {
     /// Writes bytes after the adapter resolves the path under the workspace
     /// sandbox. This port does not enforce the source-mutation apply gate; that
     /// is a usecase-layer decision made before any write request reaches here.
+    /// It does refuse an `.artifact` write to protected source.
     pub fn write(self: WorkspaceStore, request: WorkspaceWriteRequest) PortError!WorkspaceWriteResult {
         return self.vtable.write(self.ptr, request);
     }
@@ -1126,6 +1145,8 @@ pub const ToolRisk = struct {
     executes_project_code: bool = false,
     executes_user_command: bool = false,
     executes_backend: bool = false,
+    /// Writes to a caller-chosen path and may replace an existing file there.
+    overwrites_files: bool = false,
 };
 
 /// Command argument policy for tools with optional file inputs.

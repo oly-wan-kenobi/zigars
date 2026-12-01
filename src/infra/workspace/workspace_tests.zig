@@ -436,3 +436,57 @@ test "workspace allows output below missing directory under real parent" {
     defer allocator.free(output);
     try std.testing.expect(isInside(ws.root, output));
 }
+
+test "workspace artifact writes never overwrite or create protected source" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    try tmp.dir.createDirPath(io, "root/src");
+    try tmp.dir.createDirPath(io, "root/.zigars-cache");
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/src/main.zig", .data = "pub fn main() void {}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/build.zig.zon", .data = ".{}\n" });
+
+    const rel_base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..] });
+    defer allocator.free(rel_base);
+    const base = try std.Io.Dir.cwd().realPathFileAlloc(io, rel_base, allocator);
+    defer allocator.free(base);
+    const root = try std.fs.path.join(allocator, &.{ base, "root" });
+    defer allocator.free(root);
+    // A cache symlink that points back at a source file.
+    const link = try std.fs.path.join(allocator, &.{ root, ".zigars-cache", "link.svg" });
+    defer allocator.free(link);
+    const main_abs = try std.fs.path.join(allocator, &.{ root, "src", "main.zig" });
+    defer allocator.free(main_abs);
+    try std.Io.Dir.symLinkAbsolute(io, main_abs, link, .{});
+
+    var ws = try Workspace.init(allocator, io, root, null);
+    defer ws.deinit();
+
+    const svg = "<svg/>";
+    try std.testing.expectError(WorkspaceError.ProtectedSourcePath, ws.writeArtifactFile(io, "src/main.zig", svg));
+    try std.testing.expectError(WorkspaceError.ProtectedSourcePath, ws.writeArtifactFile(io, "build.zig.zon", svg));
+    try std.testing.expectError(WorkspaceError.ProtectedSourcePath, ws.writeArtifactFile(io, "src/new.zig", svg));
+    try std.testing.expectError(WorkspaceError.ProtectedSourcePath, ws.writeArtifactFile(io, ".zigars-cache/../src/main.zig", svg));
+    try std.testing.expectError(WorkspaceError.ProtectedSourcePath, ws.writeArtifactFile(io, ".zigars-cache/link.svg", svg));
+    try std.testing.expectError(WorkspaceError.ProtectedSourcePath, ws.writeArtifactFile(io, ".git/hooks/pre-commit", svg));
+    try std.testing.expectError(WorkspaceError.ProtectedSourcePath, ws.resolveArtifactOutput("src/main.zig"));
+
+    const unchanged = try ws.readFileAlloc(io, "src/main.zig", 4096);
+    defer allocator.free(unchanged);
+    try std.testing.expectEqualStrings("pub fn main() void {}\n", unchanged);
+    var missing_buf: [16]u8 = undefined;
+    try std.testing.expectError(error.FileNotFound, tmp.dir.readFile(io, "root/src/new.zig", &missing_buf));
+
+    // Generated output, including zigars's own .zig probes under the cache,
+    // is still written.
+    try ws.writeArtifactFile(io, ".zigars-cache/profile/flame.svg", svg);
+    try ws.writeArtifactFile(io, ".zigars-cache/abi-layout/probe.zig", "const x = 1;\n");
+    try ws.writeArtifactFile(io, "reports/flame.svg", svg);
+
+    // Apply-gated source mutations keep using writeFile.
+    try ws.writeFile(io, "src/main.zig", "pub fn main() void { _ = 1; }\n");
+}

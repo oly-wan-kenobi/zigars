@@ -146,6 +146,7 @@ fn flamegraphRequestFromArgs(allocator: std.mem.Allocator, args: ?std.json.Value
         .output = output,
         .format = format,
         .options = options,
+        .apply = argBool(args, "apply", false),
     } };
 }
 
@@ -171,6 +172,7 @@ fn diffRequestFromArgs(allocator: std.mem.Allocator, args: ?std.json.Value) mcp.
         .output = output,
         .intermediate = argString(args, "intermediate"),
         .options = options,
+        .apply = argBool(args, "apply", false),
     } };
 }
 
@@ -237,6 +239,7 @@ fn renderFailureResult(
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (failure) {
         .workspace_path_failed => |details| mcp_errors.workspacePath(allocator, tool_name, details.path, context.workspace.root, details.err),
+        .output_requires_apply => |details| mcp_errors.artifactOutputRequiresApply(allocator, tool_name, details.field, details.path, details.expected_extension),
         .render_failed => |details| flamegraphFailureResult(allocator, details.request, details.failure),
     };
 }
@@ -265,6 +268,7 @@ fn diffFailureResult(
     const failure = result.failure;
     return switch (failure) {
         .workspace_path_failed => |details| mcp_errors.workspacePath(allocator, "zig_flamegraph_diff", details.path, context.workspace.root, details.err),
+        .output_requires_apply => |details| mcp_errors.artifactOutputRequiresApply(allocator, "zig_flamegraph_diff", details.field, details.path, details.expected_extension),
         .workspace_input_read_failed => |details| workspaceToolError(allocator, "zig_flamegraph_diff", "diff_folded_stacks", "read_workspace_input", "workspace_input_read_failed", details.path, details.abs_path, details.err, "Pass an existing readable profiler input file inside the configured workspace."),
         .workspace_parent_prepare_failed => |details| workspaceToolError(allocator, "zig_flamegraph_diff", "prepare_backend_output", "create_output_parent", "workspace_artifact_write_failed", details.path, details.abs_path, details.err, "Choose a workspace-local output path whose parent directory can be created."),
         .backend_run_failed => |details| backendErrorResult(allocator, "diff-folded", "diff", details.err, "confirm --diff-folded-path points to an executable diff-folded binary and both folded inputs are readable"),
@@ -1033,7 +1037,7 @@ test "profiling adapters execute profile commands and render flamegraph artifact
     try std.testing.expect(run_err.is_error);
 
     try workspace.expectResolve(.{ .path = "stacks.folded", .provenance = "profiling input path resolution" }, "/workspace/stacks.folded");
-    try workspace.expectResolve(.{ .path = "profile.svg", .for_output = true, .provenance = "profiling output path resolution" }, "/workspace/profile.svg");
+    try workspace.expectResolve(.{ .path = ".zigars-cache/profile/profile.svg", .for_output = true, .provenance = "profiling output path resolution" }, "/workspace/.zigars-cache/profile/profile.svg");
     try workspace.expectRead(.{ .path = "stacks.folded", .max_bytes = 0, .provenance = "zig_flamegraph input readability" }, "");
     try commands.expectRun(.{
         .argv = &.{ "/bin/zflame", "recursive", "--title=fixture", "--subtitle=unit", "--colors=hot", "--width=1200", "--min-width=5", "--hash", "/workspace/stacks.folded" },
@@ -1044,14 +1048,14 @@ test "profiling adapters execute profile commands and render flamegraph artifact
         .provenance = "zig_flamegraph zflame render",
     }, .{ .stdout = profiling_svg, .duration_ms = 12 });
     try workspace.expectWrite(.{
-        .path = "profile.svg",
+        .path = ".zigars-cache/profile/profile.svg",
         .bytes = profiling_svg,
         .create_parent_dirs = true,
         .replace_existing = true,
         .provenance = "zig_flamegraph SVG artifact",
     }, .{ .bytes_written = profiling_svg.len });
     const flame = try zigFlamegraph(allocator, context, try profilingTestArgs(allocator,
-        \\{"format":"recursive","input":"stacks.folded","output":"profile.svg","title":"fixture","subtitle":"unit","colors":"hot","width":1200,"min_width":5,"hash":true}
+        \\{"format":"recursive","input":"stacks.folded","output":".zigars-cache/profile/profile.svg","title":"fixture","subtitle":"unit","colors":"hot","width":1200,"min_width":5,"hash":true}
     ));
     defer mcp_result.deinitToolResult(allocator, flame);
     try expectProfilingKind(flame, "zig_flamegraph");
@@ -1096,7 +1100,7 @@ test "profiling adapters validate malformed tool arguments" {
     defer mcp_result.deinitToolResult(allocator, missing_diff_output);
     try expectToolErrorCode(missing_diff_output, "missing_required_argument");
 
-    const invalid_diff_min_width = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"a.folded\",\"after\":\"b.folded\",\"output\":\"diff.svg\",\"min_width\":-1}"));
+    const invalid_diff_min_width = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"a.folded\",\"after\":\"b.folded\",\"output\":\"diff.svg\",\"apply\":true,\"min_width\":-1}"));
     defer mcp_result.deinitToolResult(allocator, invalid_diff_min_width);
     try expectToolErrorCode(invalid_diff_min_width, "invalid_argument");
 
@@ -1160,7 +1164,7 @@ test "profiling flamegraph adapter reports workspace backend and artifact failur
         const context = testProfilingContext(&commands, &workspace);
 
         try workspace.expectResolveError(.{ .path = "../escape.folded", .provenance = "profiling input path resolution" }, error.PathOutsideWorkspace);
-        const result = try zigFlamegraph(allocator, context, try profilingTestArgs(allocator, "{\"format\":\"recursive\",\"input\":\"../escape.folded\",\"output\":\"profile.svg\"}"));
+        const result = try zigFlamegraph(allocator, context, try profilingTestArgs(allocator, "{\"format\":\"recursive\",\"input\":\"../escape.folded\",\"output\":\"profile.svg\",\"apply\":true}"));
         defer mcp_result.deinitToolResult(allocator, result);
         try expectToolErrorCode(result, "path_outside_workspace");
         try commands.verify();
@@ -1177,7 +1181,7 @@ test "profiling flamegraph adapter reports workspace backend and artifact failur
         try workspace.expectResolve(.{ .path = "missing.folded", .provenance = "profiling input path resolution" }, "/workspace/missing.folded");
         try workspace.expectResolve(.{ .path = "profile.svg", .for_output = true, .provenance = "profiling output path resolution" }, "/workspace/profile.svg");
         try workspace.expectReadError(.{ .path = "missing.folded", .max_bytes = 0, .provenance = "zig_flamegraph input readability" }, error.FileNotFound);
-        const result = try zigFlamegraph(allocator, context, try profilingTestArgs(allocator, "{\"format\":\"recursive\",\"input\":\"missing.folded\",\"output\":\"profile.svg\"}"));
+        const result = try zigFlamegraph(allocator, context, try profilingTestArgs(allocator, "{\"format\":\"recursive\",\"input\":\"missing.folded\",\"output\":\"profile.svg\",\"apply\":true}"));
         defer mcp_result.deinitToolResult(allocator, result);
         try expectToolErrorCode(result, "workspace_input_read_failed");
         try commands.verify();
@@ -1202,7 +1206,7 @@ test "profiling flamegraph adapter reports workspace backend and artifact failur
             .max_stderr_bytes = flamegraph_usecase.command_output_limit,
             .provenance = "zig_flamegraph zflame render",
         }, error.AccessDenied);
-        const result = try zigFlamegraph(allocator, context, try profilingTestArgs(allocator, "{\"format\":\"recursive\",\"input\":\"stacks.folded\",\"output\":\"profile.svg\"}"));
+        const result = try zigFlamegraph(allocator, context, try profilingTestArgs(allocator, "{\"format\":\"recursive\",\"input\":\"stacks.folded\",\"output\":\"profile.svg\",\"apply\":true}"));
         defer mcp_result.deinitToolResult(allocator, result);
         try expectProfilingKind(result, "backend_error");
         try commands.verify();
@@ -1227,7 +1231,7 @@ test "profiling flamegraph adapter reports workspace backend and artifact failur
             .max_stderr_bytes = flamegraph_usecase.command_output_limit,
             .provenance = "zig_flamegraph zflame render",
         }, .{ .exit_code = 9, .stdout = "partial\n", .stderr = invalid_utf8[0..], .stderr_truncated = true });
-        const result = try zigFlamegraph(allocator, context, try profilingTestArgs(allocator, "{\"format\":\"recursive\",\"input\":\"stacks.folded\",\"output\":\"profile.svg\"}"));
+        const result = try zigFlamegraph(allocator, context, try profilingTestArgs(allocator, "{\"format\":\"recursive\",\"input\":\"stacks.folded\",\"output\":\"profile.svg\",\"apply\":true}"));
         defer mcp_result.deinitToolResult(allocator, result);
         try expectToolErrorCode(result, "zflame_command_failed");
         try std.testing.expect(result.structuredContent.?.object.get("stderr_invalid_utf8").?.bool);
@@ -1253,7 +1257,7 @@ test "profiling flamegraph adapter reports workspace backend and artifact failur
             .max_stderr_bytes = flamegraph_usecase.command_output_limit,
             .provenance = "zig_flamegraph zflame render",
         }, .{ .stdout = "not svg" });
-        const result = try zigFlamegraph(allocator, context, try profilingTestArgs(allocator, "{\"format\":\"recursive\",\"input\":\"stacks.folded\",\"output\":\"profile.svg\"}"));
+        const result = try zigFlamegraph(allocator, context, try profilingTestArgs(allocator, "{\"format\":\"recursive\",\"input\":\"stacks.folded\",\"output\":\"profile.svg\",\"apply\":true}"));
         defer mcp_result.deinitToolResult(allocator, result);
         try expectToolErrorCode(result, "backend_output_malformed");
         try commands.verify();
@@ -1286,7 +1290,7 @@ test "profiling flamegraph adapter reports workspace backend and artifact failur
             .replace_existing = true,
             .provenance = "zig_flamegraph SVG artifact",
         }, error.PermissionDenied);
-        const result = try zigFlamegraph(allocator, context, try profilingTestArgs(allocator, "{\"format\":\"recursive\",\"input\":\"stacks.folded\",\"output\":\"profile.svg\"}"));
+        const result = try zigFlamegraph(allocator, context, try profilingTestArgs(allocator, "{\"format\":\"recursive\",\"input\":\"stacks.folded\",\"output\":\"profile.svg\",\"apply\":true}"));
         defer mcp_result.deinitToolResult(allocator, result);
         try expectToolErrorCode(result, "workspace_artifact_write_failed");
         try commands.verify();
@@ -1314,7 +1318,7 @@ test "profiling adapter renders differential flamegraphs and validates arguments
     defer mcp_result.deinitToolResult(allocator, invalid_format);
     try std.testing.expect(invalid_format.is_error);
 
-    const invalid_width = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"width\":0}"));
+    const invalid_width = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"apply\":true,\"width\":0}"));
     defer mcp_result.deinitToolResult(allocator, invalid_width);
     try std.testing.expect(invalid_width.is_error);
 
@@ -1351,7 +1355,7 @@ test "profiling adapter renders differential flamegraphs and validates arguments
     }, .{ .bytes_written = profiling_svg.len });
 
     const diff = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator,
-        \\{"before":"before.folded","after":"after.folded","output":"diff.svg","intermediate":"diff.folded","title":"delta"}
+        \\{"before":"before.folded","after":"after.folded","output":"diff.svg","apply":true,"intermediate":"diff.folded","title":"delta"}
     ));
     defer mcp_result.deinitToolResult(allocator, diff);
     try expectProfilingKind(diff, "zig_flamegraph_diff");
@@ -1377,7 +1381,7 @@ test "profiling diff adapter reports workspace and backend failures" {
         try workspace.expectResolve(.{ .path = "before.folded", .provenance = "profiling input path resolution" }, "/workspace/before.folded");
         try workspace.expectResolve(.{ .path = "after.folded", .provenance = "profiling input path resolution" }, "/workspace/after.folded");
         try workspace.expectResolve(.{ .path = "diff.svg", .for_output = true, .provenance = "profiling output path resolution" }, "/workspace/diff.svg");
-        const result = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\"}"));
+        const result = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"apply\":true}"));
         defer mcp_result.deinitToolResult(allocator, result);
         try expectToolErrorCode(result, "profiling_usecase_failed");
         try commands.verify();
@@ -1392,7 +1396,7 @@ test "profiling diff adapter reports workspace and backend failures" {
         const context = testProfilingContext(&commands, &workspace);
 
         try workspace.expectResolveError(.{ .path = "../before.folded", .provenance = "profiling input path resolution" }, error.PathOutsideWorkspace);
-        const result = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"../before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"intermediate\":\"diff.folded\"}"));
+        const result = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"../before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"apply\":true,\"intermediate\":\"diff.folded\"}"));
         defer mcp_result.deinitToolResult(allocator, result);
         try expectToolErrorCode(result, "path_outside_workspace");
         try commands.verify();
@@ -1408,7 +1412,7 @@ test "profiling diff adapter reports workspace and backend failures" {
 
         try expectDiffResolves(&workspace, "before.folded", "/workspace/before.folded", "after.folded", "/workspace/after.folded", "diff.svg", "/workspace/diff.svg", "diff.folded", "/workspace/diff.folded");
         try workspace.expectReadError(.{ .path = "before.folded", .max_bytes = 0, .provenance = "zig_flamegraph_diff input readability" }, error.FileNotFound);
-        const result = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"intermediate\":\"diff.folded\"}"));
+        const result = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"apply\":true,\"intermediate\":\"diff.folded\"}"));
         defer mcp_result.deinitToolResult(allocator, result);
         try expectToolErrorCode(result, "workspace_input_read_failed");
         try commands.verify();
@@ -1425,7 +1429,7 @@ test "profiling diff adapter reports workspace and backend failures" {
         try expectDiffResolves(&workspace, "before.folded", "/workspace/before.folded", "after.folded", "/workspace/after.folded", "diff.svg", "/workspace/diff.svg", ".zigars-cache/profile/diff.folded", "/workspace/.zigars-cache/profile/diff.folded");
         try workspace.expectRead(.{ .path = "before.folded", .max_bytes = 0, .provenance = "zig_flamegraph_diff input readability" }, "");
         try workspace.expectRead(.{ .path = "after.folded", .max_bytes = 0, .provenance = "zig_flamegraph_diff input readability" }, "");
-        const result = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"intermediate\":\".zigars-cache/profile/diff.folded\"}"));
+        const result = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"apply\":true,\"intermediate\":\".zigars-cache/profile/diff.folded\"}"));
         defer mcp_result.deinitToolResult(allocator, result);
         try expectToolErrorCode(result, "workspace_artifact_write_failed");
         try commands.verify();
@@ -1450,7 +1454,7 @@ test "profiling diff adapter reports workspace and backend failures" {
             .max_stderr_bytes = flamegraph_diff_usecase.command_output_limit,
             .provenance = "zig_flamegraph_diff diff-folded render",
         }, error.FileNotFound);
-        const result = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"intermediate\":\"diff.folded\"}"));
+        const result = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"apply\":true,\"intermediate\":\"diff.folded\"}"));
         defer mcp_result.deinitToolResult(allocator, result);
         try expectProfilingKind(result, "backend_error");
         try commands.verify();
@@ -1475,7 +1479,7 @@ test "profiling diff adapter reports workspace and backend failures" {
             .max_stderr_bytes = flamegraph_diff_usecase.command_output_limit,
             .provenance = "zig_flamegraph_diff diff-folded render",
         }, .{ .term = .signal, .stdout = "partial\n", .stderr = "boom\n", .stdout_truncated = true });
-        const result = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"intermediate\":\"diff.folded\"}"));
+        const result = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"apply\":true,\"intermediate\":\"diff.folded\"}"));
         defer mcp_result.deinitToolResult(allocator, result);
         try expectToolErrorCode(result, "diff_folded_command_failed");
         try commands.verify();
@@ -1501,7 +1505,7 @@ test "profiling diff adapter reports workspace and backend failures" {
             .provenance = "zig_flamegraph_diff diff-folded render",
         }, .{ .stdout = "ok\n" });
         try workspace.expectReadError(.{ .path = "diff.folded", .max_bytes = flamegraph_diff_usecase.command_output_limit, .provenance = "zig_flamegraph_diff intermediate folded diff" }, error.AccessDenied);
-        const result = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"intermediate\":\"diff.folded\"}"));
+        const result = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"apply\":true,\"intermediate\":\"diff.folded\"}"));
         defer mcp_result.deinitToolResult(allocator, result);
         try expectToolErrorCode(result, "workspace_artifact_read_failed");
         try commands.verify();
@@ -1527,7 +1531,7 @@ test "profiling diff adapter reports workspace and backend failures" {
             .provenance = "zig_flamegraph_diff diff-folded render",
         }, .{ .stdout = "ok\n" });
         try workspace.expectRead(.{ .path = "diff.folded", .max_bytes = flamegraph_diff_usecase.command_output_limit, .provenance = "zig_flamegraph_diff intermediate folded diff" }, "  \n\t");
-        const result = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"intermediate\":\"diff.folded\"}"));
+        const result = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"apply\":true,\"intermediate\":\"diff.folded\"}"));
         defer mcp_result.deinitToolResult(allocator, result);
         try expectToolErrorCode(result, "backend_output_malformed");
         try commands.verify();
@@ -1562,7 +1566,7 @@ test "profiling diff adapter reports workspace and backend failures" {
             .max_stderr_bytes = flamegraph_usecase.command_output_limit,
             .provenance = "zig_flamegraph zflame render",
         }, error.AccessDenied);
-        const result = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"intermediate\":\"diff.folded\"}"));
+        const result = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"apply\":true,\"intermediate\":\"diff.folded\"}"));
         defer mcp_result.deinitToolResult(allocator, result);
         try expectProfilingKind(result, "backend_error");
         try commands.verify();
@@ -1593,6 +1597,61 @@ fn testProfilingContext(commands: *fakes.FakeCommandRunner, workspace: *fakes.Fa
 fn profilingTestArgs(allocator: std.mem.Allocator, text: []const u8) !std.json.Value {
     const parsed = try std.json.parseFromSlice(std.json.Value, allocator, text, .{});
     return parsed.value;
+}
+
+test "profiling flamegraph adapters enforce the artifact output policy before any backend runs" {
+    const backing_allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(backing_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var commands = fakes.FakeCommandRunner.init(backing_allocator);
+    defer commands.deinit();
+    var workspace = fakes.FakeWorkspaceStore.init(backing_allocator);
+    defer workspace.deinit();
+    const context = testProfilingContext(&commands, &workspace);
+
+    // Outside the artifact roots without apply=true: refused, nothing runs.
+    try workspace.expectResolve(.{ .path = "stacks.folded", .provenance = "profiling input path resolution" }, "/workspace/stacks.folded");
+    try workspace.expectResolve(.{ .path = "profile.svg", .for_output = true, .provenance = "profiling output path resolution" }, "/workspace/profile.svg");
+    const outside = try zigFlamegraph(allocator, context, try profilingTestArgs(allocator, "{\"format\":\"recursive\",\"input\":\"stacks.folded\",\"output\":\"profile.svg\"}"));
+    defer mcp_result.deinitToolResult(allocator, outside);
+    try expectToolErrorCode(outside, "artifact_output_requires_apply");
+    try std.testing.expectEqualStrings("output", outside.structuredContent.?.object.get("field").?.string);
+    try std.testing.expect(outside.structuredContent.?.object.get("requires_apply").?.bool);
+
+    // Under an artifact root but not .svg: still needs apply=true.
+    try workspace.expectResolve(.{ .path = "stacks.folded", .provenance = "profiling input path resolution" }, "/workspace/stacks.folded");
+    try workspace.expectResolve(.{ .path = ".zigars-cache/profile/flame.txt", .for_output = true, .provenance = "profiling output path resolution" }, "/workspace/.zigars-cache/profile/flame.txt");
+    const wrong_extension = try zigFlamegraph(allocator, context, try profilingTestArgs(allocator, "{\"format\":\"recursive\",\"input\":\"stacks.folded\",\"output\":\".zigars-cache/profile/flame.txt\"}"));
+    defer mcp_result.deinitToolResult(allocator, wrong_extension);
+    try expectToolErrorCode(wrong_extension, "artifact_output_requires_apply");
+
+    // Source is refused even with apply=true (the zflame SVG once replaced src/main.zig).
+    try workspace.expectResolve(.{ .path = "stacks.folded", .provenance = "profiling input path resolution" }, "/workspace/stacks.folded");
+    try workspace.expectResolve(.{ .path = "src/main.zig", .for_output = true, .provenance = "profiling output path resolution" }, "/workspace/src/main.zig");
+    const source = try zigFlamegraph(allocator, context, try profilingTestArgs(allocator, "{\"format\":\"recursive\",\"input\":\"stacks.folded\",\"output\":\"src/main.zig\",\"apply\":true}"));
+    defer mcp_result.deinitToolResult(allocator, source);
+    try expectToolErrorCode(source, "protected_source_path");
+    try std.testing.expectEqualStrings("artifact_output_policy", source.structuredContent.?.object.get("phase").?.string);
+
+    // The diff checks the SVG and the intermediate: a source intermediate is
+    // refused, and a root-level intermediate needs apply=true.
+    try expectDiffResolves(&workspace, "before.folded", "/workspace/before.folded", "after.folded", "/workspace/after.folded", ".zigars-cache/profile/diff.svg", "/workspace/.zigars-cache/profile/diff.svg", "build.zig.zon", "/workspace/build.zig.zon");
+    const diff_source = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\".zigars-cache/profile/diff.svg\",\"intermediate\":\"build.zig.zon\",\"apply\":true}"));
+    defer mcp_result.deinitToolResult(allocator, diff_source);
+    try expectToolErrorCode(diff_source, "protected_source_path");
+
+    try expectDiffResolves(&workspace, "before.folded", "/workspace/before.folded", "after.folded", "/workspace/after.folded", ".zigars-cache/profile/diff.svg", "/workspace/.zigars-cache/profile/diff.svg", "diff.folded", "/workspace/diff.folded");
+    const diff_outside = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\".zigars-cache/profile/diff.svg\",\"intermediate\":\"diff.folded\"}"));
+    defer mcp_result.deinitToolResult(allocator, diff_outside);
+    try expectToolErrorCode(diff_outside, "artifact_output_requires_apply");
+    try std.testing.expectEqualStrings("intermediate", diff_outside.structuredContent.?.object.get("field").?.string);
+
+    // No backend ran and nothing was written.
+    try std.testing.expectEqual(@as(usize, 0), workspace.writeCalls().len);
+    try commands.verify();
+    try workspace.verify();
 }
 
 /// Asserts diff resolves in adapter tests.

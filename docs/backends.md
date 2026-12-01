@@ -385,7 +385,9 @@ SARIF ingestion.
 `zig_analysis_graphs` is mode-based. Use one of `cfg`, `exploded_graph`,
 `annotated_cfg`, or `path_trace`; zigars maps that to zwanzig's corresponding
 `--dump-*` flag, creates the requested workspace-local output directory, and
-verifies that the backend wrote DOT files there. Raw graph flags are not part of
+verifies that the backend wrote DOT files there. The directory must be under
+`.zigars-cache/` or `zig-out/` (for example `.zigars-cache/graphs`) unless the
+call passes `apply=true`. Raw graph flags are not part of
 the public zigars schema.
 
 The current graph mapping is:
@@ -413,7 +415,9 @@ zflame powers `zig_flamegraph`. diff-folded powers the first stage of
    splits the command into argv without a shell and runs it with the workspace as
    cwd; that command can execute project code and create normal build/profile
    artifacts.
-5. Render the captured data with `zig_flamegraph`.
+5. Render the captured data with `zig_flamegraph`, for example to
+   `.zigars-cache/profile/flame.svg`. An SVG outside `.zigars-cache/` or
+   `zig-out/` needs `apply=true`; source files are never overwritten.
 6. For before/after comparisons, pass two folded stack files to
    `zig_flamegraph_diff`; it writes an intermediate folded diff under
    `.zigars-cache/profile/` by default, or an explicit workspace-local

@@ -619,6 +619,7 @@ fn riskValue(allocator: std.mem.Allocator, entry: ports.ToolManifestEntry) !std.
     try obj.put(allocator, "executes_project_code", .{ .bool = entry.risk.executes_project_code });
     try obj.put(allocator, "executes_user_command", .{ .bool = entry.risk.executes_user_command });
     try obj.put(allocator, "executes_backend", .{ .bool = entry.risk.executes_backend });
+    try obj.put(allocator, "overwrites_files", .{ .bool = entry.risk.overwrites_files });
     obj_owned = false;
     return .{ .object = obj };
 }

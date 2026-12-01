@@ -93,6 +93,33 @@ test "the 15 reviewed command-execution tools advertise destructiveHint" {
         try std.testing.expect(manifest.destructiveHintFor(meta));
     }
 }
+test "caller-chosen output writers declare overwrites_files and advertise destructiveHint" {
+    // An artifact writer whose `output` (or diff `intermediate`) is chosen by
+    // the caller can replace an existing file there, so it is destructive even
+    // when apply-gated. validateDefinition enforces the flag at comptime; this
+    // pins the runtime view and names the S4 writers explicitly.
+    for (manifest.entries) |entry| {
+        if (entry.risk.overwrites_files) {
+            try std.testing.expect(entry.risk.writes_artifacts or entry.risk.writes_source);
+            try std.testing.expect(manifest.destructiveHintFor(entry.meta));
+        }
+        if (!(entry.risk.writes_artifacts or entry.risk.writes_source)) continue;
+        for (entry.meta.input_schema.fields) |field| {
+            if (std.mem.eql(u8, field[0], "output")) try std.testing.expect(entry.risk.overwrites_files);
+        }
+    }
+    const reviewed = [_][]const u8{
+        "zig_flamegraph",     "zig_flamegraph_diff",     "zig_analysis_graphs",
+        "zig_toolchain_pin",  "zigars_dev_env_generate", "zigars_client_config_generate",
+        "zig_sbom",           "zig_api_baseline_init",   "zig_coverage_baseline",
+        "zig_bench_baseline", "zig_lint_baseline",       "zig_code_index_export",
+    };
+    for (reviewed) |name| {
+        const meta = manifest.find(name) orelse return error.MissingReviewedTool;
+        try std.testing.expect(manifest.riskFor(meta.id).overwrites_files);
+        try std.testing.expect(manifest.destructiveHintFor(meta));
+    }
+}
 test "apply-gated tools expose an apply boolean in their input schema" {
     // Acceptance pin for Finding 4: validateDefinition enforces this at comptime;
     // assert it at runtime so the wire-reachable apply gate stays observable.

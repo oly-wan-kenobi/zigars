@@ -492,6 +492,7 @@ pub fn replacementSession(allocator: std.mem.Allocator, context: app_context.Edi
                     .path = snapshot.file,
                     .bytes = replacement.content,
                     .provenance = "patch_session_apply",
+                    .intent = .source_mutation,
                 });
             }
         }
@@ -1015,6 +1016,7 @@ fn applyRevertFile(allocator: std.mem.Allocator, context: app_context.EditingCon
         .path = record_file.file,
         .bytes = bytes.bytes,
         .provenance = "patch_session_revert",
+        .intent = .source_mutation,
     });
 }
 

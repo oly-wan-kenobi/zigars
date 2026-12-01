@@ -2,6 +2,7 @@
 const std = @import("std");
 const mcp = @import("mcp");
 
+const artifact_paths = @import("../../domain/artifact_paths.zig");
 const build_flags = @import("../../domain/zig/build_flags.zig");
 const mcp_result = @import("result.zig");
 
@@ -188,19 +189,55 @@ pub fn workspacePath(
     err: anyerror,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Normalize and constrain path handling here before any downstream filesystem action.
+    const shape = artifact_paths.pathErrorShape(@errorName(err));
     return result(allocator, .{
         .kind = "workspace_path_error",
         .tool = tool_name,
         .operation = "resolve_workspace_path",
-        .phase = if (err == error.EmptyPath) "validate_path" else "workspace_boundary",
-        .code = if (err == error.EmptyPath) "empty_path" else "path_outside_workspace",
+        .phase = shape.phase,
+        .code = shape.code,
         .category = "workspace_path",
-        .resolution = "Run zigars_workspace_info to confirm the active workspace, then retry with a workspace-relative path inside that root.",
+        .resolution = shape.resolution,
         .details = &.{
             .{ .key = "path", .value = .{ .string = path } },
             .{ .key = "workspace", .value = .{ .string = workspace } },
             .{ .key = "error", .value = .{ .string = @errorName(err) } },
             .{ .key = "error_kind", .value = .{ .string = "workspace_path" } },
+        },
+    });
+}
+
+/// Argument error for a caller-chosen artifact output that needs apply=true:
+/// it lies outside `.zigars-cache/` and `zig-out/` or lacks the tool's
+/// expected extension (empty for a directory output). Nothing ran.
+pub fn artifactOutputRequiresApply(
+    allocator: std.mem.Allocator,
+    tool_name: []const u8,
+    field: []const u8,
+    path: []const u8,
+    expected_extension: []const u8,
+) mcp.tools.ToolError!mcp.tools.ToolResult {
+    const expected = if (expected_extension.len == 0)
+        "directory under .zigars-cache/ or zig-out/, or apply=true"
+    else if (std.mem.eql(u8, expected_extension, ".svg"))
+        ".svg path under .zigars-cache/ or zig-out/, or apply=true"
+    else if (std.mem.eql(u8, expected_extension, ".folded"))
+        ".folded path under .zigars-cache/ or zig-out/, or apply=true"
+    else
+        "path under .zigars-cache/ or zig-out/ with the expected extension, or apply=true";
+    return result(allocator, .{
+        .kind = "argument_error",
+        .tool = tool_name,
+        .operation = "parse_arguments",
+        .phase = "artifact_output_policy",
+        .code = "artifact_output_requires_apply",
+        .category = "argument",
+        .resolution = artifact_paths.requiresApplyResolution(expected_extension),
+        .details = &.{
+            .{ .key = "field", .value = .{ .string = field } },
+            .{ .key = "expected", .value = .{ .string = expected } },
+            .{ .key = "actual", .value = .{ .string = path } },
+            .{ .key = "requires_apply", .value = .{ .bool = true } },
         },
     });
 }
@@ -217,7 +254,7 @@ pub fn kindForError(err: anyerror) []const u8 {
         error.FileNotFound, error.ResourceNotFound => "not_found",
         error.AccessDenied, error.PermissionDenied => "permission",
         error.StreamTooLong => "output_limit",
-        error.PathOutsideWorkspace, error.EmptyPath => "workspace_path",
+        error.PathOutsideWorkspace, error.EmptyPath, error.ProtectedSourcePath => "workspace_path",
         error.DocumentTooLarge, error.OpenDocumentLimitExceeded, error.RetainedContentLimitExceeded => "document_state_limit",
         error.InvalidArguments, error.InvalidTextEdit => "invalid_data",
         else => "execution_failed",

@@ -173,6 +173,7 @@ pub fn riskValue(allocator: std.mem.Allocator, spec: ToolMeta) !std.json.Value {
     try obj.put(allocator, "executes_project_code", .{ .bool = risk_value.executes_project_code });
     try obj.put(allocator, "executes_user_command", .{ .bool = risk_value.executes_user_command });
     try obj.put(allocator, "executes_backend", .{ .bool = risk_value.executes_backend });
+    try obj.put(allocator, "overwrites_files", .{ .bool = risk_value.overwrites_files });
     return .{ .object = obj };
 }
 
@@ -212,13 +213,14 @@ fn withoutSideEffects(spec: ToolMeta) bool {
 /// Returns whether the tool has destructive-risk markers.
 ///
 /// Capability dominates the default-preview convenience: a tool that writes
-/// source or executes project/user code is destructive even when it is
-/// apply-gated, because the apply gate is a runtime guard, not a reason to tell
-/// an agent the operation is only additive. Only after capability has been ruled
-/// out does the apply-preview default suppress the destructive hint.
+/// source, replaces files at a caller-chosen path, or executes project/user
+/// code is destructive even when it is apply-gated, because the apply gate is
+/// a runtime guard, not a reason to tell an agent the operation is only
+/// additive. Only after capability has been ruled out does the apply-preview
+/// default suppress the destructive hint.
 pub fn destructiveHintFor(spec: ToolMeta) bool {
     const risk_value = riskFor(spec.id);
-    if (risk_value.writes_source or risk_value.executes_project_code or risk_value.executes_user_command) return true;
+    if (risk_value.writes_source or risk_value.overwrites_files or risk_value.executes_project_code or risk_value.executes_user_command) return true;
     if (risk_value.writes_require_apply and risk_value.preview_by_default) return false;
     return risk_value.writes_artifacts or risk_value.mutates_lsp_state or !spec.read_only;
 }

@@ -118,7 +118,7 @@ pub const zigars_env_export = tool(.{
     .input_schema = schema(&.{ .{ "output", "string", false }, .{ "apply", "boolean", false }, .{ "probe_backends", "boolean", false }, .{ "include_hashes", "boolean", false }, .{ "timeout_ms", "integer", false } }),
     .read_only = false,
     .group = .environment_profiles,
-    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true },
+    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true, .overwrites_files = true },
     .plan = .{ .apply_gated_mutation = "Preview-first artifact write under the configured workspace; also registers provenance when apply=true." },
 });
 
@@ -174,7 +174,7 @@ pub const zig_toolchain_pin = tool(.{
     .input_schema = schema(&.{ .{ "apply", "boolean", false }, .{ "output", "string", false }, .{ "zig_version", "string", false }, .{ "zls_version", "string", false }, .{ "zlint_version", "string", false }, .{ "zwanzig_version", "string", false }, .{ "zflame_version", "string", false }, .{ "diff_folded_version", "string", false } }),
     .read_only = false,
     .group = .environment_profiles,
-    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true },
+    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true, .overwrites_files = true },
     .plan = .{ .apply_gated_mutation = "Preview-first workspace artifact mutation; writes a pin file only when apply=true." },
 });
 
@@ -213,7 +213,7 @@ pub const zigars_dev_env_generate = tool(.{
     .input_schema = schemaWithHints(&.{ .{ "kind", "string", false }, .{ "output", "string", false }, .{ "apply", "boolean", false } }, &.{dev_env_kind_hint}),
     .read_only = false,
     .group = .environment_profiles,
-    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
+    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .overwrites_files = true },
     .plan = .{ .apply_gated_mutation = "Preview-first workspace artifact mutation; writes generated setup files only when apply=true." },
 });
 
@@ -233,6 +233,6 @@ pub const zigars_backend_evidence_pack = tool(.{
     .input_schema = schema(&.{ .{ "input", "string", false }, .{ "output", "string", false }, .{ "apply", "boolean", false } }),
     .read_only = false,
     .group = .environment_profiles,
-    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
+    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .overwrites_files = true },
     .plan = .{ .apply_gated_mutation = "Preview-first workspace artifact write; reads existing conformance evidence and writes a compact pack only when apply=true." },
 });

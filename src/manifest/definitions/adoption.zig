@@ -11,7 +11,9 @@ const group = types.ToolGroup.public_rollout;
 
 /// Risk profile shared by tools that write provenance-tracked artifacts.
 /// preview_by_default keeps agents in read-only mode until apply=true is set.
-const artifact_risk = types.ToolRisk{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true };
+/// Both tools write to a caller-chosen `output` path, which may replace an
+/// existing file.
+const artifact_risk = types.ToolRisk{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .overwrites_files = true };
 
 /// Input schema for zigars_adoption_pack: all fields are optional filters that
 /// narrow which client, transport, backend, and pack depth the evidence targets.

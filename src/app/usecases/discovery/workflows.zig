@@ -534,6 +534,7 @@ fn riskValue(allocator: std.mem.Allocator, risk: ports.ToolRisk) !std.json.Value
     try obj.put(allocator, "executes_project_code", .{ .bool = risk.executes_project_code });
     try obj.put(allocator, "executes_user_command", .{ .bool = risk.executes_user_command });
     try obj.put(allocator, "executes_backend", .{ .bool = risk.executes_backend });
+    try obj.put(allocator, "overwrites_files", .{ .bool = risk.overwrites_files });
     return .{ .object = obj };
 }
 

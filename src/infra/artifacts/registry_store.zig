@@ -57,7 +57,7 @@ pub const Store = struct {
         defer allocator.free(rel_path);
 
         // Write payload first so registry entries never point at absent artifact files.
-        self.workspace.writeFile(self.io, rel_path, request.bytes) catch |err| return mapPortError(err);
+        self.workspace.writeArtifactFile(self.io, rel_path, request.bytes) catch |err| return mapPortError(err);
         const artifact_abs = self.workspace.resolveOutput(rel_path) catch |err| return mapPortError(err);
         defer self.workspace.allocator.free(artifact_abs);
         const abs_owned = allocator.dupe(u8, artifact_abs) catch return error.OutOfMemory;
@@ -139,7 +139,8 @@ pub const Store = struct {
 
         // Only write when bytes were provided; if null, the file already exists.
         if (request.bytes != null) {
-            self.workspace.writeFile(self.io, request.path, bytes) catch |err| return mapPortError(err);
+            // A caller-chosen record path is generated output, never source.
+            self.workspace.writeArtifactFile(self.io, request.path, bytes) catch |err| return mapPortError(err);
         }
         const artifact_abs = self.workspace.resolveOutput(request.path) catch |err| return mapPortError(err);
         defer self.workspace.allocator.free(artifact_abs);
@@ -280,6 +281,7 @@ pub fn mapPortError(err: anyerror) ports.PortError {
         error.BrokenPipe => error.BrokenPipe,
         error.PathOutsideWorkspace => error.PathOutsideWorkspace,
         error.EmptyPath => error.EmptyPath,
+        error.ProtectedSourcePath => error.ProtectedSourcePath,
         error.StreamTooLong => error.StreamTooLong,
         error.InvalidArguments => error.InvalidRequest,
         error.InvalidArtifactRegistryEntry => error.InvalidRequest,

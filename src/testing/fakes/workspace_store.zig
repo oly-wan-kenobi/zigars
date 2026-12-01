@@ -727,6 +727,7 @@ pub const FakeWorkspaceStore = struct {
             .create_parent_dirs = request.create_parent_dirs,
             .replace_existing = request.replace_existing,
             .provenance = provenance,
+            .intent = request.intent,
         };
     }
 
@@ -860,6 +861,7 @@ pub const FakeWorkspaceStore = struct {
             std.mem.eql(u8, expected.bytes, actual.bytes) and
             expected.create_parent_dirs == actual.create_parent_dirs and
             expected.replace_existing == actual.replace_existing and
+            expected.intent == actual.intent and
             std.mem.eql(u8, expected.provenance, actual.provenance);
     }
 

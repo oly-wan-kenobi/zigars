@@ -70,6 +70,11 @@ pub const ToolRisk = struct {
     executes_user_command: bool = false,
     /// Tool invokes an optional backend (zls, zlint, zwanzig, zflame, etc.).
     executes_backend: bool = false,
+    /// Tool writes to a caller-chosen path (an `output`-style argument) and
+    /// replaces a file that already exists there. Such a tool is advertised
+    /// with destructiveHint=true even when its writes are apply-gated.
+    /// Required whenever a writing tool declares an output-path field.
+    overwrites_files: bool = false,
 };
 
 /// Exact argv alternatives for commands that may accept an optional file.

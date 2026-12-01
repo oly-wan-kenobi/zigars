@@ -115,3 +115,34 @@ test "filesystem workspace store preserves output parent symlink sandboxing" {
 test "filesystem workspace store scan cleans paths on allocation failure" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, scanDirectoryWithAllocator, .{});
 }
+
+test "filesystem workspace store refuses artifact writes to source but allows source mutations" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    try tmp.dir.createDirPath(io, "root/src");
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/src/main.zig", .data = "pub const ok = true;\n" });
+    const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..], "root" });
+    defer allocator.free(base);
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(io, base, allocator);
+    defer allocator.free(root);
+
+    var workspace = try workspace_mod.Workspace.init(allocator, io, root, null);
+    defer workspace.deinit();
+    var store = Store.init(&workspace, io, .{});
+
+    // The default intent is .artifact: a write aimed at source is refused.
+    try std.testing.expectError(error.ProtectedSourcePath, store.port().write(.{ .path = "src/main.zig", .bytes = "<svg/>" }));
+    try std.testing.expectError(error.ProtectedSourcePath, store.port().write(.{ .path = "build.zig.zon", .bytes = "{}" }));
+    const unchanged = try store.port().read(allocator, .{ .path = "src/main.zig", .max_bytes = 1024 });
+    defer unchanged.deinit(allocator);
+    try std.testing.expectEqualStrings("pub const ok = true;\n", unchanged.bytes);
+
+    // An apply-gated source mutation declares its intent and is written.
+    _ = try store.port().write(.{ .path = "src/main.zig", .bytes = "pub const ok = false;\n", .intent = .source_mutation });
+    const changed = try store.port().read(allocator, .{ .path = "src/main.zig", .max_bytes = 1024 });
+    defer changed.deinit(allocator);
+    try std.testing.expectEqualStrings("pub const ok = false;\n", changed.bytes);
+}

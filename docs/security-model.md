@@ -16,6 +16,21 @@ The primary boundary is the configured workspace:
   matches the applied output.
 - Generated, cache, artifact, and vendored paths are classified separately and
   should be changed through source inputs or regeneration commands.
+- Artifact writes never touch source. Zig, ZON, and C-family source files
+  (`.zig`, `.zon`, `.c`, `.h`, `.cpp`, `.m`, `.s`, and similar) outside
+  `.zigars-cache/` and `zig-out/`, and anything under `.git/`, are written only
+  by apply-gated source tools (patch sessions, formatter and patch-preview
+  apply, revert). The workspace store refuses every other write to such a path
+  with `protected_source_path`, checked on the canonical target, so a symlink or
+  `..` that lands on `src/main.zig` is refused too. This covers baselines,
+  reports, generated configs, SBOMs, and every other artifact writer, with or
+  without `apply=true`.
+- `zig_flamegraph`, `zig_flamegraph_diff`, and `zig_analysis_graphs` write
+  without `apply=true` only under `.zigars-cache/` or `zig-out/`, and only with
+  the expected extension (`.svg`, and `.folded` for the diff intermediate).
+  Any other location returns `artifact_output_requires_apply` before a backend
+  runs. Tools that write to a caller-chosen `output` path carry
+  `overwrites_files` risk metadata and advertise `destructiveHint=true`.
 - stdout is reserved for MCP JSON-RPC; logs go to stderr.
 - Audit JSONL is off by default. When enabled with `--audit-log`, metadata mode
   records payload hashes and sizes, redacted mode masks secret-like JSON fields,
@@ -151,7 +166,7 @@ cleanup of owned tool, resource, and prompt results.
 | --- | --- | --- |
 | Workspace paths | Canonical path checks reject symlink escapes and writes outside `--workspace`. | Choose the intended workspace and inspect generated artifacts before trusting them. |
 | Source writes | Mutating tools are preview-first and require `apply=true`; patch sessions also check preimage hashes. | Agents and users decide whether a preview is correct before applying it, and rerun previews after unrelated edits. |
-| Generated/vendor paths | Policy tools classify generated, cache, artifact, and vendored paths and route them to source or regeneration steps. | Maintainers still own generator behavior, dependency policy, and review of regenerated diffs. |
+| Generated/vendor paths | Policy tools classify generated, cache, artifact, and vendored paths and route them to source or regeneration steps. Artifact writers never write Zig, ZON, or C-family source or `.git/`. | Maintainers still own generator behavior, dependency policy, and review of regenerated diffs. An artifact written with `apply=true` may still replace an existing non-source file at the chosen path. |
 | Command execution | Commands use argv vectors without shell expansion, bounded output/timeouts, and an allowlisted environment; timeouts, cancellation, and output limits terminate the whole process tree. Forwarded zig `args` cannot redirect output, caches, toolchain, build/test logic, or system roots outside the workspace. | `zig build`, profilers, and user-provided commands still execute local project code. |
 | MCP transport | stdio is local-process only; HTTP binds only loopback hosts. | Do not place the unauthenticated HTTP endpoint behind a remote proxy. |
 | Optional backends | Backend executables come only from startup flags or the startup `PATH`; per-call paths must match them. Backend absence and unsupported capabilities are structured results. | Pin and validate backend versions when release or CI decisions depend on them, and keep untrusted directories off the server's `PATH`. |

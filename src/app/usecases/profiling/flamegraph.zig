@@ -4,6 +4,7 @@ const std = @import("std");
 const app_context = @import("../../context.zig");
 const app_errors = @import("../../errors.zig");
 const ports = @import("../../ports.zig");
+const artifact_paths = @import("../../../domain/artifact_paths.zig");
 const flamegraph_model = @import("../../../domain/profiling/flamegraph.zig");
 
 /// Per-stream cap (bytes) on captured zflame stdout/stderr; the rendered SVG is
@@ -25,6 +26,28 @@ pub const Request = struct {
     format: ZflameFormat,
     options: ZflameRenderOptions = .{},
 };
+
+/// An artifact output that needs apply=true: outside `.zigars-cache/` and
+/// `zig-out/`, or without the expected extension. Nothing ran.
+pub const OutputPolicyFailure = struct {
+    /// Caller-supplied argument name (`output` or `intermediate`).
+    field: []const u8,
+    path: []const u8,
+    expected_extension: []const u8,
+};
+
+/// Applies the artifact output policy (domain/artifact_paths.zig) to a
+/// resolved, canonical output path. Returns null when the write may proceed,
+/// error.ProtectedSourcePath when the target is source (refused even with
+/// apply=true), or the apply-required failure. `path` and `field` are
+/// borrowed into the failure.
+pub fn checkOutputPolicy(root: []const u8, field: []const u8, path: []const u8, output_abs: []const u8, expected_extension: []const u8, apply: bool) ports.PortError!?OutputPolicyFailure {
+    return switch (artifact_paths.checkResolvedOutput(root, output_abs, expected_extension, apply)) {
+        .allowed => null,
+        .protected_source => error.ProtectedSourcePath,
+        .requires_apply => .{ .field = field, .path = path, .expected_extension = expected_extension },
+    };
+}
 
 /// Carries owned argv data across use case and port boundaries.
 pub const OwnedArgv = struct {

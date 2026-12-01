@@ -570,6 +570,7 @@ fn capabilityEntries(allocator: std.mem.Allocator) ![]pi.CapabilityEntry {
                 .executes_project_code = risk.executes_project_code,
                 .executes_user_command = risk.executes_user_command,
                 .executes_backend = risk.executes_backend,
+                .overwrites_files = risk.overwrites_files,
             },
             .plan_kind = manifest.planKind(entry.plan),
         };

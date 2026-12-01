@@ -1,6 +1,7 @@
 //! Shared helpers for usecase execution: workspace access, command launching,
 //! and common JSON/argument utilities across tool handlers.
 const std = @import("std");
+const artifact_paths = @import("../../domain/artifact_paths.zig");
 const backend_paths = @import("../../domain/backend_paths.zig");
 const build_flags = @import("../../domain/zig/build_flags.zig");
 const command_timeouts = @import("../../domain/command_timeouts.zig");
@@ -461,10 +462,11 @@ pub fn workspacePathErrorResult(app: anytype, allocator: std.mem.Allocator, tool
     try obj.put(allocator, "ok", .{ .bool = false });
     try obj.put(allocator, "tool", .{ .string = tool_name });
     try obj.put(allocator, "operation", .{ .string = "resolve_workspace_path" });
-    try obj.put(allocator, "phase", .{ .string = if (err == error.EmptyPath) "validate_path" else "workspace_boundary" });
-    try obj.put(allocator, "code", .{ .string = if (err == error.EmptyPath) "empty_path" else "path_outside_workspace" });
+    const shape = artifact_paths.pathErrorShape(@errorName(err));
+    try obj.put(allocator, "phase", .{ .string = shape.phase });
+    try obj.put(allocator, "code", .{ .string = shape.code });
     try obj.put(allocator, "category", .{ .string = "workspace_path" });
-    try obj.put(allocator, "resolution", .{ .string = "Run zigars_workspace_info to confirm the active workspace, then retry with a workspace-relative path inside that root." });
+    try obj.put(allocator, "resolution", .{ .string = shape.resolution });
     try obj.put(allocator, "path", .{ .string = path });
     try obj.put(allocator, "workspace", .{ .string = app.workspace.root });
     try obj.put(allocator, "error", .{ .string = @errorName(err) });
@@ -475,6 +477,9 @@ pub fn workspacePathErrorResult(app: anytype, allocator: std.mem.Allocator, tool
 /// Allocates a human-readable workspace path error message.
 pub fn workspacePathErrorMessage(allocator: std.mem.Allocator, tool_name: []const u8, path: []const u8, root: []const u8, err: anyerror) ![]u8 {
     // Normalize and constrain path handling here before any downstream filesystem action.
+    if (err == error.ProtectedSourcePath) {
+        return std.fmt.allocPrint(allocator, "{s}: refused to write `{s}` because it is source.\n\n{s}", .{ tool_name, path, artifact_paths.protected_source_resolution });
+    }
     if (err == error.EmptyPath) {
         return std.fmt.allocPrint(
             allocator,
@@ -597,7 +602,7 @@ fn kindForError(err: anyerror) []const u8 {
         error.FileNotFound => "not_found",
         error.AccessDenied, error.PermissionDenied => "permission",
         error.StreamTooLong => "output_limit",
-        error.PathOutsideWorkspace, error.EmptyPath => "workspace_path",
+        error.PathOutsideWorkspace, error.EmptyPath, error.ProtectedSourcePath => "workspace_path",
         error.InvalidArguments => "invalid_data",
         else => "execution_failed",
     };

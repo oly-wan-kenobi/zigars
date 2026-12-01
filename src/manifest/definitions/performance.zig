@@ -15,10 +15,13 @@ const group = types.ToolGroup.performance_workflows;
 
 /// Tools that write workspace artifacts only — no command execution.
 const artifact_risk = types.ToolRisk{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true };
+/// artifact_risk for tools that write to a caller-chosen `output` path, which
+/// may replace an existing file.
+const artifact_output_risk = types.ToolRisk{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .overwrites_files = true };
 /// Tools that execute a user/project command AND write artifacts (e.g. coverage run, bench run).
-const command_risk = types.ToolRisk{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_project_code = true, .executes_user_command = true };
+const command_risk = types.ToolRisk{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_project_code = true, .executes_user_command = true, .overwrites_files = true };
 /// Tools that invoke an optional backend (samply, tracy-capture) AND execute project code AND write artifacts.
-const backend_risk = types.ToolRisk{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true, .executes_project_code = true, .executes_user_command = true };
+const backend_risk = types.ToolRisk{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true, .executes_project_code = true, .executes_user_command = true, .overwrites_files = true };
 
 /// Enum hint selecting the pure-analysis coverage operation for `zig_coverage`.
 const coverage_mode_hint = fieldHint("mode", .{ .description = "Coverage operation: \"map\" normalizes evidence into file/line records, \"diff\" compares current vs baseline rates, \"budget\" checks line-rate and changed-file budgets.", .default_string = "map", .enum_values = &.{ "map", "diff", "budget" } });
@@ -151,15 +154,15 @@ pub const zig_coverage_run = tool(.{ .description = "Run a caller-supplied cover
 /// Pure-analysis coverage evidence interpreter; the `mode` argument selects map (normalize), diff (compare to baseline), or budget (threshold check).
 pub const zig_coverage = tool(.{ .description = "Interpret supplied coverage evidence without running tests. mode=map normalizes LCOV/zigars coverage into file and line-rate records; mode=diff compares current vs baseline rates; mode=budget evaluates line-rate and changed-file budgets.", .input_schema = coverage_modes_schema, .group = group, .plan = .{ .pure_analysis = "Parses or compares supplied coverage evidence against caller thresholds without running tests." } });
 /// Merge two coverage evidence maps into one normalized coverage map.
-pub const zig_coverage_merge = tool(.{ .description = "Merge two coverage evidence maps into one normalized coverage map.", .input_schema = coverage_merge_schema, .read_only = false, .group = group, .risk = artifact_risk, .plan = .{ .apply_gated_mutation = "Writes merged coverage artifacts only with apply=true." } });
+pub const zig_coverage_merge = tool(.{ .description = "Merge two coverage evidence maps into one normalized coverage map.", .input_schema = coverage_merge_schema, .read_only = false, .group = group, .risk = artifact_output_risk, .plan = .{ .apply_gated_mutation = "Writes merged coverage artifacts only with apply=true." } });
 /// Create or preview a coverage baseline artifact with identity metadata.
-pub const zig_coverage_baseline = tool(.{ .description = "Create or preview a coverage baseline artifact with identity metadata.", .input_schema = coverage_artifact_schema, .read_only = false, .group = group, .risk = artifact_risk, .plan = .{ .apply_gated_mutation = "Writes coverage baseline artifacts only with apply=true." } });
+pub const zig_coverage_baseline = tool(.{ .description = "Create or preview a coverage baseline artifact with identity metadata.", .input_schema = coverage_artifact_schema, .read_only = false, .group = group, .risk = artifact_output_risk, .plan = .{ .apply_gated_mutation = "Writes coverage baseline artifacts only with apply=true." } });
 /// Discover likely benchmark suites and runnable commands in the workspace.
 pub const zig_bench_discover = tool(.{ .description = "Discover likely benchmark suites and runnable commands in the workspace.", .input_schema = schema(&.{.{ "limit", "integer", false }}), .group = group, .plan = .{ .pure_analysis = "Scans workspace files for benchmark conventions." } });
 /// Run or preview a benchmark command and normalize timing output.
 pub const zig_bench_run = tool(.{ .description = "Run or preview a benchmark command and normalize timing output.", .input_schema = bench_run_schema, .read_only = false, .group = group, .risk = command_risk, .plan = .{ .apply_gated_mutation = "Runs a user benchmark command and writes results only with apply=true." } });
 /// Create or preview a benchmark baseline artifact.
-pub const zig_bench_baseline = tool(.{ .description = "Create or preview a benchmark baseline artifact.", .input_schema = bench_artifact_schema, .read_only = false, .group = group, .risk = artifact_risk, .plan = .{ .apply_gated_mutation = "Writes benchmark baselines only with apply=true." } });
+pub const zig_bench_baseline = tool(.{ .description = "Create or preview a benchmark baseline artifact.", .input_schema = bench_artifact_schema, .read_only = false, .group = group, .risk = artifact_output_risk, .plan = .{ .apply_gated_mutation = "Writes benchmark baselines only with apply=true." } });
 /// Inspect benchmark baseline or history artifacts.
 pub const zig_benchmark_history = tool(.{ .description = "Inspect benchmark baseline or history artifacts.", .input_schema = schema(&.{ .{ "path", "string", false }, .{ "limit", "integer", false } }), .group = group, .plan = .{ .pure_analysis = "Reads benchmark history from workspace artifacts." } });
 /// Compare current benchmark results to a baseline and classify regressions.
@@ -175,7 +178,7 @@ pub const zig_samply_record = tool(.{ .description = "Record or preview a Samply
 /// Summarize Samply or Firefox-profile JSON evidence.
 pub const zig_samply_summary = tool(.{ .description = "Summarize Samply or Firefox-profile JSON evidence.", .input_schema = profile_input_schema, .group = group, .plan = .{ .pure_analysis = "Summarizes supplied profile evidence without invoking a viewer." } });
 /// Import profile JSON into a normalized Samply profile artifact.
-pub const zig_samply_import = tool(.{ .description = "Import profile JSON into a normalized Samply-compatible artifact.", .input_schema = profiler_schema, .read_only = false, .group = group, .risk = artifact_risk, .plan = .{ .apply_gated_mutation = "Writes imported profile artifacts only with apply=true." } });
+pub const zig_samply_import = tool(.{ .description = "Import profile JSON into a normalized Samply-compatible artifact.", .input_schema = profiler_schema, .read_only = false, .group = group, .risk = artifact_output_risk, .plan = .{ .apply_gated_mutation = "Writes imported profile artifacts only with apply=true." } });
 /// Describe and optionally register a Samply profile artifact.
 pub const zig_samply_artifact = tool(.{ .description = "Describe and optionally register a Samply profile artifact.", .input_schema = profile_artifact_schema, .read_only = false, .group = group, .risk = artifact_risk, .plan = .{ .apply_gated_mutation = "Registers profile artifacts only with apply=true." } });
 /// Return a safe plan for opening a profile artifact in an external viewer.
@@ -191,4 +194,4 @@ pub const zig_tracy_artifacts = tool(.{ .description = "Describe and optionally 
 /// Generate Tracy instrumentation hints from static signals and performance evidence.
 pub const zig_tracy_hints = tool(.{ .description = "Generate Tracy instrumentation hints from static signals and performance evidence.", .input_schema = tracy_hints_schema, .group = group, .plan = .{ .pure_analysis = "Produces instrumentation hints without modifying source." } });
 /// Build or preview a performance evidence bundle from supplied coverage, benchmark, and profiler evidence.
-pub const zig_perf_evidence_pack = tool(.{ .description = "Build or preview a performance evidence bundle from supplied coverage, benchmark, and profiler evidence.", .input_schema = schema(&.{ .{ "coverage", "string", false }, .{ "benchmarks", "string", false }, .{ "samply", "string", false }, .{ "tracy", "string", false }, .{ "flamegraph", "string", false }, .{ "validation", "string", false }, .{ "output", "string", false }, .{ "apply", "boolean", false } }), .read_only = false, .group = group, .risk = artifact_risk, .plan = .{ .apply_gated_mutation = "Writes performance evidence bundles only with apply=true." } });
+pub const zig_perf_evidence_pack = tool(.{ .description = "Build or preview a performance evidence bundle from supplied coverage, benchmark, and profiler evidence.", .input_schema = schema(&.{ .{ "coverage", "string", false }, .{ "benchmarks", "string", false }, .{ "samply", "string", false }, .{ "tracy", "string", false }, .{ "flamegraph", "string", false }, .{ "validation", "string", false }, .{ "output", "string", false }, .{ "apply", "boolean", false } }), .read_only = false, .group = group, .risk = artifact_output_risk, .plan = .{ .apply_gated_mutation = "Writes performance evidence bundles only with apply=true." } });

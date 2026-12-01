@@ -18,9 +18,12 @@ pub const backend_apply_risk = types.ToolRisk{ .writes_require_apply = true, .pr
 /// Apply-gated backend run that also writes an artifact: combines
 /// backend_apply_risk with writes_artifacts for tools that capture output files.
 pub const backend_run_risk = types.ToolRisk{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true, .executes_project_code = true, .executes_user_command = true };
+/// backend_run_risk for tools whose artifact goes to a caller-chosen `output`
+/// path, which may replace an existing file.
+pub const backend_run_output_risk = types.ToolRisk{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true, .executes_project_code = true, .executes_user_command = true, .overwrites_files = true };
 /// Apply-gated user command run that writes an artifact but does not require a
 /// named backend binary (e.g. libFuzzer runs the caller-provided command directly).
-pub const command_run_risk = types.ToolRisk{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_project_code = true, .executes_user_command = true };
+pub const command_run_risk = types.ToolRisk{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_project_code = true, .executes_user_command = true, .overwrites_files = true };
 
 /// Shared input schema for tools that parse caller-supplied diagnostic evidence
 /// (text, inline content, workspace path, optional command rerun, target, and a

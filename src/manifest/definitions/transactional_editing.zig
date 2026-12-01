@@ -55,7 +55,7 @@ pub const zigars_patch_session_validate = tool(.{
     .input_schema = schemaWithHints(&.{ .{ "session_id", "string", false }, .{ "changed_files", "string", false }, .{ "diff", "string", false }, .{ "edits", "string", false }, .{ "goal", "string", false }, .{ "mode", "string", false }, .{ "include_semantic", "boolean", false }, .{ "stop_on_failure", "boolean", false }, .{ "apply", "boolean", false }, .{ "output", "string", false }, .{ "timeout_ms", "integer", false } }, &.{ mode_hint, apply_hint }),
     .read_only = false,
     .group = .agent_workflows,
-    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_project_code = true, .executes_backend = true },
+    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_project_code = true, .executes_backend = true, .overwrites_files = true },
     .plan = .{ .dynamic_command = "Delegates to the validation workflow with session-derived changed files when edits are supplied." },
 });
 

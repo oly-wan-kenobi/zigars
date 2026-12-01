@@ -116,7 +116,7 @@ pub const zig_api_baseline_init = tool(.{
     .input_schema = schemaWithHints(&.{ .{ "file", "string", false }, .{ "content", "string", false }, .{ "output", "string", false }, .{ "apply", "boolean", false }, .{ "limit", "integer", false } }, &.{apply_hint}),
     .read_only = false,
     .group = .api_lifecycle,
-    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
+    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .overwrites_files = true },
     .plan = .{ .workspace_artifact = api_plan },
 });
 
@@ -270,7 +270,7 @@ pub const zig_sbom = tool(.{
     .input_schema = schemaWithHints(&.{ .{ "manifest", "string", false }, .{ "output", "string", false }, .{ "apply", "boolean", false } }, &.{apply_hint}),
     .read_only = false,
     .group = .dependency_security,
-    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
+    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .overwrites_files = true },
     .plan = .{ .workspace_artifact = dependency_plan },
 });
 

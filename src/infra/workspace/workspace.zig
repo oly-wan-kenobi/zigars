@@ -5,10 +5,16 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
+const artifact_paths = @import("../../domain/artifact_paths.zig");
+
 /// Errors raised when workspace-relative paths cannot be made safe.
 pub const WorkspaceError = error{
     PathOutsideWorkspace,
     EmptyPath,
+    /// An artifact output resolved to protected source (see
+    /// domain/artifact_paths.zig): a Zig, ZON, or C-family source file outside
+    /// the artifact roots, or anything under `.git/`.
+    ProtectedSourcePath,
 };
 
 /// Owns canonical workspace roots and resolves all file access through them.
@@ -71,6 +77,24 @@ pub const Workspace = struct {
         return resolveOutputInsideRoot(self.allocator, self.io, self.root, path);
     }
 
+    /// Resolves an output path for a generated artifact. Same as
+    /// `resolveOutput`, and additionally rejects a canonical target that is
+    /// protected source with ProtectedSourcePath. The check runs on the
+    /// canonical path, so a symlink or `..` that lands on `src/main.zig` is
+    /// refused as well. Returned slice is allocator-owned.
+    pub fn resolveArtifactOutput(self: Workspace, path: []const u8) ![]const u8 {
+        const resolved = try self.resolveOutput(path);
+        errdefer self.allocator.free(resolved);
+        if (self.isProtectedSource(resolved)) return WorkspaceError.ProtectedSourcePath;
+        return resolved;
+    }
+
+    /// True when the canonical absolute `resolved` path is protected source
+    /// relative to this workspace root.
+    pub fn isProtectedSource(self: Workspace, resolved: []const u8) bool {
+        return artifact_paths.isProtectedSource(self.relative(resolved));
+    }
+
     /// Reads a workspace-relative file with a caller-supplied byte limit.
     ///
     /// The final component is opened relative to the canonicalized parent
@@ -102,11 +126,26 @@ pub const Workspace = struct {
     /// outside-pointing final-component symlink instead of writing through
     /// it. Containment is therefore enforced against the canonical parent
     /// inode rather than a re-walked path string.
+    ///
+    /// This writes source when asked: only apply-gated source mutations may
+    /// call it. Generated output goes through `writeArtifactFile`.
     pub fn writeFile(self: Workspace, io: std.Io, path: []const u8, bytes: []const u8) !void {
-        // Keep this logic centralized so callers observe one consistent behavior path.
         const resolved = try self.resolveOutput(path);
         defer self.allocator.free(resolved);
+        return self.writeResolved(io, resolved, bytes);
+    }
 
+    /// Atomically writes a generated artifact like `writeFile`, but refuses a
+    /// canonical target that is protected source with ProtectedSourcePath.
+    pub fn writeArtifactFile(self: Workspace, io: std.Io, path: []const u8, bytes: []const u8) !void {
+        const resolved = try self.resolveArtifactOutput(path);
+        defer self.allocator.free(resolved);
+        return self.writeResolved(io, resolved, bytes);
+    }
+
+    /// Writes `bytes` to an already-resolved canonical output path.
+    fn writeResolved(self: Workspace, io: std.Io, resolved: []const u8, bytes: []const u8) !void {
+        // Keep this logic centralized so callers observe one consistent behavior path.
         var contained = try openContainedFinalComponent(io, self.root, resolved, true);
         defer contained.parent.close(io);
 

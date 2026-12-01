@@ -248,6 +248,7 @@ pub fn formatValue(allocator: std.mem.Allocator, context: app_context.CoreComman
         .path = rel,
         .bytes = formatted.bytes,
         .provenance = "editing.format.apply.write_source",
+        .intent = .source_mutation,
     });
 
     var obj = std.json.ObjectMap.empty;
@@ -312,6 +313,7 @@ pub fn patchPreviewValue(allocator: std.mem.Allocator, context: app_context.Core
         .path = rel,
         .bytes = content,
         .provenance = "editing.patch_preview.write",
+        .intent = .source_mutation,
     });
 
     var obj = std.json.ObjectMap.empty;
@@ -361,7 +363,7 @@ fn replacementSessionValue(allocator: std.mem.Allocator, context: app_context.Ed
             const snap = try readSnapshot(allocator, context, replacement.file);
             defer snap.deinit(allocator);
             if (!snap.exists or !std.mem.eql(u8, snap.bytes, replacement.content)) {
-                _ = try context.workspace_store.write(.{ .path = snap.file, .bytes = replacement.content, .provenance = tool_name });
+                _ = try context.workspace_store.write(.{ .path = snap.file, .bytes = replacement.content, .provenance = tool_name, .intent = .source_mutation });
             }
         }
     }
@@ -706,7 +708,7 @@ test "replacement sessions apply safe changed files through workspace store" {
 
     try workspace.expectRead(.{ .path = "src/main.zig", .max_bytes = max_session_file_bytes, .provenance = "editing_workflow_snapshot" }, "const old = true;\n");
     try workspace.expectRead(.{ .path = "src/main.zig", .max_bytes = max_session_file_bytes, .provenance = "editing_workflow_snapshot" }, "const old = true;\n");
-    try workspace.expectWrite(.{ .path = "src/main.zig", .bytes = "const new = true;\n", .provenance = "zig_test_edit" }, .{ .bytes_written = "const new = true;\n".len });
+    try workspace.expectWrite(.{ .path = "src/main.zig", .bytes = "const new = true;\n", .provenance = "zig_test_edit", .intent = .source_mutation }, .{ .bytes_written = "const new = true;\n".len });
 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

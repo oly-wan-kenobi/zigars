@@ -380,6 +380,7 @@ fn riskValue(allocator: std.mem.Allocator, spec: ToolMeta) !std.json.Value {
     try obj.put(allocator, "executes_project_code", .{ .bool = risk_value.executes_project_code });
     try obj.put(allocator, "executes_user_command", .{ .bool = risk_value.executes_user_command });
     try obj.put(allocator, "executes_backend", .{ .bool = risk_value.executes_backend });
+    try obj.put(allocator, "overwrites_files", .{ .bool = risk_value.overwrites_files });
     obj_owned = false;
     return .{ .object = obj };
 }

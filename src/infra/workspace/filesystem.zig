@@ -108,12 +108,19 @@ pub const Store = struct {
         return .{ .bytes = bytes, .owns_bytes = true };
     }
 
-    /// Writes bytes through this port implementation.
+    /// Writes bytes through this port implementation. An `.artifact` write
+    /// (the default) is refused with ProtectedSourcePath when its canonical
+    /// target is protected source; only `.source_mutation` writes, which
+    /// usecases issue after their apply gate, may write source files.
     fn write(ptr: *anyopaque, request: ports.WorkspaceWriteRequest) ports.PortError!ports.WorkspaceWriteResult {
         // Keep this logic centralized so callers observe one consistent behavior path.
         const self: *Self = @ptrCast(@alignCast(ptr));
         if (self.isCancelled()) return error.Cancelled;
-        self.workspace.writeFile(self.io, request.path, request.bytes) catch |err| return mapPortError(err);
+        const written = switch (request.intent) {
+            .artifact => self.workspace.writeArtifactFile(self.io, request.path, request.bytes),
+            .source_mutation => self.workspace.writeFile(self.io, request.path, request.bytes),
+        };
+        written catch |err| return mapPortError(err);
         return .{
             .bytes_written = request.bytes.len,
             .replaced_existing = false,
@@ -242,6 +249,7 @@ pub fn mapPortError(err: anyerror) ports.PortError {
         error.Cancelled => error.Cancelled,
         error.PathOutsideWorkspace => error.PathOutsideWorkspace,
         error.EmptyPath => error.EmptyPath,
+        error.ProtectedSourcePath => error.ProtectedSourcePath,
         error.StreamTooLong => error.StreamTooLong,
         error.InvalidArguments => error.InvalidRequest,
         else => error.Unavailable,

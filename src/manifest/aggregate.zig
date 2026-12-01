@@ -151,6 +151,16 @@ fn validateDefinition(comptime name: []const u8, comptime definition: types.Tool
     if (definition.risk.writes_require_apply and !schemaHasApplyBoolean(definition.input_schema)) {
         @compileError(name ++ ": apply-gated tools must declare an `apply` boolean input field");
     }
+    // A writing tool that takes a caller-chosen output path can replace an
+    // existing file there, so it must say so (and is then advertised with
+    // destructiveHint=true). The flag means nothing on a tool that never writes.
+    const writes = definition.risk.writes_artifacts or definition.risk.writes_source;
+    if (writes and schemaHasOutputPath(definition.input_schema) and !definition.risk.overwrites_files) {
+        @compileError(name ++ ": tools that write a caller-chosen output path must set risk.overwrites_files");
+    }
+    if (definition.risk.overwrites_files and !writes) {
+        @compileError(name ++ ": overwrites_files requires writes_artifacts or writes_source");
+    }
     switch (definition.plan) {
         .apply_gated_mutation => {
             if (!definition.risk.writes_require_apply or !definition.risk.preview_by_default) {
@@ -187,6 +197,20 @@ fn validateDefinition(comptime name: []const u8, comptime definition: types.Tool
 fn schemaHasApplyBoolean(comptime input_schema: types.tooling.SchemaSpec) bool {
     inline for (input_schema.fields) |field| {
         if (std.mem.eql(u8, field[0], "apply") and std.mem.eql(u8, field[1], "boolean")) return true;
+    }
+    return false;
+}
+
+/// Returns whether a schema declares a caller-chosen output path: a field
+/// whose resolved hint has path_kind "output_path" (the default for `output`),
+/// or the flamegraph diff `intermediate` file.
+fn schemaHasOutputPath(comptime input_schema: types.tooling.SchemaSpec) bool {
+    inline for (input_schema.fields) |field| {
+        if (std.mem.eql(u8, field[0], "intermediate")) return true;
+        const hint = types.tooling.hintFor(input_schema, field);
+        if (hint.path_kind) |kind| {
+            if (std.mem.eql(u8, kind, "output_path")) return true;
+        }
     }
     return false;
 }
