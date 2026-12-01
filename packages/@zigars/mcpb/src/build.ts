@@ -366,7 +366,7 @@ function manifestFor(target: TargetConfig, version: string): Manifest {
       zig_path: {
         type: "file",
         title: "Zig executable",
-        description: "Path to the zig executable (Zig 0.16.0), for example /opt/homebrew/bin/zig, /usr/local/bin/zig, or C:\\zig\\zig.exe. Claude Desktop started from the Dock, Finder, or Start menu usually does not see your shell PATH, so choose the binary here. Keep the default `zig` only if zig is on the PATH Claude Desktop sees.",
+        description: "Path to the zig executable (Zig 0.17.1 recommended; projects on Zig 0.16.x are also supported), for example /opt/homebrew/bin/zig, /usr/local/bin/zig, or C:\\zig\\zig.exe. Claude Desktop started from the Dock, Finder, or Start menu usually does not see your shell PATH, so choose the binary here. Keep the default `zig` only if zig is on the PATH Claude Desktop sees.",
         required: false,
         default: "zig",
       },
@@ -486,7 +486,7 @@ async function writeStageFiles(stageDir: string, target: TargetConfig, version: 
     "During installation, choose the Zig project directory that zigars should serve.",
     "zigars refuses to start on your home directory, a directory that contains it, or a drive root.",
     "",
-    "Zig 0.16.0 is required. Claude Desktop launched from the Dock, Finder, or Start menu usually does not inherit your shell PATH, so set \"Zig executable\" to the full path of zig (for example /opt/homebrew/bin/zig or C:\\zig\\zig.exe) unless zig is on the PATH Claude Desktop sees.",
+    "Zig 0.17.1 is recommended, and projects on Zig 0.16.x are also supported. Claude Desktop launched from the Dock, Finder, or Start menu usually does not inherit your shell PATH, so set \"Zig executable\" to the full path of zig (for example /opt/homebrew/bin/zig or C:\\zig\\zig.exe) unless zig is on the PATH Claude Desktop sees.",
     "",
     "\"Tool profile\" selects core (default: build, test, format, ZLS, docs, and agent workflow tools) or full (every zigars tool).",
     "",

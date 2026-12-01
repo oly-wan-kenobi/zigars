@@ -26,10 +26,11 @@ The project is primarily Zig:
 
 ## Required Toolchain
 
-- Use Zig `0.16.0`.
-- Optional local backends include ZLS `0.16.0`, ZLint, zwanzig, zflame, and
-  diff-folded. Treat them as optional unless the task specifically requires
-  backend-backed behavior.
+- Use Zig `0.17.1` to build; supported project toolchains: Zig `0.16.x` and
+  `0.17.x`.
+- Optional local backends include ZLS (`0.17.0` for Zig 0.17.x, `0.16.1` for
+  Zig 0.16.x), ZLint, zwanzig, zflame, and diff-folded. Treat them as optional
+  unless the task specifically requires backend-backed behavior.
 - For the npm shim, use Bun or Node.js 18+ as appropriate for the package
   scripts.
 

@@ -33,7 +33,11 @@ rejected when `linked-dir` is a symlink outside the workspace.
 ## ZLS Tools Are Unavailable
 
 Run `zigars_doctor` and `zig_version`. Confirm `zls_path` points to a ZLS build
-compatible with the configured Zig version. `zigars_doctor` also reports the
+on the configured Zig's release line: ZLS tracks Zig by major.minor, so ZLS
+0.17.x pairs with Zig 0.17.x and ZLS 0.16.x with Zig 0.16.x. zigars passes an
+absolute `--zig-path` to ZLS as `zig_exe_path`; with a bare `zig`, ZLS uses the
+first `zig` on its own `PATH`, which can be a different release than the one
+zigars runs. `zigars_doctor` also reports the
 configured ZLint, zwanzig, zflame, and diff-folded backend paths for support
 logs.
 Command-backed tools such as `zig_check`, `zig_build`, and `zig_test` continue
@@ -52,7 +56,8 @@ For project-level version mismatches, call `zig_toolchain_resolve`. It inspects
 versions, and common managers such as mise, asdf, zvm, and zigup.
 
 Use `zig_zls_match_check` when you need a focused compatibility result for the
-configured Zig and ZLS paths. Use `zig_toolchain_pin` to preview or write
+configured Zig and ZLS paths; its `pairing` object names the expected ZLS line
+and the ZLS release zigars CI validates with that Zig. Use `zig_toolchain_pin` to preview or write
 `.zigars/toolchain.json`, then `zig_toolchain_pin_check` to compare that pin with
 the current environment. If ZVM is the project-approved manager,
 `zigars_zvm_install_plan` and `zigars_zvm_switch_plan` return explicit commands;

@@ -125,7 +125,8 @@ The full tool list and schemas are available from MCP `tools/list` and
 | npm/npx | bundled with Node | Use `npx -y @zigars/mcp@0.2.0 ...` when Bun is not available. |
 | Yarn | 4 with `dlx` | Use `yarn dlx -p @zigars/mcp@0.2.0 zigars-mcp ...`. |
 | pnpm | 10 or newer | Use `pnpm dlx --package @zigars/mcp@0.2.0 zigars-mcp ...`. |
-| Zig | `0.16.0` | Put `zig` on `PATH` or pass `--zig-path`. |
+| Zig | `0.16.x` or `0.17.x` | Zig `0.17.1` is recommended; projects on Zig `0.16.x` remain supported. Put `zig` on `PATH` or pass `--zig-path`. |
+| ZLS (optional) | Zig's release line | ZLS `0.17.0` with Zig 0.17.x, ZLS `0.16.1` with Zig 0.16.x; pass `--zls-path`. |
 | MCP client | stdio support | Cursor, VS Code, Cline, Codex, Claude Code, Gemini CLI, opencode, Kimi, and generic clients can use this command shape. |
 
 | Host | Release archive |

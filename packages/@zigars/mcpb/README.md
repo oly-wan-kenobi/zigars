@@ -36,7 +36,7 @@ and asks the user for:
 | Key | Type | Required | Default | Purpose |
 |---|---|---|---|---|
 | `workspace` | directory | yes | none | The Zig project to serve. There is deliberately no default: a `${HOME}` default would make the whole home directory, including SSH keys and dotfiles, the zigars sandbox. The server also refuses to start on the home directory, a directory that contains it, or a drive root. |
-| `zig_path` | file | no | `zig` | Zig `0.16.0` executable. Claude Desktop launched from the Dock, Finder, or Start menu usually does not inherit the shell `PATH`, so users whose zig comes from Homebrew, a version manager, or a manual install should pick the binary (for example `/opt/homebrew/bin/zig` or `C:\zig\zig.exe`). The default `zig` looks it up on the `PATH` Claude Desktop sees. |
+| `zig_path` | file | no | `zig` | Zig `0.17.1` executable (projects on Zig `0.16.x` are also supported). Claude Desktop launched from the Dock, Finder, or Start menu usually does not inherit the shell `PATH`, so users whose zig comes from Homebrew, a version manager, or a manual install should pick the binary (for example `/opt/homebrew/bin/zig` or `C:\zig\zig.exe`). The default `zig` looks it up on the `PATH` Claude Desktop sees. |
 | `profile` | string | no | `core` | `core` registers the everyday build, test, format, ZLS, docs, and agent workflow tools; `full` registers every tool. zigars refuses any other value at startup. |
 
 An MCPB host passes an unset `${user_config.<key>}` through as that literal

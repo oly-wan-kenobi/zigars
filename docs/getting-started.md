@@ -20,8 +20,9 @@ npx -y @zigars/mcp@0.2.0 --workspace /absolute/path/to/zig/project
 
 Most MCP clients need those command and argument values in their own
 configuration format. The npm shim adds `--transport stdio` unless you pass a
-transport yourself. Zig `0.16.0` must be available on `PATH` or passed with
-`--zig-path`. If `build.zig.zon` declares `minimum_zig_version`, startup emits a
+transport yourself. Zig `0.17.1` (recommended) or a Zig `0.16.x` release
+must be available on `PATH` or passed with `--zig-path`; zigars supports
+projects on Zig 0.16.x and 0.17.x. If `build.zig.zon` declares `minimum_zig_version`, startup emits a
 stderr warning when the configured Zig cannot be confirmed compatible.
 
 ## First Verification Calls

@@ -10,7 +10,12 @@ projects. Do not add AI code-generation behavior to the server itself.
 
 ## Development Setup
 
-Install Zig 0.16.0 and, optionally, matching ZLS 0.16.0.
+Install Zig 0.17.1 to build zigars (build.zig.zon declares
+`minimum_zig_version = "0.17.0"`) and, optionally, the matching ZLS 0.17.0.
+zigars still supports projects on Zig 0.16.x at runtime; to exercise that
+support window locally, run `.github/scripts/real-zls-conformance.sh` with
+`ZIGARS_ZIG_PATH` pointing at a Zig 0.16.0 binary and ZLS 0.16.1 (see
+[docs/backends.md](docs/backends.md#zig-and-zls-release-lines)).
 
 ```sh
 zig build test

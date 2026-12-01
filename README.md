@@ -12,7 +12,8 @@
 [![Release Date](https://img.shields.io/github/release-date/oly-wan-kenobi/zigars)](https://github.com/oly-wan-kenobi/zigars/releases)
 [![License: MIT](https://img.shields.io/github/license/oly-wan-kenobi/zigars)](https://github.com/oly-wan-kenobi/zigars/blob/main/LICENSE)
 [![Language](https://img.shields.io/github/languages/top/oly-wan-kenobi/zigars)](https://github.com/oly-wan-kenobi/zigars)
-[![Zig 0.16.0](https://img.shields.io/badge/Zig-0.16.0-f7a41d?logo=zig&logoColor=white)](https://ziglang.org/)
+[![Zig 0.17.1](https://img.shields.io/badge/Zig-0.17.1-f7a41d?logo=zig&logoColor=white)](https://ziglang.org/)
+[![Zig projects 0.16.x and 0.17.x](https://img.shields.io/badge/Zig_projects-0.16.x_%7C_0.17.x-f7a41d?logo=zig&logoColor=white)](docs/backends.md#zig-and-zls-release-lines)
 
 [![MCP Server](https://img.shields.io/badge/MCP-server-5b5bd6)](https://modelcontextprotocol.io/)
 [![Coverage: KCov](https://img.shields.io/badge/coverage-kcov-4c1)](https://github.com/SimonKagstrom/kcov)
@@ -55,7 +56,8 @@ npx -y @zigars/mcp@0.2.0 --workspace /absolute/path/to/zig/project
 Minimum prerequisites:
 
 - Bun 1.3 or newer, or Node.js 18 or newer with npm/npx, Yarn dlx, or pnpm dlx
-- Zig `0.16.0` available on `PATH` or passed with `--zig-path`
+- Zig `0.17.1` (recommended) or a Zig `0.16.x` release on `PATH` or passed
+  with `--zig-path`; zigars supports projects on Zig 0.16.x and 0.17.x
 - A supported host release asset: Linux x64/arm64, macOS x64/arm64, or Windows
   x64/arm64
 - An MCP client that can launch a stdio server
@@ -204,7 +206,7 @@ The install dialog asks for:
 | Setting | Default | Notes |
 |---|---|---|
 | Zig workspace | none (required) | Pick the Zig project directory itself. zigars refuses to start on your home directory, a directory that contains it, or a drive root. |
-| Zig executable | `zig` | Zig `0.16.0`. Claude Desktop launched from the Dock, Finder, or Start menu usually does not see your shell `PATH`, so pick the zig binary (for example `/opt/homebrew/bin/zig` or `C:\zig\zig.exe`) unless zig is on the `PATH` Claude Desktop sees. |
+| Zig executable | `zig` | Zig `0.17.1` (projects on Zig `0.16.x` are also supported). Claude Desktop launched from the Dock, Finder, or Start menu usually does not see your shell `PATH`, so pick the zig binary (for example `/opt/homebrew/bin/zig` or `C:\zig\zig.exe`) unless zig is on the `PATH` Claude Desktop sees. |
 | Tool profile | `core` | `core` registers the everyday build, test, format, ZLS, docs, and agent workflow tools; `full` registers every tool. |
 
 Optional backends such as ZLS can be configured through the npm shim or a
@@ -212,8 +214,8 @@ direct binary setup when needed.
 
 ## Status
 
-`zigars` is ready for public use with Zig 0.16.0 over stdio and local HTTP MCP
-transports. Major feature areas are documented against the clean A rubric in
+`zigars` is ready for public use over stdio and local HTTP MCP transports. It
+is built with Zig 0.17.1 and supports projects on Zig 0.16.x and 0.17.x. Major feature areas are documented against the clean A rubric in
 [docs/maturity.md](docs/maturity.md), and the release-facing trust checklist is
 kept in [docs/trust.md](docs/trust.md). A release should claim clean A only from
 a clean-tree `Release Readiness` evidence package for the exact tagged commit.
@@ -244,9 +246,12 @@ Known limitations:
 
 ## Requirements
 
-- Zig `0.16.0`
+- Zig `0.17.1` to build zigars from source; at runtime zigars drives projects
+  on Zig `0.16.x` and `0.17.x` through `--zig-path`
 - An MCP client that supports stdio servers
-- Optional: `zls` `0.16.0` for language-server-backed tools
+- Optional: `zls` on the project Zig's release line for language-server-backed
+  tools: ZLS `0.17.0` with Zig 0.17.x, ZLS `0.16.1` with Zig 0.16.x (ZLS tracks
+  Zig by major.minor; zigars hands an absolute `--zig-path` to ZLS)
 - Optional: `zlint` for ZLint-backed diagnostics, AST reference evidence,
   apply-gated fixes, rules when exposed by the installed binary, and SARIF
   conversion
@@ -266,8 +271,12 @@ and runtime diagnostic backend paths are supplied per tool call.
 Release candidates that claim real optional-backend coverage should also run the
 manual `Release Readiness` workflow with the exact backend versions, clean-tree
 source metadata, and generated backend compatibility matrix. Maintainers can use
-the repo-pinned setup in `tools/real_backend_pins.json` through
-`.github/scripts/setup-real-backends.sh`.
+the repo-pinned setup in `tools/release/real_backend_pins.json` (ZLS 0.17.0 and
+0.16.1, zwanzig, zflame, diff-folded) through
+`.github/scripts/setup-real-backends.sh`. The `ZLS Conformance` workflow runs
+on every push and pull request with those pinned ZLS releases: a Zig 0.17.1
+lane with ZLS 0.17.0 and a support-window lane where the Zig 0.17.1-built
+zigars drives a Zig 0.16.0 project with ZLS 0.16.1.
 
 ## Install
 
@@ -303,7 +312,8 @@ pnpm add -g @zigars/mcp@0.2.0
 zigars-mcp --workspace /absolute/path/to/zig/project
 ```
 
-Build from source:
+Build from source (requires Zig 0.17.1; build.zig.zon declares
+`minimum_zig_version = "0.17.0"`):
 
 ```sh
 git clone https://github.com/oly-wan-kenobi/zigars.git

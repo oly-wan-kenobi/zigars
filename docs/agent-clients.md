@@ -239,6 +239,9 @@ client's behavior.
 - Restart the client after changing MCP config so it refreshes `tools/list`.
 - Use absolute paths for `zigars`, `zig`, `zls`, and optional backends when the
   client process does not inherit an interactive shell environment.
+- Keep `--zls-path` on the `--zig-path` release line: ZLS 0.17.x with Zig
+  0.17.x, ZLS 0.16.x with Zig 0.16.x. zigars supports projects on both lines;
+  `zig_zls_match_check` confirms the pairing.
 - Call `zigars_workspace_info` first when paths resolve unexpectedly.
 - Call `zigars_doctor {"probe_backends":true,"timeout_ms":1000}` when backend
   tools are missing or executable paths are unclear.
