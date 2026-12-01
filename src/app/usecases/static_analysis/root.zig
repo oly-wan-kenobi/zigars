@@ -1,6 +1,6 @@
 //! Facade for the static-analysis use cases: re-exports the source-summary, lint,
 //! semantic-index, workspace-scan, project-value, agent-ergonomics, developer-pain,
-//! and layout-probe modules, and aggregates their tests. Membership only; no logic.
+//! layout-probe, and toolchain-awareness modules, and aggregates their tests. Membership only; no logic.
 pub const source_summary = @import("source_summary.zig");
 pub const lint_intelligence = @import("lint_intelligence.zig");
 pub const semantic_index = @import("semantic_index.zig");
@@ -9,6 +9,7 @@ pub const project_values = @import("project_values.zig");
 pub const agent_ergonomics = @import("agent_ergonomics.zig");
 pub const developer_pain = @import("developer_pain.zig");
 pub const layout_probes = @import("layout_probes.zig");
+pub const toolchain_awareness = @import("toolchain_awareness.zig");
 
 test {
     _ = source_summary;
@@ -19,6 +20,8 @@ test {
     _ = agent_ergonomics;
     _ = developer_pain;
     _ = layout_probes;
+    _ = toolchain_awareness;
+    _ = @import("toolchain_awareness_tests.zig");
     _ = @import("lint_intelligence_tests.zig");
     _ = @import("source_summary_tests.zig");
     _ = @import("semantic_index_tests.zig");

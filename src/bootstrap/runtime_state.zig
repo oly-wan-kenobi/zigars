@@ -10,6 +10,7 @@ const logging = @import("../infra/observability/logging.zig");
 const observability = @import("../infra/observability/state.zig");
 const runtime_ux = @import("../infra/runtime_ux/state.zig");
 const static_cache = @import("../infra/backends/static_cache.zig");
+const version_cache = @import("../infra/toolchain/version_cache.zig");
 const workspace_mod = @import("../infra/workspace/workspace.zig");
 const zls_session = @import("../infra/zls/session.zig");
 
@@ -41,6 +42,9 @@ pub const App = struct {
     backend_probe_cache: BackendProbeCache = .{},
     analysis_cache: static_cache.State = .{},
     semantic_index_cache: static_cache.State = .{},
+    /// Cached `zig version` of the configured Zig, keyed by zig path, PATH,
+    /// and executable identity (see src/infra/toolchain/version_cache.zig).
+    toolchain_version_cache: version_cache.State = .{},
     observability: observability.State = .{},
     runtime_ux: runtime_ux.State = .{},
     protocol_client: ?app_ports.ProtocolClient = null,
@@ -57,6 +61,7 @@ pub const App = struct {
     pub fn deinit(self: *App) void {
         self.analysis_cache.deinit(self.allocator);
         self.semantic_index_cache.deinit(self.allocator);
+        self.toolchain_version_cache.deinit(self.allocator);
         self.zls.deinit(self.allocator);
         if (self.child_env) |*env| env.deinit();
         self.config.deinit(self.allocator);
@@ -65,5 +70,12 @@ pub const App = struct {
     /// Borrowed child environments for spawned commands, or null when unset.
     pub fn childEnv(self: *const App) ?*const child_env_mod.ChildEnv {
         return if (self.child_env) |*env| env else null;
+    }
+
+    /// PATH that managed child processes resolve a bare `zig` against, or
+    /// null when no child environment was built (tests).
+    pub fn managedPath(self: *const App) ?[]const u8 {
+        const env = self.childEnv() orelse return null;
+        return env.allowlist_map.get("PATH");
     }
 };

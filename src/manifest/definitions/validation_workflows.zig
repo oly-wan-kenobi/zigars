@@ -32,7 +32,8 @@ pub const zig_impact_semantic = tool(.{
     .input_schema = schema(&.{ .{ "files", "string", false }, .{ "symbols", "string", false }, .{ "diff", "string", false }, .{ "limit", "integer", false }, .{ "refresh", "boolean", false } }),
     .read_only = true,
     .group = .static_analysis,
-    .plan = .{ .pure_analysis = "Reads parser-backed semantic index evidence and returns advisory impact/test guidance without executing commands." },
+    .risk = .{ .executes_backend = true },
+    .plan = .{ .dynamic_command = "Reads parser-backed semantic index evidence and returns advisory impact/test guidance without running builds or tests." ++ types.parser_toolchain_plan_note },
     .static_analysis_tier = .parser_backed,
 });
 
@@ -42,7 +43,8 @@ pub const zig_test_select_semantic = tool(.{
     .input_schema = schema(&.{ .{ "files", "string", false }, .{ "symbols", "string", false }, .{ "diff", "string", false }, .{ "limit", "integer", false }, .{ "refresh", "boolean", false } }),
     .read_only = true,
     .group = .static_analysis,
-    .plan = .{ .pure_analysis = "Reads parser-backed semantic index evidence and recommends commands; it does not run selected tests." },
+    .risk = .{ .executes_backend = true },
+    .plan = .{ .dynamic_command = "Reads parser-backed semantic index evidence and recommends commands; it does not run selected tests." ++ types.parser_toolchain_plan_note },
     .static_analysis_tier = .parser_backed,
 });
 

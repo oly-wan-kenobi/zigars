@@ -18,7 +18,11 @@ pub fn expectToolListContracts(client: anytype, tools: []const u8) !void {
     // clients do not auto-approve process execution.
     try client.expectToolSchemaPath(tools, "zigars_zvm_probe", "annotations.readOnlyHint", .{ .bool = false });
     try client.expectToolSchemaPath(tools, "zigars_zvm_probe", "annotations.idempotentHint", .{ .bool = true });
-    try client.expectToolSchemaPath(tools, "zig_ast_imports", "annotations.readOnlyHint", .{ .bool = true });
+    // Parser-backed tools may run `zig version` and, on a parser/toolchain
+    // release mismatch, `zig ast-check`; heuristic scans spawn nothing.
+    try client.expectToolSchemaPath(tools, "zig_ast_imports", "annotations.readOnlyHint", .{ .bool = false });
+    try client.expectToolSchemaPath(tools, "zig_ast_imports", "annotations.idempotentHint", .{ .bool = true });
+    try client.expectToolSchemaPath(tools, "zig_decl_summary", "annotations.readOnlyHint", .{ .bool = true });
 }
 
 /// Pipelines a cancellable `tools/call` and a `ping` without waiting in

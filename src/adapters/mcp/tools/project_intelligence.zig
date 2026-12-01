@@ -13,6 +13,7 @@ const app_context = @import("../../../app/context.zig");
 const manifest = @import("../../../manifest/mod.zig");
 const ports = @import("../../../app/ports.zig");
 const project_intelligence = @import("../../../app/usecases/validation/project_intelligence.zig");
+const toolchain_awareness = @import("../../../app/usecases/static_analysis/toolchain_awareness.zig");
 const workflows = @import("../../../app/usecases/validation/workflows.zig");
 const mcp_errors = @import("../errors.zig");
 const mcp_result = @import("../result.zig");
@@ -117,7 +118,15 @@ fn semanticTool(allocator: std.mem.Allocator, context: app_context.ProjectIntell
         pi.testSelectSemanticValue(allocator, context, request)
     else
         pi.semanticImpactValue(allocator, context, request, tool_name);
-    return structured(allocator, tool_name, "semantic_impact", result);
+    var value = result catch |err| return workflowError(allocator, tool_name, "semantic_impact", err);
+    defer deinitTopLevel(allocator, &value);
+    // Parser-backed evidence: stamp parser/toolchain metadata and, on a
+    // release mismatch, cross-check a bounded workspace sample.
+    switch (value) {
+        .object => |*obj| toolchain_awareness.stamp(allocator, obj, toolchain_awareness.fromProjectIntelligence(context), .workspace) catch return error.OutOfMemory,
+        else => {},
+    }
+    return mcp_result.structured(allocator, value);
 }
 
 /// Handles MCP `zigars_validation_plan` requests by delegating to app logic and shaping owned results/errors.

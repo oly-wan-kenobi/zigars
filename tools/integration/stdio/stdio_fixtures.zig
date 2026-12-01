@@ -362,6 +362,7 @@ const StdioClient = struct {
         const workspace_info = try self.callTool("zigars_workspace_info", "{}");
         defer self.allocator.free(workspace_info);
         if (std.mem.indexOf(u8, workspace_info, "\"diff_folded\"") == null) return error.AssertionFailed;
+        try self.expectPathString(workspace_info, "toolchain.supported_window.0", "0.16.x");
 
         // A per-call timeout above the advertised one-hour maximum is a structured argument error.
         const over_max = try self.callTool("zig_check", "{\"file\":\"src/main.zig\",\"timeout_ms\":3600001}");

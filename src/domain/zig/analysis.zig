@@ -152,6 +152,16 @@ pub fn parseSourceSummary(allocator: std.mem.Allocator, file: []const u8, conten
     };
 }
 
+/// Parses `contents` with the in-process `std.zig.Ast` and returns the number
+/// of syntax errors; zero means this parser release accepts the source.
+pub fn syntaxErrorCount(allocator: std.mem.Allocator, contents: []const u8) !usize {
+    var tree = try parseAst(allocator, contents);
+    const parsed_source = tree.source;
+    defer allocator.free(parsed_source);
+    defer tree.deinit(allocator);
+    return tree.errors.len;
+}
+
 /// Scans source text for top-level-looking declarations without parsing Zig.
 pub fn heuristicDeclarations(allocator: std.mem.Allocator, contents: []const u8) !DeclarationList {
     // Keep this logic centralized so callers observe one consistent behavior path.

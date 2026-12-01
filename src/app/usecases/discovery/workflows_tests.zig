@@ -681,3 +681,51 @@ test "tool plan reports typed policies for non exact manifest entries" {
     try std.testing.expectEqual(@as(usize, 1), unsupported.object.get("supported_tools").?.array.items.len);
     try std.testing.expectEqualStrings("zig_build", unsupported.object.get("supported_tools").?.array.items[0].string);
 }
+
+test "doctor and workspace info expose the parser/toolchain comparison" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    // Without probe_backends the doctor reads the version cache only.
+    var mismatched: fakes.FakeToolchainVersion = .{ .parser_version = "0.17.1", .version = "0.16.0" };
+    const doctor = try workflows.doctorValue(allocator, .{
+        .workspace = .{ .root = "/workspace", .cache_root = "/workspace/.zigars-cache" },
+        .ports = .{ .toolchain_version = mismatched.port() },
+    }, false, 100);
+    try std.testing.expectEqual(@as(usize, 0), mismatched.probe_calls);
+    try std.testing.expectEqual(@as(usize, 1), mismatched.cached_only_calls);
+    try std.testing.expect(doctor.object.get("toolchain_mismatch").?.bool);
+    const toolchain = doctor.object.get("toolchain").?.object;
+    try std.testing.expectEqualStrings("0.17.1", toolchain.get("parser_zig_version").?.string);
+    try std.testing.expectEqualStrings("0.16.0", toolchain.get("project_zig_version").?.string);
+    try std.testing.expectEqualStrings("0.16.x", toolchain.get("supported_window").?.array.items[0].string);
+    const check = findCheck(doctor.object.get("checks").?.array.items, "parser_toolchain").?.object;
+    try std.testing.expect(!check.get("ok").?.bool);
+    try std.testing.expectEqualStrings("mismatch", check.get("status").?.string);
+    try std.testing.expect(std.mem.indexOf(u8, check.get("resolution").?.string, "drop one confidence tier") != null);
+
+    // A matching project, with an out-of-window release called out.
+    var newer: fakes.FakeToolchainVersion = .{ .parser_version = "0.18.0", .version = "0.18.2" };
+    const outside = try workflows.doctorValue(allocator, .{ .ports = .{ .toolchain_version = newer.port() } }, true, 100);
+    try std.testing.expectEqual(@as(usize, 1), newer.probe_calls);
+    const outside_check = findCheck(outside.object.get("checks").?.array.items, "parser_toolchain").?.object;
+    try std.testing.expect(outside_check.get("ok").?.bool);
+    try std.testing.expectEqualStrings("match", outside_check.get("status").?.string);
+    try std.testing.expect(std.mem.indexOf(u8, outside_check.get("resolution").?.string, "outside the supported window") != null);
+
+    // No probe port: the project version is unknown and `ok` is null.
+    const unknown = try workflows.doctorValue(allocator, .{}, false, 100);
+    const unknown_check = findCheck(unknown.object.get("checks").?.array.items, "parser_toolchain").?.object;
+    try std.testing.expect(unknown_check.get("ok").? == .null);
+    try std.testing.expectEqualStrings("unknown", unknown_check.get("status").?.string);
+    try std.testing.expect(!unknown.object.get("toolchain_mismatch").?.bool);
+
+    // Workspace info never probes.
+    var cached: fakes.FakeToolchainVersion = .{ .parser_version = "0.17.1", .version = "0.17.0" };
+    const info = try workflows.workspaceInfoValue(allocator, .{ .ports = .{ .toolchain_version = cached.port() } });
+    try std.testing.expectEqual(@as(usize, 0), cached.probe_calls);
+    try std.testing.expect(!info.object.get("toolchain_mismatch").?.bool);
+    try std.testing.expect(info.object.get("toolchain").?.object.get("match").?.bool);
+    try std.testing.expectEqualStrings("cached", info.object.get("toolchain").?.object.get("version_lookup").?.string);
+}

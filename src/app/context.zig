@@ -166,6 +166,7 @@ pub const PortSet = struct {
     analysis_cache: ?ports.StaticCache = null,
     semantic_index_cache: ?ports.StaticCache = null,
     toolchain_env: ?ports.ToolchainEnv = null,
+    toolchain_version: ?ports.ToolchainVersionProbe = null,
     docs_scanner: ?ports.DocsScanner = null,
     zls_gateway: ?ports.ZlsGateway = null,
     backend_probe: ?ports.BackendProbe = null,
@@ -187,6 +188,7 @@ pub const PortSet = struct {
             self.analysis_cache != null or
             self.semantic_index_cache != null or
             self.toolchain_env != null or
+            self.toolchain_version != null or
             self.docs_scanner != null or
             self.zls_gateway != null or
             self.backend_probe != null or
@@ -410,6 +412,9 @@ pub const StaticAnalysisContext = struct {
     workspace_scanner: ports.WorkspaceScanner,
     analysis_cache: ?ports.StaticCache = null,
     semantic_index_cache: ?ports.StaticCache = null,
+    /// Cached project `zig version` lookup for parser/toolchain mismatch
+    /// reporting; absent means the project version is unknown.
+    toolchain_version: ?ports.ToolchainVersionProbe = null,
     observability: ?ports.ObservabilitySink = null,
 };
 
@@ -421,6 +426,8 @@ pub const ReleaseDocsContext = struct {
     workspace_store: ports.WorkspaceStore,
     toolchain_env: ports.ToolchainEnv,
     docs_scanner: ports.DocsScanner,
+    /// Cached project `zig version` lookup for parser/toolchain mismatch reporting.
+    toolchain_version: ?ports.ToolchainVersionProbe = null,
     observability: ?ports.ObservabilitySink = null,
 };
 
@@ -451,6 +458,8 @@ pub const RuntimeUxContext = struct {
     runtime_session: ports.RuntimeSession,
     tool_catalog: ?ports.ToolCatalog = null,
     tool_manifest: ?ports.ToolManifestCatalog = null,
+    /// Cached project `zig version` lookup; resource reads use it cache-only.
+    toolchain_version: ?ports.ToolchainVersionProbe = null,
     observability: ?ports.ObservabilitySink = null,
 };
 
@@ -477,6 +486,8 @@ pub const ProjectIntelligenceContext = struct {
     analysis_cache: ?ports.StaticCache = null,
     semantic_index_cache: ?ports.StaticCache = null,
     clock_and_ids: ports.ClockAndIds,
+    /// Cached project `zig version` lookup for parser/toolchain mismatch reporting.
+    toolchain_version: ?ports.ToolchainVersionProbe = null,
     observability: ?ports.ObservabilitySink = null,
     protocol_client: ?ports.ProtocolClient = null,
 
@@ -492,6 +503,7 @@ pub const ProjectIntelligenceContext = struct {
             .workspace_scanner = self.workspace_scanner,
             .analysis_cache = self.analysis_cache,
             .semantic_index_cache = self.semantic_index_cache,
+            .toolchain_version = self.toolchain_version,
             .observability = self.observability,
         };
     }
@@ -766,6 +778,7 @@ pub const Context = struct {
             .workspace_scanner = try self.requireWorkspaceScanner(),
             .analysis_cache = self.ports.analysis_cache,
             .semantic_index_cache = self.ports.semantic_index_cache,
+            .toolchain_version = self.ports.toolchain_version,
             .observability = self.ports.observability,
         };
     }
@@ -780,6 +793,7 @@ pub const Context = struct {
             .workspace_store = try self.requireWorkspace(),
             .toolchain_env = try self.requireToolchainEnv(),
             .docs_scanner = try self.requireDocsScanner(),
+            .toolchain_version = self.ports.toolchain_version,
             .observability = self.ports.observability,
         };
     }
@@ -816,6 +830,7 @@ pub const Context = struct {
             .runtime_session = try self.requireRuntimeSession(),
             .tool_catalog = self.ports.tool_catalog,
             .tool_manifest = self.ports.tool_manifest,
+            .toolchain_version = self.ports.toolchain_version,
             .observability = self.ports.observability,
         };
     }
@@ -848,6 +863,7 @@ pub const Context = struct {
             .analysis_cache = self.ports.analysis_cache,
             .semantic_index_cache = self.ports.semantic_index_cache,
             .clock_and_ids = self.ports.clock_and_ids orelse return ContextError.MissingPort,
+            .toolchain_version = self.ports.toolchain_version,
             .observability = self.ports.observability,
             .protocol_client = self.ports.protocol_client,
         };

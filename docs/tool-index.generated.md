@@ -504,9 +504,9 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_api_check`: `pure_analysis` read-only analysis
 - `zig_api_diff_baseline`: `pure_analysis` read-only analysis
 - `zig_api_docs_diff`: `pure_analysis` read-only analysis
-- `zig_ast_decl_summary`: `pure_analysis` read-only analysis
-- `zig_ast_imports`: `pure_analysis` read-only analysis
-- `zig_ast_tests`: `pure_analysis` read-only analysis
+- `zig_ast_decl_summary`: `dynamic_command` runtime-dependent backend plan
+- `zig_ast_imports`: `dynamic_command` runtime-dependent backend plan
+- `zig_ast_tests`: `dynamic_command` runtime-dependent backend plan
 - `zig_autodoc_ingest`: `pure_analysis` read-only analysis
 - `zig_bench_baseline`: `apply_gated_mutation` preview/apply mutation
 - `zig_bench_compare`: `pure_analysis` read-only analysis
@@ -596,7 +596,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_heaptrack_run`: `apply_gated_mutation` preview/apply mutation
 - `zig_heaptrack_summary`: `pure_analysis` read-only analysis
 - `zig_hover`: `zls_request` `textDocument/hover`
-- `zig_impact_semantic`: `pure_analysis` read-only analysis
+- `zig_impact_semantic`: `dynamic_command` runtime-dependent backend plan
 - `zig_import_cycles`: `pure_analysis` read-only analysis
 - `zig_import_graph`: `pure_analysis` read-only analysis
 - `zig_import_resolve`: `pure_analysis` read-only analysis
@@ -621,7 +621,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_matrix_check`: `dynamic_command` runtime-dependent backend plan
 - `zig_memory_layout`: `dynamic_command` runtime-dependent backend plan
 - `zig_microzig_plan`: `pure_analysis` read-only analysis
-- `zig_module_surface`: `pure_analysis` read-only analysis
+- `zig_module_surface`: `dynamic_command` runtime-dependent backend plan
 - `zig_move_decl`: `apply_gated_mutation` preview/apply mutation
 - `zig_objdump_summary`: `apply_gated_mutation` preview/apply mutation
 - `zig_organize_imports`: `apply_gated_mutation` preview/apply mutation
@@ -658,11 +658,11 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_sbom`: `workspace_artifact` explicit workspace artifact
 - `zig_scip_export`: `workspace_artifact` explicit workspace artifact
 - `zig_semantic_callers`: `pure_analysis` read-only analysis
-- `zig_semantic_decl`: `pure_analysis` read-only analysis
-- `zig_semantic_index_build`: `pure_analysis` read-only analysis
-- `zig_semantic_index_refresh`: `pure_analysis` read-only analysis
+- `zig_semantic_decl`: `dynamic_command` runtime-dependent backend plan
+- `zig_semantic_index_build`: `dynamic_command` runtime-dependent backend plan
+- `zig_semantic_index_refresh`: `dynamic_command` runtime-dependent backend plan
 - `zig_semantic_index_status`: `pure_analysis` read-only analysis
-- `zig_semantic_query`: `pure_analysis` read-only analysis
+- `zig_semantic_query`: `dynamic_command` runtime-dependent backend plan
 - `zig_semantic_refs`: `pure_analysis` read-only analysis
 - `zig_semver_suggest`: `pure_analysis` read-only analysis
 - `zig_signature_help`: `zls_request` `textDocument/signatureHelp`
@@ -680,13 +680,13 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_test_discover`: `pure_analysis` read-only analysis
 - `zig_test_events`: `dynamic_command` runtime-dependent backend plan
 - `zig_test_failure_triage`: `dynamic_command` runtime-dependent backend plan
-- `zig_test_fixture_inventory`: `pure_analysis` read-only analysis
+- `zig_test_fixture_inventory`: `dynamic_command` runtime-dependent backend plan
 - `zig_test_flake_history`: `pure_analysis` read-only analysis
 - `zig_test_for_symbol`: `pure_analysis` read-only analysis
 - `zig_test_map`: `pure_analysis` read-only analysis
-- `zig_test_name_resolve`: `pure_analysis` read-only analysis
+- `zig_test_name_resolve`: `dynamic_command` runtime-dependent backend plan
 - `zig_test_select`: `pure_analysis` read-only analysis
-- `zig_test_select_semantic`: `pure_analysis` read-only analysis
+- `zig_test_select_semantic`: `dynamic_command` runtime-dependent backend plan
 - `zig_test_timing`: `pure_analysis` read-only analysis
 - `zig_tool_plan`: `pure_analysis` read-only analysis
 - `zig_toolchain_pin`: `apply_gated_mutation` preview/apply mutation

@@ -444,6 +444,7 @@ const Fixture = struct {
         const allocator = self.app.allocator;
         self.app.analysis_cache.deinit(allocator);
         self.app.semantic_index_cache.deinit(allocator);
+        self.app.toolchain_version_cache.deinit(allocator);
         self.app.zls.deinit(allocator);
         self.app.workspace.deinit();
         allocator.free(self.root);

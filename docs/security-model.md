@@ -122,6 +122,13 @@ The primary boundary is the configured workspace:
   never advertised with the MCP `readOnlyHint`, even when they change nothing,
   so clients do not auto-approve process execution. Such tools can still report
   `idempotentHint`.
+- Parser-backed tools run the configured `zig` for two read-only commands only:
+  `zig version` (cached per zig path, PATH, and executable identity) and, when
+  the project's Zig release differs from zigars' parser release,
+  `zig ast-check <file>` on the absolute path of a workspace file that already
+  resolved inside the sandbox, with a 10 s cap per file and at most six files
+  per call. Neither command runs `build.zig`, tests, or project code. Resource
+  reads and snippet checks never spawn either command.
 - argv is handed to the operating system verbatim. zigars never reads a
   script's `#!` line to choose an interpreter, so a configured backend or tool
   path must be a file the OS itself will execute (on POSIX: it must have an

@@ -12,6 +12,8 @@ const build_flags = @import("../../../domain/zig/build_flags.zig");
 const backend_catalog = @import("../environment/backend_catalog.zig");
 const env_doctor = @import("../environment/doctor.zig");
 const static_project = @import("../static_analysis/project_values.zig");
+const toolchain_awareness = @import("../static_analysis/toolchain_awareness.zig");
+const parser_toolchain = @import("../../../domain/zig/parser_toolchain.zig");
 
 /// Error set returned by toolchain workflow failures.
 pub const ToolchainError = std.mem.Allocator.Error || ports.PortError || app_context.ContextError;
@@ -103,6 +105,10 @@ pub fn doctorValue(allocator: std.mem.Allocator, context: app_context.Context, p
         try appendProbeCheck(allocator, &checks, "diff_folded_probe", context, .diff_folded, context.tool_paths.diff_folded, probe_timeout_ms);
     }
     try appendZigVersionPreflightCheck(allocator, &checks, context, probe_backends, probe_timeout_ms);
+    // The doctor only spawns `zig version` when asked to probe backends;
+    // otherwise it reports the cached answer (or none yet).
+    const toolchain = try toolchain_awareness.detect(allocator, toolchain_awareness.fromContext(context, probe_backends));
+    try checks.append(try parserToolchainCheckValue(allocator, toolchain));
 
     var obj = std.json.ObjectMap.empty;
     var obj_owned = true;
@@ -118,9 +124,49 @@ pub fn doctorValue(allocator: std.mem.Allocator, context: app_context.Context, p
     try obj.put(allocator, "diff_folded_path", .{ .string = context.tool_paths.diff_folded });
     try obj.put(allocator, "timeout_ms", .{ .integer = context.timeouts.command_ms });
     try obj.put(allocator, "zls_timeout_ms", .{ .integer = context.timeouts.zls_ms });
+    try obj.put(allocator, "toolchain", try toolchain_awareness.toolchainValue(allocator, toolchain));
+    try obj.put(allocator, "toolchain_mismatch", .{ .bool = toolchain.assessment.mismatch() });
     try obj.put(allocator, "checks", .{ .array = checks });
     obj_owned = false;
     return .{ .object = obj };
+}
+
+/// Serializes the parser/toolchain comparison as a doctor check: `ok` is
+/// null while the project version is unknown.
+fn parserToolchainCheckValue(allocator: std.mem.Allocator, toolchain: toolchain_awareness.Detection) !std.json.Value {
+    const assessment = toolchain.assessment;
+    const status: []const u8 = if (assessment.match) |match| (if (match) "match" else "mismatch") else "unknown";
+    var obj = std.json.ObjectMap.empty;
+    try obj.put(allocator, "name", .{ .string = "parser_toolchain" });
+    try obj.put(allocator, "ok", if (assessment.match) |match| .{ .bool = match } else .null);
+    try obj.put(allocator, "status", .{ .string = status });
+    try obj.put(allocator, "resolution", .{ .string = try parserToolchainResolution(allocator, toolchain) });
+    try obj.put(allocator, "parser_zig_version", .{ .string = assessment.parser_version });
+    try obj.put(allocator, "project_zig_version", if (assessment.project_version) |version| .{ .string = version } else .null);
+    return .{ .object = obj };
+}
+
+/// Operator-facing explanation of the parser/toolchain comparison.
+fn parserToolchainResolution(allocator: std.mem.Allocator, toolchain: toolchain_awareness.Detection) ![]const u8 {
+    const assessment = toolchain.assessment;
+    const match = assessment.match orelse return std.fmt.allocPrint(
+        allocator,
+        "The project Zig version is unknown ({s}); run zigars_doctor with probe_backends=true or declare minimum_zig_version in build.zig.zon so parser-backed results can report toolchain mismatches.",
+        .{toolchain.unavailable_reason orelse toolchain.lookup_status},
+    );
+    const project = assessment.project_version orelse "unknown";
+    const source = parser_toolchain.sourceLabel(assessment.source);
+    const window_note: []const u8 = if (assessment.in_supported_window == false) " The project Zig is outside the supported window (" ++ parser_toolchain.supported_window_text ++ ")." else "";
+    if (match) return std.fmt.allocPrint(
+        allocator,
+        "zigars parses with the Zig {s} std.zig.Ast parser and the project uses Zig {s} (from {s}); parser-backed results need no toolchain caveat.{s}",
+        .{ assessment.parser_version, project, source, window_note },
+    );
+    return std.fmt.allocPrint(
+        allocator,
+        "zigars parses with the Zig {s} std.zig.Ast parser, but the project uses Zig {s} (from {s}). Parser-backed results are flagged toolchain_mismatch, drop one confidence tier, and carry a `zig ast-check` syntax_crosscheck; a zigars binary built with the project's Zig minor release gives full-confidence parser evidence.{s}",
+        .{ assessment.parser_version, project, source, window_note },
+    );
 }
 
 /// Serializes workspace info fields into an allocator-owned JSON value; allocation failures propagate.
@@ -149,6 +195,11 @@ pub fn workspaceInfoValue(allocator: std.mem.Allocator, context: app_context.Con
     try obj.put(allocator, "workspace_boundary", .{ .string = "realpath" });
     try obj.put(allocator, "symlink_escapes", .{ .string = "rejected" });
     try obj.put(allocator, "backend_probe_cache", try probeCacheValue(allocator, context.trust_probe_cache));
+    // Workspace info never spawns: the project Zig comes from the version
+    // cache (seeded at startup and by parser-backed tools) or build.zig.zon.
+    const toolchain = try toolchain_awareness.detect(allocator, toolchain_awareness.fromContext(context, false));
+    try obj.put(allocator, "toolchain", try toolchain_awareness.toolchainValue(allocator, toolchain));
+    try obj.put(allocator, "toolchain_mismatch", .{ .bool = toolchain.assessment.mismatch() });
     obj_owned = false;
     return .{ .object = obj };
 }

@@ -15,6 +15,7 @@ const mcp_registration = @import("../adapters/mcp/registration.zig");
 const mcp_prompts = @import("../adapters/mcp/prompts.zig");
 const mcp_resources = @import("../adapters/mcp/resources.zig");
 const trust_usecase = @import("../app/usecases/environment/trust.zig");
+const version_cache = @import("../infra/toolchain/version_cache.zig");
 const runtime_ports_mod = @import("runtime_ports.zig");
 const workspace_mod = @import("../infra/workspace/workspace.zig");
 const workspace_scope = @import("../domain/workspace_scope.zig");
@@ -433,6 +434,10 @@ fn warnOnZigVersionPreflight(runtime: *App) void {
         return;
     };
     defer result.deinit(runtime.allocator);
+    // Seed the parser/toolchain version cache so parser-backed tools and
+    // cache-only readers (workspace info, resources) know the project Zig
+    // without running `zig version` again.
+    if (result.succeeded()) version_cache.seed(runtime.allocator, &runtime.toolchain_version_cache, runtime.io, runtime.config.zig_path, runtime.managedPath(), result.stdout) catch {};
 
     const stderr_reason = std.mem.trim(u8, if (result.stderr.len > 0) result.stderr else termName(result.term), " \t\r\n");
     const preflight = doctor_usecase.zigVersionPreflight(runtime.allocator, .{

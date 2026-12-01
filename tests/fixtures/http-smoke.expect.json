@@ -156,7 +156,12 @@
     "zig_test_name_resolve": {
       "inputSchema.properties.filters.type": "string",
       "inputSchema.properties.limit.type": "integer",
-      "outputSchema.properties.confidence.type": "string"
+      "outputSchema.properties.confidence.type": "string",
+      "outputSchema.properties.toolchain.type": "object",
+      "outputSchema.properties.toolchain_mismatch.type": "boolean",
+      "outputSchema.properties.syntax_crosscheck.type": "object",
+      "annotations.readOnlyHint": false,
+      "annotations.idempotentHint": true
     },
     "zig_test_for_symbol": {
       "inputSchema.properties.symbol.type": "string",
@@ -433,7 +438,9 @@
   },
   "doctor_paths": {
     "kind": "zigars_doctor",
-    "transport": "http"
+    "transport": "http",
+    "toolchain.supported_window.0": "0.16.x",
+    "toolchain.supported_window.1": "0.17.x"
   },
   "backend_catalog_paths": {
     "kind": "backend_setup_catalog",
@@ -508,7 +515,8 @@
   },
   "semantic_query_paths": {
     "kind": "zig_semantic_query",
-    "query": "main"
+    "query": "main",
+    "toolchain.supported_window.1": "0.17.x"
   },
   "semantic_refs_paths": {
     "kind": "zig_semantic_refs",
@@ -544,7 +552,8 @@
   "test_name_resolve_paths": {
     "kind": "zig_test_name_resolve",
     "requested_filters.0": "fixture",
-    "capability_tier": "parser_backed"
+    "capability_tier": "parser_backed",
+    "toolchain.supported_window.0": "0.16.x"
   },
   "test_fixture_inventory_paths": {
     "kind": "zig_test_fixture_inventory",

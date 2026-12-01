@@ -4,6 +4,7 @@ pub const backend_catalog = @import("backend_catalog.zig");
 pub const backend_contracts = @import("backend_contracts.zig");
 pub const build_flags = @import("build_flags.zig");
 pub const compiler_output = @import("compiler_output.zig");
+pub const parser_toolchain = @import("parser_toolchain.zig");
 pub const static_analysis_contracts = @import("static_analysis_contracts.zig");
 pub const zon_dependencies = @import("zon_dependencies.zig");
 
@@ -13,6 +14,7 @@ test {
     _ = backend_contracts;
     _ = build_flags;
     _ = compiler_output;
+    _ = parser_toolchain;
     _ = static_analysis_contracts;
     _ = zon_dependencies;
     _ = @import("analysis_tests.zig");
@@ -20,6 +22,7 @@ test {
     _ = @import("backend_contracts_tests.zig");
     _ = @import("build_flags_tests.zig");
     _ = @import("compiler_output_tests.zig");
+    _ = @import("parser_toolchain_tests.zig");
     _ = @import("static_analysis_contracts_tests.zig");
     _ = @import("zon_dependencies_tests.zig");
 }

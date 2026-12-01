@@ -6,6 +6,7 @@ const mcp = @import("mcp");
 const analysis_contract = @import("../../../domain/zig/static_analysis_contracts.zig");
 const app_context = @import("../../../app/context.zig");
 const source_summary_usecase = @import("../../../app/usecases/static_analysis/source_summary.zig");
+const toolchain_awareness = @import("../../../app/usecases/static_analysis/toolchain_awareness.zig");
 const zig_analysis = @import("../../../domain/zig/analysis.zig");
 const ports = @import("../../../app/ports.zig");
 const mcp_errors = @import("../errors.zig");
@@ -54,7 +55,8 @@ pub fn zigAstImports(
     defer summary.deinit(allocator);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    return mcp_result.structured(allocator, astImportsValue(arena.allocator(), source.file, summary) catch return error.OutOfMemory);
+    const value = astImportsValue(arena.allocator(), source.file, summary) catch return error.OutOfMemory;
+    return parserBackedResult(allocator, arena.allocator(), context, value, source.file, summary.parse);
 }
 
 /// Returns a parser-backed declaration summary (std.zig.Ast) as structured JSON,
@@ -72,7 +74,8 @@ pub fn zigAstDeclSummary(
     defer summary.deinit(allocator);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    return mcp_result.structured(allocator, astDeclSummaryValue(arena.allocator(), source.file, summary) catch return error.OutOfMemory);
+    const value = astDeclSummaryValue(arena.allocator(), source.file, summary) catch return error.OutOfMemory;
+    return parserBackedResult(allocator, arena.allocator(), context, value, source.file, summary.parse);
 }
 
 /// Handles MCP `zig_allocations` requests by delegating to app logic and shaping owned results/errors.
@@ -144,7 +147,30 @@ pub fn zigAstTests(
     defer summary.deinit(allocator);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    return mcp_result.structured(allocator, astTestsValue(arena.allocator(), source.file, summary) catch return error.OutOfMemory);
+    const value = astTestsValue(arena.allocator(), source.file, summary) catch return error.OutOfMemory;
+    return parserBackedResult(allocator, arena.allocator(), context, value, source.file, summary.parse);
+}
+
+/// Stamps parser/toolchain metadata onto a single-file parser result and
+/// wraps it. On a parser/toolchain release mismatch the project toolchain
+/// cross-checks `file` with `zig ast-check` (see toolchain_awareness.zig).
+fn parserBackedResult(
+    allocator: std.mem.Allocator,
+    scratch: std.mem.Allocator,
+    context: app_context.StaticAnalysisContext,
+    value: std.json.Value,
+    file: []const u8,
+    parse: zig_analysis.ParseMetadata,
+) mcp.tools.ToolError!mcp.tools.ToolResult {
+    var mutable = value;
+    switch (mutable) {
+        .object => |*obj| toolchain_awareness.stamp(scratch, obj, toolchain_awareness.fromStatic(context), .{ .file = .{
+            .path = file,
+            .parser_ok = parse.status == .ok,
+        } }) catch return error.OutOfMemory,
+        else => {},
+    }
+    return mcp_result.structured(allocator, mutable);
 }
 
 /// Reads the `file` argument's source text through the workspace port. The path
@@ -486,6 +512,53 @@ test "static source summary adapters read workspace source and return structured
 
     try workspace.verify();
     try scanner.verify();
+}
+
+test "parser-backed summaries report a toolchain mismatch and the project toolchain verdict" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner.deinit();
+    var runner = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer runner.deinit();
+    var version: fakes.FakeToolchainVersion = .{ .parser_version = "0.17.1", .version = "0.16.0" };
+    // Valid for Zig 0.16 (array repetition), rejected by a Zig 0.17 parser.
+    const source = "pub const zeros = [_]u8{0} ** 4;\n";
+    try workspace.expectRead(.{ .path = "src/legacy.zig", .max_bytes = source_summary_usecase.default_source_read_limit, .provenance = source_summary_usecase.provenance }, source);
+    try workspace.expectRead(.{ .path = "build.zig.zon", .max_bytes = 256 * 1024, .provenance = "static_analysis.toolchain_minimum" }, ".{ .minimum_zig_version = \"0.16.0\" }\n");
+    try workspace.expectResolve(.{ .path = "src/legacy.zig", .provenance = "static_analysis.syntax_crosscheck" }, "/repo/src/legacy.zig");
+    try runner.expectRun(.{
+        .argv = &.{ "zig", "ast-check", "/repo/src/legacy.zig" },
+        .cwd = "/repo",
+        .timeout_ms = toolchain_awareness.crosscheck_timeout_ms,
+        .max_stdout_bytes = 16 * 1024,
+        .max_stderr_bytes = 16 * 1024,
+        .provenance = "static_analysis.syntax_crosscheck",
+    }, .{});
+    var context = staticSummaryContext(workspace.port(), scanner.port());
+    context.command_runner = runner.port();
+    context.toolchain_version = version.port();
+    const args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"file\":\"src/legacy.zig\"}", .{});
+
+    const result = try zigAstDeclSummary(allocator, context, args.value);
+    const obj = result.structuredContent.?.object;
+    try std.testing.expect(obj.get("toolchain_mismatch").?.bool);
+    try std.testing.expectEqualStrings("medium", obj.get("confidence").?.string);
+    const toolchain = obj.get("toolchain").?.object;
+    try std.testing.expectEqualStrings("0.17.1", toolchain.get("parser_zig_version").?.string);
+    try std.testing.expectEqualStrings("0.16.0", toolchain.get("project_zig_version").?.string);
+    try std.testing.expect(!toolchain.get("match").?.bool);
+    const crosscheck = obj.get("syntax_crosscheck").?.object;
+    try std.testing.expect(crosscheck.get("ok").?.bool);
+    try std.testing.expectEqualStrings("parser_rejects_toolchain_accepts", crosscheck.get("agreement").?.string);
+    // Whatever this binary's parser makes of `**`, the verdict is explicit.
+    try std.testing.expectEqualStrings(obj.get("parse_status").?.string, crosscheck.get("parser_status").?.string);
+    try workspace.verify();
+    try runner.verify();
 }
 
 test "static source summary argument errors cover missing skipped workspace and analysis failures" {

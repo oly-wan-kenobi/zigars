@@ -524,7 +524,36 @@ returns recommendations unless a stronger dependency model validates them. Use
 `zig_semantic_decl`, `zig_impact_semantic`, and
 `zig_test_select_semantic` when syntactic precision matters. Parser-backed results
 expose `parse_status`, `partial_result`, `result_complete`, and
-`parse_error_count` so malformed source cannot look complete. The semantic
+`parse_error_count` so malformed source cannot look complete.
+
+Parser-backed results also name the two Zig releases involved. zigars parses
+with the `std.zig.Ast` compiled into its own binary, while the project builds
+with the configured `zig`, and syntax changes between minor releases (Zig 0.17
+removed the `**` array repetition operator, for example). Every parser-backed
+result carries `toolchain` (`parser_zig_version`, `project_zig_version`,
+`project_version_source`, `minimum_zig_version`, `match`, `supported_window`,
+`project_in_supported_window`) and `toolchain_mismatch`. The project version
+comes from `zig version` of the configured Zig, cached per zig path, PATH, and
+resolved executable (a version manager that re-points its shim invalidates the
+entry), with build.zig.zon `minimum_zig_version` as the fallback. When the
+major.minor releases differ, the result gains a limitation, its `confidence`
+drops one tier, and `syntax_crosscheck` reports the project toolchain's own
+`zig ast-check` verdict (`ok`, `stderr_excerpt`, `agreement`, `note`) for the
+analyzed file, or for a bounded sample of workspace files (files the in-process
+parser rejects first) for workspace tools. When the two verdicts disagree the
+result says so explicitly in `syntax_crosscheck.note` and `limitations`, for
+example "the in-process Zig 0.17.1 parser reported syntax errors in
+src/legacy.zig, but the project toolchain (Zig 0.16.0) accepts the file".
+Because of the version probe and cross-check, parser-backed tools declare
+`executes_backend` and are not advertised as `readOnlyHint`; they never run
+builds, tests, or project code. `zig_snippet_check`, `zig_doc_example_check`,
+and the `zigars://file/{+path}/symbols` and `.../imports` resources report the
+same metadata from the version cache only and never spawn a cross-check.
+`zigars_workspace_info` shows the cached comparison, and `zigars_doctor`
+reports it as the `parser_toolchain` check (it runs `zig version` only with
+`probe_backends=true`). zigars supports projects on Zig 0.16.x and 0.17.x.
+
+The semantic
 index cache records declarations, imports, tests, source locations, cache hits,
 refreshes, and evidence sources; `zig_code_index_export` and `zig_scip_export`
 preview workspace-local JSON artifacts and write only with `apply=true`.

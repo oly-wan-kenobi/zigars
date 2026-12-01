@@ -13,12 +13,31 @@ const app_context = @import("../../../../../app/context.zig");
 
 test "snippet check projection preserves public structured shape" {
     const allocator = std.testing.allocator;
+    const fakes = @import("../../../../fakes/root.zig");
     const parsed = try std.json.parseFromSlice(std.json.Value, allocator,
         \\{"content":"pub fn main() void {\n}\n"}
     , .{});
     defer parsed.deinit();
 
-    const result = try release.zigSnippetCheck(allocator, undefined, parsed.value);
+    var workspace = fakes.FakeWorkspaceStore.init(allocator);
+    defer workspace.deinit();
+    var toolchain = fakes.FakeToolchainEnv.init(allocator);
+    defer toolchain.deinit();
+    var scanner = fakes.FakeDocsScanner.init(allocator);
+    defer scanner.deinit();
+    // A project on the other minor release than the in-process parser.
+    var version: fakes.FakeToolchainVersion = .{ .parser_version = "0.17.1", .version = "0.16.0" };
+    const context = app_context.ReleaseDocsContext{
+        .workspace = .{ .root = "/workspace" },
+        .tool_paths = .{},
+        .timeouts = .{},
+        .workspace_store = workspace.port(),
+        .toolchain_env = toolchain.port(),
+        .docs_scanner = scanner.port(),
+        .toolchain_version = version.port(),
+    };
+
+    const result = try release.zigSnippetCheck(allocator, context, parsed.value);
     defer mcp_result.deinitToolResult(allocator, result);
 
     const obj = result.structuredContent.?.object;
@@ -28,6 +47,17 @@ test "snippet check projection preserves public structured shape" {
     try std.testing.expectEqualStrings("ok", snippet.get("parse_status").?.string);
     try std.testing.expect(snippet.get("ok").?.bool);
     try std.testing.expectEqual(@as(i64, 0), snippet.get("parse_error_count").?.integer);
+
+    // Snippet checks are pure analysis: cache-only version lookup, no
+    // cross-check, but a release mismatch still lowers confidence.
+    try std.testing.expectEqual(@as(usize, 0), version.probe_calls);
+    try std.testing.expectEqual(@as(usize, 1), version.cached_only_calls);
+    try std.testing.expect(obj.get("toolchain_mismatch").?.bool);
+    try std.testing.expectEqualStrings("0.17.1", obj.get("toolchain").?.object.get("parser_zig_version").?.string);
+    try std.testing.expectEqualStrings("medium", obj.get("confidence").?.string);
+    const crosscheck = obj.get("syntax_crosscheck").?.object;
+    try std.testing.expect(!crosscheck.get("ran").?.bool);
+    try std.testing.expect(std.mem.indexOf(u8, crosscheck.get("reason").?.string, "parsed in memory") != null);
 }
 
 test "autodoc ingest projection renders hash as JSON-safe hex" {

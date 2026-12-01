@@ -8,6 +8,7 @@ const resource_uri = @import("../../../domain/resource_uri.zig");
 const build_flags = @import("../../../domain/zig/build_flags.zig");
 const zig_analysis = @import("../../../domain/zig/analysis.zig");
 const workspace_scans = @import("../static_analysis/workspace_scans.zig");
+const toolchain_awareness = @import("../static_analysis/toolchain_awareness.zig");
 
 /// Maximum resource read accepted by this workflow module.
 pub const max_resource_read: usize = 1024 * 1024;
@@ -523,10 +524,12 @@ pub fn dynamicResourceValue(allocator: std.mem.Allocator, context: app_context.R
     try obj.put(allocator, "path", .{ .string = path });
     try obj.put(allocator, "resource_kind", .{ .string = kind });
     if (std.mem.eql(u8, kind, "symbols")) {
-        const resource = astDeclSummaryJson(allocator, path, read.bytes) catch |err| return analysisError(err);
+        var resource = astDeclSummaryJson(allocator, path, read.bytes) catch |err| return analysisError(err);
+        try stampResourceToolchain(allocator, context, &resource, path);
         try obj.put(allocator, "resource", resource);
     } else if (std.mem.eql(u8, kind, "imports")) {
-        const resource = astImportsJson(allocator, path, read.bytes) catch |err| return analysisError(err);
+        var resource = astImportsJson(allocator, path, read.bytes) catch |err| return analysisError(err);
+        try stampResourceToolchain(allocator, context, &resource, path);
         try obj.put(allocator, "resource", resource);
     } else if (std.mem.eql(u8, kind, "diagnostics")) {
         const resource = diagnosticsResourceValue(allocator, path) catch |err| return analysisError(err);
@@ -535,6 +538,25 @@ pub fn dynamicResourceValue(allocator: std.mem.Allocator, context: app_context.R
         return error.InvalidArguments;
     }
     return .{ .object = obj };
+}
+
+/// Stamps parser/toolchain metadata onto a parser-backed resource view.
+/// Resource reads never spawn: the version comes from the cache only and the
+/// `zig ast-check` cross-check is left to the matching parser-backed tool.
+fn stampResourceToolchain(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, resource: *std.json.Value, path: []const u8) error{OutOfMemory}!void {
+    switch (resource.*) {
+        .object => |*resource_obj| {
+            const parse_status = if (resource_obj.get("parse_status")) |status| switch (status) {
+                .string => |text| text,
+                else => "",
+            } else "";
+            try toolchain_awareness.stamp(allocator, resource_obj, toolchain_awareness.fromRuntimeUx(context), .{ .file = .{
+                .path = path,
+                .parser_ok = std.mem.eql(u8, parse_status, "ok"),
+            } });
+        },
+        else => {},
+    }
 }
 
 /// Implements analysis error workflow logic using caller-owned inputs.

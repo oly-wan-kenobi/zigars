@@ -61,6 +61,15 @@ test "analysis_result declares limitations as an array of strings" {
     try std.testing.expectEqualStrings("string", limitations.get("items").?.object.get("type").?.string);
 }
 
+test "analysis_result declares the parser/toolchain fields parser-backed results emit" {
+    var s = try schema.buildOutputSchema(std.testing.allocator, tooling.outputSchema(.analysis_result));
+    defer deinitOutputSchema(&s);
+    const props = s.properties.?.object;
+    try std.testing.expectEqualStrings("object", props.get("toolchain").?.object.get("type").?.string);
+    try std.testing.expectEqualStrings("boolean", props.get("toolchain_mismatch").?.object.get("type").?.string);
+    try std.testing.expectEqualStrings("object", props.get("syntax_crosscheck").?.object.get("type").?.string);
+}
+
 test "every output schema shape emits valid JSON Schema properties" {
     inline for (comptime std.enums.values(tooling.OutputSchemaShape)) |shape| {
         var s = try schema.buildOutputSchema(std.testing.allocator, tooling.outputSchema(shape));

@@ -21,7 +21,11 @@ trust boundary, see [trust.md](trust.md).
 - Parser-backed: zigars parsed Zig source with `std.zig.Ast`. This proves the
   result is based on Zig syntax accepted by that parser path. It is not type
   checking, comptime execution, build graph evaluation, or whole-program
-  semantic analysis.
+  semantic analysis. The parser is the one compiled into zigars, so results
+  name its release (`toolchain.parser_zig_version`) next to the project's
+  (`toolchain.project_zig_version`); on a release mismatch confidence drops
+  one tier and `syntax_crosscheck` carries the project toolchain's
+  `zig ast-check` verdict, which is the stronger syntax evidence.
 - Source-scan-backed: zigars scanned workspace or installed-source files and
   reports paths, provenance, skipped files, ranking, and limits. This proves
   the result came from the scanned text. It is not semantic analysis and is not

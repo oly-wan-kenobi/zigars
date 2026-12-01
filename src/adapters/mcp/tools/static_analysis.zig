@@ -5,12 +5,14 @@ const mcp = @import("mcp");
 
 const app_context = @import("../../../app/context.zig");
 const ports = @import("../../../app/ports.zig");
+const analysis_contracts = @import("../../../domain/zig/static_analysis_contracts.zig");
 const backend_contracts = @import("../../../domain/zig/backend_contracts.zig");
 const agent_ergonomics = @import("../../../app/usecases/static_analysis/agent_ergonomics.zig");
 const developer_pain = @import("../../../app/usecases/static_analysis/developer_pain.zig");
 const lint_intelligence = @import("../../../app/usecases/static_analysis/lint_intelligence.zig");
 const project_values = @import("../../../app/usecases/static_analysis/project_values.zig");
 const semantic_index = @import("../../../app/usecases/static_analysis/semantic_index.zig");
+const toolchain_awareness = @import("../../../app/usecases/static_analysis/toolchain_awareness.zig");
 const workspace_scans = @import("../../../app/usecases/static_analysis/workspace_scans.zig");
 const mcp_errors = @import("../errors.zig");
 const mcp_result = @import("../result.zig");
@@ -778,7 +780,7 @@ pub fn zigSemanticQuery(
         .match_limit = limit_arg orelse 50,
         .refresh = argBool(args, "refresh", false),
     }) catch |err| return semanticToolError(allocator, "zig_semantic_query", "query_index", "query_index", err);
-    return structuredSemanticValue(allocator, scratch, "zig_semantic_query", value);
+    return structuredParserSemanticValue(allocator, scratch, context, "zig_semantic_query", value);
 }
 
 /// Handles MCP `zig_semantic_decl` requests by delegating to app logic and shaping owned results/errors.
@@ -799,7 +801,7 @@ pub fn zigSemanticDecl(
         .match_limit = limit_arg orelse 20,
         .refresh = argBool(args, "refresh", false),
     }) catch |err| return semanticToolError(allocator, "zig_semantic_decl", "decl_index", "decl_index", err);
-    return structuredSemanticValue(allocator, scratch, "zig_semantic_decl", value);
+    return structuredParserSemanticValue(allocator, scratch, context, "zig_semantic_decl", value);
 }
 
 /// Handles MCP `zig_semantic_refs` requests by delegating to app logic and shaping owned results/errors.
@@ -892,13 +894,14 @@ fn semanticIndexResult(
         },
         else => {},
     }
+    try stampParserToolchain(scratch, context, tool_name, &value);
     return mcp_result.structured(allocator, value);
 }
 
 /// Finishes a use case that already produced a JSON value (or error): on success
-/// it stamps contract metadata and wraps it; on error it maps to a structured
-/// static tool error. `context` is accepted only to keep one call shape across
-/// handlers and is intentionally unused here.
+/// it stamps contract metadata, plus parser/toolchain metadata for
+/// parser-backed tools, and wraps it; on error it maps to a structured static
+/// tool error.
 fn staticValueResult(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
@@ -906,12 +909,31 @@ fn staticValueResult(
     result: anyerror!std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    _ = context;
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const value = result catch |err| return staticToolError(allocator, tool_name, "run_static_analysis", "static_analysis", err);
-    return staticStructuredValue(allocator, scratch, tool_name, value);
+    var value = result catch |err| return staticToolError(allocator, tool_name, "run_static_analysis", "static_analysis", err);
+    try stampStaticMetadata(scratch, tool_name, &value);
+    try stampParserToolchain(scratch, context, tool_name, &value);
+    return mcp_result.structured(allocator, value);
+}
+
+/// Stamps parser/toolchain metadata onto parser-backed results (manifest tier
+/// `parser_backed`) after the contract metadata, so a release mismatch can
+/// lower the declared confidence; other tiers are left unchanged. A mismatch
+/// cross-checks a bounded workspace sample with `zig ast-check`.
+fn stampParserToolchain(
+    scratch: std.mem.Allocator,
+    context: app_context.StaticAnalysisContext,
+    tool_name: []const u8,
+    value: *std.json.Value,
+) mcp.tools.ToolError!void {
+    const contract = analysis_contracts.forTool(tool_name) orelse return;
+    if (contract.tier != .parser_backed) return;
+    switch (value.*) {
+        .object => |*obj| toolchain_awareness.stamp(scratch, obj, toolchain_awareness.fromStatic(context), .workspace) catch return error.OutOfMemory,
+        else => {},
+    }
 }
 
 /// Returns an allocator-owned JSON value for static structured.
@@ -923,7 +945,13 @@ fn staticStructuredValue(
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var mutable = value;
-    switch (mutable) {
+    try stampStaticMetadata(scratch, tool_name, &mutable);
+    return mcp_result.structured(allocator, mutable);
+}
+
+/// Stamps `kind` and the tool's contract metadata onto an object result.
+fn stampStaticMetadata(scratch: std.mem.Allocator, tool_name: []const u8, value: *std.json.Value) mcp.tools.ToolError!void {
+    switch (value.*) {
         .object => |*obj| {
             // The `analysis_result` outputSchema declares `kind` as required; the
             // text path sets it centrally (staticTextResult). Stamp it here too so
@@ -934,7 +962,6 @@ fn staticStructuredValue(
         },
         else => {},
     }
-    return mcp_result.structured(allocator, mutable);
 }
 
 /// Returns the MCP tool result for static text.
@@ -1135,6 +1162,7 @@ fn exportIndexResult(
         .refresh = argBool(args, "refresh", false),
     }) catch |err| return exportError(allocator, context, tool_name, output, err);
     try addExportMetadata(scratch, &value, tool_name);
+    try stampParserToolchain(scratch, context, tool_name, &value);
     return mcp_result.structured(allocator, value);
 }
 
@@ -1172,6 +1200,24 @@ fn structuredSemanticValue(
         .object => |*obj| try putMetadata(scratch, obj, tool_name),
         else => {},
     }
+    return mcp_result.structured(allocator, mutable);
+}
+
+/// Contract metadata plus parser/toolchain metadata for parser-backed
+/// semantic-index queries.
+fn structuredParserSemanticValue(
+    allocator: std.mem.Allocator,
+    scratch: std.mem.Allocator,
+    context: app_context.StaticAnalysisContext,
+    tool_name: []const u8,
+    value: std.json.Value,
+) mcp.tools.ToolError!mcp.tools.ToolResult {
+    var mutable = value;
+    switch (mutable) {
+        .object => |*obj| try putMetadata(scratch, obj, tool_name),
+        else => {},
+    }
+    try stampParserToolchain(scratch, context, tool_name, &mutable);
     return mcp_result.structured(allocator, mutable);
 }
 
@@ -1450,6 +1496,7 @@ const command_runner_fake = @import("../../../testing/fakes/command_runner.zig")
 const static_cache_fake = @import("../../../testing/fakes/static_cache.zig");
 const workspace_store_fake = @import("../../../testing/fakes/workspace_store.zig");
 const workspace_scanner_fake = @import("../../../testing/fakes/workspace_scanner.zig");
+const toolchain_version_fake = @import("../../../testing/fakes/toolchain_version.zig");
 
 test "semantic adapter metadata preserves public contract fields" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -1559,6 +1606,38 @@ test "static analysis adapters exercise scanner and project value wrappers" {
     try commands.verify();
     try store.verify();
     try scanner.verify();
+}
+
+test "parser-backed static results carry toolchain metadata and other tiers do not" {
+    const backing_allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(backing_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var commands = command_runner_fake.FakeCommandRunner.init(backing_allocator);
+    defer commands.deinit();
+    var store = workspace_store_fake.FakeWorkspaceStore.init(backing_allocator);
+    defer store.deinit();
+    var scanner = workspace_scanner_fake.FakeWorkspaceScanner.init(backing_allocator);
+    defer scanner.deinit();
+    var cache = static_cache_fake.FakeStaticCache.init(backing_allocator);
+    defer cache.deinit();
+    var version: toolchain_version_fake.FakeToolchainVersion = .{ .parser_version = "0.17.1", .version = "0.17.0" };
+    var context = testStaticAdapterContext(&commands, &store, &scanner, &cache);
+    context.toolchain_version = version.port();
+
+    var parser_value: std.json.Value = .{ .object = std.json.ObjectMap.empty };
+    try stampStaticMetadata(allocator, "zig_semantic_query", &parser_value);
+    try stampParserToolchain(allocator, context, "zig_semantic_query", &parser_value);
+    try std.testing.expect(!parser_value.object.get("toolchain_mismatch").?.bool);
+    try std.testing.expect(parser_value.object.get("toolchain").?.object.get("match").?.bool);
+    try std.testing.expectEqualStrings("high", parser_value.object.get("confidence").?.string);
+
+    var advisory_value: std.json.Value = .{ .object = std.json.ObjectMap.empty };
+    try stampStaticMetadata(allocator, "zig_import_graph", &advisory_value);
+    try stampParserToolchain(allocator, context, "zig_import_graph", &advisory_value);
+    try std.testing.expect(advisory_value.object.get("toolchain") == null);
+    try std.testing.expectEqual(@as(usize, 1), version.probe_calls);
+    try commands.verify();
 }
 
 test "static lint adapters exercise argument parsing metadata and backend errors" {

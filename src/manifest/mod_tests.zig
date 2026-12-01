@@ -145,8 +145,31 @@ test "risk metadata distinguishes read-only annotations from code execution" {
     try std.testing.expect(!destructiveHintFor(find("zig_version").?));
 
     // Pure analysis stays read-only.
-    try std.testing.expect(readOnlyHintFor(find("zig_ast_imports").?));
+    try std.testing.expect(readOnlyHintFor(find("zig_decl_summary").?));
+    try std.testing.expect(idempotentHintFor(find("zig_decl_summary").?));
+
+    // Parser-backed tools run the configured `zig version` (cached) and, on a
+    // parser/toolchain release mismatch, `zig ast-check`: they spawn a backend,
+    // so they are not advertised as read-only, but they stay idempotent and
+    // non-destructive.
+    try std.testing.expect(riskFor(.zig_ast_imports).executes_backend);
+    try std.testing.expect(!readOnlyHintFor(find("zig_ast_imports").?));
     try std.testing.expect(idempotentHintFor(find("zig_ast_imports").?));
+    try std.testing.expect(!destructiveHintFor(find("zig_ast_imports").?));
+}
+test "parser-backed tools declare the toolchain cross-check backend" {
+    for (entries) |entry| {
+        const tier = entry.static_analysis_tier orelse continue;
+        if (tier != .parser_backed) continue;
+        try std.testing.expect(entry.risk.executes_backend);
+        try std.testing.expect(!entry.risk.executes_project_code);
+        try std.testing.expect(!entry.risk.executes_user_command);
+        const reason = switch (entry.plan) {
+            .dynamic_command, .workspace_artifact => |text| text,
+            else => return error.ParserToolPlanMustNameTheCrossCheck,
+        };
+        try std.testing.expect(std.mem.indexOf(u8, reason, "zig ast-check") != null);
+    }
 }
 test "tools that spawn a backend never advertise readOnlyHint" {
     for (entries) |entry| {

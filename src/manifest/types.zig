@@ -103,6 +103,11 @@ pub const ZlsPlan = struct {
     required_capability: ?[]const u8 = null,
 };
 
+/// Plan sentence shared by parser-backed tools: they compare zigars' parser
+/// release with the project's Zig and cross-check syntax with the project
+/// toolchain on a mismatch (src/app/usecases/static_analysis/toolchain_awareness.zig).
+pub const parser_toolchain_plan_note = " Runs the configured `zig version` (cached per zig path and PATH) and, only when the project's Zig release differs from the parser's, `zig ast-check` on the analyzed files; never runs builds, tests, or project code.";
+
 /// Planning contract for a tool, from exact argv to advisory-only analysis.
 pub const PlanPolicy = union(enum) {
     /// Argv is fully known at definition time; planners may pre-fill it.

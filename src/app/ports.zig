@@ -503,6 +503,71 @@ pub const ToolchainEnv = struct {
     }
 };
 
+/// How a project toolchain version lookup may obtain the version.
+pub const ToolchainVersionMode = enum {
+    /// Return the cached version while its key (zig path, PATH, and the
+    /// resolved executable's identity) still matches; otherwise run
+    /// `zig version` once and cache the answer.
+    probe,
+    /// Never spawn a process: return the cached version when its key still
+    /// matches, or `not_probed` otherwise.
+    cached_only,
+};
+
+/// Project toolchain version lookup request.
+pub const ToolchainVersionRequest = struct {
+    mode: ToolchainVersionMode = .probe,
+    timeout_ms: ?u64 = null,
+    provenance: []const u8 = "",
+};
+
+/// How a toolchain version lookup was answered.
+pub const ToolchainVersionStatus = enum {
+    /// `zig version` ran for this request.
+    fresh,
+    /// A cached answer whose key still matches was returned.
+    cached,
+    /// `cached_only` found no matching cache entry.
+    not_probed,
+    /// The configured Zig could not report a version.
+    unavailable,
+};
+
+/// Project toolchain version; slices are borrowed unless owns_memory is set.
+pub const ToolchainVersionResult = struct {
+    status: ToolchainVersionStatus,
+    /// Zig release of the `std.zig.Ast` parser compiled into zigars (a
+    /// static string; never owned).
+    parser_version: []const u8 = "unknown",
+    /// Trimmed `zig version` output when known.
+    version: ?[]const u8 = null,
+    unavailable_reason: ?[]const u8 = null,
+    owns_memory: bool = false,
+
+    /// Frees the version and reason only when ownership was transferred.
+    pub fn deinit(self: ToolchainVersionResult, allocator: Allocator) void {
+        if (!self.owns_memory) return;
+        if (self.version) |value| allocator.free(value);
+        if (self.unavailable_reason) |value| allocator.free(value);
+    }
+};
+
+/// Vtable-backed project toolchain version probe with a process-wide cache.
+pub const ToolchainVersionProbe = struct {
+    ptr: *anyopaque,
+    vtable: *const VTable,
+
+    /// Adapter callbacks implementing the version lookup.
+    pub const VTable = struct {
+        zig_version: *const fn (*anyopaque, Allocator, ToolchainVersionRequest) PortError!ToolchainVersionResult,
+    };
+
+    /// Returns the configured Zig's version, cached per zig path and PATH.
+    pub fn zigVersion(self: ToolchainVersionProbe, allocator: Allocator, request: ToolchainVersionRequest) PortError!ToolchainVersionResult {
+        return self.vtable.zig_version(self.ptr, allocator, request);
+    }
+};
+
 /// Absolute documentation file read request.
 pub const DocsReadAbsoluteRequest = struct {
     path: []const u8,

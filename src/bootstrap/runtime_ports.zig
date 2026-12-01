@@ -43,6 +43,7 @@ pub const RuntimePorts = struct {
     analysis_cache: infra.backends.static_cache.Cache,
     semantic_index_cache: infra.backends.static_cache.Cache,
     toolchain_env: infra.toolchain.env.Env,
+    toolchain_version: infra.toolchain.version_cache.Probe,
     release_docs_scanner: infra.release.docs_scanner.Scanner,
     observability_reader: infra.observability.metrics.Reader,
     clock_and_ids: infra.clock.clock_and_ids.RuntimeClockAndIds,
@@ -84,6 +85,8 @@ pub const RuntimePorts = struct {
             .analysis_cache = infra.backends.static_cache.Cache.init(app.allocator, &app.analysis_cache),
             .semantic_index_cache = infra.backends.static_cache.Cache.init(app.allocator, &app.semantic_index_cache),
             .toolchain_env = infra.toolchain.env.Env.init(app.io, app.workspace.root, app.config.zig_path, app.config.timeout_ms, managedEnviron(app)),
+            // assigned below once command_runner.port() is available
+            .toolchain_version = undefined,
             .release_docs_scanner = infra.release.docs_scanner.Scanner.init(&app.workspace, app.io),
             .observability_reader = infra.observability.metrics.Reader.init(&app.observability),
             .clock_and_ids = infra.clock.clock_and_ids.RuntimeClockAndIds.init(app.io, &app.temp_counter),
@@ -115,14 +118,25 @@ pub const RuntimePorts = struct {
             .tool_catalog = .{},
             .tool_manifest = .{},
         };
-        result.backend_probe = infra.backends.probe.Runner.init(result.command_runner.port(), app.workspace.root, app.config.timeout_ms);
+        result.refreshDerivedPorts();
         return result;
     }
 
     /// Rebinds ports whose dependencies can change after construction.
-    /// Currently re-initialises backend_probe so command_runner and workspace changes propagate.
+    /// Re-initialises backend_probe and toolchain_version so they hold a
+    /// command_runner port that points at this value (it moves on return
+    /// from `init`) and pick up workspace changes.
     pub fn refreshDerivedPorts(self: *Self) void {
         self.backend_probe = infra.backends.probe.Runner.init(self.command_runner.port(), self.app.workspace.root, self.app.config.timeout_ms);
+        self.toolchain_version = infra.toolchain.version_cache.Probe.init(
+            self.app.allocator,
+            &self.app.toolchain_version_cache,
+            self.command_runner.port(),
+            self.app.io,
+            self.app.workspace.root,
+            self.app.config.zig_path,
+            self.app.managedPath(),
+        );
     }
 
     /// Returns the app-facing port table for the current runtime state.
@@ -137,6 +151,7 @@ pub const RuntimePorts = struct {
             .analysis_cache = self.analysis_cache.port(),
             .semantic_index_cache = self.semantic_index_cache.port(),
             .toolchain_env = self.toolchain_env.port(),
+            .toolchain_version = self.toolchain_version.port(),
             .docs_scanner = self.release_docs_scanner.port(),
             .observability_reader = self.observability_reader.port(),
             .artifact_store = self.artifact_store.port(),

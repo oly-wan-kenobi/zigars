@@ -8,6 +8,7 @@ const workflows = @import("../../../app/usecases/release/workflows.zig");
 const ci_evidence = @import("../../../app/usecases/release/ci_evidence.zig");
 const release_drift = @import("../../../app/usecases/release/drift.zig");
 const support = @import("../../../app/usecases/usecase_support.zig");
+const toolchain_awareness = @import("../../../app/usecases/static_analysis/toolchain_awareness.zig");
 const docs_domain = @import("../../../domain/release/docs_index.zig");
 const mcp_errors = @import("../errors.zig");
 const mcp_result = @import("../result.zig");
@@ -247,12 +248,13 @@ pub fn zigDocExampleCheck(allocator: std.mem.Allocator, context: app_context.Rel
     defer arena.deinit();
     const scratch = arena.allocator();
     const result = docs_usecases.docExampleCheck(scratch, context, evidenceRequest(args, "zig_doc_example_check", true, null), normalizedLimit(args, "limit", docs_usecases.default_doc_example_limit)) catch |err| return evidenceInputError(allocator, context, "zig_doc_example_check", args, err);
-    const value = docExampleCheckValue(scratch, result) catch return error.OutOfMemory;
+    var value = docExampleCheckValue(scratch, result) catch return error.OutOfMemory;
+    try stampSnippetToolchain(scratch, context, &value.object);
     return mcp_result.structured(allocator, value);
 }
 
 /// Handles MCP `zig_snippet_check` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigSnippetCheck(allocator: std.mem.Allocator, _: app_context.ReleaseDocsContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
+pub fn zigSnippetCheck(allocator: std.mem.Allocator, context: app_context.ReleaseDocsContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const content = argString(args, "content") orelse return mcp_errors.missingArgument(allocator, "zig_snippet_check", "content", "Zig source snippet");
     var arena = std.heap.ArenaAllocator.init(allocator);
@@ -264,7 +266,17 @@ pub fn zigSnippetCheck(allocator: std.mem.Allocator, _: app_context.ReleaseDocsC
         "Syntax parsing does not run semantic analysis, imports, tests, or examples.",
     });
     try obj.put(scratch, "snippet", try snippetCheckValue(scratch, result));
+    try stampSnippetToolchain(scratch, context, &obj);
     return mcp_result.structured(allocator, .{ .object = obj });
+}
+
+/// Stamps parser/toolchain metadata onto a snippet syntax result. Snippets are
+/// parsed in memory, so the version comes from the cache only and no
+/// `zig ast-check` cross-check runs; a mismatch still lowers confidence.
+fn stampSnippetToolchain(scratch: std.mem.Allocator, context: app_context.ReleaseDocsContext, obj: *std.json.ObjectMap) mcp.tools.ToolError!void {
+    toolchain_awareness.stamp(scratch, obj, toolchain_awareness.fromReleaseDocs(context), .{
+        .skip = "snippets are parsed in memory, not as workspace files; save the snippet to a file and run `zig ast-check` with the project toolchain to cross-check it",
+    }) catch return error.OutOfMemory;
 }
 
 /// Handles MCP `zig_readme_command_check` requests by delegating to app logic and shaping owned results/errors.

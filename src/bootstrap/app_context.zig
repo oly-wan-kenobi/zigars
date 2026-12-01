@@ -36,6 +36,7 @@ pub const runtime_field_inventory = [_]RuntimeFieldRecord{
     .{ .name = "backend_probe_cache", .concern = .cache_state, .migration_note = "optional backend cache; app context exposes cache status only" },
     .{ .name = "analysis_cache", .concern = .cache_state, .migration_note = "static-analysis cache exposed through typed StaticCache ports" },
     .{ .name = "semantic_index_cache", .concern = .cache_state, .migration_note = "semantic-index cache exposed through typed StaticCache ports" },
+    .{ .name = "toolchain_version_cache", .concern = .cache_state, .migration_note = "cached project `zig version` exposed through the ToolchainVersionProbe port" },
     .{ .name = "observability", .concern = .infra_state, .migration_note = "concrete metrics state; migrated code should use ObservabilitySink" },
     .{ .name = "runtime_ux", .concern = .bootstrap, .migration_note = "server task/job state remains runtime/bootstrap state" },
     .{ .name = "protocol_client", .concern = .bootstrap, .migration_note = "per-call MCP protocol helper port injected by the server adapter and projected into app context" },

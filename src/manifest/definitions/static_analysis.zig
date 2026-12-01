@@ -14,6 +14,8 @@ const fieldHint = types.fieldHint;
 /// Shared enum hint folding the former `*_json` twins into one tool: text
 /// summary by default, JSON-native payload when `output_format=json`.
 const output_format_hint = fieldHint("output_format", .{ .description = "Result format: \"text\" summary (default) or structured \"json\" payload.", .default_string = "text", .enum_values = &.{ "text", "json" } });
+/// Plan for the single-file std.zig.Ast tools (parser/toolchain cross-check included).
+const parser_file_plan = "Parser-backed source analysis; parses one Zig file with std.zig.Ast without executing compiler semantic analysis." ++ types.parser_toolchain_plan_note;
 /// Build a heuristic import graph from workspace Zig files.
 pub const zig_import_graph = tool(.{
     .description = "Build a heuristic import graph from workspace Zig files. Set output_format=json for the JSON-native graph payload.",
@@ -35,7 +37,7 @@ pub const zig_import_cycles = tool(.{
     .static_analysis_tier = .advisory_orientation,
 });
 /// Return parser-backed import calls for one Zig source file.
-pub const zig_ast_imports = tool(.{ .description = "Return parser-backed @import calls for a Zig file using std.zig.Ast tokens.", .input_schema = schema(&.{.{ "file", "string", true }}), .read_only = true, .group = .static_analysis, .plan = .{ .pure_analysis = "Parser-backed source analysis; parses one Zig file with std.zig.Ast without executing compiler semantic analysis." }, .static_analysis_tier = .parser_backed });
+pub const zig_ast_imports = tool(.{ .description = "Return parser-backed @import calls for a Zig file using std.zig.Ast tokens.", .input_schema = schema(&.{.{ "file", "string", true }}), .read_only = true, .group = .static_analysis, .risk = .{ .executes_backend = true }, .plan = .{ .dynamic_command = parser_file_plan }, .static_analysis_tier = .parser_backed });
 /// Heuristically summarize declarations in a Zig file.
 pub const zig_decl_summary = tool(.{
     .description = "Heuristically summarize declarations in a Zig file. Set output_format=json for the JSON-native declaration summary.",
@@ -46,7 +48,7 @@ pub const zig_decl_summary = tool(.{
     .static_analysis_tier = .advisory_orientation,
 });
 /// Return a parser-backed declaration summary for one Zig source file.
-pub const zig_ast_decl_summary = tool(.{ .description = "Return a parser-backed declaration summary for a Zig file using std.zig.Ast.", .input_schema = schema(&.{.{ "file", "string", true }}), .read_only = true, .group = .static_analysis, .plan = .{ .pure_analysis = "Parser-backed source analysis; parses one Zig file with std.zig.Ast without executing compiler semantic analysis." }, .static_analysis_tier = .parser_backed });
+pub const zig_ast_decl_summary = tool(.{ .description = "Return a parser-backed declaration summary for a Zig file using std.zig.Ast.", .input_schema = schema(&.{.{ "file", "string", true }}), .read_only = true, .group = .static_analysis, .risk = .{ .executes_backend = true }, .plan = .{ .dynamic_command = parser_file_plan }, .static_analysis_tier = .parser_backed });
 /// Find likely allocation-related call sites in a Zig file.
 pub const zig_allocations = tool(.{
     .description = "Find likely allocation-related call sites in a Zig file.",
@@ -138,7 +140,7 @@ pub const zig_test_discover = tool(.{
     .static_analysis_tier = .advisory_orientation,
 });
 /// Return parser-backed Zig test declarations for one source file.
-pub const zig_ast_tests = tool(.{ .description = "Return parser-backed Zig test declarations for a Zig file using std.zig.Ast.", .input_schema = schema(&.{.{ "file", "string", true }}), .read_only = true, .group = .static_analysis, .plan = .{ .pure_analysis = "Parser-backed source analysis; parses one Zig file with std.zig.Ast without executing compiler semantic analysis." }, .static_analysis_tier = .parser_backed });
+pub const zig_ast_tests = tool(.{ .description = "Return parser-backed Zig test declarations for a Zig file using std.zig.Ast.", .input_schema = schema(&.{.{ "file", "string", true }}), .read_only = true, .group = .static_analysis, .risk = .{ .executes_backend = true }, .plan = .{ .dynamic_command = parser_file_plan }, .static_analysis_tier = .parser_backed });
 /// Resolve requested test filters to actual declared Zig test names.
 pub const zig_test_name_resolve = tool(.{
     .description = "Resolve requested test filters to actual declared Zig test names, files, commands, duplicate-name flags, confidence, and limitations.",
@@ -148,7 +150,8 @@ pub const zig_test_name_resolve = tool(.{
     .output_schema = outputSchema(.analysis_result),
     .read_only = true,
     .group = .static_analysis,
-    .plan = .{ .pure_analysis = "Parser-backed test declaration analysis; reads workspace source without executing tests." },
+    .risk = .{ .executes_backend = true },
+    .plan = .{ .dynamic_command = "Parser-backed test declaration analysis; reads workspace source without executing tests." ++ types.parser_toolchain_plan_note },
     .static_analysis_tier = .parser_backed,
 });
 /// Inventory likely test helpers, fixtures, fakes, and harness utilities.
@@ -158,7 +161,8 @@ pub const zig_test_fixture_inventory = tool(.{
     .output_schema = outputSchema(.analysis_result),
     .read_only = true,
     .group = .static_analysis,
-    .plan = .{ .pure_analysis = "Parser-backed and heuristic workspace source analysis; reads project files without executing tests." },
+    .risk = .{ .executes_backend = true },
+    .plan = .{ .dynamic_command = "Parser-backed and heuristic workspace source analysis; reads project files without executing tests." ++ types.parser_toolchain_plan_note },
     .static_analysis_tier = .parser_backed,
 });
 /// Catalog safety-relevant Zig source sites for review.
@@ -188,7 +192,8 @@ pub const zig_module_surface = tool(.{
     .output_schema = outputSchema(.analysis_result),
     .read_only = true,
     .group = .static_analysis,
-    .plan = .{ .pure_analysis = "Parser-backed public declaration aggregation plus source-scan consumers; architecture-neutral and read-only." },
+    .risk = .{ .executes_backend = true },
+    .plan = .{ .dynamic_command = "Parser-backed public declaration aggregation plus source-scan consumers; architecture-neutral and read-only." ++ types.parser_toolchain_plan_note },
     .static_analysis_tier = .parser_backed,
 });
 /// Build a symbol-scoped static dossier.

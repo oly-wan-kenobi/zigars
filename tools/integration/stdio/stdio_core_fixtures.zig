@@ -83,6 +83,10 @@ pub fn run(client: anytype, workspace: []const u8) !void {
     defer client.allocator.free(ast_decls);
     try client.expectPathString(ast_decls, "capability_tier", "parser_backed");
     if (std.mem.indexOf(u8, ast_decls, "Fixture") == null) return error.AssertionFailed;
+    // Parser-backed results name the parser and project Zig releases.
+    try client.expectPathString(ast_decls, "toolchain.supported_window.1", "0.17.x");
+    if (std.mem.indexOf(u8, ast_decls, "\"parser_zig_version\"") == null) return error.AssertionFailed;
+    if (std.mem.indexOf(u8, ast_decls, "\"toolchain_mismatch\"") == null) return error.AssertionFailed;
 
     const annotations = try client.callTool("zig_ci_annotations", "{\"file\":\"src/bad.zig\"}");
     defer client.allocator.free(annotations);
