@@ -3,6 +3,7 @@
 //! Functions project existing app context into allocator-owned JSON without
 //! mutating source files.
 const std = @import("std");
+const command_timeouts = @import("../../../domain/command_timeouts.zig");
 
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
@@ -377,7 +378,7 @@ fn exactCommandPlanValue(
     try obj.put(allocator, "argv_exact", .{ .bool = true });
     try obj.put(allocator, "cwd", .{ .string = context.workspace.root });
     try obj.put(allocator, "argv", try argvValue(allocator, list.items));
-    try obj.put(allocator, "timeout_ms", .{ .integer = @max(1, @min(request.timeout_ms, 60 * 60 * 1000)) });
+    try obj.put(allocator, "timeout_ms", .{ .integer = command_timeouts.clampPerCall(request.timeout_ms) });
     obj_owned = false;
     return .{ .object = obj };
 }

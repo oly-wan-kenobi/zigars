@@ -1,6 +1,7 @@
 //! Zig-specific developer-pain analyzers for migration, memory, safety, and
 //! comptime review workflows.
 const std = @import("std");
+const command_timeouts = @import("../../../domain/command_timeouts.zig");
 
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
@@ -558,7 +559,7 @@ fn attachCompilerEvidence(allocator: std.mem.Allocator, obj: *std.json.ObjectMap
 }
 
 fn normalizedTimeout(timeout_ms: i64) u64 {
-    return @intCast(@max(1, @min(timeout_ms, 60 * 60 * 1000)));
+    return @intCast(command_timeouts.clampPerCall(timeout_ms));
 }
 
 fn sanitizeCodeLine(allocator: std.mem.Allocator, line: []const u8) ![]u8 {

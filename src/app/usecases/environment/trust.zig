@@ -11,6 +11,7 @@ const std = @import("std");
 
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
+const command_timeouts = @import("../../../domain/command_timeouts.zig");
 const process_env = @import("../../../domain/process_env.zig");
 const trust_domain = @import("../../../domain/trust.zig");
 const support = @import("../usecase_support.zig");
@@ -453,7 +454,10 @@ fn timeoutPolicyValue(allocator: std.mem.Allocator, timeouts: app_context.Timeou
     var obj_owned = true;
     defer if (obj_owned) obj.deinit(allocator);
     try obj.put(allocator, "command_ms", .{ .integer = timeouts.command_ms });
+    try obj.put(allocator, "long_running_command_ms", .{ .integer = command_timeouts.toolDefault(timeouts.command_ms, command_timeouts.long_running_timeout_ms) });
+    try obj.put(allocator, "max_per_call_ms", .{ .integer = command_timeouts.max_timeout_ms });
     try obj.put(allocator, "zls_ms", .{ .integer = timeouts.zls_ms });
+    try obj.put(allocator, "policy", .{ .string = "command_ms is the server --timeout-ms default for quick tools; long-running tools (build, test, translate-c, validation runs, dependency fetches, and tools that run project code) default to long_running_command_ms; a per-call timeout_ms overrides either, up to max_per_call_ms. A timed-out or cancelled command is terminated with its whole process tree." });
     obj_owned = false;
     return .{ .object = obj };
 }
@@ -846,6 +850,9 @@ test "trust report wrapper covers dependency hashes backend identities and clean
     try std.testing.expect(manifest_value.get("source_write_policy").?.object.get("source_mutations_require_apply").?.bool);
     try std.testing.expectEqualStrings("not_configured", manifest_value.get("audit_log").?.object.get("status").?.string);
     try std.testing.expectEqualStrings("not_implemented", manifest_value.get("release_integrity").?.object.get("attestation_verification").?.string);
+    const timeouts_value = manifest_value.get("timeouts").?.object;
+    try std.testing.expectEqual(command_timeouts.long_running_timeout_ms, timeouts_value.get("long_running_command_ms").?.integer);
+    try std.testing.expectEqual(command_timeouts.max_timeout_ms, timeouts_value.get("max_per_call_ms").?.integer);
     const child_environment = manifest_value.get("child_environment").?.object;
     try std.testing.expectEqualStrings("allowlist", child_environment.get("managed_commands").?.string);
     try std.testing.expectEqualStrings("allowlist", child_environment.get("untrusted_commands").?.string);

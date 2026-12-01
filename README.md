@@ -404,6 +404,13 @@ Options:
 Use `--transport stdio` for local agent clients. `--transport http` is available
 only as a loopback endpoint for clients or wrappers that need local HTTP.
 
+`--timeout-ms` (default 30000) is the default command timeout for quick tools.
+Long-running tools that compile, fetch, or run project code (`zig_build`,
+`zig_test`, `zig_translate_c`, validation runs, and similar) default to 300000
+ms, or to `--timeout-ms` when that is larger. A per-call `timeout_ms` argument
+overrides both, up to 3600000 (1 hour). When a command times out or is
+cancelled, zigars stops the whole process tree it started.
+
 Commands zigars spawns (Zig, ZLS, optional backends, project builds) receive an
 allowlisted environment: `PATH`, `HOME`, user/locale/terminal settings, temp
 and cache directories, `ZIG_*`, trace context, and the Windows system/profile

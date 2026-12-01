@@ -167,3 +167,43 @@ fn expectFieldType(tool_name: []const u8, field: tooling.SchemaField, expected: 
     _ = tool_name;
     try std.testing.expectEqualStrings(expected, field[1]);
 }
+
+test "manifest timeout_ms fields advertise the one-hour maximum and long-running defaults" {
+    const command_timeouts = @import("../domain/command_timeouts.zig");
+    for (manifest.entries) |entry| {
+        const field = fieldByName(entry.meta.input_schema, "timeout_ms") orelse continue;
+        const hint = manifest.tooling.hintFor(entry.meta.input_schema, field);
+        try std.testing.expectEqual(@as(?i64, 1), hint.minimum);
+        try std.testing.expectEqual(@as(?i64, command_timeouts.max_timeout_ms), hint.maximum);
+        switch (entry.timeout_class) {
+            // The schema default is exactly the runtime per-tool default.
+            .long_running => try std.testing.expectEqual(manifest.defaultTimeoutMsFor(entry.id), hint.default_int),
+            .standard => {
+                try std.testing.expect(manifest.defaultTimeoutMsFor(entry.id) == null);
+                try std.testing.expect(hint.default_int == null);
+            },
+        }
+    }
+}
+
+test "manifest timeout classes cover the slow build, test, and fetch tools" {
+    const long_running = [_]manifest.ToolId{
+        .zig_build,               .zig_test,                      .zig_translate_c,
+        .zig_compile_error_index, .zig_explain_errors,            .zigars_validation_run,
+        .zigars_validate_patch,   .zigars_patch_session_validate, .zig_build_events,
+        .zig_test_events,         .zig_zon_dep_sync,              .zigars_job_start,
+    };
+    for (long_running) |id| {
+        try std.testing.expectEqual(manifest.TimeoutClass.long_running, manifest.timeoutClassFor(id));
+        try std.testing.expectEqual(@as(?i64, 300_000), manifest.defaultTimeoutMsFor(id));
+    }
+    const standard = [_]manifest.ToolId{ .zig_check, .zig_format, .zigars_doctor, .zigars_trust_report, .zig_env };
+    for (standard) |id| {
+        try std.testing.expectEqual(manifest.TimeoutClass.standard, manifest.timeoutClassFor(id));
+        try std.testing.expect(manifest.defaultTimeoutMsFor(id) == null);
+    }
+    // Every tool that runs project code is long-running unless it opts out explicitly.
+    for (manifest.entries) |entry| {
+        if (entry.risk.executes_project_code) try std.testing.expectEqual(manifest.TimeoutClass.long_running, entry.timeout_class);
+    }
+}

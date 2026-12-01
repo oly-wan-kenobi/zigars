@@ -302,6 +302,11 @@ const StdioClient = struct {
         try self.expectTool(tools, "zigars_client_config_generate");
         try self.expectTool(tools, "zigars_smoke_plan");
         try self.expectTool(tools, "zigars_conformance_report");
+        // Long-running tools advertise their 5-minute default; every timeout_ms caps at 1 hour.
+        try self.expectToolSchemaPath(tools, "zig_build", "inputSchema.properties.timeout_ms.default", .{ .integer = 300_000 });
+        try self.expectToolSchemaPath(tools, "zig_build", "inputSchema.properties.timeout_ms.maximum", .{ .integer = 3_600_000 });
+        try self.expectToolSchemaPath(tools, "zig_translate_c", "inputSchema.properties.timeout_ms.default", .{ .integer = 300_000 });
+        try self.expectToolSchemaPath(tools, "zig_check", "inputSchema.properties.timeout_ms.maximum", .{ .integer = 3_600_000 });
 
         const resources = try self.request("resources/list", null);
         defer self.allocator.free(resources);
@@ -312,6 +317,9 @@ const StdioClient = struct {
         const trust_manifest = try self.request("resources/read", "{\"uri\":\"zigars://trust/manifest\"}");
         defer self.allocator.free(trust_manifest);
         if (std.mem.indexOf(u8, trust_manifest, "zigars_trust_manifest") == null) return error.AssertionFailed;
+        // Child processes get the allowlisted environment unless --inherit-env is set.
+        if (std.mem.indexOf(u8, trust_manifest, "child_environment") == null) return error.AssertionFailed;
+        if (std.mem.indexOf(u8, trust_manifest, "long_running_command_ms") == null) return error.AssertionFailed;
 
         const resource_read = try self.request("resources/read", "{\"uri\":\"zigars://workspace\"}");
         defer self.allocator.free(resource_read);
@@ -341,6 +349,12 @@ const StdioClient = struct {
         const workspace_info = try self.callTool("zigars_workspace_info", "{}");
         defer self.allocator.free(workspace_info);
         if (std.mem.indexOf(u8, workspace_info, "\"diff_folded\"") == null) return error.AssertionFailed;
+
+        // A per-call timeout above the advertised one-hour maximum is a structured argument error.
+        const over_max = try self.callTool("zig_check", "{\"file\":\"src/main.zig\",\"timeout_ms\":3600001}");
+        defer self.allocator.free(over_max);
+        try self.expectPathString(over_max, "kind", "argument_error");
+        try self.expectPathString(over_max, "code", "above_maximum");
 
         try stdio_environment_fixtures.run(self);
         try stdio_runtime_ux_fixtures.run(self);
@@ -552,6 +566,15 @@ const StdioClient = struct {
             if (byte[0] != '\r') try out.append(self.allocator, byte[0]);
         }
         return out.toOwnedSlice(self.allocator);
+    }
+
+    /// Asserts that the `tools/list` entry for `name` has `expected` at the dot-separated `path`.
+    fn expectToolSchemaPath(self: *StdioClient, tools_json: []const u8, name: []const u8, path: []const u8, expected: JsonValue) !void {
+        const parsed = try std.json.parseFromSlice(JsonValue, self.allocator, tools_json, .{});
+        defer parsed.deinit();
+        const tool = smoke.findTool(parsed.value.object.get("tools").?.array.items, name) orelse return error.AssertionFailed;
+        const value = valueAt(tool, path) orelse return error.AssertionFailed;
+        try smoke.expectJsonEq(self.io, value, expected, path);
     }
 
     /// Asserts that `tools/list` output contains a tool with `name`.

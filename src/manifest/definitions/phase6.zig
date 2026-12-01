@@ -342,6 +342,8 @@ pub const zig_zon_dep_sync = tool(.{
     // honest flag. Net risk level stays "high" via writes_source.
     .risk = .{ .writes_source = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true, .executes_user_command = true },
     .plan = .{ .apply_gated_mutation = dependency_mutation_plan },
+    // A network `zig fetch` of a large package can exceed the 30 s server default.
+    .timeout_class = .long_running,
 });
 
 /// Preview or apply adding a direct URL/hash or local path dependency to build.zig.zon.

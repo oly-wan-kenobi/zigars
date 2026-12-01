@@ -29,6 +29,14 @@ The primary boundary is the configured workspace:
   path must be a file the OS itself will execute (on POSIX: it must have an
   execute bit).
 - Command timeouts are total wall-clock deadlines, not per-read idle timers.
+  Quick tools default to `--timeout-ms` (30000 ms unless configured).
+  Long-running tools default to 300000 ms, or to `--timeout-ms` when that is
+  larger. These are the tools that compile, fetch, or run project code:
+  `zig_build`, `zig_test`, `zig_translate_c`, compile-error and validation runs,
+  dependency fetches, and every tool whose risk metadata says it executes
+  project code. Their `timeout_ms` schema shows `"default": 300000`. A
+  per-call `timeout_ms` overrides either default. Every `timeout_ms` schema
+  declares `"maximum": 3600000` (1 hour), and larger values are rejected.
 - Spawned commands do not inherit the server's full environment. Each child
   (Zig, ZLS, optional backends, project build/test/run commands, profilers)
   receives only an allowlist defined in `src/domain/process_env.zig`: `PATH`,

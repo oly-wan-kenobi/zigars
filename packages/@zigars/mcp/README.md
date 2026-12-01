@@ -184,7 +184,7 @@ Common server arguments:
 | `--host 127.0.0.1` | Host for local HTTP mode. |
 | `--port 8080` | Port for local HTTP mode. |
 | `--cache-dir <path>` | zigars server cache directory. Different from the package launcher cache. |
-| `--timeout-ms <n>` | Command timeout. |
+| `--timeout-ms <n>` | Default command timeout (30000). Long-running build/test tools default to 300000, or to this value when it is larger. |
 | `--zls-timeout-ms <n>` | ZLS request timeout. |
 | `--inherit-env` | Pass the full environment to zigars-managed commands instead of the default allowlist (`PATH`, `HOME`, locale, temp/cache dirs, `ZIG_*`, ...). |
 

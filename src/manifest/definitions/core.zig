@@ -93,4 +93,6 @@ pub const zig_translate_c = tool(.{
     .group = .core_zig,
     .risk = .{ .executes_backend = true },
     .plan = .{ .exact_command = .{ .required_file = &.{"translate-c"} } },
+    // translate-c is compiled on first use: a cold call takes ~50-65 s.
+    .timeout_class = .long_running,
 });

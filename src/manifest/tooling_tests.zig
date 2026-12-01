@@ -51,3 +51,24 @@ fn containsString(values: []const []const u8, needle: []const u8) bool {
     }
     return false;
 }
+
+test "long-running timeout class injects a timeout_ms default without overriding explicit hints" {
+    const plain = comptime schema(&.{ .{ "file", "string", true }, .{ "timeout_ms", "integer", false } });
+    const long = comptime subject.withTimeoutClass(plain, .long_running);
+    try std.testing.expectEqual(@as(i64, 300_000), intDefault(long, "timeout_ms", 0));
+    try std.testing.expectEqual(@as(?i64, 3_600_000), hintFor(long, long.fields[1]).maximum);
+
+    const standard = comptime subject.withTimeoutClass(plain, .standard);
+    try std.testing.expectEqual(@as(i64, 0), intDefault(standard, "timeout_ms", 0));
+    try std.testing.expectEqual(@as(?i64, 3_600_000), hintFor(standard, standard.fields[1]).maximum);
+
+    const explicit = comptime schemaWithHints(&.{.{ "timeout_ms", "integer", false }}, &.{
+        .{ .field_name = "timeout_ms", .hint = .{ .description = "Budget.", .minimum = 1 } },
+    });
+    const kept = comptime subject.withTimeoutClass(explicit, .long_running);
+    try std.testing.expectEqualStrings("Budget.", hintFor(kept, kept.fields[0]).description);
+
+    const no_field = comptime schema(&.{.{ "file", "string", true }});
+    const unchanged = comptime subject.withTimeoutClass(no_field, .long_running);
+    try std.testing.expectEqual(@as(usize, 0), unchanged.field_hints.len);
+}

@@ -2,6 +2,7 @@
 //! host configuration, while optional ports gate side effects by capability.
 const std = @import("std");
 
+const command_timeouts = @import("../domain/command_timeouts.zig");
 const ports = @import("ports.zig");
 
 /// Returned when a narrowed context requires a port that was not bound.
@@ -33,9 +34,11 @@ pub const ToolPaths = struct {
     diff_folded: []const u8 = "diff-folded",
 };
 
-/// Default command and ZLS timeout policy in milliseconds.
+/// Default command and ZLS timeout policy in milliseconds. `command_ms` is
+/// the default for the current tool call: the server `--timeout-ms`, raised
+/// for long-running tools (see src/domain/command_timeouts.zig).
 pub const Timeouts = struct {
-    command_ms: i64 = 30_000,
+    command_ms: i64 = command_timeouts.default_timeout_ms,
     zls_ms: i64 = 30_000,
 };
 

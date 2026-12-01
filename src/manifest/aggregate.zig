@@ -45,6 +45,7 @@ pub const ToolEntry = struct {
     risk: types.ToolRisk,
     plan: types.PlanPolicy,
     static_analysis_tier: ?types.StaticAnalysisTier,
+    timeout_class: types.TimeoutClass,
 };
 
 /// Ordered table of all registered tool entries. Declaration order matches
@@ -61,7 +62,7 @@ fn buildEntries() [definition_count]ToolEntry {
     // validateDefinition scans each apply-gated schema for an `apply` boolean
     // via comptime string compares; raise the eval branch budget so the
     // cumulative comptime work across every definition stays in bounds.
-    @setEvalBranchQuota(10_000);
+    @setEvalBranchQuota(100_000);
     var result: [definition_count]ToolEntry = undefined;
     comptime var index: usize = 0;
     inline for (definition_groups) |group| {
@@ -71,11 +72,13 @@ fn buildEntries() [definition_count]ToolEntry {
             const id = @field(ToolId, decl.name);
             const definition = @field(group, decl.name);
             comptime validateDefinition(decl.name, definition);
+            const timeout_class = comptime types.timeoutClassOf(definition);
             const meta = ToolMeta{
                 .id = id,
                 .name = decl.name,
                 .description = definition.description,
-                .input_schema = definition.input_schema,
+                // Long-running tools advertise their default timeout in the schema.
+                .input_schema = comptime types.tooling.withTimeoutClass(definition.input_schema, timeout_class),
                 .output_schema = definition.output_schema,
                 .read_only = definition.read_only,
             };
@@ -87,6 +90,7 @@ fn buildEntries() [definition_count]ToolEntry {
                 .risk = definition.risk,
                 .plan = definition.plan,
                 .static_analysis_tier = definition.static_analysis_tier,
+                .timeout_class = timeout_class,
             };
         }
     }

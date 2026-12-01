@@ -1,6 +1,7 @@
 //! Core Zig command workflows with explicit argument parsing, workspace
 //! boundary checks, and normalized app error mapping.
 const std = @import("std");
+const command_timeouts = @import("../../../domain/command_timeouts.zig");
 
 const app_context = @import("../../context.zig");
 const app_errors = @import("../../errors.zig");
@@ -528,5 +529,5 @@ pub fn timeoutFor(context: app_context.CoreCommandContext, requested: ?i64) i64 
 /// Clamps a requested timeout to [1 ms, 1 hour] so a caller cannot disable the
 /// timeout (<= 0) or pin a subprocess open indefinitely with a huge value.
 pub fn normalizeTimeout(timeout_ms: i64) i64 {
-    return @max(1, @min(timeout_ms, 60 * 60 * 1000));
+    return command_timeouts.clampPerCall(timeout_ms);
 }

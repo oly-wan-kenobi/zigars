@@ -63,6 +63,12 @@ If ZLS requests time out, raise the dedicated timeout:
 zigars --zls-timeout-ms 60000
 ```
 
+If a command-backed tool reports `timeout`, pass a larger per-call `timeout_ms`
+(up to 3600000) or raise the server default with `--timeout-ms`. Long-running
+tools such as `zig_build`, `zig_test`, and `zig_translate_c` already default to
+300000 ms because cold Zig compiles often take longer than 30 s. Quick probes
+use `--timeout-ms` (30000 by default).
+
 Unsaved documents opened through `zig_document_open` or `zig_document_change` are
 retained in process memory and replayed if zigars restarts its ZLS session. Close
 documents with `zig_document_close` when a client no longer needs unsaved state.

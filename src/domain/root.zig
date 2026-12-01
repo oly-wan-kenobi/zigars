@@ -8,6 +8,7 @@ pub const performance = @import("performance/root.zig");
 pub const release = @import("release/root.zig");
 pub const trust = @import("trust.zig");
 pub const process_env = @import("process_env.zig");
+pub const command_timeouts = @import("command_timeouts.zig");
 pub const cancellation = @import("cancellation");
 
 test {
@@ -19,6 +20,7 @@ test {
     _ = release;
     _ = trust;
     _ = process_env;
+    _ = command_timeouts;
     _ = cancellation;
     _ = @import("evidence_tests.zig");
     _ = @import("trust_tests.zig");

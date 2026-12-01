@@ -3,6 +3,7 @@
 //! metadata table. Extracted from static_analysis.zig so the handler module
 //! stays focused on tool dispatch. Leaf layer: it never calls the handlers.
 const std = @import("std");
+const command_timeouts = @import("../../../domain/command_timeouts.zig");
 const mcp = @import("mcp");
 const app_context = @import("../../../app/context.zig");
 const ports = @import("../../../app/ports.zig");
@@ -131,7 +132,7 @@ pub fn argHas(args: ?std.json.Value, name: []const u8) bool {
 /// compiler-backed layout probes) so a single call cannot run unbounded.
 pub fn timeoutMs(context: app_context.StaticAnalysisContext, args: ?std.json.Value) ?u64 {
     const raw = mcp.tools.getInteger(args, "timeout_ms") orelse context.timeouts.command_ms;
-    return @intCast(@max(1, @min(raw, 60 * 60 * 1000)));
+    return @intCast(command_timeouts.clampPerCall(raw));
 }
 
 /// Reads a string field from a JSON object when it has the expected type.

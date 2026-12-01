@@ -1,6 +1,7 @@
 //! Runtime-UX MCP adapters for long-running jobs, event pagination, resources,
 //! workspace-root selection, and client prompt guidance.
 const std = @import("std");
+const command_timeouts = @import("../../../domain/command_timeouts.zig");
 const mcp = @import("mcp");
 
 const app_context = @import("../../../app/context.zig");
@@ -287,7 +288,7 @@ fn argInt(args: ?std.json.Value, name: []const u8, default: i64) i64 {
 /// command timeout. The upper bound caps a single job so a client cannot pin a
 /// dispatch slot open indefinitely.
 fn timeoutMs(context: app_context.RuntimeUxContext, args: ?std.json.Value) i64 {
-    return @max(1, @min(argInt(args, "timeout_ms", context.timeouts.command_ms), 60 * 60 * 1000));
+    return command_timeouts.clampPerCall(argInt(args, "timeout_ms", context.timeouts.command_ms));
 }
 
 /// Parses an opaque pagination cursor; absent or non-numeric values restart from

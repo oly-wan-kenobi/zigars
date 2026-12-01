@@ -68,6 +68,9 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     try http_smoke_tools_list.assertRequiredTools(allocator, io, port, expected.value);
     scenarios += 1;
     try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"resources/read\",\"params\":{\"uri\":\"zigars://trust/manifest\"}}", "zigars_trust_manifest", &scenarios);
+    try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":43,\"method\":\"resources/read\",\"params\":{\"uri\":\"zigars://trust/manifest\"}}", "child_environment", &scenarios);
+    // timeout_ms above the advertised one-hour maximum is rejected before the command runs.
+    try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":44,\"method\":\"tools/call\",\"params\":{\"name\":\"zig_check\",\"arguments\":{\"file\":\"src/main.zig\",\"timeout_ms\":3600001}}}", "above_maximum", &scenarios);
     try smoke.assertRawHttpContains(
         allocator,
         io,

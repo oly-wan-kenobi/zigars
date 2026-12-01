@@ -2,6 +2,7 @@
 //! All string fields are heap-allocated; callers must release them via Config.deinit.
 const std = @import("std");
 const audit = @import("../infra/observability/audit.zig");
+const command_timeouts = @import("../domain/command_timeouts.zig");
 const profiles = @import("../manifest/profiles.zig");
 
 /// Tool-surface profile selected at startup; drives registration-time filtering.
@@ -29,7 +30,9 @@ pub const Config = struct {
     cache_dir: ?[]const u8 = null,
     audit_log_path: ?[]const u8 = null,
     audit_log_mode: audit.Mode = .metadata,
-    timeout_ms: i64 = 30_000,
+    /// Server default command timeout (`--timeout-ms`). Long-running tools
+    /// default to the larger of this and their own default (300000 ms).
+    timeout_ms: i64 = command_timeouts.default_timeout_ms,
     zls_timeout_ms: i64 = 30_000,
     /// Tool-surface profile; `full` (default) registers every tool, `core`
     /// registers a curated subset. Plain enum — no allocation, untouched by deinit.
@@ -245,6 +248,10 @@ pub fn usage() []const u8 {
     \\  zigars cli doctor --workspace <path> --probe-backends=false --json
     \\
     \\stdio is the safest default for Codex. http is local-only and must bind loopback.
+    \\--timeout-ms (default 30000) is the default command timeout; long-running tools
+    \\(build, test, translate-c, validation runs, dependency fetches, tools that run
+    \\project code) default to 300000 or --timeout-ms when larger. A per-call
+    \\timeout_ms argument overrides both, up to 3600000.
     \\Spawned commands get an allowlisted environment (PATH, HOME, locale, temp and
     \\cache dirs, ZIG_*, ...); --inherit-env passes the full environment to
     \\zigars-managed commands. zig_profile_run always uses the allowlist.

@@ -1,6 +1,7 @@
 //! Shared helpers for usecase execution: workspace access, command launching,
 //! and common JSON/argument utilities across tool handlers.
 const std = @import("std");
+const command_timeouts = @import("../../domain/command_timeouts.zig");
 
 const ports = @import("../ports.zig");
 const zig_analysis = @import("../../domain/zig/analysis.zig");
@@ -354,7 +355,7 @@ fn argValue(args: ?std.json.Value, name: []const u8) ?std.json.Value {
 
 /// Returns a bounded timeout from tool args or the app default.
 pub fn toolTimeout(app: anytype, args: ?std.json.Value) i64 {
-    return @max(1, @min(argInt(args, "timeout_ms", app.config.timeout_ms), 60 * 60 * 1000));
+    return command_timeouts.clampPerCall(argInt(args, "timeout_ms", app.config.timeout_ms));
 }
 
 /// Copies a facade while swapping in a scratch allocator.

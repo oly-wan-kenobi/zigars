@@ -3,6 +3,7 @@ const std = @import("std");
 
 const types = @import("types.zig");
 const aggregate = @import("aggregate.zig");
+const command_timeouts = @import("../domain/command_timeouts.zig");
 const groups_mod = @import("groups.zig");
 
 /// Tooling helpers for manifest validation and catalog generation.
@@ -71,6 +72,23 @@ pub fn findEntry(name: []const u8) ?ToolEntry {
         if (std.mem.eql(u8, entry.name, name)) return entry;
     }
     return null;
+}
+
+/// Default-timeout class of a tool (see `types.TimeoutClass`).
+pub const TimeoutClass = types.TimeoutClass;
+
+/// Returns the timeout class assigned to a tool id.
+pub fn timeoutClassFor(id: ToolId) TimeoutClass {
+    return entryFor(id).timeout_class;
+}
+
+/// Returns the tool's own default command timeout in milliseconds, or null
+/// when the tool uses the server `--timeout-ms` default.
+pub fn defaultTimeoutMsFor(id: ToolId) ?i64 {
+    return switch (timeoutClassFor(id)) {
+        .standard => null,
+        .long_running => command_timeouts.long_running_timeout_ms,
+    };
 }
 
 /// Returns the manifest group assigned to a tool id.

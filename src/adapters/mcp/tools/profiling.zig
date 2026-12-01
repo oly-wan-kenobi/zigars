@@ -6,6 +6,7 @@
 //! output is byte-bounded and surfaced with truncation flags, and missing
 //! optional backends produce explicit backend errors rather than silent skips.
 const std = @import("std");
+const command_timeouts = @import("../../../domain/command_timeouts.zig");
 const builtin = @import("builtin");
 const mcp = @import("mcp");
 
@@ -896,7 +897,7 @@ fn argInt(args: ?std.json.Value, name: []const u8, default: i64) i64 {
 
 /// Clamps requested tool timeout to the supported command timeout range.
 fn toolTimeout(context: app_context.ProfilingContext, args: ?std.json.Value) i64 {
-    return @max(1, @min(argInt(args, "timeout_ms", context.timeouts.command_ms), 60 * 60 * 1000));
+    return command_timeouts.clampPerCall(argInt(args, "timeout_ms", context.timeouts.command_ms));
 }
 
 /// Classifies a command error into a stable error_kind token clients can branch

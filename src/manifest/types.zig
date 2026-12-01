@@ -4,6 +4,13 @@
 const std = @import("std");
 /// Schema helpers re-exported for manifest definition files.
 pub const tooling = @import("tooling.zig");
+const command_timeouts = @import("../domain/command_timeouts.zig");
+
+/// Default-timeout class of a tool: `standard` uses the server `--timeout-ms`;
+/// `long_running` defaults to 300000 ms (or the server default when larger).
+pub const TimeoutClass = command_timeouts.Class;
+/// Largest accepted per-call `timeout_ms` (1 hour), for explicit field hints.
+pub const max_timeout_ms = command_timeouts.max_timeout_ms;
 
 /// User-facing grouping used for catalog navigation and keyword routing.
 pub const ToolGroup = enum {
@@ -130,7 +137,18 @@ pub const ToolDefinition = struct {
     plan: PlanPolicy,
     /// Evidence quality tier; required for static_analysis and zwanzig groups, null otherwise.
     static_analysis_tier: ?StaticAnalysisTier = null,
+    /// Default-timeout class. Null derives it from risk: tools that execute
+    /// project code are `long_running`, all others `standard`. Set it
+    /// explicitly for slow tools that do not run project code (for example a
+    /// cold `zig translate-c` or a network `zig fetch`).
+    timeout_class: ?TimeoutClass = null,
 };
+
+/// Resolves a definition's timeout class, deriving it from risk when unset.
+pub fn timeoutClassOf(definition: ToolDefinition) TimeoutClass {
+    if (definition.timeout_class) |class| return class;
+    return if (definition.risk.executes_project_code) .long_running else .standard;
+}
 
 /// Keywords attached to a tool group for discovery and client matching.
 pub const GroupSpec = struct {

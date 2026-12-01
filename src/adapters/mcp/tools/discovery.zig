@@ -1,6 +1,7 @@
 //! MCP discovery-tool adapter that projects discovery use-case outputs into
 //! stable tool contracts and centralized structured error envelopes.
 const std = @import("std");
+const command_timeouts = @import("../../../domain/command_timeouts.zig");
 const mcp = @import("mcp");
 
 const app_context = @import("../../../app/context.zig");
@@ -54,7 +55,7 @@ pub fn zigarsHttpStatus(allocator: std.mem.Allocator, context: app_context.Conte
 
 /// Handles MCP `zig_toolchain_resolve` requests by delegating to app logic and shaping owned results/errors.
 pub fn zigToolchainResolve(allocator: std.mem.Allocator, context: app_context.Context, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    const timeout_ms = @max(1, @min(argInt(args, "timeout_ms", context.timeouts.command_ms), 60 * 60 * 1000));
+    const timeout_ms = command_timeouts.clampPerCall(argInt(args, "timeout_ms", context.timeouts.command_ms));
     const value = discovery.toolchainResolveValue(allocator, context, argBool(args, "probe_managers", false), timeout_ms) catch |err| return portToolError(allocator, "zig_toolchain_resolve", "resolve_toolchain", err);
     return structured(allocator, value);
 }
@@ -104,7 +105,7 @@ fn planRequest(context: app_context.Context, args: ?std.json.Value) discovery.Pl
         .file = argString(args, "file"),
         .path = argString(args, "path"),
         .args = argString(args, "args") orelse "",
-        .timeout_ms = @max(1, @min(argInt(args, "timeout_ms", context.timeouts.command_ms), 60 * 60 * 1000)),
+        .timeout_ms = command_timeouts.clampPerCall(argInt(args, "timeout_ms", context.timeouts.command_ms)),
     };
 }
 

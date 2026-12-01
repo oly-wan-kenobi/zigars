@@ -6,6 +6,7 @@
 //! unavailable the deterministic evidence is returned and the result records
 //! why no sampled summary was produced.
 const std = @import("std");
+const command_timeouts = @import("../../../domain/command_timeouts.zig");
 const mcp = @import("mcp");
 
 const app_context = @import("../../../app/context.zig");
@@ -588,7 +589,7 @@ fn argInt(args: ?std.json.Value, name: []const u8, default: i64) i64 {
 
 /// Clamps requested timeout to the supported command timeout range.
 fn timeoutMs(context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) i64 {
-    return @max(1, @min(argInt(args, "timeout_ms", context.timeouts.command_ms), 60 * 60 * 1000));
+    return command_timeouts.clampPerCall(argInt(args, "timeout_ms", context.timeouts.command_ms));
 }
 
 /// Tokenizes an optional shell-style argument string into an owned argv slice,
