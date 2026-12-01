@@ -132,7 +132,7 @@ const cases = [_]Case{
     , .expect = .tool_error },
     .{ .id = .zig_zon_dep_sync, .args =
     \\{"dependency":"remote","timeout_ms":5000}
-    , .expect = .any },
+    },
     .{ .id = .zig_zon_dep_sync, .args =
     \\{"dependency":"absent"}
     , .expect = .tool_error },
@@ -280,11 +280,12 @@ test "zig_zon_dep_sync success payload conforms with a stubbed zig fetch" {
     defer call_arena.deinit();
     const call_allocator = call_arena.allocator();
     const parsed = try std.json.parseFromSliceLeaky(std.json.Value, call_allocator,
-        \\{"dependency":"remote","url":"https://example.invalid/remote-1.1.0.tar.gz"}
+        \\{"dependency":"remote","url":"https://example.invalid/remote-1.1.0.tar.gz","apply":true}
     , .{});
     const result = try mcp_dependencies.zigZonDepSync(call_allocator, context, parsed);
     try std.testing.expectEqual(@as(usize, 1), stub.calls);
     try std.testing.expectEqualStrings("zig_zon_dep_sync", result.structuredContent.?.object.get("kind").?.string);
+    try std.testing.expectEqual(true, result.structuredContent.?.object.get("applied").?.bool);
     try expectCaseOutcome(manifest.entryFor(.zig_zon_dep_sync).meta, .{ .id = .zig_zon_dep_sync, .args = "stubbed" }, result);
 }
 

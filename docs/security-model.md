@@ -59,8 +59,12 @@ The primary boundary is the configured workspace:
   outside this policy.
 - File operands that zigars passes to `zig` are always the resolved absolute
   workspace path, never the caller's raw string, so a `file` such as
-  `-femit-bin=/x` cannot be parsed as a flag. `zig_zon_dep_sync` refuses a
-  `url` that starts with `-`.
+  `-femit-bin=/x` cannot be parsed as a flag. `zig_zon_dep_sync` accepts only
+  `https://`, `http://`, `git+https://`, and `file://` URLs, so a `url` that
+  starts with `-` or names a bare host path is refused.
+- `zig_zon_dep_sync` runs `zig fetch` only with `apply=true`, because the fetch
+  makes a network request and writes the global package cache. A preview runs
+  nothing and returns the planned argv in `planned_fetch_command`.
 - zigars runs only executables chosen when the server starts. Zig, ZLS, ZLint,
   zwanzig, zflame, and diff-folded come from their path flags; every other
   backend a tool runs per call (ZVM, Samply, Tracy, LLDB, heaptrack, Valgrind,
