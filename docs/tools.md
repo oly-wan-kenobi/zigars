@@ -582,7 +582,9 @@ bounded `stderr_excerpt` (for example a build.zig compile error). The reason
 is also appended to `limitations`. `zig_build_options` merges build.zig line
 references into compiler-backed options by name and lists options the text
 scan found that the configure run did not register under
-`unregistered_scanned_options`.
+`unregistered_scanned_options`. The Zig 0.17 build server protocol
+(`zig build --listen=-`) is evaluated in
+[build-server-protocol.md](build-server-protocol.md).
 
 Generated build hints follow the project's Zig release too. Zig 0.17 renamed
 the `-Doptimize` values to `debug`, `safe`, `fast`, and `small`; it still

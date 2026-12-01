@@ -32,6 +32,7 @@ should read [QUICKSTART.md](../QUICKSTART.md) first; the full
 - [testing.md](testing.md) — test suites, fuzzing, coverage
 - [perf.md](perf.md) — performance and benchmarking
 - [ci-artifacts.md](ci-artifacts.md) — CI ingestion tooling
+- [build-server-protocol.md](build-server-protocol.md) — Zig 0.17 `zig build --listen=-` protocol evaluation
 - [dogfooding.md](dogfooding.md) — developing zigars with zigars
 
 ## For release managers
