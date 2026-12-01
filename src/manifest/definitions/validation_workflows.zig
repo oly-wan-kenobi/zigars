@@ -30,7 +30,7 @@ const validation_command_hint = fieldHint("command", .{ .description = "Bounded 
 pub const zigars_validation_plan = tool(.{
     .title = "Validation Plan",
     .description = "Plan risk-aware validation phases from changed files, diff text, goal, mode, and semantic impact needs without mutating the environment.",
-    .input_schema = schemaWithHints(&.{ .{ "changed_files", "string", false }, .{ "diff", "string", false }, .{ "goal", "string", false }, .{ "mode", "string", false }, .{ "include_semantic", "boolean", false } }, &.{mode_hint}),
+    .input_schema = schemaWithHints(&.{ .{ "changed_files", "array", false }, .{ "diff", "string", false }, .{ "goal", "string", false }, .{ "mode", "string", false }, .{ "include_semantic", "boolean", false } }, &.{mode_hint}),
     .read_only = true,
     .group = .agent_workflows,
     .plan = .{ .pure_analysis = validation_plan },
@@ -40,7 +40,7 @@ pub const zigars_validation_plan = tool(.{
 pub const zigars_validation_run = tool(.{
     .title = "Run Validation",
     .description = "Execute a validation plan's allow-listed Zig command phases and return phase results, events, skipped reasons, history preview, and next action.",
-    .input_schema = schemaWithHints(&.{ .{ "changed_files", "string", false }, .{ "diff", "string", false }, .{ "goal", "string", false }, .{ "mode", "string", false }, .{ "include_semantic", "boolean", false }, .{ "stop_on_failure", "boolean", false }, .{ "apply", "boolean", false }, .{ "output", "string", false }, .{ "timeout_ms", "integer", false } }, &.{mode_hint}),
+    .input_schema = schemaWithHints(&.{ .{ "changed_files", "array", false }, .{ "diff", "string", false }, .{ "goal", "string", false }, .{ "mode", "string", false }, .{ "include_semantic", "boolean", false }, .{ "stop_on_failure", "boolean", false }, .{ "apply", "boolean", false }, .{ "output", "string", false }, .{ "timeout_ms", "integer", false } }, &.{mode_hint}),
     .read_only = false,
     .group = .agent_workflows,
     .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_project_code = true, .executes_backend = true, .overwrites_files = true, .open_world = true },
@@ -91,7 +91,8 @@ pub const zig_test_timing = tool(.{
 pub const zigars_validation_history = tool(.{
     .title = "Validation History",
     .description = "Read retained validation history records (history text or the workspace JSONL file) and summarize them. view=runs (default): last run, last good run, runs, and a failure summary; view=failures: recurring failure fingerprints grouped for triage; view=flakes: recurring test/failure fingerprints as flake candidates with explicit confidence limits.",
-    .input_schema = schemaWithHints(&.{ .{ "view", "string", false }, .{ "history", "string", false }, .{ "path", "string", false }, .{ "limit", "integer", false } }, &.{
+    .input_schema = schemaWithHints(&.{ .{ "view", "string", false }, .{ "history", "array", false }, .{ "path", "string", false }, .{ "limit", "integer", false } }, &.{
+        fieldHint("history", .{ .description = "Inline validation run records (zigars_validation_run results) to summarize instead of reading path.", .items = .{ .type = "object" }, .list_encoding = .json_text }),
         fieldHint("view", .{ .description = "Summary: \"runs\" (default) last/last-good runs and failure summary; \"failures\" recurring failure groups; \"flakes\" recurrence-based flake candidates with confidence.", .default_string = "runs", .enum_values = &.{ "runs", "failures", "flakes" } }),
     }),
     .read_only = true,
@@ -105,7 +106,7 @@ pub const zigars_validation_history = tool(.{
 pub const zigars_session_snapshot = tool(.{
     .title = "Session Snapshot",
     .description = "Capture current goal, changed files, validation status, profile state, workspace metadata, and recommended next action. handoff=true wraps the snapshot in a portable handoff pack with recommended next zigars workflow steps and limitations.",
-    .input_schema = schemaWithHints(&.{ .{ "goal", "string", false }, .{ "changed_files", "string", false }, .{ "diff", "string", false }, .{ "validation", "string", false }, .{ "last_error", "string", false }, .{ "handoff", "boolean", false } }, &.{
+    .input_schema = schemaWithHints(&.{ .{ "goal", "string", false }, .{ "changed_files", "array", false }, .{ "diff", "string", false }, .{ "validation", "string", false }, .{ "last_error", "string", false }, .{ "handoff", "boolean", false } }, &.{
         fieldHint("handoff", .{ .description = "Return a portable handoff pack: the snapshot under `snapshot` plus recommended next steps.", .default_bool = false }),
     }),
     .read_only = true,

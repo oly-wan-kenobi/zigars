@@ -209,3 +209,11 @@ The tool ids above are unchanged by these, but the advertised metadata is:
   capture fields it ignored (`command`, `timeout_ms`, `samply_path`,
   `tracy_capture_path`, `probe_backend`, `address`, `port`, `seconds`,
   `limit`), and `profile`, which the handler always read, is now accepted.
+- List arguments are JSON arrays: `edits` (`{file, content}` objects),
+  `expected_preimages`, `history`, `findings`, `zlint_findings`,
+  `zwanzig_findings`, `files`, `symbols`, and `changed_files`. The string form
+  these arguments took before (JSON text, or comma-, whitespace-, or
+  newline-separated paths and symbols) is still accepted unchanged, so
+  existing calls keep working; a non-string, non-array value, or an array
+  element of the wrong type, now fails argument validation with
+  `invalid_type` (naming `field[index]` for an element).

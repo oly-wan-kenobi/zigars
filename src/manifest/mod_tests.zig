@@ -53,9 +53,10 @@ test "tool names are unique" {
 test "tool schemas use validator-supported JSON field types" {
     for (specs) |spec| {
         for (spec.input_schema.fields) |field| {
-            try std.testing.expect(std.mem.eql(u8, field[1], "string") or
-                std.mem.eql(u8, field[1], "boolean") or
-                std.mem.eql(u8, field[1], "integer"));
+            try std.testing.expect(tooling.isFieldJsonType(field[1]));
+            // Every array declares its element schema (enforced at comptime too).
+            const hint = tooling.hintFor(spec.input_schema, field);
+            try std.testing.expectEqual(std.mem.eql(u8, field[1], "array"), hint.items != null);
         }
     }
 }

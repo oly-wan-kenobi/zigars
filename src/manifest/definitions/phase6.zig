@@ -61,7 +61,7 @@ pub const zig_ci_ingest = tool(.{
 /// Plan local commands and evidence checks from ingested CI failures without executing them.
 pub const zig_ci_repro_plan = tool(.{
     .description = "Plan local commands and evidence checks from ingested CI failures without executing them.",
-    .input_schema = schemaWithHints(&.{ .{ "path", "string", false }, .{ "content", "string", false }, .{ "format", "string", false }, .{ "changed_files", "string", false }, .{ "limit", "integer", false } }, &.{ci_format_hint}),
+    .input_schema = schemaWithHints(&.{ .{ "path", "string", false }, .{ "content", "string", false }, .{ "format", "string", false }, .{ "changed_files", "array", false }, .{ "limit", "integer", false } }, &.{ci_format_hint}),
     .read_only = true,
     .group = .ci_artifacts,
     .plan = .{ .pure_analysis = ci_ingest_plan },
@@ -79,7 +79,7 @@ pub const zig_ci_failure_map = tool(.{
 /// Combine observed validation, CI, API, docs, dependency, security, changelog, and clean-tree evidence into a release plan.
 pub const zig_release_plan = tool(.{
     .description = "Combine observed validation, CI, API, docs, dependency, security, changelog, and clean-tree evidence into a release plan.",
-    .input_schema = schema(&.{ .{ "goal", "string", false }, .{ "validation", "string", false }, .{ "ci", "string", false }, .{ "api", "string", false }, .{ "docs", "string", false }, .{ "dependencies", "string", false }, .{ "security", "string", false }, .{ "changelog", "string", false }, .{ "changed_files", "string", false } }),
+    .input_schema = schema(&.{ .{ "goal", "string", false }, .{ "validation", "string", false }, .{ "ci", "string", false }, .{ "api", "string", false }, .{ "docs", "string", false }, .{ "dependencies", "string", false }, .{ "security", "string", false }, .{ "changelog", "string", false }, .{ "changed_files", "array", false } }),
     .read_only = true,
     .group = .release_intelligence,
     .plan = .{ .pure_analysis = release_plan },
@@ -242,7 +242,7 @@ pub const zig_dependency_lock_audit = tool(.{
 /// Map dependency manifest changes to likely build, import, validation, and release impacts.
 pub const zig_dependency_impact = tool(.{
     .description = "Map dependency manifest changes to likely build, import, validation, and release impacts.",
-    .input_schema = schema(&.{ .{ "dependency", "string", false }, .{ "before", "string", false }, .{ "after", "string", false }, .{ "changed_files", "string", false }, .{ "limit", "integer", false } }),
+    .input_schema = schema(&.{ .{ "dependency", "string", false }, .{ "before", "string", false }, .{ "after", "string", false }, .{ "changed_files", "array", false }, .{ "limit", "integer", false } }),
     .read_only = true,
     .group = .dependency_security,
     .plan = .{ .pure_analysis = dependency_plan },

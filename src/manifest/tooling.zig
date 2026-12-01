@@ -50,6 +50,29 @@ pub const ItemSpec = struct {
 /// Element schema for arrays of strings.
 pub const string_items: ItemSpec = .{ .type = "string" };
 
+/// Element schema for whole-file replacements (`edits`).
+pub const edit_items: ItemSpec = .{ .type = "object", .properties = &.{
+    .{ .name = "file", .type = "string", .description = "Workspace-relative file to replace (`path` is accepted as an alias)." },
+    .{ .name = "content", .type = "string", .required = true, .description = "Complete new content of the file." },
+} };
+
+/// Element schema for file identities captured by a patch session.
+pub const preimage_items: ItemSpec = .{ .type = "object", .properties = &.{
+    .{ .name = "file", .type = "string", .required = true, .description = "Workspace-relative file." },
+    .{ .name = "exists", .type = "boolean", .description = "Whether the file existed when its identity was captured." },
+    .{ .name = "bytes", .type = "integer", .description = "File size in bytes at capture time." },
+    .{ .name = "sha256", .type = "string", .description = "Hex SHA-256 of the file at capture time." },
+} };
+
+/// Element schema for normalized lint findings (zig_zlint and zig_zwanzig
+/// results); further fields such as line and column are accepted.
+pub const lint_finding_items: ItemSpec = .{ .type = "object", .properties = &.{
+    .{ .name = "rule", .type = "string", .description = "Rule id." },
+    .{ .name = "severity", .type = "string", .description = "Severity: error, warning, or info." },
+    .{ .name = "path", .type = "string", .description = "Workspace-relative file." },
+    .{ .name = "message", .type = "string", .description = "Finding message." },
+} };
+
 /// How a handler reads an `array` argument that also accepts its legacy
 /// string form. Before array support every list argument was a string; the
 /// adapter still accepts that string unchanged and turns an array into the
@@ -202,6 +225,12 @@ fn defaultHintFor(field: SchemaField) FieldHint {
     if (std.mem.eql(u8, name, "after")) return .{ .description = "Workspace-relative comparison input path.", .path_kind = "input_file" };
     if (std.mem.eql(u8, name, "from")) return .{ .description = "Workspace-relative source file used to resolve a relative import.", .path_kind = "input_file" };
     if (std.mem.eql(u8, name, "content")) return .{ .description = "Complete source text to preview, analyze, or sync in memory." };
+    if (std.mem.eql(u8, name, "changed_files")) return .{ .description = "Changed workspace-relative file paths.", .items = string_items, .list_encoding = .separated_text };
+    if (std.mem.eql(u8, name, "edits")) return .{ .description = "Whole-file replacements, one {file, content} object per file.", .items = edit_items, .list_encoding = .json_text };
+    if (std.mem.eql(u8, name, "expected_preimages")) return .{ .description = "File identities returned by zigars_patch_session_create or zigars_patch_session_preview; apply refuses a file whose current identity differs.", .items = preimage_items, .list_encoding = .json_text };
+    if (std.mem.eql(u8, name, "zlint_findings")) return .{ .description = "ZLint findings: the findings array from zig_zlint.", .items = lint_finding_items, .list_encoding = .json_text };
+    if (std.mem.eql(u8, name, "zwanzig_findings")) return .{ .description = "zwanzig findings: the findings array from zig_zwanzig.", .items = lint_finding_items, .list_encoding = .json_text };
+    if (std.mem.eql(u8, name, "findings")) return .{ .description = "Normalized lint findings, as returned by zig_zlint or zig_zwanzig.", .items = lint_finding_items, .list_encoding = .json_text };
     if (std.mem.eql(u8, name, "apply")) return .{ .description = "Must be true before a tool writes source or workspace artifacts.", .default_bool = false };
     if (std.mem.eql(u8, name, "timeout_ms")) return standard_timeout_hint;
     if (std.mem.eql(u8, name, "max_bytes")) return .{ .description = "Maximum bytes to read from a bounded artifact or document.", .default_int = 65536, .minimum = 1 };

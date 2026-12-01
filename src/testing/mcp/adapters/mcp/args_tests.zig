@@ -421,3 +421,70 @@ test "zig_samply_import advertises only the fields its handler reads" {
         try std.testing.expect(try advertisedArgAccepted("zig_samply_import", field, .{ .string = "{}" }));
     }
 }
+
+test "list arguments are JSON arrays that still accept their string form" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const cases = [_]struct { []const u8, []const u8, tooling.ListEncoding }{
+        .{ "zigars_patch_session_preview", "edits", .json_text },
+        .{ "zigars_patch_session_apply", "expected_preimages", .json_text },
+        .{ "zigars_patch_session_revert", "history", .json_text },
+        .{ "zigars_validation_history", "history", .json_text },
+        .{ "zig_lint_gate", "findings", .json_text },
+        .{ "zig_lint_compare", "zlint_findings", .json_text },
+        .{ "zig_static_fusion", "zwanzig_findings", .json_text },
+        .{ "zig_update_imports", "files", .separated_text },
+        .{ "zigars_impact", "symbols", .separated_text },
+        .{ "zig_test_select", "files", .separated_text },
+        .{ "zigars_validate_patch", "changed_files", .separated_text },
+        .{ "zigars_next_action", "changed_files", .separated_text },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}.{s}\n", .{ case[0], case[1] });
+        const spec = manifest.find(case[0]).?;
+        const field = args.findSchemaField(spec.input_schema, case[1]).?;
+        try std.testing.expectEqualStrings("array", field[1]);
+        const hint = tooling.hintFor(spec.input_schema, field);
+        try std.testing.expectEqual(case[2], hint.list_encoding.?);
+        // Both the array and its string form pass validation of this field.
+        try std.testing.expect(try advertisedArgAccepted(case[0], case[1], .{ .array = std.json.Array.init(allocator) }));
+        try std.testing.expect(try advertisedArgAccepted(case[0], case[1], .{ .string = "[]" }));
+    }
+}
+
+test "real list arguments reach handlers in the string form they parse" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var edit = std.json.ObjectMap.empty;
+    try edit.put(allocator, "file", .{ .string = "src/main.zig" });
+    try edit.put(allocator, "content", .{ .string = "pub fn main() void {}\n" });
+    var edits = std.json.Array.init(allocator);
+    try edits.append(.{ .object = edit });
+    var preview = std.json.ObjectMap.empty;
+    try preview.put(allocator, "edits", .{ .array = edits });
+    const spec = manifest.find("zigars_patch_session_preview").?;
+    try std.testing.expect((try args.validateToolArgs(allocator, spec, .{ .object = preview })) == null);
+    const normalized = (try args.normalizeListArgs(allocator, spec, .{ .object = preview })).?;
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, allocator, normalized.object.get("edits").?.string, .{});
+    try std.testing.expectEqualStrings("src/main.zig", parsed.array.items[0].object.get("file").?.string);
+
+    // An edit that is not an object is rejected before the handler runs.
+    var bad_edits = std.json.Array.init(allocator);
+    try bad_edits.append(.{ .string = "src/main.zig" });
+    var bad = std.json.ObjectMap.empty;
+    try bad.put(allocator, "edits", .{ .array = bad_edits });
+    const err = (try args.validateToolArgs(allocator, spec, .{ .object = bad })).?.structuredContent.?.object;
+    try std.testing.expectEqualStrings("edits[0]", err.get("field").?.string);
+
+    var files = std.json.Array.init(allocator);
+    try files.append(.{ .string = "src/a.zig" });
+    try files.append(.{ .string = "src/b.zig" });
+    var select = std.json.ObjectMap.empty;
+    try select.put(allocator, "files", .{ .array = files });
+    const select_spec = manifest.find("zig_test_select").?;
+    const select_args = (try args.normalizeListArgs(allocator, select_spec, .{ .object = select })).?;
+    try std.testing.expectEqualStrings("src/a.zig\nsrc/b.zig", select_args.object.get("files").?.string);
+}

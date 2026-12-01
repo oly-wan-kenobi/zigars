@@ -230,7 +230,9 @@
       "inputSchema.required.1": "decision"
     },
     "zigars_patch_session_preview": {
-      "inputSchema.properties.edits.type": "string",
+      "inputSchema.properties.edits.type": "array",
+      "inputSchema.properties.edits.items.type": "object",
+      "inputSchema.properties.edits.items.required.0": "content",
       "inputSchema.required.0": "edits",
       "outputSchema.properties.session_id.type": "string",
       "outputSchema.properties.preimages.items.type": "object"
@@ -238,7 +240,8 @@
     "zigars_patch_session_apply": {
       "inputSchema.properties.apply.type": "boolean",
       "inputSchema.properties.apply.default": false,
-      "inputSchema.properties.expected_preimages.type": "string"
+      "inputSchema.properties.expected_preimages.type": "array",
+      "inputSchema.properties.expected_preimages.items.properties.sha256.type": "string"
     },
     "zigars_patch_session_revert": {
       "inputSchema.properties.session_id.type": "string",
@@ -398,7 +401,7 @@
     "registry_tool_arguments.zig_test_select.optional.symbol": "string",
     "registry_tool_arguments.zig_insertion_sites.required.topic": "string",
     "registry_tool_planning.zig_import_cycles.kind": "pure_analysis",
-    "registry_tool_arguments.zigars_impact.optional.files": "string",
+    "registry_tool_arguments.zigars_impact.optional.files": "array",
     "registry_tool_arguments.zigars_validation_run.optional.apply": "boolean",
     "registry_tool_arguments.zigars_validation_run.risk.writes_require_apply": true,
     "registry_tool_arguments.zig_build_events.risk.executes_project_code": true,

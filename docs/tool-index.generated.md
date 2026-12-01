@@ -240,7 +240,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_ci_annotations`: required `file: string`; optional `timeout_ms: integer`
 - `zig_ci_failure_map`: optional `path: string`, `content: string`, `format: string`, `limit: integer`
 - `zig_ci_ingest`: optional `path: string`, `content: string`, `format: string`, `limit: integer`
-- `zig_ci_repro_plan`: optional `path: string`, `content: string`, `format: string`, `changed_files: string`, `limit: integer`
+- `zig_ci_repro_plan`: optional `path: string`, `content: string`, `format: string`, `changed_files: array`, `limit: integer`
 - `zig_code_action_preview`: required `file: string`, `start_line: integer`, `start_char: integer`, `end_line: integer`, `end_char: integer`, `action_index: integer`; optional `content: string`
 - `zig_code_actions`: required `file: string`, `start_line: integer`, `start_char: integer`, `end_line: integer`, `end_char: integer`; optional `content: string`
 - `zig_code_index_export`: optional `output: string`, `apply: boolean`, `limit: integer`, `refresh: boolean`
@@ -248,9 +248,9 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_completion`: required `file: string`, `line: integer`, `character: integer`; optional `content: string`
 - `zig_comptime_diagnose`: optional `text: string`, `path: string`, `diagnostic: string`, `limit: integer`
 - `zig_core_inspect`: required `core: string`; optional `binary: string`, `command: string`, `target: string`, `lldb_path: string`, `apply: boolean`, `timeout_ms: integer`, `probe_backend: boolean`
-- `zig_coverage`: optional `mode: string`, `coverage: string`, `path: string`, `content: string`, `format: string`, `current: string`, `baseline: string`, `min_line_rate_bp: integer`, `min_changed_line_rate_bp: integer`, `changed_files: string`, `limit: integer`
+- `zig_coverage`: optional `mode: string`, `coverage: string`, `path: string`, `content: string`, `format: string`, `current: string`, `baseline: string`, `min_line_rate_bp: integer`, `min_changed_line_rate_bp: integer`, `changed_files: array`, `limit: integer`
 - `zig_coverage_baseline`: optional `coverage: string`, `path: string`, `content: string`, `format: string`, `baseline_id: string`, `output: string`, `apply: boolean`, `limit: integer`
-- `zig_coverage_merge`: optional `current: string`, `baseline: string`, `left: string`, `right: string`, `output: string`, `apply: boolean`, `min_line_rate_bp: integer`, `min_changed_line_rate_bp: integer`, `changed_files: string`
+- `zig_coverage_merge`: optional `current: string`, `baseline: string`, `left: string`, `right: string`, `output: string`, `apply: boolean`, `min_line_rate_bp: integer`, `min_changed_line_rate_bp: integer`, `changed_files: array`
 - `zig_coverage_run`: required `command: string`; optional `output: string`, `apply: boolean`, `timeout_ms: integer`, `target: string`, `coverage_backend: string`, `coverage_artifacts: string`
 - `zig_crash_repro_plan`: optional `text: string`, `content: string`, `path: string`, `command: string`, `target: string`, `limit: integer`
 - `zig_cross_smoke`: optional `target: string`, `targets: string`, `command: string`, `binary: string`, `qemu_path: string`, `apply: boolean`, `timeout_ms: integer`
@@ -259,7 +259,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_decl_summary`: required `file: string`; optional `engine: string`, `public_only: boolean`, `output_format: string`
 - `zig_definition`: required `file: string`, `line: integer`, `character: integer`; optional `content: string`
 - `zig_dependency_fetch_check`: optional `manifest: string`
-- `zig_dependency_impact`: optional `dependency: string`, `before: string`, `after: string`, `changed_files: string`, `limit: integer`
+- `zig_dependency_impact`: optional `dependency: string`, `before: string`, `after: string`, `changed_files: array`, `limit: integer`
 - `zig_dependency_license_summary`: optional `manifest: string`, `license_text: string`
 - `zig_dependency_lock_audit`: optional `manifest: string`, `lockfile: string`
 - `zig_dependency_migrate`: optional `mode: string`, `migration_session_id: string`, `dependency: string`, `name: string`, `target_url: string`, `manifest_path: string`, `manifest: string`, `goal: string`, `apply: boolean`
@@ -305,12 +305,12 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_lang_ref_search`: required `query: string`; optional `mode: string`, `limit: integer`, `output_format: string`
 - `zig_leak_triage`: optional `text: string`, `path: string`, `limit: integer`
 - `zig_libfuzzer_run`: required `command: string`; optional `output: string`, `apply: boolean`, `timeout_ms: integer`
-- `zig_lint_baseline`: required `findings: string`; optional `baseline: string`, `output: string`, `apply: boolean`
-- `zig_lint_compare`: optional `zlint_findings: string`, `zwanzig_findings: string`
-- `zig_lint_fix_plan`: required `findings: string`
-- `zig_lint_gate`: required `findings: string`; optional `profile: string`, `max_warnings: integer`, `allow_warnings: boolean`
+- `zig_lint_baseline`: required `findings: array`; optional `baseline: string`, `output: string`, `apply: boolean`
+- `zig_lint_compare`: optional `zlint_findings: array`, `zwanzig_findings: array`
+- `zig_lint_fix_plan`: required `findings: array`
+- `zig_lint_gate`: required `findings: array`; optional `profile: string`, `max_warnings: integer`, `allow_warnings: boolean`
 - `zig_lint_profile`: optional `profile: string`
-- `zig_lint_suppressions`: required `findings: string`; optional `suppressions: string`
+- `zig_lint_suppressions`: required `findings: array`; optional `suppressions: string`
 - `zig_lint_trend`: required `before: string`, `after: string`
 - `zig_lldb_backtrace`: required `binary: string`; optional `core: string`, `command: string`, `target: string`, `lldb_path: string`, `apply: boolean`, `timeout_ms: integer`, `probe_backend: boolean`
 - `zig_matrix_check`: optional `zig_paths: string`, `args: string`, `timeout_ms: integer`
@@ -335,7 +335,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_references`: required `file: string`, `line: integer`, `character: integer`; optional `content: string`, `include_declaration: boolean`
 - `zig_release_evidence_pack`: optional `validation: string`, `ci: string`, `api: string`, `docs: string`, `dependencies: string`, `security: string`, `artifacts: string`
 - `zig_release_notes_draft`: optional `changes: string`, `api_diff: string`, `validation: string`, `ci: string`, `dependencies: string`, `security: string`, `version: string`
-- `zig_release_plan`: optional `goal: string`, `validation: string`, `ci: string`, `api: string`, `docs: string`, `dependencies: string`, `security: string`, `changelog: string`, `changed_files: string`
+- `zig_release_plan`: optional `goal: string`, `validation: string`, `ci: string`, `api: string`, `docs: string`, `dependencies: string`, `security: string`, `changelog: string`, `changed_files: array`
 - `zig_rename`: required `file: string`, `line: integer`, `character: integer`, `new_name: string`; optional `content: string`
 - `zig_safety_site_catalog`: optional `path: string`, `limit: integer`
 - `zig_samply_artifact`: required `path: string`; optional `apply: boolean`
@@ -352,7 +352,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_semver_suggest`: optional `api_diff: string`, `changelog: string`, `current_version: string`, `release_notes: string`
 - `zig_signature_help`: required `file: string`, `line: integer`, `character: integer`; optional `content: string`
 - `zig_snippet_check`: required `content: string`
-- `zig_static_fusion`: required `query: string`; optional `zlint_findings: string`, `zwanzig_findings: string`, `limit: integer`
+- `zig_static_fusion`: required `query: string`; optional `zlint_findings: array`, `zwanzig_findings: array`, `limit: integer`
 - `zig_std_item`: required `name: string`; optional `mode: string`, `limit: integer`, `output_format: string`
 - `zig_std_search`: required `query: string`; optional `limit: integer`, `output_format: string`
 - `zig_symbol_dossier`: required `symbol: string`; optional `limit: integer`
@@ -365,7 +365,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_test_failure_triage`: optional `text: string`, `file: string`, `filter: string`, `args: string`, `timeout_ms: integer`
 - `zig_test_fixture_inventory`: optional `path: string`, `limit: integer`
 - `zig_test_name_resolve`: optional `filters: string`, `limit: integer`
-- `zig_test_select`: optional `mode: string`, `files: string`, `symbols: string`, `diff: string`, `symbol: string`, `limit: integer`
+- `zig_test_select`: optional `mode: string`, `files: array`, `symbols: array`, `diff: string`, `symbol: string`, `limit: integer`
 - `zig_test_timing`: required `text: string`
 - `zig_tool_plan`: required `tool: string`; optional `file: string`, `path: string`, `args: string`, `timeout_ms: integer`
 - `zig_toolchain_pin`: optional `apply: boolean`, `output: string`, `zig_version: string`, `zls_version: string`, `zlint_version: string`, `zwanzig_version: string`, `zflame_version: string`, `diff_folded_version: string`
@@ -378,7 +378,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_tracy_probe`: optional `tracy_capture_path: string`, `probe_backend: boolean`, `timeout_ms: integer`
 - `zig_translate_c`: required `file: string`; optional `args: string`, `timeout_ms: integer`
 - `zig_unsafe_operations_audit`: optional `path: string`, `limit: integer`
-- `zig_update_imports`: required `old_import: string`, `new_import: string`; optional `file: string`, `files: string`, `apply: boolean`
+- `zig_update_imports`: required `old_import: string`, `new_import: string`; optional `file: string`, `files: array`, `apply: boolean`
 - `zig_valgrind_memcheck`: required `command: string`; optional `output: string`, `apply: boolean`, `timeout_ms: integer`, `heaptrack_path: string`, `valgrind_path: string`
 - `zig_workspace_symbols`: required `query: string`; optional `limit: integer`
 - `zig_zat_scan`: optional `path: string`, `content: string`
@@ -410,25 +410,25 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_dev_env_generate`: optional `kind: string`, `output: string`, `apply: boolean`
 - `zigars_docs_drift_check`: optional `mode: string`
 - `zigars_doctor`: optional `probe_backends: boolean`, `timeout_ms: integer`
-- `zigars_edit_policy_check`: optional `files: string`, `patch: string`
+- `zigars_edit_policy_check`: optional `files: array`, `patch: string`
 - `zigars_env_export`: optional `output: string`, `apply: boolean`, `probe_backends: boolean`, `include_hashes: boolean`, `timeout_ms: integer`
 - `zigars_env_pack`: optional `probe_backends: boolean`, `include_hashes: boolean`, `timeout_ms: integer`
 - `zigars_failure_fusion`: optional `text: string`, `command: string`, `file: string`, `filter: string`, `args: string`, `timeout_ms: integer`, `summarize: boolean`
 - `zigars_generated_route`: required `path: string`; optional `goal: string`
-- `zigars_impact`: optional `mode: string`, `files: string`, `symbols: string`, `diff: string`, `limit: integer`
+- `zigars_impact`: optional `mode: string`, `files: array`, `symbols: array`, `diff: string`, `limit: integer`
 - `zigars_job_cancel`: required `job_id: string`; optional `reason: string`
 - `zigars_job_result`: required `job_id: string`; optional `cursor: string`, `limit: integer`, `mode: string`
 - `zigars_job_start`: required `command: string`; optional `file: string`, `args: string`, `timeout_ms: integer`, `mode: string`, `include_events: boolean`
 - `zigars_job_status`: required `job_id: string`
 - `zigars_metrics`: optional `view: string`
-- `zigars_next_action`: required `goal: string`; optional `mode: string`, `changed_files: string`, `last_error: string`, `limit: integer`
+- `zigars_next_action`: required `goal: string`; optional `mode: string`, `changed_files: array`, `last_error: string`, `limit: integer`
 - `zigars_output_budget_plan`: optional `mode: string`, `token_budget: integer`, `tool: string`
-- `zigars_patch_guard`: optional `files: string`, `patch: string`
-- `zigars_patch_session_apply`: required `edits: string`; optional `goal: string`, `session_id: string`, `expected_preimages: string`, `apply: boolean`
-- `zigars_patch_session_create`: optional `goal: string`, `files: string`, `patch: string`, `edits: string`
-- `zigars_patch_session_preview`: required `edits: string`; optional `goal: string`, `session_id: string`
-- `zigars_patch_session_revert`: required `session_id: string`; optional `history: string`, `history_path: string`, `apply: boolean`
-- `zigars_patch_session_validate`: optional `session_id: string`, `changed_files: string`, `diff: string`, `edits: string`, `goal: string`, `mode: string`, `include_semantic: boolean`, `stop_on_failure: boolean`, `apply: boolean`, `output: string`, `timeout_ms: integer`
+- `zigars_patch_guard`: optional `files: array`, `patch: string`
+- `zigars_patch_session_apply`: required `edits: array`; optional `goal: string`, `session_id: string`, `expected_preimages: array`, `apply: boolean`
+- `zigars_patch_session_create`: optional `goal: string`, `files: array`, `patch: string`, `edits: array`
+- `zigars_patch_session_preview`: required `edits: array`; optional `goal: string`, `session_id: string`
+- `zigars_patch_session_revert`: required `session_id: string`; optional `history: array`, `history_path: string`, `apply: boolean`
+- `zigars_patch_session_validate`: optional `session_id: string`, `changed_files: array`, `diff: string`, `edits: array`, `goal: string`, `mode: string`, `include_semantic: boolean`, `stop_on_failure: boolean`, `apply: boolean`, `output: string`, `timeout_ms: integer`
 - `zigars_profile_bootstrap`: optional `mode: string`
 - `zigars_profile_diff`: optional `content: string`, `path: string`
 - `zigars_profile_import`: required `content: string`; optional `apply: boolean`
@@ -444,16 +444,16 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_risk_audit`: optional `include_none: boolean`
 - `zigars_roots_sync`: optional `roots: string`, `apply: boolean`
 - `zigars_run_events`: optional `job_id: string`, `cursor: string`, `limit: integer`
-- `zigars_session_snapshot`: optional `goal: string`, `changed_files: string`, `diff: string`, `validation: string`, `last_error: string`, `handoff: boolean`
+- `zigars_session_snapshot`: optional `goal: string`, `changed_files: array`, `diff: string`, `validation: string`, `last_error: string`, `handoff: boolean`
 - `zigars_session_view`: required `kind: string`, `id: string`
 - `zigars_setup_guidance`: optional `topic: string`
 - `zigars_smoke_plan`: optional `client: string`, `transport: string`, `backend: string`, `platform: string`, `timeout_ms: integer`
 - `zigars_tool_index_check`: optional `mode: string`
 - `zigars_trust_report`: optional `include_clean_tree: boolean`, `timeout_ms: integer`
-- `zigars_validate_patch`: optional `mode: string`, `changed_files: string`, `stop_on_failure: boolean`, `timeout_ms: integer`
-- `zigars_validation_history`: optional `view: string`, `history: string`, `path: string`, `limit: integer`
-- `zigars_validation_plan`: optional `changed_files: string`, `diff: string`, `goal: string`, `mode: string`, `include_semantic: boolean`
-- `zigars_validation_run`: optional `changed_files: string`, `diff: string`, `goal: string`, `mode: string`, `include_semantic: boolean`, `stop_on_failure: boolean`, `apply: boolean`, `output: string`, `timeout_ms: integer`
+- `zigars_validate_patch`: optional `mode: string`, `changed_files: array`, `stop_on_failure: boolean`, `timeout_ms: integer`
+- `zigars_validation_history`: optional `view: string`, `history: array`, `path: string`, `limit: integer`
+- `zigars_validation_plan`: optional `changed_files: array`, `diff: string`, `goal: string`, `mode: string`, `include_semantic: boolean`
+- `zigars_validation_run`: optional `changed_files: array`, `diff: string`, `goal: string`, `mode: string`, `include_semantic: boolean`, `stop_on_failure: boolean`, `apply: boolean`, `output: string`, `timeout_ms: integer`
 - `zigars_workspace_select`: required `workspace_id: string`; optional `apply: boolean`
 - `zigars_zvm_install_plan`: required `version: string`; optional `zvm_path: string`
 - `zigars_zvm_probe`: optional `zvm_path: string`, `timeout_ms: integer`

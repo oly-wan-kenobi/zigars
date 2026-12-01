@@ -24,7 +24,11 @@ const mode_hint = fieldHint("mode", .{ .description = "Validation depth.", .defa
 pub const zigars_patch_session_create = tool(.{
     .title = "Create Patch Session",
     .description = "Create a patch-session identity with current file preimages, generated-file policy, and next action guidance.",
-    .input_schema = schema(&.{ .{ "goal", "string", false }, .{ "files", "string", false }, .{ "patch", "string", false }, .{ "edits", "string", false } }),
+    .input_schema = schemaWithHints(&.{ .{ "goal", "string", false }, .{ "files", "array", false }, .{ "patch", "string", false }, .{ "edits", "array", false } }, &.{
+        fieldHint("goal", .{ .description = "Short statement of what the session changes; it seeds the derived session id." }),
+        fieldHint("files", .{ .description = "Workspace-relative files the session will edit; their current identity is captured as preimages.", .items = types.tooling.string_items, .list_encoding = .separated_text }),
+        fieldHint("patch", .{ .description = "Unified diff whose +++/--- file headers name further files to capture." }),
+    }),
     .read_only = true,
     .group = .agent_workflows,
     .plan = .{ .pure_analysis = "Captures workspace file identity and edit policy without writing source or running validation." },
@@ -34,7 +38,7 @@ pub const zigars_patch_session_create = tool(.{
 pub const zigars_patch_session_preview = tool(.{
     .title = "Preview Patch Session",
     .description = "Preview a multi-file replacement patch session with preimage hashes, generated-file policy, and unified diffs.",
-    .input_schema = schema(&.{ .{ "goal", "string", false }, .{ "session_id", "string", false }, .{ "edits", "string", true } }),
+    .input_schema = schema(&.{ .{ "goal", "string", false }, .{ "session_id", "string", false }, .{ "edits", "array", true } }),
     .output_schema = outputSchema(.patch_session),
     .read_only = true,
     .group = .formatting_and_edits,
@@ -45,7 +49,7 @@ pub const zigars_patch_session_preview = tool(.{
 pub const zigars_patch_session_apply = tool(.{
     .title = "Apply Patch Session",
     .description = "Apply a previewed multi-file patch session only when expected preimages still match.",
-    .input_schema = schemaWithHints(&.{ .{ "goal", "string", false }, .{ "session_id", "string", false }, .{ "edits", "string", true }, .{ "expected_preimages", "string", false }, .{ "apply", "boolean", false } }, &.{apply_hint}),
+    .input_schema = schemaWithHints(&.{ .{ "goal", "string", false }, .{ "session_id", "string", false }, .{ "edits", "array", true }, .{ "expected_preimages", "array", false }, .{ "apply", "boolean", false } }, &.{apply_hint}),
     .read_only = false,
     .group = .formatting_and_edits,
     .risk = .{ .writes_source = true, .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
@@ -58,7 +62,7 @@ pub const zigars_patch_session_apply = tool(.{
 pub const zigars_patch_session_validate = tool(.{
     .title = "Validate Patch Session",
     .description = "Run validation for a patch session or supplied changed files and return explicit skipped/failed phases.",
-    .input_schema = schemaWithHints(&.{ .{ "session_id", "string", false }, .{ "changed_files", "string", false }, .{ "diff", "string", false }, .{ "edits", "string", false }, .{ "goal", "string", false }, .{ "mode", "string", false }, .{ "include_semantic", "boolean", false }, .{ "stop_on_failure", "boolean", false }, .{ "apply", "boolean", false }, .{ "output", "string", false }, .{ "timeout_ms", "integer", false } }, &.{ mode_hint, apply_hint }),
+    .input_schema = schemaWithHints(&.{ .{ "session_id", "string", false }, .{ "changed_files", "array", false }, .{ "diff", "string", false }, .{ "edits", "array", false }, .{ "goal", "string", false }, .{ "mode", "string", false }, .{ "include_semantic", "boolean", false }, .{ "stop_on_failure", "boolean", false }, .{ "apply", "boolean", false }, .{ "output", "string", false }, .{ "timeout_ms", "integer", false } }, &.{ mode_hint, apply_hint }),
     .read_only = false,
     .group = .agent_workflows,
     .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_project_code = true, .executes_backend = true, .overwrites_files = true, .open_world = true },
@@ -71,7 +75,12 @@ pub const zigars_patch_session_validate = tool(.{
 pub const zigars_patch_session_revert = tool(.{
     .title = "Revert Patch Session",
     .description = "Preview or revert only files from a recorded zigars patch session whose current hashes still match the session output.",
-    .input_schema = schemaWithHints(&.{ .{ "session_id", "string", true }, .{ "history", "string", false }, .{ "history_path", "string", false }, .{ "apply", "boolean", false } }, &.{apply_hint}),
+    .input_schema = schemaWithHints(&.{ .{ "session_id", "string", true }, .{ "history", "array", false }, .{ "history_path", "string", false }, .{ "apply", "boolean", false } }, &.{
+        apply_hint,
+        fieldHint("session_id", .{ .description = "Id of the applied patch session to revert, as returned by zigars_patch_session_apply." }),
+        fieldHint("history", .{ .description = "Inline patch-session history records to search instead of reading history_path.", .items = .{ .type = "object" }, .list_encoding = .json_text }),
+        fieldHint("history_path", .{ .description = "Workspace-relative patch-session history JSONL file.", .default_string = ".zigars-cache/patch-sessions/history.jsonl", .path_kind = "input_file" }),
+    }),
     .read_only = false,
     .group = .formatting_and_edits,
     .risk = .{ .writes_source = true, .writes_require_apply = true, .preview_by_default = true },
@@ -91,7 +100,10 @@ pub const zig_generated_file_trace = tool(.{
 /// Check file or patch paths against generated/vendor edit policy before broad edits.
 pub const zigars_edit_policy_check = tool(.{
     .description = "Check file or patch paths against generated/vendor edit policy before broad edits.",
-    .input_schema = schema(&.{ .{ "files", "string", false }, .{ "patch", "string", false } }),
+    .input_schema = schemaWithHints(&.{ .{ "files", "array", false }, .{ "patch", "string", false } }, &.{
+        fieldHint("files", .{ .description = "Workspace-relative paths to check against the generated/vendor edit policy.", .items = types.tooling.string_items, .list_encoding = .separated_text }),
+        fieldHint("patch", .{ .description = "Unified diff whose +++/--- file headers name further paths to check." }),
+    }),
     .read_only = true,
     .group = .trust_safety,
     .plan = .{ .pure_analysis = generated_policy },
@@ -136,7 +148,13 @@ pub const zig_extract_decl = tool(.{
 pub const zig_update_imports = tool(.{
     .title = "Update Imports",
     .description = "Preview or apply exact @import path replacements across one or more Zig files.",
-    .input_schema = types.withRequireAny(schemaWithHints(&.{ .{ "file", "string", false }, .{ "files", "string", false }, .{ "old_import", "string", true }, .{ "new_import", "string", true }, .{ "apply", "boolean", false } }, &.{apply_hint}), &.{&.{ "files", "file" }}),
+    .input_schema = types.withRequireAny(schemaWithHints(&.{ .{ "file", "string", false }, .{ "files", "array", false }, .{ "old_import", "string", true }, .{ "new_import", "string", true }, .{ "apply", "boolean", false } }, &.{
+        apply_hint,
+        fieldHint("file", .{ .description = "One workspace-relative Zig file to update (combined with files).", .path_kind = "input_file" }),
+        fieldHint("files", .{ .description = "Workspace-relative Zig files whose @import strings to update.", .items = types.tooling.string_items, .list_encoding = .separated_text }),
+        fieldHint("old_import", .{ .description = "Exact @import string to replace, such as \"util.zig\"." }),
+        fieldHint("new_import", .{ .description = "Replacement @import string." }),
+    }), &.{&.{ "files", "file" }}),
     .read_only = false,
     .group = .formatting_and_edits,
     .risk = .{ .writes_source = true, .writes_require_apply = true, .preview_by_default = true },

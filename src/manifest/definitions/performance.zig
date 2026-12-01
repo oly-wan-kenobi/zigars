@@ -38,7 +38,7 @@ const coverage_modes_schema = schemaWithHints(&.{
     .{ "baseline", "string", false },
     .{ "min_line_rate_bp", "integer", false },
     .{ "min_changed_line_rate_bp", "integer", false },
-    .{ "changed_files", "string", false },
+    .{ "changed_files", "array", false },
     .{ "limit", "integer", false },
 }, &.{coverage_mode_hint});
 /// Input schema reused by coverage artifact tool definitions.
@@ -62,7 +62,7 @@ const coverage_merge_schema = schema(&.{
     .{ "apply", "boolean", false },
     .{ "min_line_rate_bp", "integer", false },
     .{ "min_changed_line_rate_bp", "integer", false },
-    .{ "changed_files", "string", false },
+    .{ "changed_files", "array", false },
 });
 /// Input schema reused by bench artifact tool definitions.
 const bench_artifact_schema = schema(&.{
