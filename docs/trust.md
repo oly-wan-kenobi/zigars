@@ -51,8 +51,11 @@ The MCP `initialize` result includes `zigars.trust_manifest.uri`, currently
 
 The manifest is JSON with a text fallback through normal MCP resource
 serialization. It reports the schema version, workspace root, cache root, path
-policy, `apply=true` source-write policy, subprocess classes, output/body
-limits, local-only HTTP posture, configured backend identities, audit-log status
+policy, `apply=true` source-write policy, subprocess classes, the child-process
+environment policy (`child_environment`: the allowlisted variable names and
+prefixes, whether `--inherit-env` widened it for zigars-managed commands, and
+that agent-chosen commands stay on the allowlist), output/body limits,
+local-only HTTP posture, configured backend identities, audit-log status
 when projected into the runtime, release checksum posture, and known
 limitations. Backend availability is only evidence-backed after a doctor probe;
 otherwise the manifest points clients to `zigars_doctor`.

@@ -139,8 +139,12 @@ the current environment pack. `zig_zls_match_check` compares observed Zig and
 ZLS release prefixes when probes are enabled and reports `unknown` rather than
 claiming compatibility when version evidence is missing.
 
-ZVM tools are inert by default. `zigars_zvm_probe` runs bounded read-only ZVM
-commands, while `zigars_zvm_install_plan` and `zigars_zvm_switch_plan` return
+ZVM tools never install or switch Zig. `zigars_zvm_probe` runs the
+server-configured ZVM (`--backend-path zvm=<path>`, or `zvm` from `PATH`) for
+bounded `version`, `current`, `ls`, and `where` commands; a `zvm_path` that
+differs from the configured one is refused before anything runs. Because it
+executes a backend, it is not advertised with `readOnlyHint`.
+`zigars_zvm_install_plan` and `zigars_zvm_switch_plan` return
 exact argv plans with `plan_only=true`, `mutates_environment=false`, and
 `requires_user_execution=true`. They never install Zig or switch the developer
 environment.
@@ -244,7 +248,8 @@ and `zig_perf_evidence_pack` write workspace artifacts only when applied.
 `zig_profile_regression` plans follow-up profiling from comparison evidence; it
 does not start a profiler.
 
-Samply tools use per-call `samply_path` and never install profiler tools.
+Samply tools run the server-configured `samply` (`--backend-path samply=<path>`,
+or `samply` from `PATH`) and never install profiler tools.
 `zig_samply_record` previews or runs `samply record` with explicit unavailable
 and unsupported-platform states. `zig_samply_summary` summarizes supplied
 Samply/Firefox profile JSON, `zig_samply_import` previews or writes a normalized
@@ -361,7 +366,11 @@ compile errors, tests, refactors, API changes, releases, and performance work.
 MCP protocol enhancements are capability-gated. `tools/list` publishes declared
 `outputSchema` metadata, large artifact-producing results can include
 `resource_link` blocks, and older clients can ignore both while still reading
-the text and `structuredContent` fallback. `zigars_patch_session_apply` may issue
+the text and `structuredContent` fallback. Every success and error
+`structuredContent` of a tool that declares an `outputSchema` validates against
+it, so clients that enforce output schemas accept the result; array properties
+declare typed `items`, and analysis results report `limitations` as an array of
+strings. `zigars_patch_session_apply` may issue
 `elicitation/create` when `apply=true` and the active client advertises
 elicitation support; accepted responses still must pass the existing
 `apply=true`, workspace, generated/vendor, and stale-preimage checks. Declined,
@@ -657,4 +666,10 @@ emulator, and flash semantics remain with the selected backend.
 argv/backend/probe/compatibility metadata with the SVG path.
 `zig_flamegraph_diff` also reports the diff-folded intermediate, defaulting to
 `.zigars-cache/profile/diff-<n>.folded` unless an explicit workspace-local
-`intermediate` path is supplied.
+`intermediate` path is supplied. Without `apply=true`, `zig_flamegraph` and
+`zig_flamegraph_diff` write only `.svg` (and `.folded`) files under
+`.zigars-cache/` or `zig-out/`, and `zig_analysis_graphs` writes only into a
+directory under them; any other location returns
+`artifact_output_requires_apply`. No artifact writer overwrites Zig, ZON, or
+C-family source or `.git/`, even with `apply=true`; such a target returns
+`protected_source_path`.

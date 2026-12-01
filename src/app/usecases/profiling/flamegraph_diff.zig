@@ -18,6 +18,9 @@ pub const Request = struct {
     output: []const u8,
     intermediate: ?[]const u8 = null,
     options: flamegraph_model.ZflameRenderOptions = .{},
+    /// Allows the SVG or the intermediate outside the artifact roots or under
+    /// another extension. Source files are refused either way.
+    apply: bool = false,
 };
 
 /// Shared owned argv type used by this workflow module.
@@ -151,6 +154,7 @@ pub const RenderFailure = struct {
 /// Represents failure alternatives carried across the workflow boundary.
 pub const Failure = union(enum) {
     workspace_path_failed: PathFailure,
+    output_requires_apply: flamegraph.OutputPolicyFailure,
     workspace_input_read_failed: WorkspaceFailure,
     workspace_parent_prepare_failed: WorkspaceFailure,
     backend_run_failed: BackendRunFailure,
@@ -213,6 +217,23 @@ pub fn run(allocator: std.mem.Allocator, context: app_context.ProfilingContext, 
     };
     var resolved_owned = true;
     defer if (resolved_owned) resolved.deinit(allocator);
+
+    // Artifact policy runs on the canonical paths before either backend runs:
+    // diff-folded writes the intermediate and the render writes the SVG.
+    const policy_targets = [_]struct { []const u8, []const u8, []const u8, []const u8 }{
+        .{ "output", request.output, resolved.output_abs, ".svg" },
+        .{ "intermediate", resolved.intermediate, resolved.intermediate_abs, ".folded" },
+    };
+    for (policy_targets) |target| {
+        const policy = flamegraph.checkOutputPolicy(context.workspace.root, target[0], target[1], target[2], target[3], request.apply) catch |err| {
+            resolved_owned = false;
+            return .{ .err = .{ .request = resolved, .failure = .{ .workspace_path_failed = .{ .err = err, .path = target[1], .for_output = true } } } };
+        };
+        if (policy) |failure| {
+            resolved_owned = false;
+            return .{ .err = .{ .request = resolved, .failure = .{ .output_requires_apply = failure } } };
+        }
+    }
 
     // Resolve all workspace paths first so every failure can include the normalized request.
     if (try ensureInputReadable(allocator, context, resolved.before, resolved.before_abs)) |failure| {

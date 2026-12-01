@@ -4,6 +4,7 @@ const std = @import("std");
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
 const support = @import("../usecase_support.zig");
+const build_flags = @import("../../../domain/zig/build_flags.zig");
 const zig_analysis = @import("../../../domain/zig/analysis.zig");
 const compiler_output = @import("../../../domain/zig/compiler_output.zig");
 
@@ -22,7 +23,7 @@ pub const DependencyRecord = struct {
 };
 
 /// Error set returned by static project workflow failures.
-pub const StaticProjectError = std.mem.Allocator.Error || ports.PortError || error{ InvalidArguments, MissingCommandRunner };
+pub const StaticProjectError = std.mem.Allocator.Error || ports.PortError || error{ InvalidArguments, MissingCommandRunner, UnsafeBuildFlag };
 
 /// Carries test failure triage request data across use case and port boundaries.
 pub const TestFailureTriageRequest = struct {
@@ -818,6 +819,17 @@ pub fn testFailureTriageValue(allocator: std.mem.Allocator, stderr: []const u8, 
     return .{ .object = obj };
 }
 
+/// Returns the first `request.args` token that the shared build-flag policy
+/// rejects when triage runs a command, or null. `zig test <file>` is checked in
+/// compiler mode, `zig build test` in build mode. The split tokens are
+/// allocated from `allocator` and not freed, so pass an arena; the returned
+/// rejection borrows them.
+pub fn testFailureTriageArgsRejection(allocator: std.mem.Allocator, request: TestFailureTriageRequest) StaticProjectError!?build_flags.Rejection {
+    if (request.text != null) return null;
+    const extra = try splitArgs(allocator, request.args);
+    return build_flags.check(if (request.file != null) .compiler else .build, extra);
+}
+
 /// Triages a test failure either from pre-captured `request.text` or by running
 /// `zig test` (per-file when `request.file` is given, else `zig build test`)
 /// through the command port. A requested file is sandbox-resolved before it
@@ -851,6 +863,7 @@ pub fn testFailureTriageFromWorkspaceValue(allocator: std.mem.Allocator, context
     }
     const extra = try splitArgs(allocator, request.args);
     defer freeStringList(allocator, extra);
+    if (build_flags.check(if (request.file != null) .compiler else .build, extra) != null) return error.UnsafeBuildFlag;
     try argv.appendSlice(allocator, extra);
     const run = try runner.run(allocator, .{
         .argv = argv.items,

@@ -1,7 +1,13 @@
 //! Runs subprocesses with bounded output capture and timeout enforcement.
+//! Every command runs in its own process tree (see process_tree.zig): on
+//! timeout, cancellation, or output-limit truncation the whole tree is
+//! terminated, not just the direct child.
 const std = @import("std");
-const builtin = @import("builtin");
 const cancellation = @import("cancellation");
+const process_tree = @import("process_tree.zig");
+
+/// Grace period between SIGTERM and SIGKILL when a command tree is terminated.
+pub const termination_grace_ms = process_tree.termination_grace_ms;
 
 /// Default byte cap for stdout and stderr capture.
 pub const output_limit: usize = 1024 * 1024;
@@ -107,13 +113,11 @@ pub fn runWithOutputLimitCancellableEnv(
     environ_map: ?*const std.process.Environ.Map,
 ) !RunResult {
     if (isCancelled(token)) return error.Cancelled;
-    // Spawn argv may be rewritten to honor script shebang interpreters on POSIX.
-    var spawn_arena = std.heap.ArenaAllocator.init(allocator);
-    defer spawn_arena.deinit();
-    const spawn_argv = try argvForSpawn(spawn_arena.allocator(), io, cwd, argv);
-
-    var child = try std.process.spawn(io, .{
-        .argv = spawn_argv,
+    // argv is passed to the OS verbatim: zigars never reads a script to pick an
+    // interpreter, so a file runs only if the OS itself would execute it (it is
+    // executable, and any `#!` line is honored by the kernel, not by zigars).
+    var tree = try process_tree.ProcessTree.spawn(io, .{
+        .argv = argv,
         .cwd = .{ .path = cwd },
         .environ_map = environ_map,
         .stdin = .ignore,
@@ -121,11 +125,13 @@ pub fn runWithOutputLimitCancellableEnv(
         .stderr = .pipe,
     });
     var child_active = true;
-    defer if (child_active) child.kill(io);
+    // Error paths (deadline, read errors, OOM) tear down the whole tree; the
+    // multi-reader deinit below runs first and cancels pending pipe reads.
+    defer if (child_active) tree.terminate(io);
 
     var multi_reader_buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
     var multi_reader: std.Io.File.MultiReader = undefined;
-    multi_reader.init(allocator, io, multi_reader_buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
+    multi_reader.init(allocator, io, multi_reader_buffer.toStreams(), &.{ tree.child.stdout.?, tree.child.stderr.? });
     defer multi_reader.deinit();
 
     const stdout_reader = multi_reader.reader(0);
@@ -138,7 +144,7 @@ pub fn runWithOutputLimitCancellableEnv(
     while (true) {
         if (isCancelled(token)) {
             multi_reader.batch.cancel(io);
-            child.kill(io);
+            tree.terminate(io);
             child_active = false;
             return error.Cancelled;
         }
@@ -158,9 +164,9 @@ pub fn runWithOutputLimitCancellableEnv(
         if (stdout_reader.buffered().len > stdout_limit) stdout_truncated = true;
         if (stderr_reader.buffered().len > stderr_limit) stderr_truncated = true;
         if (stdout_truncated or stderr_truncated) {
-            // Stop background reads before killing the child to avoid hanging batch waiters.
+            // Stop background reads before terminating the tree to avoid hanging batch waiters.
             multi_reader.batch.cancel(io);
-            child.kill(io);
+            tree.terminate(io);
             child_active = false;
             break;
         }
@@ -168,7 +174,7 @@ pub fn runWithOutputLimitCancellableEnv(
 
     if (!stdout_truncated and !stderr_truncated) {
         try multi_reader.checkAnyError();
-        term = try child.wait(io);
+        term = try tree.wait(io);
         child_active = false;
     }
 
@@ -238,61 +244,6 @@ const CommandDeadline = struct {
 
 fn monotonicNs(io: std.Io) i128 {
     return @intCast(std.Io.Clock.now(.awake, io).nanoseconds);
-}
-
-/// Converts the command argument list into argv for child process spawn.
-/// On POSIX, rewrites shebang scripts so the interpreter runs the script
-/// directly rather than passing a bare path to execve. Only relative paths
-/// containing a separator are probed (absolute and bare-name executables are
-/// left for the OS PATH lookup). OOM is propagated; other errors fall through
-/// to the original argv, preserving best-effort behavior.
-fn argvForSpawn(allocator: std.mem.Allocator, io: std.Io, cwd: []const u8, argv: []const []const u8) ![]const []const u8 {
-    // Windows command launching differs enough that shebang rewriting is skipped.
-    if (argv.len == 0 or builtin.os.tag == .windows) return argv;
-
-    const script_path = executablePathForRead(allocator, cwd, argv[0]) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return argv,
-    };
-    // Read only the first 4 KiB — enough for any real shebang line.
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, script_path, allocator, .limited(4096)) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return argv,
-    };
-    defer allocator.free(bytes);
-
-    const shebang = parseShebang(bytes) orelse return argv;
-    const interpreter = splitArgs(allocator, shebang) catch return argv;
-    if (interpreter.len == 0) return argv;
-
-    var out: std.ArrayList([]const u8) = .empty;
-    var out_owned = true;
-    defer if (out_owned) out.deinit(allocator);
-    try out.appendSlice(allocator, interpreter);
-    try out.append(allocator, script_path);
-    try out.appendSlice(allocator, argv[1..]);
-    const spawn_argv = try out.toOwnedSlice(allocator);
-    out_owned = false;
-    return spawn_argv;
-}
-
-/// Returns the filesystem path to read for shebang detection.
-/// Bare names (no separator) are not relative paths and will be resolved by
-/// the OS via PATH at spawn time; we skip shebang rewriting for them since we
-/// cannot safely locate the binary without reimplementing PATH search.
-fn executablePathForRead(allocator: std.mem.Allocator, cwd: []const u8, executable: []const u8) ![]const u8 {
-    if (std.fs.path.isAbsolute(executable)) return allocator.dupe(u8, executable);
-    if (std.mem.indexOfScalar(u8, executable, std.fs.path.sep) == null) return error.SkipShebangDetection;
-    return std.fs.path.join(allocator, &.{ cwd, executable });
-}
-
-/// Parses shebang from caller-owned input and reports malformed data without taking ownership.
-fn parseShebang(bytes: []const u8) ?[]const u8 {
-    if (bytes.len < 3 or bytes[0] != '#' or bytes[1] != '!') return null;
-    const end = std.mem.indexOfScalar(u8, bytes, '\n') orelse bytes.len;
-    const line = std.mem.trim(u8, bytes[2..end], " \t\r");
-    if (line.len == 0) return null;
-    return line;
 }
 
 /// Transfers captured bytes into owned output after enforcing the byte limit.
@@ -482,33 +433,4 @@ test "command deadline uses monotonic clamped remaining time" {
     try std.testing.expectEqual(@as(i64, 3), deadline.remainingMsAt(9 * ns_per_ms).?);
     try std.testing.expectEqual(@as(i64, 1), deadline.remainingMsAt(12 * ns_per_ms + 1).?);
     try std.testing.expect(deadline.remainingMsAt(13 * ns_per_ms) == null);
-}
-
-test "argv shebang detection preserves oom from path and file reads" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
-
-    const root = ".zig-cache/tmp/command-argv-oom-test";
-    std.Io.Dir.cwd().deleteTree(std.testing.io, root) catch {};
-    defer std.Io.Dir.cwd().deleteTree(std.testing.io, root) catch {};
-    try std.Io.Dir.cwd().createDirPath(std.testing.io, root);
-    const script = ".zig-cache/tmp/command-argv-oom-test/script";
-    try std.Io.Dir.cwd().writeFile(std.testing.io, .{
-        .sub_path = script,
-        .data =
-        \\#!/bin/sh
-        \\echo ok
-        \\
-        ,
-        .flags = .{ .permissions = .executable_file },
-    });
-
-    var path_failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
-    var path_arena = std.heap.ArenaAllocator.init(path_failing.allocator());
-    defer path_arena.deinit();
-    try std.testing.expectError(error.OutOfMemory, argvForSpawn(path_arena.allocator(), std.testing.io, ".", &.{script}));
-
-    var read_failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 1 });
-    var read_arena = std.heap.ArenaAllocator.init(read_failing.allocator());
-    defer read_arena.deinit();
-    try std.testing.expectError(error.OutOfMemory, argvForSpawn(read_arena.allocator(), std.testing.io, ".", &.{script}));
 }

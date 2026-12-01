@@ -43,9 +43,27 @@ pub fn run(client: anytype) !void {
     try client.expectPathString(env_pack, "kind", "zigars_env_pack");
     try client.expectPathJson(env_pack, "schema_version", .{ .integer = 1 });
 
+    // The server is started with --backend-path zvm=/definitely/missing/zvm, so
+    // repeating that path (or omitting it) runs the configured ZVM.
     const zvm_probe = try client.callTool("zigars_zvm_probe", "{\"zvm_path\":\"/definitely/missing/zvm\"}");
     defer client.allocator.free(zvm_probe);
     try client.expectPathJson(zvm_probe, "available", .{ .bool = false });
+    try client.expectPathString(zvm_probe, "zvm_path", "/definitely/missing/zvm");
+
+    // Any other zvm_path is refused before anything runs.
+    const zvm_refused = try client.callTool("zigars_zvm_probe", "{\"zvm_path\":\"./evil.sh\"}");
+    defer client.allocator.free(zvm_refused);
+    try client.expectPathString(zvm_refused, "kind", "argument_error");
+    try client.expectPathString(zvm_refused, "field", "zvm_path");
+    try client.expectPathString(zvm_refused, "configured_path", "/definitely/missing/zvm");
+    try client.expectPathString(zvm_refused, "configure_with", "--backend-path zvm=<path>");
+
+    // Forwarded zig args cannot redirect install output outside the workspace.
+    const build_prefix = try client.callTool("zig_build", "{\"args\":\"install --prefix /tmp/zigars-prefix-escape\"}");
+    defer client.allocator.free(build_prefix);
+    try client.expectPathString(build_prefix, "kind", "argument_error");
+    try client.expectPathString(build_prefix, "actual", "--prefix");
+    try client.expectPathString(build_prefix, "policy_reason", "install_output");
 
     const zvm_switch = try client.callTool("zigars_zvm_switch_plan", "{\"version\":\"0.16.0\"}");
     defer client.allocator.free(zvm_switch);

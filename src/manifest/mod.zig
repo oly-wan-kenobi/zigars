@@ -3,6 +3,7 @@ const std = @import("std");
 
 const types = @import("types.zig");
 const aggregate = @import("aggregate.zig");
+const command_timeouts = @import("../domain/command_timeouts.zig");
 const groups_mod = @import("groups.zig");
 
 /// Tooling helpers for manifest validation and catalog generation.
@@ -71,6 +72,23 @@ pub fn findEntry(name: []const u8) ?ToolEntry {
         if (std.mem.eql(u8, entry.name, name)) return entry;
     }
     return null;
+}
+
+/// Default-timeout class of a tool (see `types.TimeoutClass`).
+pub const TimeoutClass = types.TimeoutClass;
+
+/// Returns the timeout class assigned to a tool id.
+pub fn timeoutClassFor(id: ToolId) TimeoutClass {
+    return entryFor(id).timeout_class;
+}
+
+/// Returns the tool's own default command timeout in milliseconds, or null
+/// when the tool uses the server `--timeout-ms` default.
+pub fn defaultTimeoutMsFor(id: ToolId) ?i64 {
+    return switch (timeoutClassFor(id)) {
+        .standard => null,
+        .long_running => command_timeouts.long_running_timeout_ms,
+    };
 }
 
 /// Returns the manifest group assigned to a tool id.
@@ -155,12 +173,34 @@ pub fn riskValue(allocator: std.mem.Allocator, spec: ToolMeta) !std.json.Value {
     try obj.put(allocator, "executes_project_code", .{ .bool = risk_value.executes_project_code });
     try obj.put(allocator, "executes_user_command", .{ .bool = risk_value.executes_user_command });
     try obj.put(allocator, "executes_backend", .{ .bool = risk_value.executes_backend });
+    try obj.put(allocator, "overwrites_files", .{ .bool = risk_value.overwrites_files });
     return .{ .object = obj };
 }
 
-/// Computes the external mutability hint from both declared read_only and risk capabilities.
+/// Computes the external `readOnlyHint` from declared read_only and risk
+/// capabilities. MCP clients may auto-approve read-only tools, so any tool that
+/// spawns a process (a backend such as zig, ZLS, ZVM, or a profiler, project
+/// code, or a caller command) is never advertised as read-only, even when it
+/// changes nothing on disk.
 pub fn readOnlyHintFor(spec: ToolMeta) bool {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    const risk_value = riskFor(spec.id);
+    return withoutSideEffects(spec) and !risk_value.executes_backend;
+}
+
+/// Returns whether the tool can be treated as idempotent by planners.
+///
+/// Policy: idempotent iff the tool declares read_only and has no write,
+/// LSP-state, project-code, or caller-command effects. Running a configured
+/// backend (`executes_backend`) alone does not break idempotency: repeating a
+/// version probe or a read-only backend query has no additional effect, so
+/// such tools report `readOnlyHint=false` but `idempotentHint=true`.
+pub fn idempotentHintFor(spec: ToolMeta) bool {
+    return withoutSideEffects(spec);
+}
+
+/// True when the tool declares read_only and carries none of the
+/// side-effecting risk flags (backend execution is judged by the callers).
+fn withoutSideEffects(spec: ToolMeta) bool {
     const risk_value = riskFor(spec.id);
     return spec.read_only and
         !risk_value.writes_source and
@@ -170,29 +210,17 @@ pub fn readOnlyHintFor(spec: ToolMeta) bool {
         !risk_value.executes_user_command;
 }
 
-/// Returns whether the tool can be treated as idempotent by planners.
-///
-/// Policy: idempotent iff externally read-only. `readOnlyHintFor` already
-/// requires all five capability flags (`writes_source`, `writes_artifacts`,
-/// `mutates_lsp_state`, `executes_project_code`, `executes_user_command`) to be
-/// clear, so re-ANDing them here never changed the result. The redundancy is
-/// collapsed; the emitted `idempotentHint` value is unchanged for every tool. If
-/// a read-only-but-non-idempotent operation ever needs to be expressed, this is
-/// the single place to relax the equivalence.
-pub fn idempotentHintFor(spec: ToolMeta) bool {
-    return readOnlyHintFor(spec);
-}
-
 /// Returns whether the tool has destructive-risk markers.
 ///
 /// Capability dominates the default-preview convenience: a tool that writes
-/// source or executes project/user code is destructive even when it is
-/// apply-gated, because the apply gate is a runtime guard, not a reason to tell
-/// an agent the operation is only additive. Only after capability has been ruled
-/// out does the apply-preview default suppress the destructive hint.
+/// source, replaces files at a caller-chosen path, or executes project/user
+/// code is destructive even when it is apply-gated, because the apply gate is
+/// a runtime guard, not a reason to tell an agent the operation is only
+/// additive. Only after capability has been ruled out does the apply-preview
+/// default suppress the destructive hint.
 pub fn destructiveHintFor(spec: ToolMeta) bool {
     const risk_value = riskFor(spec.id);
-    if (risk_value.writes_source or risk_value.executes_project_code or risk_value.executes_user_command) return true;
+    if (risk_value.writes_source or risk_value.overwrites_files or risk_value.executes_project_code or risk_value.executes_user_command) return true;
     if (risk_value.writes_require_apply and risk_value.preview_by_default) return false;
     return risk_value.writes_artifacts or risk_value.mutates_lsp_state or !spec.read_only;
 }

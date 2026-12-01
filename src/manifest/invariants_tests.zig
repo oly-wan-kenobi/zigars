@@ -36,7 +36,7 @@ test "manifest side-effect metadata stays aligned with planning policy" {
             try std.testing.expect(!manifest.readOnlyHintFor(entry.meta));
             try std.testing.expect(!manifest.idempotentHintFor(entry.meta));
         }
-        if (risk.writes_artifacts or risk.executes_project_code or risk.executes_user_command or risk.mutates_lsp_state) {
+        if (risk.writes_artifacts or risk.executes_project_code or risk.executes_user_command or risk.mutates_lsp_state or risk.executes_backend) {
             try std.testing.expect(!manifest.readOnlyHintFor(entry.meta));
         }
         if (!risk.writes_require_apply or !risk.preview_by_default) {
@@ -90,6 +90,33 @@ test "the 15 reviewed command-execution tools advertise destructiveHint" {
     };
     for (reviewed) |name| {
         const meta = manifest.find(name) orelse return error.MissingReviewedTool;
+        try std.testing.expect(manifest.destructiveHintFor(meta));
+    }
+}
+test "caller-chosen output writers declare overwrites_files and advertise destructiveHint" {
+    // An artifact writer whose `output` (or diff `intermediate`) is chosen by
+    // the caller can replace an existing file there, so it is destructive even
+    // when apply-gated. validateDefinition enforces the flag at comptime; this
+    // pins the runtime view and names the S4 writers explicitly.
+    for (manifest.entries) |entry| {
+        if (entry.risk.overwrites_files) {
+            try std.testing.expect(entry.risk.writes_artifacts or entry.risk.writes_source);
+            try std.testing.expect(manifest.destructiveHintFor(entry.meta));
+        }
+        if (!(entry.risk.writes_artifacts or entry.risk.writes_source)) continue;
+        for (entry.meta.input_schema.fields) |field| {
+            if (std.mem.eql(u8, field[0], "output")) try std.testing.expect(entry.risk.overwrites_files);
+        }
+    }
+    const reviewed = [_][]const u8{
+        "zig_flamegraph",     "zig_flamegraph_diff",     "zig_analysis_graphs",
+        "zig_toolchain_pin",  "zigars_dev_env_generate", "zigars_client_config_generate",
+        "zig_sbom",           "zig_api_baseline_init",   "zig_coverage_baseline",
+        "zig_bench_baseline", "zig_lint_baseline",       "zig_code_index_export",
+    };
+    for (reviewed) |name| {
+        const meta = manifest.find(name) orelse return error.MissingReviewedTool;
+        try std.testing.expect(manifest.riskFor(meta.id).overwrites_files);
         try std.testing.expect(manifest.destructiveHintFor(meta));
     }
 }
@@ -166,4 +193,44 @@ fn runsFromRuntimeArguments(entry: manifest.ToolEntry) bool {
 fn expectFieldType(tool_name: []const u8, field: tooling.SchemaField, expected: []const u8) !void {
     _ = tool_name;
     try std.testing.expectEqualStrings(expected, field[1]);
+}
+
+test "manifest timeout_ms fields advertise the one-hour maximum and long-running defaults" {
+    const command_timeouts = @import("../domain/command_timeouts.zig");
+    for (manifest.entries) |entry| {
+        const field = fieldByName(entry.meta.input_schema, "timeout_ms") orelse continue;
+        const hint = manifest.tooling.hintFor(entry.meta.input_schema, field);
+        try std.testing.expectEqual(@as(?i64, 1), hint.minimum);
+        try std.testing.expectEqual(@as(?i64, command_timeouts.max_timeout_ms), hint.maximum);
+        switch (entry.timeout_class) {
+            // The schema default is exactly the runtime per-tool default.
+            .long_running => try std.testing.expectEqual(manifest.defaultTimeoutMsFor(entry.id), hint.default_int),
+            .standard => {
+                try std.testing.expect(manifest.defaultTimeoutMsFor(entry.id) == null);
+                try std.testing.expect(hint.default_int == null);
+            },
+        }
+    }
+}
+
+test "manifest timeout classes cover the slow build, test, and fetch tools" {
+    const long_running = [_]manifest.ToolId{
+        .zig_build,               .zig_test,                      .zig_translate_c,
+        .zig_compile_error_index, .zig_explain_errors,            .zigars_validation_run,
+        .zigars_validate_patch,   .zigars_patch_session_validate, .zig_build_events,
+        .zig_test_events,         .zig_zon_dep_sync,              .zigars_job_start,
+    };
+    for (long_running) |id| {
+        try std.testing.expectEqual(manifest.TimeoutClass.long_running, manifest.timeoutClassFor(id));
+        try std.testing.expectEqual(@as(?i64, 300_000), manifest.defaultTimeoutMsFor(id));
+    }
+    const standard = [_]manifest.ToolId{ .zig_check, .zig_format, .zigars_doctor, .zigars_trust_report, .zig_env };
+    for (standard) |id| {
+        try std.testing.expectEqual(manifest.TimeoutClass.standard, manifest.timeoutClassFor(id));
+        try std.testing.expect(manifest.defaultTimeoutMsFor(id) == null);
+    }
+    // Every tool that runs project code is long-running unless it opts out explicitly.
+    for (manifest.entries) |entry| {
+        if (entry.risk.executes_project_code) try std.testing.expectEqual(manifest.TimeoutClass.long_running, entry.timeout_class);
+    }
 }

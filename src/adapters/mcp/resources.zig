@@ -271,7 +271,7 @@ fn dynamicResource(allocator: std.mem.Allocator, context: app_context.RuntimeUxC
     const value = runtime_ux.dynamicResourceValue(allocator, context, uri) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.InvalidArguments => return resourceFailure(allocator, uri, dynamicResourceFailure("parse_dynamic_uri", "invalid_dynamic_resource_uri", "path_safety", "Use zigars://file/{+path}/{symbols|diagnostics|imports} with a path inside the configured workspace; percent-encode reserved characters as %XX (malformed escapes and %00 are rejected)."), err),
-        error.PathOutsideWorkspace, error.EmptyPath, error.FileNotFound, error.AccessDenied, error.PermissionDenied => return resourceFailure(allocator, uri, dynamicResourceFailure("read_dynamic_file", "dynamic_resource_unavailable", "filesystem", "Confirm the file exists inside the configured workspace and retry the resource read."), err),
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath, error.FileNotFound, error.AccessDenied, error.PermissionDenied => return resourceFailure(allocator, uri, dynamicResourceFailure("read_dynamic_file", "dynamic_resource_unavailable", "filesystem", "Confirm the file exists inside the configured workspace and retry the resource read."), err),
         else => return resourceFailure(allocator, uri, dynamicResourceFailure("build_dynamic_resource", "dynamic_resource_failed", "analysis", "Retry with zigars_resource_query for a structured tool_error and inspect the requested file."), err),
     };
     return jsonContent(allocator, uri, value);
@@ -292,7 +292,7 @@ fn artifactResource(allocator: std.mem.Allocator, context: app_context.ArtifactC
     const scratch = arena.allocator();
     const registry = artifact_registry.readRegistrySnapshot(scratch, context) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.PathOutsideWorkspace, error.EmptyPath, error.AccessDenied, error.PermissionDenied => return resourceFailure(allocator, uri, artifactResourceFailure("load_registry", "artifact_registry_unavailable", "Confirm the artifact registry path is readable inside the workspace, then retry."), err),
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath, error.AccessDenied, error.PermissionDenied => return resourceFailure(allocator, uri, artifactResourceFailure("load_registry", "artifact_registry_unavailable", "Confirm the artifact registry path is readable inside the workspace, then retry."), err),
         else => return resourceFailure(allocator, uri, artifactResourceFailure("load_registry", "artifact_registry_failed", "Regenerate or prune the artifact registry, then retry the resource read."), err),
     };
     const entry = for (registry.entries) |candidate| {
@@ -309,7 +309,7 @@ fn artifactResource(allocator: std.mem.Allocator, context: app_context.ArtifactC
     // which owns the resource `.text` for `deinitResourceContent`.
     const read = artifact_registry.readArtifact(scratch, context, entry.path, artifact_registry.default_read_limit) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.PathOutsideWorkspace, error.EmptyPath, error.FileNotFound, error.AccessDenied, error.PermissionDenied => return resourceFailure(allocator, uri, artifactResourceFailure("read_artifact", "artifact_resource_unavailable", "Confirm the registered artifact still exists inside the workspace, then retry."), err),
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath, error.FileNotFound, error.AccessDenied, error.PermissionDenied => return resourceFailure(allocator, uri, artifactResourceFailure("read_artifact", "artifact_resource_unavailable", "Confirm the registered artifact still exists inside the workspace, then retry."), err),
         else => return resourceFailure(allocator, uri, artifactResourceFailure("read_artifact", "artifact_resource_failed", "Inspect the artifact registry entry and retry with zigars_artifact_read for a structured tool error."), err),
     };
     const owned_text = allocator.dupe(u8, read.content) catch return error.OutOfMemory;

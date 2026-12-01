@@ -3,6 +3,7 @@
 const std = @import("std");
 
 const app_context = @import("../app/context.zig");
+const command_timeouts = @import("../domain/command_timeouts.zig");
 const infra = @import("../infra/root.zig");
 const runtime_mod = @import("runtime_state.zig");
 
@@ -17,12 +18,24 @@ pub const Options = struct {
     non_exited_exit_code: i32 = -1,
     count_command_calls: bool = true,
     record_command_observability: bool = false,
+    /// The tool's own default command timeout from the manifest (long-running
+    /// tools); null uses the server `--timeout-ms`. See src/domain/command_timeouts.zig.
+    tool_default_timeout_ms: ?i64 = null,
 };
+
+/// Environment for zigars-managed child processes (null inherits the parent).
+fn managedEnviron(app: *const runtime_mod.App) ?*const std.process.Environ.Map {
+    const env = app.childEnv() orelse return null;
+    return env.forManagedCommands();
+}
 
 /// Owns concrete infra adapters and projects them into the app PortSet contract.
 /// The pointed-to App owns the underlying state and must outlive this value.
 pub const RuntimePorts = struct {
     app: *runtime_mod.App,
+    /// Default command timeout for this call: the server default, raised to the
+    /// tool's own default for long-running tools.
+    command_timeout_ms: i64,
     command_runner: infra.process.command_runner.Runner,
     workspace_store: infra.workspace.filesystem.Store,
     workspace_scanner: infra.workspace.scanner.Scanner,
@@ -43,12 +56,14 @@ pub const RuntimePorts = struct {
 
     /// Builds concrete ports over bootstrap-owned runtime state.
     pub fn init(app: *runtime_mod.App, options: Options) Self {
+        const command_timeout_ms = command_timeouts.toolDefault(app.config.timeout_ms, options.tool_default_timeout_ms);
         var result = Self{
             .app = app,
+            .command_timeout_ms = command_timeout_ms,
             .command_runner = infra.process.command_runner.Runner.init(.{
                 .io = app.io,
                 .default_cwd = app.workspace.root,
-                .default_timeout_ms = app.config.timeout_ms,
+                .default_timeout_ms = command_timeout_ms,
                 .command_calls = &app.command_calls,
                 .tool_errors = &app.tool_errors,
                 .observability = &app.observability,
@@ -56,7 +71,7 @@ pub const RuntimePorts = struct {
                 .count_command_calls = options.count_command_calls,
                 .non_exited_exit_code = options.non_exited_exit_code,
                 .record_observability = options.record_command_observability,
-                .environ_map = app.environ_map,
+                .child_env = app.childEnv(),
             }),
             .workspace_store = infra.workspace.filesystem.Store.init(&app.workspace, app.io, .{
                 .default_read_limit = options.default_read_limit,
@@ -68,7 +83,7 @@ pub const RuntimePorts = struct {
             .backend_probe = undefined,
             .analysis_cache = infra.backends.static_cache.Cache.init(app.allocator, &app.analysis_cache),
             .semantic_index_cache = infra.backends.static_cache.Cache.init(app.allocator, &app.semantic_index_cache),
-            .toolchain_env = infra.toolchain.env.Env.init(app.io, app.workspace.root, app.config.zig_path, app.config.timeout_ms),
+            .toolchain_env = infra.toolchain.env.Env.init(app.io, app.workspace.root, app.config.zig_path, app.config.timeout_ms, managedEnviron(app)),
             .release_docs_scanner = infra.release.docs_scanner.Scanner.init(&app.workspace, app.io),
             .observability_reader = infra.observability.metrics.Reader.init(&app.observability),
             .clock_and_ids = infra.clock.clock_and_ids.RuntimeClockAndIds.init(app.io, &app.temp_counter),
@@ -91,6 +106,7 @@ pub const RuntimePorts = struct {
                     .zls_timeout_ms = app.config.zls_timeout_ms,
                     .logger = app.logger,
                     .observability = &app.observability,
+                    .environ_map = managedEnviron(app),
                 },
                 .request_counter = &app.zls_requests,
                 .cancellation_token = app.active_cancellation,
@@ -135,7 +151,9 @@ pub const RuntimePorts = struct {
 
     /// Projects the current runtime into a read-only app Context plus live ports.
     pub fn context(self: *Self) app_context.Context {
-        return app_context_bridge.fromRuntime(self.app, self.portSet());
+        var result = app_context_bridge.fromRuntime(self.app, self.portSet());
+        result.timeouts.command_ms = self.command_timeout_ms;
+        return result;
     }
 
     /// Narrows the projected app context to profiling dependencies.

@@ -1,6 +1,7 @@
 //! Runtime-UX MCP adapters for long-running jobs, event pagination, resources,
 //! workspace-root selection, and client prompt guidance.
 const std = @import("std");
+const command_timeouts = @import("../../../domain/command_timeouts.zig");
 const mcp = @import("mcp");
 
 const app_context = @import("../../../app/context.zig");
@@ -180,10 +181,11 @@ fn runJobTool(allocator: std.mem.Allocator, context: app_context.RuntimeUxContex
         .timeout_ms = timeoutMs(context, args),
         .include_events = include_events,
     };
+    if (runtime_ux.runJobArgsRejection(request)) |rejection| return mcp_errors.zigArgumentRejected(allocator, tool_name, rejection);
     const value = runtime_ux.runJobValue(arena.allocator(), context, request) catch |err| switch (err) {
         error.InvalidArguments => return mcp_errors.invalidArgument(allocator, tool_name, "command", "one of build, build-test, test, check, fmt-check", command_name, "Choose an allow-listed command; zigars does not accept arbitrary shell commands here."),
         error.MissingFile => return mcp_errors.missingArgument(allocator, tool_name, "file", "workspace-relative Zig file for test, check, or fmt-check"),
-        error.PathOutsideWorkspace, error.EmptyPath => return mcp_errors.workspacePath(allocator, tool_name, argString(args, "file") orelse "", context.workspace.root, err),
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return mcp_errors.workspacePath(allocator, tool_name, argString(args, "file") orelse "", context.workspace.root, err),
         else => return runtimeError(allocator, context, tool_name, "run_job", "execution", command_name, err),
     };
     return mcp_result.structured(allocator, value);
@@ -230,7 +232,7 @@ fn workspaceMapThunk(allocator: std.mem.Allocator, context: app_context.RuntimeU
 fn resourceQueryError(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, uri: []const u8, err: anyerror) mcp.tools.ToolError!mcp.tools.ToolResult {
     switch (err) {
         error.InvalidArguments => return mcp_errors.invalidArgument(allocator, "zigars_resource_query", "uri", "registered zigars URI or zigars://file/{+path}/{symbols|diagnostics|imports}", uri, "Use resources/list, resources/templates/list, or zigars_workspace_map to discover supported URIs."),
-        error.PathOutsideWorkspace, error.EmptyPath => return mcp_errors.workspacePath(allocator, "zigars_resource_query", filePathFromUri(uri) orelse uri, context.workspace.root, err),
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return mcp_errors.workspacePath(allocator, "zigars_resource_query", filePathFromUri(uri) orelse uri, context.workspace.root, err),
         error.FileNotFound, error.AccessDenied, error.PermissionDenied => return mcp_errors.fromError(allocator, .{
             .tool = "zigars_resource_query",
             .operation = "read_dynamic_file_resource",
@@ -287,7 +289,7 @@ fn argInt(args: ?std.json.Value, name: []const u8, default: i64) i64 {
 /// command timeout. The upper bound caps a single job so a client cannot pin a
 /// dispatch slot open indefinitely.
 fn timeoutMs(context: app_context.RuntimeUxContext, args: ?std.json.Value) i64 {
-    return @max(1, @min(argInt(args, "timeout_ms", context.timeouts.command_ms), 60 * 60 * 1000));
+    return command_timeouts.clampPerCall(argInt(args, "timeout_ms", context.timeouts.command_ms));
 }
 
 /// Parses an opaque pagination cursor; absent or non-numeric values restart from

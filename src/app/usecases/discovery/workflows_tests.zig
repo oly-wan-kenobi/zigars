@@ -386,6 +386,9 @@ test "command plan uses typed manifest metadata and workspace resolution" {
     try std.testing.expectEqualStrings("--color", argv[3].string);
     try std.testing.expectEqualStrings("on", argv[4].string);
     try std.testing.expectEqual(@as(i64, 90_000), value.object.get("timeout_ms").?.integer);
+    const policy = value.object.get("args_policy").?.object;
+    try std.testing.expect(policy.get("allowed").?.bool);
+    try std.testing.expectEqualStrings("compiler", policy.get("zig_parse_mode").?.string);
     try workspace_fake.verify();
 }
 
@@ -448,6 +451,14 @@ test "command and tool plans cover argv optional file required path and argument
 
     const exact_tool = try workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "zig_build" });
     try std.testing.expect(exact_tool.object.get("argv_exact").?.bool);
+
+    // The plan reports the same build-flag verdict the tool call enforces.
+    const denied = try workflows.commandPlanValue(arena.allocator(), context, .{ .tool = "zig_build", .args = "install --prefix /tmp/escape" });
+    const denied_policy = denied.object.get("args_policy").?.object;
+    try std.testing.expect(!denied_policy.get("allowed").?.bool);
+    try std.testing.expectEqualStrings("build", denied_policy.get("zig_parse_mode").?.string);
+    try std.testing.expectEqualStrings("--prefix", denied_policy.get("denied_arg").?.string);
+    try std.testing.expectEqualStrings("install_output", denied_policy.get("policy_reason").?.string);
 
     try std.testing.expectError(error.MissingTool, workflows.commandPlanValue(arena.allocator(), context, .{}));
     try std.testing.expectError(error.UnknownTool, workflows.commandPlanValue(arena.allocator(), context, .{ .tool = "missing" }));

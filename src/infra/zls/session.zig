@@ -14,6 +14,7 @@ const Allocator = @import("std").mem.Allocator;
 const fs = @import("std").fs;
 const heap = @import("std").heap;
 const Io = @import("std").Io;
+const EnvironMap = @import("std").process.Environ.Map;
 const mem = @import("std").mem;
 const testing = @import("std").testing;
 
@@ -52,6 +53,9 @@ pub const Config = struct {
     zls_timeout_ms: i64,
     logger: logging.Logger = .disabled(),
     observability: ?*observability.State = null,
+    /// Borrowed child environment for the ZLS process; null inherits the
+    /// server environment. Bootstrap passes the allowlisted map.
+    environ_map: ?*const EnvironMap = null,
     /// Consecutive restart failures tolerated before the session gives up and
     /// returns `error.ZlsRestartLimitReached` rather than respawning again. A
     /// value of 0 disables the cap (unbounded retries, the pre-guard behavior).
@@ -104,6 +108,7 @@ pub fn start(state: *State, slots: Slots, config: Config) !void {
     const required_slots = try slots.require();
     clear(state);
     required_slots.process.* = ZlsProcess.init(config.allocator, config.io, config.workspace_root, config.zls_path);
+    required_slots.process.*.?.environ_map = config.environ_map;
     errdefer {
         if (required_slots.process.*) |*proc| proc.deinit();
         required_slots.process.* = null;

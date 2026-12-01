@@ -136,9 +136,32 @@ test "risk metadata distinguishes read-only annotations from code execution" {
     try std.testing.expect(!readOnlyHintFor(find("zig_matrix_check").?));
     try std.testing.expect(destructiveHintFor(find("zig_matrix_check").?));
 
-    try std.testing.expect(readOnlyHintFor(find("zig_version").?));
+    // zig_version spawns the configured Zig and ZLS, so it is not advertised as
+    // read-only (clients may auto-approve read-only tools), but repeating it has
+    // no further effect and it changes nothing.
+    try std.testing.expect(riskFor(.zig_version).executes_backend);
+    try std.testing.expect(!readOnlyHintFor(find("zig_version").?));
     try std.testing.expect(idempotentHintFor(find("zig_version").?));
     try std.testing.expect(!destructiveHintFor(find("zig_version").?));
+
+    // Pure analysis stays read-only.
+    try std.testing.expect(readOnlyHintFor(find("zig_ast_imports").?));
+    try std.testing.expect(idempotentHintFor(find("zig_ast_imports").?));
+}
+test "tools that spawn a backend never advertise readOnlyHint" {
+    for (entries) |entry| {
+        const risk = entry.risk;
+        if (risk.executes_backend or risk.executes_user_command) {
+            try std.testing.expect(!readOnlyHintFor(entry.meta));
+        }
+    }
+    // The ZVM probe runs the configured ZVM four times: honest metadata says it
+    // executes a backend, is not read-only to clients, and is idempotent.
+    const zvm = find("zigars_zvm_probe").?;
+    try std.testing.expect(riskFor(.zigars_zvm_probe).executes_backend);
+    try std.testing.expect(!readOnlyHintFor(zvm));
+    try std.testing.expect(idempotentHintFor(zvm));
+    try std.testing.expect(!destructiveHintFor(zvm));
 }
 test "manifest lookup returns null for unknown tools" {
     try std.testing.expect(find("missing_tool") == null);

@@ -198,9 +198,17 @@ zigars-windows-x64.mcpb
 ```
 
 The MCPB path bundles the zigars server binary directly and runs it with
-`--transport stdio --workspace <configured directory>`. It still requires Zig
-`0.16.0` on `PATH`; optional backends such as ZLS can be configured through the
-npm shim or a direct binary setup when needed.
+`--transport stdio --workspace <dir> --zig-path <zig> --profile <profile>`.
+The install dialog asks for:
+
+| Setting | Default | Notes |
+|---|---|---|
+| Zig workspace | none (required) | Pick the Zig project directory itself. zigars refuses to start on your home directory, a directory that contains it, or a drive root. |
+| Zig executable | `zig` | Zig `0.16.0`. Claude Desktop launched from the Dock, Finder, or Start menu usually does not see your shell `PATH`, so pick the zig binary (for example `/opt/homebrew/bin/zig` or `C:\zig\zig.exe`) unless zig is on the `PATH` Claude Desktop sees. |
+| Tool profile | `core` | `core` registers the everyday build, test, format, ZLS, docs, and agent workflow tools; `full` registers every tool. |
+
+Optional backends such as ZLS can be configured through the npm shim or a
+direct binary setup when needed.
 
 ## Status
 
@@ -398,10 +406,46 @@ Options:
 --cache-dir <path>
 --timeout-ms <n>
 --zls-timeout-ms <n>
+--profile full|core
+--inherit-env
+--allow-broad-workspace
+--backend-path <name>=<path>   (repeatable)
+--extra-zig-path <path>        (repeatable)
 ```
+
+The server refuses to start, with a stderr diagnostic and exit code 3, when the
+workspace (`--workspace`, or the current directory when it is omitted) is a
+filesystem root, your home directory, or a directory that contains your home
+directory: every file under the workspace is inside the sandbox.
+`--allow-broad-workspace` serves the home directory anyway, with a warning;
+filesystem roots are always refused.
 
 Use `--transport stdio` for local agent clients. `--transport http` is available
 only as a loopback endpoint for clients or wrappers that need local HTTP.
+
+`--timeout-ms` (default 30000) is the default command timeout for quick tools.
+Long-running tools that compile, fetch, or run project code (`zig_build`,
+`zig_test`, `zig_translate_c`, validation runs, and similar) default to 300000
+ms, or to `--timeout-ms` when that is larger. A per-call `timeout_ms` argument
+overrides both, up to 3600000 (1 hour). When a command times out or is
+cancelled, zigars stops the whole process tree it started.
+
+Commands zigars spawns (Zig, ZLS, optional backends, project builds) receive an
+allowlisted environment: `PATH`, `HOME`, user/locale/terminal settings, temp
+and cache directories, `ZIG_*`, trace context, and the Windows system/profile
+variables. Other variables such as tokens, credentials, and proxy settings are
+dropped. Pass `--inherit-env` to give zigars-managed commands the full server
+environment; `zig_profile_run` always uses the allowlist. See
+[docs/security-model.md](docs/security-model.md).
+
+zigars runs only executables chosen at startup. `--backend-path <name>=<path>`
+configures an optional per-call backend such as `zvm`, `lldb`, `samply`, or
+`qemu-aarch64`; unconfigured backends run by name from `PATH`. Per-call
+arguments such as `zvm_path` or `lldb_path` must equal the configured path, or
+the call fails with an argument error. `--extra-zig-path` adds a Zig toolchain
+that `zig_matrix_check` may run. Forwarded `args` cannot carry Zig flags that
+redirect output, caches, the toolchain, build or test logic, or system roots
+outside the workspace. See [docs/backends.md](docs/backends.md).
 
 ## Agent Client Configuration
 
@@ -458,7 +502,9 @@ startup_timeout_sec = 10.0
 For a global Codex configuration, omit `--workspace` only if your MCP client
 starts servers with the active project as the process working directory. If a
 tool returns a workspace sandbox error, call `zigars_workspace_info` to confirm
-which project the server is actually serving.
+which project the server is actually serving. If the client starts servers from
+your home directory instead, zigars refuses to start rather than serve it; pin
+`--workspace` in that case.
 
 For a single global Codex entry that serves the current project, keep the
 workspace argument out of the global config and make sure Codex launches the MCP
@@ -635,6 +681,9 @@ The short version is: start with `zigars_context_pack`, ask
 ## Safety Model
 
 - Every input and output path is resolved under the canonical `--workspace`.
+- The server refuses a workspace that is a filesystem root, the home
+  directory, or a directory containing it (`--allow-broad-workspace` lifts the
+  home-directory refusal).
 - Existing input paths, existing output paths, and the nearest existing output
   parent are realpathed. Symlinks are supported only when the real target stays
   inside the workspace; symlink escapes are rejected.

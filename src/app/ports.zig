@@ -33,6 +33,11 @@ pub const PortError = error{
     Cancelled,
     PathOutsideWorkspace,
     EmptyPath,
+    /// An artifact write targeted protected source (see WorkspaceWriteIntent).
+    ProtectedSourcePath,
+    /// On Windows, a workspace path named an alternate data stream (`:`) or a
+    /// reserved device name such as `NUL` or `COM1`.
+    UnsafeWindowsPath,
     DocumentTooLarge,
     OpenDocumentLimitExceeded,
     RetainedContentLimitExceeded,
@@ -118,15 +123,18 @@ pub const max_observability_startup_phases = 24;
 /// Maximum cancellation event rows returned by a bounded observability snapshot.
 pub const max_observability_cancellation_events = 32;
 
-/// Environment policy for a spawned child process.
-/// `inherit` keeps the parent process environment unchanged (the default for
-/// trusted internal commands). `allowlist` starts from an empty environment and
-/// copies only the named variables from the parent, dropping everything else so
-/// that secrets in the server's environment never reach the child. Names absent
-/// from the parent are simply skipped.
-pub const EnvPolicy = union(enum) {
-    inherit,
-    allowlist: []const []const u8,
+/// Environment policy for a spawned child process. Every command starts from
+/// the shared allowlist in src/domain/process_env.zig (PATH, HOME, locale,
+/// temp/cache dirs, ZIG_*, ...) instead of the server's full environment, so
+/// secrets in the server environment are not passed on.
+pub const EnvPolicy = enum {
+    /// zigars-managed command (toolchain, backends, project build/test): the
+    /// allowlisted environment, or the full parent environment when the
+    /// operator started zigars with --inherit-env.
+    managed,
+    /// Agent-chosen command (zig_profile_run): always the allowlisted
+    /// environment, even under --inherit-env.
+    untrusted,
 };
 
 /// Command invocation requested by app use cases.
@@ -138,10 +146,9 @@ pub const CommandRequest = struct {
     max_stdout_bytes: ?usize = null,
     max_stderr_bytes: ?usize = null,
     provenance: []const u8 = "",
-    /// Child-process environment policy. Defaults to full inheritance so every
-    /// existing internal command caller is unchanged; only callers running an
-    /// untrusted user command opt into an allowlist scrub.
-    env: EnvPolicy = .inherit,
+    /// Child-process environment policy. Defaults to the managed-command
+    /// policy; callers running an agent-chosen command use `.untrusted`.
+    env: EnvPolicy = .managed,
 };
 
 /// Normalized process termination kind.
@@ -261,6 +268,21 @@ pub const WorkspaceReadResult = struct {
     }
 };
 
+/// What a workspace write is for; decides whether it may touch source.
+pub const WorkspaceWriteIntent = enum {
+    /// Generated output: caches, sessions, reports, baselines, generated
+    /// configs, rendered graphs. The adapter refuses a target that
+    /// `domain/artifact_paths.zig` classifies as protected source (Zig, ZON,
+    /// C-family sources outside the artifact roots, or anything under `.git/`)
+    /// with `error.ProtectedSourcePath`. This is the default, so a new writer
+    /// cannot overwrite source by accident.
+    artifact,
+    /// An apply-gated source mutation (patch-session apply or revert, a
+    /// formatter or patch-preview apply). Only usecases that have already
+    /// checked apply=true and the edit path policy may use it.
+    source_mutation,
+};
+
 /// Workspace write request for already-buffered content.
 pub const WorkspaceWriteRequest = struct {
     path: []const u8,
@@ -268,6 +290,7 @@ pub const WorkspaceWriteRequest = struct {
     create_parent_dirs: bool = true,
     replace_existing: bool = true,
     provenance: []const u8 = "",
+    intent: WorkspaceWriteIntent = .artifact,
 };
 
 /// Workspace write outcome.
@@ -401,6 +424,7 @@ pub const WorkspaceStore = struct {
     /// Writes bytes after the adapter resolves the path under the workspace
     /// sandbox. This port does not enforce the source-mutation apply gate; that
     /// is a usecase-layer decision made before any write request reaches here.
+    /// It does refuse an `.artifact` write to protected source.
     pub fn write(self: WorkspaceStore, request: WorkspaceWriteRequest) PortError!WorkspaceWriteResult {
         return self.vtable.write(self.ptr, request);
     }
@@ -1124,6 +1148,8 @@ pub const ToolRisk = struct {
     executes_project_code: bool = false,
     executes_user_command: bool = false,
     executes_backend: bool = false,
+    /// Writes to a caller-chosen path and may replace an existing file there.
+    overwrites_files: bool = false,
 };
 
 /// Command argument policy for tools with optional file inputs.

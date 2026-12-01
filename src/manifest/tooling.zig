@@ -3,6 +3,8 @@
 //! These types are shared by types.zig, definition files, and catalog renderers.
 const std = @import("std");
 
+const command_timeouts = @import("../domain/command_timeouts.zig");
+
 /// Static catalog JSON that is enriched with generated manifest metadata.
 pub const catalog_json = @embedFile("tool_catalog.json");
 
@@ -22,9 +24,9 @@ pub const SchemaSpec = struct {
 };
 
 /// Shared output schema families used by tools/list outputSchema projection.
+/// Every family must be declared by at least one manifest tool; an unused
+/// family is an untested public contract and should be removed instead.
 pub const OutputSchemaShape = enum {
-    error_envelope,
-    command_result,
     analysis_result,
     patch_session,
     artifact,
@@ -52,6 +54,34 @@ pub const FieldHint = struct {
     minimum: ?i64 = null,
     maximum: ?i64 = null,
 };
+
+/// `timeout_ms` hint for tools in the standard timeout class.
+pub const standard_timeout_hint: FieldHint = .{
+    .description = "Per-call command timeout in milliseconds (1 to 3600000). Defaults to the server --timeout-ms (30000 unless configured).",
+    .minimum = 1,
+    .maximum = command_timeouts.max_timeout_ms,
+};
+
+/// `timeout_ms` hint injected for long-running tools (see `withTimeoutClass`).
+pub const long_running_timeout_hint: FieldHint = .{
+    .description = "Per-call command timeout in milliseconds (1 to 3600000). This long-running tool (it compiles, fetches, or runs project code) defaults to 300000, or to the server --timeout-ms when that is larger.",
+    .default_int = command_timeouts.long_running_timeout_ms,
+    .minimum = 1,
+    .maximum = command_timeouts.max_timeout_ms,
+};
+
+/// Returns `spec` with the long-running `timeout_ms` hint prepended when the
+/// tool is long-running, declares `timeout_ms`, and has no explicit hint for
+/// it. The schema then advertises the same default the runtime applies.
+pub fn withTimeoutClass(comptime spec: SchemaSpec, comptime class: command_timeouts.Class) SchemaSpec {
+    if (class != .long_running) return spec;
+    if (findField(spec, "timeout_ms") == null) return spec;
+    for (spec.field_hints) |existing| {
+        if (std.mem.eql(u8, existing.field_name, "timeout_ms")) return spec;
+    }
+    const hints = [_]SchemaFieldHint{.{ .field_name = "timeout_ms", .hint = long_running_timeout_hint }} ++ spec.field_hints[0..spec.field_hints.len].*;
+    return .{ .fields = spec.fields, .field_hints = &hints };
+}
 
 /// Creates a schema with no custom field hints.
 pub fn schema(comptime fields: []const SchemaField) SchemaSpec {
@@ -91,7 +121,7 @@ fn defaultHintFor(field: SchemaField) FieldHint {
     if (std.mem.eql(u8, name, "from")) return .{ .description = "Workspace-relative source file used to resolve a relative import.", .path_kind = "input_file" };
     if (std.mem.eql(u8, name, "content")) return .{ .description = "Complete source text to preview, analyze, or sync in memory." };
     if (std.mem.eql(u8, name, "apply")) return .{ .description = "Must be true before a tool writes source or workspace artifacts.", .default_bool = false };
-    if (std.mem.eql(u8, name, "timeout_ms")) return .{ .description = "Per-call timeout in milliseconds; values must be positive and may be clamped by zigars.", .minimum = 1 };
+    if (std.mem.eql(u8, name, "timeout_ms")) return standard_timeout_hint;
     if (std.mem.eql(u8, name, "max_bytes")) return .{ .description = "Maximum bytes to read from a bounded artifact or document.", .default_int = 65536, .minimum = 1 };
     if (std.mem.eql(u8, name, "token_budget")) return .{ .description = "Approximate output token budget for result-shape planning.", .minimum = 1 };
     if (std.mem.eql(u8, name, "wait_ms")) return .{ .description = "How long to wait for asynchronous ZLS diagnostics.", .default_int = 500, .minimum = 0 };

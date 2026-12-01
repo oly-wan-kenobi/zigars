@@ -5,6 +5,7 @@ const std = @import("std");
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
 const resource_uri = @import("../../../domain/resource_uri.zig");
+const build_flags = @import("../../../domain/zig/build_flags.zig");
 const zig_analysis = @import("../../../domain/zig/analysis.zig");
 const workspace_scans = @import("../static_analysis/workspace_scans.zig");
 
@@ -18,6 +19,9 @@ pub const RuntimeUxError = ports.PortError || error{
     InvalidArguments,
     MissingFile,
     MissingCatalog,
+    /// A forwarded `args` token was rejected by the shared build-flag policy;
+    /// `runJobArgsRejection` names it.
+    UnsafeBuildFlag,
 };
 
 /// Carries run job request data across use case and port boundaries.
@@ -562,12 +566,24 @@ const RunPlan = struct {
     command_text: []const u8,
 };
 
+/// Returns the first forwarded zig argument that the shared build-flag policy
+/// (src/domain/zig/build_flags.zig) rejects for this run request, or null.
+/// Unknown command keywords return null so the caller reports the command
+/// error instead. Adapters call this first so the error names the token;
+/// buildRunPlan enforces the same check.
+pub fn runJobArgsRejection(request: RunJobRequest) ?build_flags.Rejection {
+    const mode = build_flags.modeForKeyword(request.command, request.file != null) orelse return null;
+    return build_flags.check(mode, request.extra_args);
+}
+
 /// Translates an allow-listed command keyword (build, build-test, test, check,
 /// fmt-check) into a concrete `zig ...` argv. Unknown commands yield
-/// InvalidArguments; file-scoped commands without a file yield MissingFile. This
-/// keyword allow-list is what keeps run tools from executing arbitrary argv.
+/// InvalidArguments; file-scoped commands without a file yield MissingFile;
+/// extra args the build-flag policy rejects yield UnsafeBuildFlag. This keyword
+/// allow-list is what keeps run tools from executing arbitrary argv.
 fn buildRunPlan(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, request: RunJobRequest) RuntimeUxError!RunPlan {
     // Construct this value in a single path so required fields cannot drift.
+    if (runJobArgsRejection(request) != null) return error.UnsafeBuildFlag;
     var argv: std.ArrayList([]const u8) = .empty;
     errdefer argv.deinit(allocator);
     try argv.append(allocator, context.tool_paths.zig);
@@ -578,20 +594,20 @@ fn buildRunPlan(allocator: std.mem.Allocator, context: app_context.RuntimeUxCont
         try argv.append(allocator, "test");
     } else if (std.mem.eql(u8, request.command, "test")) {
         const file = request.file orelse return error.MissingFile;
-        const rel = try checkedRelativePath(allocator, context, file);
+        const abs = try checkedWorkspacePath(allocator, context, file);
         try argv.append(allocator, "test");
-        try argv.append(allocator, rel);
+        try argv.append(allocator, abs);
     } else if (std.mem.eql(u8, request.command, "check")) {
         const file = request.file orelse return error.MissingFile;
-        const rel = try checkedRelativePath(allocator, context, file);
+        const abs = try checkedWorkspacePath(allocator, context, file);
         try argv.append(allocator, "ast-check");
-        try argv.append(allocator, rel);
+        try argv.append(allocator, abs);
     } else if (std.mem.eql(u8, request.command, "fmt-check")) {
         const file = request.file orelse return error.MissingFile;
-        const rel = try checkedRelativePath(allocator, context, file);
+        const abs = try checkedWorkspacePath(allocator, context, file);
         try argv.append(allocator, "fmt");
         try argv.append(allocator, "--check");
-        try argv.append(allocator, rel);
+        try argv.append(allocator, abs);
     } else {
         return error.InvalidArguments;
     }
@@ -600,14 +616,14 @@ fn buildRunPlan(allocator: std.mem.Allocator, context: app_context.RuntimeUxCont
     return .{ .argv = owned_argv, .command_text = try commandString(allocator, owned_argv) };
 }
 
-/// Validates `path` is inside the workspace sandbox, then returns the original
-/// workspace-relative path for use in the zig argv.
-fn checkedRelativePath(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, path: []const u8) RuntimeUxError![]const u8 {
-    // resolve() is the sandbox gate; we discard its absolute path and keep the
-    // relative form because the command runs with cwd set to the workspace root.
+/// Resolves `path` through the workspace sandbox and returns the resolved
+/// absolute path for the zig argv. Passing the absolute path (never the raw
+/// caller string) means a "file" such as `-femit-bin=/x` can never be parsed
+/// by zig as a flag.
+fn checkedWorkspacePath(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, path: []const u8) RuntimeUxError![]const u8 {
     const resolved = try context.workspace_store.resolve(allocator, .{ .path = path, .provenance = "runtime_ux.run_plan" });
     defer resolved.deinit(allocator);
-    return allocator.dupe(u8, path) catch return error.OutOfMemory;
+    return allocator.dupe(u8, resolved.path) catch return error.OutOfMemory;
 }
 
 /// Serializes command error job fields into an allocator-owned JSON value; allocation failures propagate.
@@ -1077,7 +1093,7 @@ fn errorKind(err: anyerror) []const u8 {
         error.RequestTimeout, error.Timeout => "timeout",
         error.NotFound, error.FileNotFound => "not_found",
         error.AccessDenied, error.PermissionDenied => "permission",
-        error.PathOutsideWorkspace, error.EmptyPath => "workspace_path",
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
         error.InvalidRequest, error.InvalidArguments => "invalid_data",
         else => "execution_failed",
     };
@@ -1168,7 +1184,7 @@ test "runtime UX covers resource variants and non owning catalog text" {
 
     try workspace.expectResolve(.{ .path = "src/main.zig", .provenance = "runtime_ux.run_plan" }, "/repo/src/main.zig");
     try commands.expectRun(.{
-        .argv = &.{ "/bin/zig", "test", "src/main.zig", "--summary", "all" },
+        .argv = &.{ "/bin/zig", "test", "/repo/src/main.zig", "--summary", "all" },
         .cwd = "/repo",
         .timeout_ms = 123,
         .provenance = "zigars_job_start",

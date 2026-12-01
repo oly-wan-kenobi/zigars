@@ -184,8 +184,13 @@ Common server arguments:
 | `--host 127.0.0.1` | Host for local HTTP mode. |
 | `--port 8080` | Port for local HTTP mode. |
 | `--cache-dir <path>` | zigars server cache directory. Different from the package launcher cache. |
-| `--timeout-ms <n>` | Command timeout. |
+| `--timeout-ms <n>` | Default command timeout (30000). Long-running build/test tools default to 300000, or to this value when it is larger. |
 | `--zls-timeout-ms <n>` | ZLS request timeout. |
+| `--profile full\|core` | Tool surface: `full` (default) registers every tool, `core` the everyday subset. |
+| `--inherit-env` | Pass the full environment to zigars-managed commands instead of the default allowlist (`PATH`, `HOME`, locale, temp/cache dirs, `ZIG_*`, ...). |
+| `--allow-broad-workspace` | Serve a workspace that is the home directory or contains it. Without it the server refuses to start there; filesystem roots are always refused. |
+| `--backend-path <name>=<path>` | Repeatable. Executable for an optional per-call backend (`zvm`, `lldb`, `samply`, `tracy-capture`, `qemu-<arch>`, ...). Per-call path arguments must equal it. |
+| `--extra-zig-path <path>` | Repeatable. Additional Zig toolchain that `zig_matrix_check` may run. |
 
 Shim-only commands:
 

@@ -183,3 +183,32 @@ test "artifact registry store maps upsert allocation failures" {
     try exerciseAllocationFailures(putArtifactWithAllocator);
     try exerciseAllocationFailures(recordWorkspaceWithAllocator);
 }
+
+test "artifact registry store refuses to record provided bytes over source" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    try tmp.dir.createDirPath(io, "root/src");
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/src/main.zig", .data = "pub fn main() void {}\n" });
+    const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..], "root" });
+    defer allocator.free(base);
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(io, base, allocator);
+    defer allocator.free(root);
+
+    var workspace = try workspace_mod.Workspace.init(allocator, io, root, null);
+    defer workspace.deinit();
+    var store = Store.init(&workspace, io, .{ .zig_path = "zig" });
+
+    try std.testing.expectError(error.ProtectedSourcePath, store.port().recordWorkspace(allocator, .{
+        .path = "src/main.zig",
+        .bytes = "<svg/>",
+        .producer = "artifact_test",
+        .artifact_kind = "svg",
+        .toolchain = .{ .zig_path = "zig" },
+    }));
+    var buf: [64]u8 = undefined;
+    const unchanged = try tmp.dir.readFile(io, "root/src/main.zig", &buf);
+    try std.testing.expectEqualStrings("pub fn main() void {}\n", unchanged);
+}

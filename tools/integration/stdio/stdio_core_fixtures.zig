@@ -132,21 +132,31 @@ pub fn run(client: anytype, workspace: []const u8) !void {
     try client.expectPathString(semantic_refs, "references.0.source", "zlint");
     try client.expectPathJson(semantic_refs, "zlint_ast_files", .{ .integer = 1 });
 
-    const graph = try client.callTool("zig_analysis_graphs", "{\"mode\":\"cfg\",\"path\":\"src/main.zig\",\"output\":\"graphs/cfg\"}");
+    const graph = try client.callTool("zig_analysis_graphs", "{\"mode\":\"cfg\",\"path\":\"src/main.zig\",\"output\":\".zigars-cache/graphs/cfg\"}");
     defer client.allocator.free(graph);
     try client.expectPathString(graph, "kind", "zig_analysis_graphs");
     try client.expectPathString(graph, "mode", "cfg");
-    try expectFileStartsWith(client.allocator, client.io, workspace, "graphs/cfg/fake-cfg.dot", "digraph");
+    try expectFileStartsWith(client.allocator, client.io, workspace, ".zigars-cache/graphs/cfg/fake-cfg.dot", "digraph");
 
-    const flame = try client.callTool("zig_flamegraph", "{\"format\":\"recursive\",\"input\":\"stacks.folded\",\"output\":\"profile.svg\",\"title\":\"fixture\"}");
+    const flame = try client.callTool("zig_flamegraph", "{\"format\":\"recursive\",\"input\":\"stacks.folded\",\"output\":\".zigars-cache/profile/profile.svg\",\"title\":\"fixture\"}");
     defer client.allocator.free(flame);
     try client.expectPathString(flame, "kind", "zig_flamegraph");
-    try expectFileStartsWith(client.allocator, client.io, workspace, "profile.svg", "<svg");
+    try expectFileStartsWith(client.allocator, client.io, workspace, ".zigars-cache/profile/profile.svg", "<svg");
 
-    const diff = try client.callTool("zig_flamegraph_diff", "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"title\":\"diff fixture\"}");
+    // Artifact tools never overwrite source, even with apply=true.
+    const main_before = try joinedRead(client.allocator, client.io, workspace, "src/main.zig");
+    defer client.allocator.free(main_before);
+    const flame_source = try client.callTool("zig_flamegraph", "{\"format\":\"recursive\",\"input\":\"stacks.folded\",\"output\":\"src/main.zig\",\"apply\":true}");
+    defer client.allocator.free(flame_source);
+    try client.expectPathString(flame_source, "code", "protected_source_path");
+    const main_after = try joinedRead(client.allocator, client.io, workspace, "src/main.zig");
+    defer client.allocator.free(main_after);
+    if (!std.mem.eql(u8, main_before, main_after)) return error.AssertionFailed;
+
+    const diff = try client.callTool("zig_flamegraph_diff", "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\".zigars-cache/profile/diff.svg\",\"title\":\"diff fixture\"}");
     defer client.allocator.free(diff);
     try client.expectPathString(diff, "kind", "zig_flamegraph_diff");
-    try expectFileStartsWith(client.allocator, client.io, workspace, "diff.svg", "<svg");
+    try expectFileStartsWith(client.allocator, client.io, workspace, ".zigars-cache/profile/diff.svg", "<svg");
 }
 
 /// Reads a workspace-relative file and returns caller-owned bytes.

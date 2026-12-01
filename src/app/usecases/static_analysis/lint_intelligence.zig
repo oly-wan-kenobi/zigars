@@ -9,6 +9,7 @@ const std = @import("std");
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
 const support = @import("../usecase_support.zig");
+const artifact_paths = @import("../../../domain/artifact_paths.zig");
 const backend_contracts = @import("../../../domain/zig/backend_contracts.zig");
 const compiler_output = @import("../../../domain/zig/compiler_output.zig");
 
@@ -135,12 +136,17 @@ pub const ZwanzigGraphRequest = struct {
     output: []const u8,
     extra: []const []const u8 = &.{},
     timeout_ms: ?u64 = null,
+    /// Allows an output directory outside `.zigars-cache/` and `zig-out/`.
+    apply: bool = false,
 };
 
 /// Represents graph outcome alternatives carried across the workflow boundary.
 pub const GraphOutcome = union(enum) {
     value: std.json.Value,
     error_value: std.json.Value,
+    /// The output directory needs apply=true; nothing ran. Carries the
+    /// caller's `output` argument.
+    output_requires_apply: []const u8,
 };
 
 /// Carries lint profile data across use case and port boundaries.
@@ -381,6 +387,15 @@ pub fn runZwanzigGraph(allocator: std.mem.Allocator, context: app_context.Static
     defer resolved_path.deinit(allocator);
     const resolved_output = try context.workspace_store.resolve(allocator, .{ .path = request.output, .for_output = true, .provenance = "static_analysis.zwanzig_graph_output" });
     defer resolved_output.deinit(allocator);
+    // zwanzig writes DOT files into the directory, so the artifact output
+    // policy runs on the canonical directory before anything is created:
+    // `.git/` is refused outright, and a directory outside the artifact roots
+    // needs apply=true.
+    switch (artifact_paths.checkResolvedOutput(context.workspace.root, resolved_output.path, "", request.apply)) {
+        .allowed => {},
+        .protected_source => return error.ProtectedSourcePath,
+        .requires_apply => return .{ .output_requires_apply = request.output },
+    }
     _ = try context.workspace_store.ensureDir(.{ .path = request.output, .provenance = "static_analysis.zwanzig_graph_output" });
     const argv = try buildZwanzigGraphArgv(allocator, .{
         .executable = context.tool_paths.zwanzig,

@@ -182,6 +182,7 @@ test "patch session apply records rollback history and revert restores own chang
         .path = "src/main.zig",
         .bytes = after,
         .provenance = "patch_session_apply",
+        .intent = .source_mutation,
     }, .{ .bytes_written = after.len });
     try workspace.expectReadError(.{
         .path = patch_sessions.history_path_default,
@@ -229,6 +230,7 @@ test "patch session apply records rollback history and revert restores own chang
         .path = "src/main.zig",
         .bytes = before,
         .provenance = "patch_session_revert",
+        .intent = .source_mutation,
     }, .{ .bytes_written = before.len });
 
     var revert_outcome = try patch_sessions.revert(std.testing.allocator, (EditingPorts{ .workspace = &workspace, .clock = &clock }).context(), .{
@@ -301,6 +303,7 @@ test "patch session apply records unchanged and created file identity shapes" {
         .path = "src/new.zig",
         .bytes = created,
         .provenance = "patch_session_apply",
+        .intent = .source_mutation,
     }, .{ .bytes_written = created.len });
     try workspace.expectRead(.{
         .path = patch_sessions.history_path_default,
@@ -365,6 +368,7 @@ test "patch session apply propagates history read failures after staged writes" 
         .path = "src/main.zig",
         .bytes = after,
         .provenance = "patch_session_apply",
+        .intent = .source_mutation,
     }, .{ .bytes_written = after.len });
     try workspace.expectReadError(.{
         .path = patch_sessions.history_path_default,
@@ -642,6 +646,7 @@ test "patch session create and replacement paths tolerate allocation failures" {
                 .path = "src/main.zig",
                 .bytes = after,
                 .provenance = "patch_session_apply",
+                .intent = .source_mutation,
             }, .{ .bytes_written = after.len });
             try workspace.expectReadError(.{
                 .path = patch_sessions.history_path_default,

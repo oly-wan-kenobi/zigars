@@ -118,24 +118,30 @@ pub const zigars_env_export = tool(.{
     .input_schema = schema(&.{ .{ "output", "string", false }, .{ "apply", "boolean", false }, .{ "probe_backends", "boolean", false }, .{ "include_hashes", "boolean", false }, .{ "timeout_ms", "integer", false } }),
     .read_only = false,
     .group = .environment_profiles,
-    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true },
+    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true, .overwrites_files = true },
     .plan = .{ .apply_gated_mutation = "Preview-first artifact write under the configured workspace; also registers provenance when apply=true." },
 });
 
 /// Probe ZVM availability, active Zig version, installed versions, and version-manager location without installing or switching.
+/// Runs the server-configured ZVM executable four times, so it executes a
+/// backend and is not advertised to clients as read-only.
 pub const zigars_zvm_probe = tool(.{
-    .description = "Probe ZVM availability, active Zig version, installed versions, and version-manager location without installing or switching.",
-    .input_schema = schema(&.{ .{ "zvm_path", "string", false }, .{ "timeout_ms", "integer", false } }),
+    .description = "Run the server-configured ZVM (version, current, ls, where) to report availability, the active Zig version, installed versions, and the ZVM location. Does not install or switch.",
+    .input_schema = schemaWithHints(&.{ .{ "zvm_path", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
+        fieldHint("zvm_path", .{ .description = "Optional; must equal the server-configured ZVM (`--backend-path zvm=<path>`, default `zvm` from PATH). Omit to use it." }),
+    }),
     .read_only = true,
     .group = .environment_profiles,
     .risk = .{ .executes_backend = true },
-    .plan = .{ .dynamic_command = "Runs bounded ZVM read-only commands such as version/current/list when the executable is available." },
+    .plan = .{ .dynamic_command = "Runs the server-configured ZVM four times (version, current, ls, where) with a bounded timeout; a zvm_path that differs from the configured executable is refused before anything runs." },
 });
 
 /// Return exact ZVM commands to install the requested Zig version without executing them.
 pub const zigars_zvm_install_plan = tool(.{
     .description = "Return exact ZVM commands to install the requested Zig version without executing them.",
-    .input_schema = schema(&.{ .{ "version", "string", true }, .{ "zvm_path", "string", false } }),
+    .input_schema = schemaWithHints(&.{ .{ "version", "string", true }, .{ "zvm_path", "string", false } }, &.{
+        fieldHint("zvm_path", .{ .description = "ZVM path written into the returned plan; nothing runs. Defaults to the server-configured ZVM." }),
+    }),
     .read_only = true,
     .group = .environment_profiles,
     .plan = .{ .pure_analysis = "Command plan only; does not install Zig or mutate the developer environment." },
@@ -144,7 +150,9 @@ pub const zigars_zvm_install_plan = tool(.{
 /// Return exact ZVM commands to select the requested Zig version without executing them.
 pub const zigars_zvm_switch_plan = tool(.{
     .description = "Return exact ZVM commands to select the requested Zig version without executing them.",
-    .input_schema = schema(&.{ .{ "version", "string", true }, .{ "zvm_path", "string", false } }),
+    .input_schema = schemaWithHints(&.{ .{ "version", "string", true }, .{ "zvm_path", "string", false } }, &.{
+        fieldHint("zvm_path", .{ .description = "ZVM path written into the returned plan; nothing runs. Defaults to the server-configured ZVM." }),
+    }),
     .read_only = true,
     .group = .environment_profiles,
     .plan = .{ .pure_analysis = "Command plan only; does not switch Zig or mutate the developer environment." },
@@ -166,7 +174,7 @@ pub const zig_toolchain_pin = tool(.{
     .input_schema = schema(&.{ .{ "apply", "boolean", false }, .{ "output", "string", false }, .{ "zig_version", "string", false }, .{ "zls_version", "string", false }, .{ "zlint_version", "string", false }, .{ "zwanzig_version", "string", false }, .{ "zflame_version", "string", false }, .{ "diff_folded_version", "string", false } }),
     .read_only = false,
     .group = .environment_profiles,
-    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true },
+    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true, .overwrites_files = true },
     .plan = .{ .apply_gated_mutation = "Preview-first workspace artifact mutation; writes a pin file only when apply=true." },
 });
 
@@ -205,7 +213,7 @@ pub const zigars_dev_env_generate = tool(.{
     .input_schema = schemaWithHints(&.{ .{ "kind", "string", false }, .{ "output", "string", false }, .{ "apply", "boolean", false } }, &.{dev_env_kind_hint}),
     .read_only = false,
     .group = .environment_profiles,
-    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
+    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .overwrites_files = true },
     .plan = .{ .apply_gated_mutation = "Preview-first workspace artifact mutation; writes generated setup files only when apply=true." },
 });
 
@@ -225,6 +233,6 @@ pub const zigars_backend_evidence_pack = tool(.{
     .input_schema = schema(&.{ .{ "input", "string", false }, .{ "output", "string", false }, .{ "apply", "boolean", false } }),
     .read_only = false,
     .group = .environment_profiles,
-    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
+    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .overwrites_files = true },
     .plan = .{ .apply_gated_mutation = "Preview-first workspace artifact write; reads existing conformance evidence and writes a compact pack only when apply=true." },
 });

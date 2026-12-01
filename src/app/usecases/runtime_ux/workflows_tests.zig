@@ -364,7 +364,7 @@ test "runtime UX file command planning and command errors stay behind ports" {
 
     try workspace.expectResolve(.{ .path = "src/main.zig", .provenance = "runtime_ux.run_plan" }, "/repo/src/main.zig");
     try commands.expectRun(.{
-        .argv = &.{ "/bin/zig", "fmt", "--check", "src/main.zig", "--color", "off" },
+        .argv = &.{ "/bin/zig", "fmt", "--check", "/repo/src/main.zig", "--color", "off" },
         .cwd = "/repo",
         .timeout_ms = 250,
         .provenance = "zigars_job_start",
@@ -377,7 +377,7 @@ test "runtime UX file command planning and command errors stay behind ports" {
     });
     try workspace.expectResolve(.{ .path = "src/bad.zig", .provenance = "runtime_ux.run_plan" }, "/repo/src/bad.zig");
     try commands.expectRunError(.{
-        .argv = &.{ "/bin/zig", "ast-check", "src/bad.zig" },
+        .argv = &.{ "/bin/zig", "ast-check", "/repo/src/bad.zig" },
         .cwd = "/repo",
         .timeout_ms = 300,
         .provenance = "zigars_run_stream",
@@ -416,6 +416,54 @@ test "runtime UX file command planning and command errors stay behind ports" {
         .command = "unknown",
         .timeout_ms = 10,
     }));
+
+    try commands.verify();
+    try workspace.verify();
+}
+
+test "runtime UX run plans pass resolved absolute files and reject unsafe zig args" {
+    var commands = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer commands.deinit();
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner.deinit();
+    var session = fakes.FakeRuntimeSession{};
+    defer session.deinit(std.testing.allocator);
+    var catalog = fakes.FakeToolCatalog.init("{}");
+    const context = testContext(&commands, &workspace, &scanner, &session, &catalog);
+
+    // A "file" spelled like a flag resolves inside the workspace and reaches zig
+    // as an absolute path operand, never as `-femit-bin=/x`.
+    try workspace.expectResolve(.{ .path = "-femit-bin=/tmp/escape", .provenance = "runtime_ux.run_plan" }, "/repo/-femit-bin=/tmp/escape");
+    try commands.expectRun(.{
+        .argv = &.{ "/bin/zig", "ast-check", "/repo/-femit-bin=/tmp/escape" },
+        .cwd = "/repo",
+        .timeout_ms = 50,
+        .provenance = "zigars_job_start",
+    }, .{ .exit_code = 1, .term = .{ .exited = 1 }, .stdout = "", .stderr = "error: FileNotFound\n" });
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const ran = try workflows.runJobValue(arena.allocator(), context, .{
+        .tool_name = "zigars_job_start",
+        .command = "check",
+        .file = "-femit-bin=/tmp/escape",
+        .timeout_ms = 50,
+    });
+    try std.testing.expect(!ran.object.get("ok").?.bool);
+
+    // Denied flags fail before anything resolves or runs.
+    const build_request: workflows.RunJobRequest = .{ .tool_name = "zigars_job_start", .command = "build", .extra_args = &.{ "--prefix", "/tmp/escape" }, .timeout_ms = 10 };
+    try std.testing.expectEqualStrings("--prefix", workflows.runJobArgsRejection(build_request).?.arg);
+    try std.testing.expectError(error.UnsafeBuildFlag, workflows.runJobValue(arena.allocator(), context, build_request));
+    const test_request: workflows.RunJobRequest = .{ .tool_name = "zigars_run_stream", .command = "test", .file = "src/main.zig", .extra_args = &.{"-Mevil=/tmp/evil.zig"}, .timeout_ms = 10 };
+    try std.testing.expectEqualStrings("-Mevil=/tmp/evil.zig", workflows.runJobArgsRejection(test_request).?.arg);
+    try std.testing.expectError(error.UnsafeBuildFlag, workflows.runJobValue(arena.allocator(), context, test_request));
+    // Run-step arguments after `--` are not zig flags.
+    try std.testing.expect(workflows.runJobArgsRejection(.{ .tool_name = "zigars_job_start", .command = "build", .extra_args = &.{ "run", "--", "-p", "8080" }, .timeout_ms = 10 }) == null);
+    // Unknown commands are left to the command allow-list error.
+    try std.testing.expect(workflows.runJobArgsRejection(.{ .tool_name = "zigars_job_start", .command = "rm", .extra_args = &.{"--prefix"}, .timeout_ms = 10 }) == null);
 
     try commands.verify();
     try workspace.verify();

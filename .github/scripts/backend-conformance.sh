@@ -604,7 +604,8 @@ add_tool_scenario(
     "zwanzig_analysis_graphs_cfg",
     ["zwanzig"],
     "zig_analysis_graphs",
-    {"mode": "cfg", "path": "src/main.zig", "output": "graphs/cfg"},
+    # Outputs outside .zigars-cache/ and zig-out/ need apply=true.
+    {"mode": "cfg", "path": "src/main.zig", "output": "graphs/cfg", "apply": True},
     validate_zwanzig_graph,
 )
 add_tool_scenario(
@@ -645,6 +646,7 @@ add_tool_scenario(
         "output": "profile.svg",
         "title": "backend conformance",
         "hash": True,
+        "apply": True,
     },
     validate_flamegraph,
 )
@@ -659,6 +661,7 @@ add_tool_scenario(
         "intermediate": "diff.folded",
         "title": "backend conformance diff",
         "hash": True,
+        "apply": True,
     },
     validate_diff_flamegraph,
 )

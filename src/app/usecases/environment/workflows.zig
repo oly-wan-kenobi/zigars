@@ -255,7 +255,7 @@ fn profileWriteResult(a: *App, allocator: std.mem.Allocator, args: ?std.json.Val
         if (!valid) return invalidArgumentResult(allocator, tool_name, "content", "valid profile v2 JSON", "invalid_profile", "Fix validation.findings before applying the profile.");
         a.workspace.putFile(profile_path, serialized.items) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.PathOutsideWorkspace, error.EmptyPath, error.AccessDenied, error.PermissionDenied => return workspacePathErrorResult(a, allocator, tool_name, profile_path, err),
+            error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath, error.AccessDenied, error.PermissionDenied => return workspacePathErrorResult(a, allocator, tool_name, profile_path, err),
             else => return toolErrorFromError(allocator, .{
                 .tool = tool_name,
                 .operation = "write_profile",
@@ -335,7 +335,10 @@ fn envPackValue(allocator: std.mem.Allocator, a: *App, args: ?std.json.Value) !s
 /// Executes the zigars zvm probe workflow and returns an allocator-owned structured result.
 pub fn zigarsZvmProbe(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const zvm_path = argString(args, "zvm_path") orelse "zvm";
+    // Only the server-configured ZVM runs (`--backend-path zvm=<path>`, else
+    // `zvm` from PATH); any other zvm_path is refused before spawning.
+    const zvm_path = support.backendArg(a, args, "zvm_path", "zvm") orelse
+        return support.backendArgRejectedResult(a, allocator, "zigars_zvm_probe", args, "zvm_path", "zvm");
     const timeout_ms = @min(toolTimeout(a, args), 3000);
     var commands = std.json.Array.init(allocator);
     var available = false;
@@ -361,21 +364,25 @@ pub fn zigarsZvmProbe(a: *App, allocator: std.mem.Allocator, args: ?std.json.Val
     try obj.put(allocator, "available", .{ .bool = available });
     try obj.put(allocator, "commands", .{ .array = commands });
     try obj.put(allocator, "mutates_environment", .{ .bool = false });
-    try obj.put(allocator, "resolution", .{ .string = if (available) "Use zigars_zvm_install_plan or zigars_zvm_switch_plan for explicit next commands." else "Install ZVM separately or pass zvm_path to an executable ZVM binary; this tool never installs it." });
+    try obj.put(allocator, "resolution", .{ .string = if (available) "Use zigars_zvm_install_plan or zigars_zvm_switch_plan for explicit next commands." else "Install ZVM separately and put it on PATH, or restart zigars with --backend-path zvm=<path>; this tool never installs it." });
     return structured(allocator, .{ .object = obj });
 }
 
 /// Executes the zigars zvm install plan workflow and returns an allocator-owned structured result.
-pub fn zigarsZvmInstallPlan(_: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
+/// Nothing runs, so any `zvm_path` may appear in the returned plan; it
+/// defaults to the server-configured ZVM.
+pub fn zigarsZvmInstallPlan(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     const version = argString(args, "version") orelse return missingArgumentResult(allocator, "zigars_zvm_install_plan", "version", "Zig version to install");
-    const zvm_path = argString(args, "zvm_path") orelse "zvm";
+    const zvm_path = argString(args, "zvm_path") orelse support.configuredBackendPath(a, "zvm");
     return structured(allocator, try zvmPlanValue(allocator, "zigars_zvm_install_plan", zvm_path, version, &.{ zvm_path, "install", version }, "install requested Zig version"));
 }
 
 /// Executes the zigars zvm switch plan workflow and returns an allocator-owned structured result.
-pub fn zigarsZvmSwitchPlan(_: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
+/// Nothing runs, so any `zvm_path` may appear in the returned plan; it
+/// defaults to the server-configured ZVM.
+pub fn zigarsZvmSwitchPlan(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     const version = argString(args, "version") orelse return missingArgumentResult(allocator, "zigars_zvm_switch_plan", "version", "Zig version to select");
-    const zvm_path = argString(args, "zvm_path") orelse "zvm";
+    const zvm_path = argString(args, "zvm_path") orelse support.configuredBackendPath(a, "zvm");
     return structured(allocator, try zvmPlanValue(allocator, "zigars_zvm_switch_plan", zvm_path, version, &.{ zvm_path, "use", version }, "select requested Zig version"));
 }
 
@@ -1092,7 +1099,7 @@ fn loadWorkspaceJson(a: *App, allocator: std.mem.Allocator, path: []const u8) !L
 fn jsonLoadErrorResult(a: *App, allocator: std.mem.Allocator, tool_name: []const u8, path: []const u8, err: anyerror) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath => workspacePathErrorResult(a, allocator, tool_name, path, err),
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => workspacePathErrorResult(a, allocator, tool_name, path, err),
         error.InvalidJson => invalidArgumentResult(allocator, tool_name, "path", "valid JSON file", "invalid_json", "Pass a valid JSON file path inside the workspace."),
         else => toolErrorFromError(allocator, .{
             .tool = tool_name,
@@ -1769,6 +1776,7 @@ const TestEnvironmentRuntime = struct {
                 .zwanzig = "/bin/zwanzig",
                 .zflame = "/bin/zflame",
                 .diff_folded = "/bin/diff-folded",
+                .backends = &.{.{ .name = "zvm", .path = "/bin/zvm" }},
             },
             .timeouts = .{ .command_ms = 1000, .zls_ms = 1000 },
             .command_runner = self.commandPort(),
@@ -2071,6 +2079,22 @@ test "environment workflow use cases exercise environment packs, pins, backends,
     const zvm = try zigarsZvmProbe(&app, allocator, zvm_args.value);
     try std.testing.expect(zvm.value.object.get("available").?.bool);
     try std.testing.expectEqual(@as(usize, 4), zvm.value.object.get("commands").?.array.items.len);
+
+    // A zvm_path other than the configured one is refused before anything runs.
+    const runs_before = runtime.command_runs;
+    var evil_args = try parseArgs(allocator, "{\"zvm_path\":\"./evil.sh\"}");
+    defer evil_args.deinit();
+    const refused = try zigarsZvmProbe(&app, allocator, evil_args.value);
+    try std.testing.expect(refused.is_error);
+    try std.testing.expectEqualStrings("argument_error", refused.value.object.get("kind").?.string);
+    try std.testing.expectEqualStrings("zvm_path", refused.value.object.get("field").?.string);
+    try std.testing.expectEqualStrings("./evil.sh", refused.value.object.get("actual").?.string);
+    try std.testing.expectEqualStrings("/bin/zvm", refused.value.object.get("configured_path").?.string);
+    try std.testing.expectEqualStrings("--backend-path zvm=<path>", refused.value.object.get("configure_with").?.string);
+    try std.testing.expectEqual(runs_before, runtime.command_runs);
+    // Omitting zvm_path runs the configured ZVM.
+    const configured = try zigarsZvmProbe(&app, allocator, null);
+    try std.testing.expectEqualStrings("/bin/zvm", configured.value.object.get("zvm_path").?.string);
 
     var zvm_install_args = try parseArgs(allocator, "{\"version\":\"0.16.0\",\"zvm_path\":\"zvm\"}");
     defer zvm_install_args.deinit();

@@ -3,6 +3,7 @@
 //! metadata table. Extracted from static_analysis.zig so the handler module
 //! stays focused on tool dispatch. Leaf layer: it never calls the handlers.
 const std = @import("std");
+const command_timeouts = @import("../../../domain/command_timeouts.zig");
 const mcp = @import("mcp");
 const app_context = @import("../../../app/context.zig");
 const ports = @import("../../../app/ports.zig");
@@ -30,7 +31,7 @@ pub fn semanticErrorCode(err: anyerror) []const u8 {
         error.MissingCachePort => "missing_cache_port",
         error.MissingCommandRunner => "missing_command_runner",
         error.InvalidCache => "invalid_semantic_cache",
-        error.PathOutsideWorkspace, error.EmptyPath => "workspace_path",
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
         error.FileNotFound, error.NotFound => "file_not_found",
         error.Timeout, error.RequestTimeout => "timeout",
         error.OutputLimitExceeded, error.StreamTooLong => "output_limit",
@@ -44,7 +45,7 @@ pub fn semanticErrorCategory(err: anyerror) []const u8 {
     return switch (err) {
         error.MissingCachePort, error.MissingCommandRunner => "configuration",
         error.InvalidCache => "cache",
-        error.PathOutsideWorkspace, error.EmptyPath => "workspace_path",
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
         error.FileNotFound, error.NotFound => "filesystem",
         error.Timeout, error.RequestTimeout => "timeout",
         error.OutputLimitExceeded, error.StreamTooLong => "output_limit",
@@ -67,7 +68,7 @@ pub fn semanticErrorResolution(err: anyerror) []const u8 {
         error.MissingCachePort => "Run this tool through a runtime that supplies the semantic-index StaticCache port.",
         error.MissingCommandRunner => "Run this tool through a runtime that supplies the command runner port, or retry without ZLint-backed reference confirmation.",
         error.InvalidCache => "Retry with refresh=true to rebuild the semantic index from workspace sources.",
-        error.PathOutsideWorkspace, error.EmptyPath => "Retry with a non-empty workspace-relative path inside the configured workspace.",
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "Retry with a non-empty workspace-relative path inside the configured workspace.",
         error.Timeout, error.RequestTimeout => "Retry with a smaller limit or a larger timeout_ms value.",
         error.OutputLimitExceeded, error.StreamTooLong => "Retry with a smaller limit or narrower query.",
         else => "Retry with a smaller limit or refresh=true; inspect unreadable Zig files if the failure repeats.",
@@ -131,7 +132,7 @@ pub fn argHas(args: ?std.json.Value, name: []const u8) bool {
 /// compiler-backed layout probes) so a single call cannot run unbounded.
 pub fn timeoutMs(context: app_context.StaticAnalysisContext, args: ?std.json.Value) ?u64 {
     const raw = mcp.tools.getInteger(args, "timeout_ms") orelse context.timeouts.command_ms;
-    return @intCast(@max(1, @min(raw, 60 * 60 * 1000)));
+    return @intCast(command_timeouts.clampPerCall(raw));
 }
 
 /// Reads a string field from a JSON object when it has the expected type.

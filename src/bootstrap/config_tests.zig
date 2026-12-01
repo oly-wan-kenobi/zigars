@@ -1,5 +1,6 @@
 //! Pins config parsing: defaults, explicit flags, allocation cleanup, HTTP loopback safety,
-//! audit log options, empty flag rejection, and exit-code flags (help/version/unknown).
+//! audit log options, empty flag and launcher-placeholder rejection, the broad
+//! workspace override, and exit-code flags (help/version/unknown).
 const std = @import("std");
 const subject = @import("config.zig");
 const Transport = subject.Transport;
@@ -45,6 +46,62 @@ test "parse explicit options" {
     try std.testing.expectEqualStrings(".zigars-cache/audit.jsonl", cfg.audit_log_path.?);
     try std.testing.expectEqual(.redacted, cfg.audit_log_mode);
 }
+test "parse defaults to allowlisted child environments and accepts --inherit-env" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const defaults = try parse(arena.allocator(), std.testing.io, &.{"zigars"});
+    try std.testing.expect(!defaults.inherit_env);
+    const inherited = try parse(arena.allocator(), std.testing.io, &.{ "zigars", "--inherit-env" });
+    try std.testing.expect(inherited.inherit_env);
+    try std.testing.expectError(ParseError.UnknownArgument, parse(arena.allocator(), std.testing.io, &.{ "zigars", "--inherit-env=true" }));
+    try std.testing.expect(std.mem.indexOf(u8, usage(), "--inherit-env") != null);
+}
+test "parse collects repeatable backend paths and extra zig toolchains" {
+    var cfg = try parse(std.testing.allocator, std.testing.io, &.{
+        "zigars",
+        "--backend-path",
+        "zvm=/opt/zvm/bin/zvm",
+        "--extra-zig-path",
+        "/opt/zig-0.17/zig",
+        "--backend-path",
+        "lldb=/opt/llvm/bin/lldb",
+        "--extra-zig-path",
+        "/opt/zig-nightly/zig",
+    });
+    defer cfg.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 2), cfg.backend_paths.len);
+    try std.testing.expectEqualStrings("zvm", cfg.backend_paths[0].name);
+    try std.testing.expectEqualStrings("/opt/zvm/bin/zvm", cfg.backend_paths[0].path);
+    try std.testing.expectEqualStrings("lldb", cfg.backend_paths[1].name);
+    try std.testing.expectEqual(@as(usize, 2), cfg.extra_zig_paths.len);
+    try std.testing.expectEqualStrings("/opt/zig-nightly/zig", cfg.extra_zig_paths[1]);
+
+    var defaults = try parse(std.testing.allocator, std.testing.io, &.{"zigars"});
+    defer defaults.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 0), defaults.backend_paths.len);
+    try std.testing.expectEqual(@as(usize, 0), defaults.extra_zig_paths.len);
+    try std.testing.expect(std.mem.indexOf(u8, usage(), "--backend-path <name>=<path>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, usage(), "--extra-zig-path") != null);
+}
+test "parse rejects malformed or unknown backend paths without leaking" {
+    try std.testing.expectError(ParseError.InvalidBackendPath, parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--backend-path", "zvm" }));
+    try std.testing.expectError(ParseError.InvalidBackendPath, parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--backend-path", "zvm=" }));
+    try std.testing.expectError(ParseError.UnknownBackend, parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--backend-path", "sh=/bin/sh" }));
+    try std.testing.expectError(ParseError.MissingValue, parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--backend-path" }));
+    try std.testing.expectError(ParseError.EmptyFlagValue, parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--extra-zig-path", "" }));
+    // A later failure frees the entries collected before it.
+    try std.testing.expectError(ParseError.UnknownArgument, parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--backend-path", "zvm=/opt/zvm", "--extra-zig-path", "/opt/zig", "--bogus" }));
+}
+test "parse with backend paths cleans partial allocations on failure" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, parseBackendPathsWithAllocator, .{});
+}
+
+/// Parses repeatable backend flags with the given allocator, then frees the config.
+fn parseBackendPathsWithAllocator(allocator: std.mem.Allocator) !void {
+    var cfg = try parse(allocator, std.testing.io, &.{ "zigars", "--backend-path", "zvm=/opt/zvm", "--backend-path", "lldb=/opt/lldb", "--extra-zig-path", "/opt/zig" });
+    defer cfg.deinit(allocator);
+}
+
 test "parse result can be deinitialized with general allocator" {
     var cfg = try parse(std.testing.allocator, std.testing.io, &.{
         "zigars",
@@ -157,6 +214,44 @@ test "parse rejects empty path-like flag values" {
         "/opt/zig",
     });
     try std.testing.expectEqualStrings("/opt/zig", cfg.zig_path);
+}
+test "parse defaults to refusing broad workspaces and accepts --allow-broad-workspace" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const defaults = try parse(arena.allocator(), std.testing.io, &.{"zigars"});
+    try std.testing.expect(!defaults.allow_broad_workspace);
+    const allowed = try parse(arena.allocator(), std.testing.io, &.{ "zigars", "--workspace", "/tmp/project", "--allow-broad-workspace" });
+    try std.testing.expect(allowed.allow_broad_workspace);
+    try std.testing.expectError(ParseError.UnknownArgument, parse(arena.allocator(), std.testing.io, &.{ "zigars", "--allow-broad-workspace=true" }));
+    try std.testing.expect(std.mem.indexOf(u8, usage(), "--allow-broad-workspace") != null);
+}
+test "parse rejects unsubstituted launcher placeholders in flag values" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const flags = [_][]const u8{ "--workspace", "--zig-path", "--zls-path", "--cache-dir", "--profile", "--timeout-ms", "--extra-zig-path", "--audit-log" };
+    for (flags) |flag| {
+        try std.testing.expectError(ParseError.UnexpandedPlaceholder, parse(arena.allocator(), std.testing.io, &.{ "zigars", flag, "${user_config.value}" }));
+    }
+    try std.testing.expectError(ParseError.UnexpandedPlaceholder, parse(arena.allocator(), std.testing.io, &.{ "zigars", "--backend-path", "zvm=${user_config.zvm}" }));
+    // A placeholder embedded in a longer value is still unsubstituted.
+    try std.testing.expectError(ParseError.UnexpandedPlaceholder, parse(arena.allocator(), std.testing.io, &.{ "zigars", "--zig-path", "/opt/${user_config.zig}/zig" }));
+    // Ordinary `$`-containing values are not placeholders.
+    const cfg = try parse(arena.allocator(), std.testing.io, &.{ "zigars", "--zig-path", "/opt/${HOME}/zig" });
+    try std.testing.expectEqualStrings("/opt/${HOME}/zig", cfg.zig_path);
+    try std.testing.expect(subject.parseErrorHint(ParseError.UnexpandedPlaceholder) != null);
+    try std.testing.expect(std.mem.indexOf(u8, subject.parseErrorHint(ParseError.InvalidProfile).?, "core") != null);
+    try std.testing.expect(subject.parseErrorHint(ParseError.UnknownArgument) == null);
+}
+test "parse rejects unsubstituted placeholders without leaking" {
+    try std.testing.expectError(ParseError.UnexpandedPlaceholder, parse(std.testing.allocator, std.testing.io, &.{
+        "zigars",
+        "--zig-path",
+        "/opt/zig",
+        "--extra-zig-path",
+        "/opt/zig-0.17/zig",
+        "--profile",
+        "${user_config.profile}",
+    }));
 }
 test "parse rejects removed strict workspace flag" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

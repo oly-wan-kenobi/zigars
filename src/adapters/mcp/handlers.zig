@@ -110,10 +110,11 @@ fn adapterHandler(
 
     // Three-parameter adapters receive a typed app context synthesized from runtime ports.
     const ContextType = info.params[1].type.?;
+    const runtime_options = comptime withToolTimeout(RuntimePortOptions, options, tool_name);
     return struct {
         /// Bridges the typed helper into the callback signature expected by the MCP adapter.
         fn call(app: RuntimePtr, allocator: std.mem.Allocator, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-            var runtime_ports = RuntimePorts.init(app, options);
+            var runtime_ports = RuntimePorts.init(app, runtime_options);
             runtime_ports.refreshDerivedPorts();
             const context = buildContext(ContextType, &runtime_ports) catch |err| {
                 return contextError(ContextType, allocator, tool_name, err);
@@ -121,6 +122,36 @@ fn adapterHandler(
             return adapter_fn(allocator, context, args);
         }
     }.call;
+}
+
+/// Adds the tool's manifest default timeout (long-running tools) to the
+/// per-module runtime port options, so its context and command runner default
+/// to that timeout instead of the server `--timeout-ms`.
+/// Options types without that field (test fixtures) and names that are not
+/// manifest tools are passed through unchanged.
+fn withToolTimeout(comptime RuntimePortOptions: type, comptime options: RuntimePortOptions, comptime tool_name: []const u8) RuntimePortOptions {
+    // Registration instantiates every handler in one comptime evaluation, so
+    // the manifest lookups below need more than the default branch quota.
+    @setEvalBranchQuota(1_000_000);
+    if (!@hasField(RuntimePortOptions, "tool_default_timeout_ms")) return options;
+    if (!@hasField(manifest.ToolId, tool_name)) return options;
+    var result = options;
+    result.tool_default_timeout_ms = manifest.defaultTimeoutMsFor(@field(manifest.ToolId, tool_name));
+    return result;
+}
+
+test "tool timeout options follow the manifest timeout class" {
+    const Options = struct { tool_default_timeout_ms: ?i64 = null, other: bool = false };
+    const build = comptime withToolTimeout(Options, .{ .other = true }, "zig_build");
+    try std.testing.expectEqual(@as(?i64, 300_000), build.tool_default_timeout_ms);
+    try std.testing.expect(build.other);
+    const check = comptime withToolTimeout(Options, .{}, "zig_check");
+    try std.testing.expect(check.tool_default_timeout_ms == null);
+    const fixture = comptime withToolTimeout(Options, .{}, "not_a_manifest_tool");
+    try std.testing.expect(fixture.tool_default_timeout_ms == null);
+    const Bare = struct { other: bool = false };
+    const bare = comptime withToolTimeout(Bare, .{ .other = true }, "zig_build");
+    try std.testing.expect(bare.other);
 }
 
 /// Projects runtime ports into the context type required by a tool handler.

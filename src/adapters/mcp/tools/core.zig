@@ -5,6 +5,7 @@
 //! Command output is captured under a byte limit and surfaced with truncation
 //! flags rather than rejected, so a result stays inspectable even when large.
 const std = @import("std");
+const command_timeouts = @import("../../../domain/command_timeouts.zig");
 const mcp = @import("mcp");
 
 const app_context = @import("../../../app/context.zig");
@@ -307,6 +308,7 @@ fn versionFailureResult(allocator: std.mem.Allocator, failure: core_usecase.Fail
     return switch (failure) {
         .command_run => |command_failure| backendErrorResult(allocator, "zig", "version", command_failure.err, "confirm --zig-path points to an executable Zig 0.16.0 binary"),
         .argument => |app_error| appArgumentErrorResult(allocator, "zig_version", app_error),
+        .zig_argument => |rejection| mcp_errors.zigArgumentRejected(allocator, "zig_version", rejection),
         .workspace_path => |workspace_failure| mcp_errors.workspacePath(allocator, "zig_version", workspace_failure.path, "", workspace_failure.err),
     };
 }
@@ -357,6 +359,7 @@ fn commandFailureResult(
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (failure) {
         .argument => |app_error| appArgumentErrorResult(allocator, tool_name, app_error),
+        .zig_argument => |rejection| mcp_errors.zigArgumentRejected(allocator, tool_name, rejection),
         .workspace_path => |workspace_failure| mcp_errors.workspacePath(allocator, tool_name, workspace_failure.path, context.workspace.root, workspace_failure.err),
         .command_run => |command_failure| blk: {
             var arena = std.heap.ArenaAllocator.init(allocator);
@@ -874,7 +877,7 @@ fn argInteger(args: ?std.json.Value, name: []const u8, default: i64) i64 {
 /// context command timeout, so an unbounded or non-positive request cannot hang
 /// or skip the command runner.
 fn toolTimeout(context: app_context.CoreCommandContext, args: ?std.json.Value) i64 {
-    return @max(1, @min(argInteger(args, "timeout_ms", context.timeouts.command_ms), 60 * 60 * 1000));
+    return command_timeouts.clampPerCall(argInteger(args, "timeout_ms", context.timeouts.command_ms));
 }
 
 /// Returns true when a port command outcome completed without failure.

@@ -12,6 +12,7 @@ const coverage_config = @import("../../coverage/coverage_config.zig");
 const smoke = @import("../smoke_support.zig");
 const stdio_core_fixtures = @import("stdio_core_fixtures.zig");
 const stdio_environment_fixtures = @import("stdio_environment_fixtures.zig");
+const stdio_protocol_fixtures = @import("stdio_protocol_fixtures.zig");
 const stdio_runtime_ux_fixtures = @import("stdio_runtime_ux_fixtures.zig");
 const stdio_validation_workflow_fixtures = @import("stdio_validation_workflow_fixtures.zig");
 const Io = std.Io;
@@ -153,6 +154,10 @@ fn stdioServerArgv(
         fake_zflame,
         "--diff-folded-path",
         fake_diff,
+        // Per-call backends run only from server configuration; the ZVM
+        // fixtures assert that a different zvm_path is refused.
+        "--backend-path",
+        "zvm=/definitely/missing/zvm",
         "--timeout-ms",
         "10000",
     });
@@ -313,7 +318,8 @@ const StdioClient = struct {
         try self.expectTool(tools, "zigars_client_config_generate");
         try self.expectTool(tools, "zigars_smoke_plan");
         try self.expectTool(tools, "zigars_conformance_report");
-        try self.expectPipelinedLiveness();
+        try stdio_protocol_fixtures.expectToolListContracts(self, tools);
+        try stdio_protocol_fixtures.expectPipelinedLiveness(self);
 
         const resources = try self.request("resources/list", null);
         defer self.allocator.free(resources);
@@ -324,6 +330,9 @@ const StdioClient = struct {
         const trust_manifest = try self.request("resources/read", "{\"uri\":\"zigars://trust/manifest\"}");
         defer self.allocator.free(trust_manifest);
         if (std.mem.indexOf(u8, trust_manifest, "zigars_trust_manifest") == null) return error.AssertionFailed;
+        // Child processes get the allowlisted environment unless --inherit-env is set.
+        if (std.mem.indexOf(u8, trust_manifest, "child_environment") == null) return error.AssertionFailed;
+        if (std.mem.indexOf(u8, trust_manifest, "long_running_command_ms") == null) return error.AssertionFailed;
 
         const resource_read = try self.request("resources/read", "{\"uri\":\"zigars://workspace\"}");
         defer self.allocator.free(resource_read);
@@ -353,6 +362,12 @@ const StdioClient = struct {
         const workspace_info = try self.callTool("zigars_workspace_info", "{}");
         defer self.allocator.free(workspace_info);
         if (std.mem.indexOf(u8, workspace_info, "\"diff_folded\"") == null) return error.AssertionFailed;
+
+        // A per-call timeout above the advertised one-hour maximum is a structured argument error.
+        const over_max = try self.callTool("zig_check", "{\"file\":\"src/main.zig\",\"timeout_ms\":3600001}");
+        defer self.allocator.free(over_max);
+        try self.expectPathString(over_max, "kind", "argument_error");
+        try self.expectPathString(over_max, "code", "above_maximum");
 
         try stdio_environment_fixtures.run(self);
         try stdio_runtime_ux_fixtures.run(self);
@@ -460,6 +475,8 @@ const StdioClient = struct {
         defer self.allocator.free(pkg_search);
         try self.expectPathString(pkg_search, "provider.id", "direct");
         try self.expectPathJson(pkg_search, "package_count", .{ .integer = 1 });
+        // analysis_result outputSchema declares limitations as an array of strings.
+        try self.expectPathString(pkg_search, "limitations.0", "build.zig.zon edits are text-preserving for common Zig 0.16 dependency literals; unsupported computed expressions are reported as diagnostics.");
         const migrate = try self.callTool("zig_dependency_migrate", "{\"manifest\":\".{\\n    .dependencies = .{},\\n}\\n\",\"dependency\":\"stdio_dep\",\"target_url\":\"https://example.invalid/stdio-v2.tar.gz\",\"apply\":false}");
         defer self.allocator.free(migrate);
         try self.expectPathString(migrate, "session_kind", "dependency_migration");
@@ -508,38 +525,6 @@ const StdioClient = struct {
         }
     }
 
-    /// Pipelines a cancellable `tools/call` and a `ping` without waiting in
-    /// between, then reads until both answers arrive. The server must answer
-    /// the ping while the tool runs on its worker, or right after it finishes,
-    /// without needing another client frame; the stall this pins would block
-    /// here forever.
-    fn expectPipelinedLiveness(self: *StdioClient) !void {
-        const call_id = self.next_id;
-        const ping_id = self.next_id + 1;
-        self.next_id += 2;
-        self.tool_calls += 1;
-        const frames = try std.fmt.allocPrint(
-            self.allocator,
-            "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"tools/call\",\"params\":{{\"name\":\"zig_build\",\"arguments\":{{}}}}}}\n" ++
-                "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"ping\"}}\n",
-            .{ call_id, ping_id },
-        );
-        defer self.allocator.free(frames);
-        try self.write(frames);
-        var saw_call = false;
-        var saw_ping = false;
-        while (!(saw_call and saw_ping)) {
-            const line = try self.readLine();
-            defer self.allocator.free(line);
-            const parsed = try std.json.parseFromSlice(JsonValue, self.allocator, line, .{});
-            defer parsed.deinit();
-            const id = parsed.value.object.get("id") orelse continue;
-            if (id != .integer) continue;
-            if (id.integer == call_id) saw_call = true;
-            if (id.integer == ping_id) saw_ping = true;
-        }
-    }
-
     /// Sends a JSON-RPC notification with optional raw JSON params.
     fn notify(self: *StdioClient, method: []const u8, params: ?[]const u8) !void {
         const payload = if (params) |p|
@@ -572,13 +557,13 @@ const StdioClient = struct {
     }
 
     /// Writes one serialized JSON-RPC frame to the child stdin pipe.
-    fn write(self: *StdioClient, bytes: []const u8) !void {
+    pub fn write(self: *StdioClient, bytes: []const u8) !void {
         const stdin = self.child.stdin orelse return error.MissingPipe;
         try stdin.writeStreamingAll(self.io, bytes);
     }
 
     /// Reads one newline-delimited JSON-RPC frame from child stdout.
-    fn readLine(self: *StdioClient) ![]u8 {
+    pub fn readLine(self: *StdioClient) ![]u8 {
         // Keep this logic centralized so callers observe one consistent behavior path.
         const stdout = self.child.stdout orelse return error.MissingPipe;
         var out: std.ArrayList(u8) = .empty;
@@ -594,6 +579,15 @@ const StdioClient = struct {
             if (byte[0] != '\r') try out.append(self.allocator, byte[0]);
         }
         return out.toOwnedSlice(self.allocator);
+    }
+
+    /// Asserts that the `tools/list` entry for `name` has `expected` at the dot-separated `path`.
+    pub fn expectToolSchemaPath(self: *StdioClient, tools_json: []const u8, name: []const u8, path: []const u8, expected: JsonValue) !void {
+        const parsed = try std.json.parseFromSlice(JsonValue, self.allocator, tools_json, .{});
+        defer parsed.deinit();
+        const tool = smoke.findTool(parsed.value.object.get("tools").?.array.items, name) orelse return error.AssertionFailed;
+        const value = valueAt(tool, path) orelse return error.AssertionFailed;
+        try smoke.expectJsonEq(self.io, value, expected, path);
     }
 
     /// Asserts that `tools/list` output contains a tool with `name`.

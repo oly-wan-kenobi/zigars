@@ -11,7 +11,9 @@ const group = types.ToolGroup.public_rollout;
 
 /// Risk profile shared by tools that write provenance-tracked artifacts.
 /// preview_by_default keeps agents in read-only mode until apply=true is set.
-const artifact_risk = types.ToolRisk{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true };
+/// Both tools write to a caller-chosen `output` path, which may replace an
+/// existing file.
+const artifact_risk = types.ToolRisk{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .overwrites_files = true };
 
 /// Input schema for zigars_adoption_pack: all fields are optional filters that
 /// narrow which client, transport, backend, and pack depth the evidence targets.
@@ -60,7 +62,7 @@ const smoke_schema = schemaWithHints(&.{
     fieldHint("transport", .{ .description = "Transport identity.", .default_string = "stdio", .enum_values = &.{ "stdio", "http" } }),
     fieldHint("backend", .{ .description = "Backend scope.", .default_string = "all", .enum_values = &.{ "all", "zig", "zls", "zlint", "zwanzig", "zflame", "diff-folded", "diff_folded" } }),
     fieldHint("platform", .{ .description = "Smoke target platform such as native, linux, wasm, or cross-target.", .default_string = "native" }),
-    fieldHint("timeout_ms", .{ .description = "Caller smoke timeout budget in milliseconds.", .minimum = 1 }),
+    fieldHint("timeout_ms", .{ .description = "Caller smoke timeout budget in milliseconds.", .minimum = 1, .maximum = types.max_timeout_ms }),
 });
 
 /// Input schema for zigars_conformance_report: evidence is supplied as a file

@@ -214,3 +214,24 @@ test "zon dependency parse frees partial toOwnedSlice results on allocation fail
         }
     }
 }
+
+test "checkFetchUrl accepts only the schemes zigars forwards to zig fetch" {
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, null), zon.checkFetchUrl("https://example.invalid/pkg.tar.gz"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, null), zon.checkFetchUrl("http://127.0.0.1:18950/pkg.tar.gz"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, null), zon.checkFetchUrl("git+https://example.invalid/repo#v1"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, null), zon.checkFetchUrl("file:///srv/pkg.tar.gz"));
+    // Zig compares schemes case-insensitively; so does the policy.
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, null), zon.checkFetchUrl("HTTPS://example.invalid/pkg.tar.gz"));
+
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .empty), zon.checkFetchUrl(""));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .flag_like), zon.checkFetchUrl("--global-cache-dir=/tmp/escape"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .flag_like), zon.checkFetchUrl("-h"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .control_character), zon.checkFetchUrl("https://example.invalid/a b"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .control_character), zon.checkFetchUrl("https://example.invalid/a\nb"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .missing_scheme), zon.checkFetchUrl("vendor/pkg"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .missing_scheme), zon.checkFetchUrl("/etc/passwd"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .missing_scheme), zon.checkFetchUrl("://example.invalid"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .unsupported_scheme), zon.checkFetchUrl("git+http://example.invalid/repo"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .unsupported_scheme), zon.checkFetchUrl("ftp://example.invalid/pkg.tar.gz"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .unsupported_scheme), zon.checkFetchUrl("ssh://git@example.invalid/repo"));
+}

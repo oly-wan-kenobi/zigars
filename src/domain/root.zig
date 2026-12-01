@@ -8,6 +8,12 @@ pub const performance = @import("performance/root.zig");
 pub const release = @import("release/root.zig");
 pub const trust = @import("trust.zig");
 pub const resource_uri = @import("resource_uri.zig");
+pub const artifact_paths = @import("artifact_paths.zig");
+pub const workspace_paths = @import("workspace_paths.zig");
+pub const workspace_scope = @import("workspace_scope.zig");
+pub const process_env = @import("process_env.zig");
+pub const backend_paths = @import("backend_paths.zig");
+pub const command_timeouts = @import("command_timeouts.zig");
 pub const cancellation = @import("cancellation");
 
 test {
@@ -19,8 +25,18 @@ test {
     _ = release;
     _ = trust;
     _ = resource_uri;
+    _ = artifact_paths;
+    _ = workspace_paths;
+    _ = workspace_scope;
+    _ = process_env;
+    _ = backend_paths;
+    _ = command_timeouts;
     _ = cancellation;
     _ = @import("evidence_tests.zig");
     _ = @import("trust_tests.zig");
     _ = @import("resource_uri_tests.zig");
+    _ = @import("backend_paths_tests.zig");
+    _ = @import("artifact_paths_tests.zig");
+    _ = @import("workspace_paths_tests.zig");
+    _ = @import("workspace_scope_tests.zig");
 }

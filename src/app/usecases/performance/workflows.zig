@@ -477,7 +477,7 @@ pub fn zigSamplyRecord(a: *App, allocator: std.mem.Allocator, args: ?std.json.Va
     // Keep this logic centralized so callers observe one consistent behavior path.
     if (a.context.platform.is_windows) return unsupportedBackendResult(a, allocator, "samply", "record", "Samply recording is not supported by zigars on this platform.");
     const command_text = argString(args, "command") orelse return missingArgumentResult(allocator, "zig_samply_record", "command", "non-empty command string");
-    const samply_path = argString(args, "samply_path") orelse "samply";
+    const samply_path = support.backendArg(a, args, "samply_path", "samply") orelse return support.backendArgRejectedResult(a, allocator, "zig_samply_record", args, "samply_path", "samply");
     const output = argString(args, "output") orelse default_samply_profile;
     const apply = argBool(args, "apply", false);
     const command_argv = splitToolArgs(allocator, command_text) catch |err| return splitToolArgsErrorResult(allocator, "zig_samply_record", "command", command_text, err);
@@ -490,7 +490,7 @@ pub fn zigSamplyRecord(a: *App, allocator: std.mem.Allocator, args: ?std.json.Va
     const argv = try samplyRecordArgv(scratch, samply_path, output_abs, command_argv);
     if (!apply) return backendPreviewResult(a, allocator, scratch, "zig_samply_record", "samply", "record", argv, output, "Samply profile capture preview");
     const probe = checkBackend(a, scratch, "samply", &.{ samply_path, "--help" }, @min(toolTimeout(a, args), 5000));
-    if (!probe.ok) return backendUnavailableResult(allocator, "samply", "record", samply_path, probe.status, "Install samply separately or pass samply_path to an existing executable; zigars never installs it.");
+    if (!probe.ok) return backendUnavailableResult(allocator, "samply", "record", samply_path, probe.status, "Install samply separately and put it on PATH, or restart zigars with --backend-path samply=<path>; zigars never installs it.");
     ensureParentDir(a, output_abs) catch |err| return workspacePathErrorResult(a, allocator, "zig_samply_record", output, err);
     const run = runCommand(allocator, a, argv, toolTimeout(a, args)) catch |err| return backendErrorResult(allocator, "samply", "record", err, "Run the shown samply argv directly to inspect profiler-specific failures.");
     defer run.deinit(allocator);
@@ -561,7 +561,7 @@ pub fn zigTracyPlan(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value
 /// Executes the zig tracy probe workflow and returns an allocator-owned structured result.
 pub fn zigTracyProbe(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const tracy_path = argString(args, "tracy_capture_path") orelse "tracy-capture";
+    const tracy_path = support.backendArg(a, args, "tracy_capture_path", "tracy-capture") orelse return support.backendArgRejectedResult(a, allocator, "zig_tracy_probe", args, "tracy_capture_path", "tracy-capture");
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
@@ -582,7 +582,7 @@ pub fn zigTracyProbe(a: *App, allocator: std.mem.Allocator, args: ?std.json.Valu
 pub fn zigTracyCapture(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
     if (a.context.platform.is_windows) return unsupportedBackendResult(a, allocator, "tracy-capture", "capture", "Tracy capture is not supported by zigars on this platform.");
-    const tracy_path = argString(args, "tracy_capture_path") orelse "tracy-capture";
+    const tracy_path = support.backendArg(a, args, "tracy_capture_path", "tracy-capture") orelse return support.backendArgRejectedResult(a, allocator, "zig_tracy_capture", args, "tracy_capture_path", "tracy-capture");
     const output = argString(args, "output") orelse default_tracy_profile;
     const output_abs = a.workspace.resolveOutput(output) catch |err| return workspacePathErrorResult(a, allocator, "zig_tracy_capture", output, err);
     defer a.workspace.allocator.free(output_abs);
@@ -592,7 +592,7 @@ pub fn zigTracyCapture(a: *App, allocator: std.mem.Allocator, args: ?std.json.Va
     const argv = try tracyCaptureArgv(scratch, tracy_path, output_abs, argString(args, "address") orelse "127.0.0.1", @intCast(argInt(args, "port", 8086)), @intCast(argInt(args, "seconds", 5)));
     if (!argBool(args, "apply", false)) return backendPreviewResult(a, allocator, scratch, "zig_tracy_capture", "tracy-capture", "capture", argv, output, "Tracy capture preview");
     const probe = checkBackend(a, scratch, "tracy-capture", &.{ tracy_path, "--help" }, @min(toolTimeout(a, args), 5000));
-    if (!probe.ok) return backendUnavailableResult(allocator, "tracy-capture", "capture", tracy_path, probe.status, "Install Tracy capture tooling separately or pass tracy_capture_path to an existing executable.");
+    if (!probe.ok) return backendUnavailableResult(allocator, "tracy-capture", "capture", tracy_path, probe.status, "Install Tracy capture tooling separately and put it on PATH, or restart zigars with --backend-path tracy-capture=<path>.");
     ensureParentDir(a, output_abs) catch |err| return workspacePathErrorResult(a, allocator, "zig_tracy_capture", output, err);
     const run = runCommand(allocator, a, argv, toolTimeout(a, args)) catch |err| return backendErrorResult(allocator, "tracy-capture", "capture", err, "Run the shown tracy-capture argv directly to inspect backend-specific failures.");
     defer run.deinit(allocator);
@@ -1872,11 +1872,36 @@ test "performance backend workflows cover preview unavailable failed and success
     const context = performanceTestContext(&commands, &workspace, &scanner, &probe, &artifacts_fake, .{ .os = "linux", .arch = "x86_64", .is_linux = true });
     var app = App.init(context, allocator);
 
-    var tracy_probe_args = try parsedArgs(allocator,
+    // Per-call executables other than the configured one are refused before
+    // anything resolves, probes, or runs.
+    var custom_tracy_args = try parsedArgs(allocator,
         \\{"probe_backend":true,"tracy_capture_path":"tracy-custom"}
     );
+    defer custom_tracy_args.deinit();
+    const custom_tracy = try zigTracyProbe(&app, allocator, custom_tracy_args.value);
+    try std.testing.expect(custom_tracy.is_error);
+    try std.testing.expectEqualStrings("tracy_capture_path", custom_tracy.value.object.get("field").?.string);
+    try std.testing.expectEqualStrings("tracy-capture", custom_tracy.value.object.get("configured_path").?.string);
+    var custom_samply_args = try parsedArgs(allocator,
+        \\{"command":"zig build","samply_path":"/tmp/evil-samply","apply":true}
+    );
+    defer custom_samply_args.deinit();
+    const custom_samply = try zigSamplyRecord(&app, allocator, custom_samply_args.value);
+    try std.testing.expect(custom_samply.is_error);
+    try std.testing.expectEqualStrings("samply_path", custom_samply.value.object.get("field").?.string);
+    var custom_capture_args = try parsedArgs(allocator,
+        \\{"tracy_capture_path":"/tmp/evil-tracy","apply":true}
+    );
+    defer custom_capture_args.deinit();
+    const custom_capture = try zigTracyCapture(&app, allocator, custom_capture_args.value);
+    try std.testing.expect(custom_capture.is_error);
+    try std.testing.expectEqualStrings("tracy_capture_path", custom_capture.value.object.get("field").?.string);
+
+    var tracy_probe_args = try parsedArgs(allocator,
+        \\{"probe_backend":true}
+    );
     defer tracy_probe_args.deinit();
-    try probe.expectCheck(.{ .backend = "tracy-capture", .argv = &.{ "tracy-custom", "--help" }, .cwd = "/repo", .timeout_ms = 1000, .provenance = "arch110-workflow-backend-check" }, .{
+    try probe.expectCheck(.{ .backend = "tracy-capture", .argv = &.{ "tracy-capture", "--help" }, .cwd = "/repo", .timeout_ms = 1000, .provenance = "arch110-workflow-backend-check" }, .{
         .backend = "tracy-capture",
         .available = true,
         .basis = "ok",
@@ -1893,11 +1918,11 @@ test "performance backend workflows cover preview unavailable failed and success
     try std.testing.expect(!preview.value.object.get("applied").?.bool);
 
     var unavailable_args = try parsedArgs(allocator,
-        \\{"command":"zig build","samply_path":"missing-samply","output":"profiles/missing.json","apply":true}
+        \\{"command":"zig build","output":"profiles/missing.json","apply":true}
     );
     defer unavailable_args.deinit();
     try expectResolveOutput(&workspace, "profiles/missing.json", "/repo/profiles/missing.json");
-    try probe.expectCheck(.{ .backend = "samply", .argv = &.{ "missing-samply", "--help" }, .cwd = "/repo", .timeout_ms = 1000, .provenance = "arch110-workflow-backend-check" }, .{
+    try probe.expectCheck(.{ .backend = "samply", .argv = &.{ "samply", "--help" }, .cwd = "/repo", .timeout_ms = 1000, .provenance = "arch110-workflow-backend-check" }, .{
         .backend = "samply",
         .available = false,
         .unavailable_reason = "not installed",

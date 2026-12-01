@@ -2,6 +2,8 @@
 //! host configuration, while optional ports gate side effects by capability.
 const std = @import("std");
 
+const backend_paths = @import("../domain/backend_paths.zig");
+const command_timeouts = @import("../domain/command_timeouts.zig");
 const ports = @import("ports.zig");
 
 /// Returned when a narrowed context requires a port that was not bound.
@@ -31,12 +33,26 @@ pub const ToolPaths = struct {
     zwanzig: []const u8 = "zwanzig",
     zflame: []const u8 = "zflame",
     diff_folded: []const u8 = "diff-folded",
+    /// Optional per-call backends configured with `--backend-path name=path`.
+    /// Per-call path arguments must equal these (src/domain/backend_paths.zig).
+    backends: []const backend_paths.Entry = &.{},
+    /// Extra Zig toolchains configured with `--extra-zig-path`.
+    extra_zig: []const []const u8 = &.{},
 };
 
-/// Default command and ZLS timeout policy in milliseconds.
+/// Default command and ZLS timeout policy in milliseconds. `command_ms` is
+/// the default for the current tool call: the server `--timeout-ms`, raised
+/// for long-running tools (see src/domain/command_timeouts.zig).
 pub const Timeouts = struct {
-    command_ms: i64 = 30_000,
+    command_ms: i64 = command_timeouts.default_timeout_ms,
     zls_ms: i64 = 30_000,
+};
+
+/// Child-process environment policy projected from bootstrap config.
+pub const ProcessEnvView = struct {
+    /// True when the operator started zigars with --inherit-env, so
+    /// zigars-managed commands receive the full server environment.
+    inherit_env: bool = false,
 };
 
 /// Borrowed audit-log configuration projected from bootstrap.
@@ -333,6 +349,7 @@ pub const TrustContext = struct {
     tool_paths: ToolPaths,
     timeouts: Timeouts,
     audit_log: AuditLogView = .{},
+    process_env: ProcessEnvView = .{},
     command_runner: ports.CommandRunner,
     workspace_store: ports.WorkspaceStore,
     tool_manifest: ports.ToolManifestCatalog,
@@ -423,6 +440,7 @@ pub const RuntimeUxContext = struct {
     tool_paths: ToolPaths,
     timeouts: Timeouts,
     audit_log: AuditLogView = .{},
+    process_env: ProcessEnvView = .{},
     zls_state: ZlsState,
     counters: CounterHandles = .{},
     caches: CacheState = .{},
@@ -503,6 +521,7 @@ pub const Context = struct {
     tool_paths: ToolPaths = .{},
     timeouts: Timeouts = .{},
     audit_log: AuditLogView = .{},
+    process_env: ProcessEnvView = .{},
     platform: PlatformView = .{},
     zls_state: ZlsState = .{},
     ports: PortSet = .{},
@@ -676,6 +695,7 @@ pub const Context = struct {
             .tool_paths = self.tool_paths,
             .timeouts = self.timeouts,
             .audit_log = self.audit_log,
+            .process_env = self.process_env,
             .command_runner = try self.requireCommandRunner(),
             .workspace_store = try self.requireWorkspace(),
             .tool_manifest = try self.requireToolManifest(),
@@ -785,6 +805,7 @@ pub const Context = struct {
             .tool_paths = self.tool_paths,
             .timeouts = self.timeouts,
             .audit_log = self.audit_log,
+            .process_env = self.process_env,
             .zls_state = self.zls_state,
             .counters = self.counters,
             .caches = self.caches,

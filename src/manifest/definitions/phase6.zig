@@ -116,7 +116,7 @@ pub const zig_api_baseline_init = tool(.{
     .input_schema = schemaWithHints(&.{ .{ "file", "string", false }, .{ "content", "string", false }, .{ "output", "string", false }, .{ "apply", "boolean", false }, .{ "limit", "integer", false } }, &.{apply_hint}),
     .read_only = false,
     .group = .api_lifecycle,
-    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
+    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .overwrites_files = true },
     .plan = .{ .workspace_artifact = api_plan },
 });
 
@@ -270,7 +270,7 @@ pub const zig_sbom = tool(.{
     .input_schema = schemaWithHints(&.{ .{ "manifest", "string", false }, .{ "output", "string", false }, .{ "apply", "boolean", false } }, &.{apply_hint}),
     .read_only = false,
     .group = .dependency_security,
-    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
+    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .overwrites_files = true },
     .plan = .{ .workspace_artifact = dependency_plan },
 });
 
@@ -328,20 +328,24 @@ pub const zig_github_dependency_submit_plan = tool(.{
     .plan = .{ .pure_analysis = dependency_plan },
 });
 
-/// Preview or apply a build.zig.zon hash replacement by running exact `zig fetch <url>` and patch-session source writes.
+/// Preview the exact `zig fetch <url>` a build.zig.zon hash sync would run, or
+/// with apply=true run it and replace the hash through a patch session.
 pub const zig_zon_dep_sync = tool(.{
-    .description = "Preview or apply a build.zig.zon dependency hash sync using exact zig fetch evidence and patch-session preimages.",
+    .description = "Sync a build.zig.zon dependency hash. The preview runs nothing and returns the planned zig fetch argv; apply=true runs the fetch (network) and replaces the hash behind patch-session preimages. Accepts https, http, git+https, and file URLs.",
     .input_schema = schemaWithHints(&.{ .{ "dependency", "string", true }, .{ "manifest_path", "string", false }, .{ "manifest", "string", false }, .{ "url", "string", false }, .{ "apply", "boolean", false }, .{ "expected_preimage_sha256", "string", false }, .{ "expected_preimage_bytes", "integer", false }, .{ "timeout_ms", "integer", false } }, &.{ manifest_path_hint, apply_hint }),
     .output_schema = outputSchema(.patch_session),
     .read_only = false,
     .group = .dependency_security,
     // `zig fetch <url>` runs the zig toolchain against a caller-supplied URL with
-    // network access and package-cache writes. `executes_backend` covers running
-    // zig; `executes_user_command` marks the user-URL-driven, network-effecting
-    // fetch. ToolRisk has no dedicated network marker, so this is the closest
-    // honest flag. Net risk level stays "high" via writes_source.
+    // network access and package-cache writes, and only on apply=true.
+    // `executes_backend` covers running zig; `executes_user_command` marks the
+    // user-URL-driven, network-effecting fetch. ToolRisk has no dedicated
+    // network marker, so this is the closest honest flag. Net risk level stays
+    // "high" via writes_source.
     .risk = .{ .writes_source = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true, .executes_user_command = true },
     .plan = .{ .apply_gated_mutation = dependency_mutation_plan },
+    // A network `zig fetch` of a large package can exceed the 30 s server default.
+    .timeout_class = .long_running,
 });
 
 /// Preview or apply adding a direct URL/hash or local path dependency to build.zig.zon.

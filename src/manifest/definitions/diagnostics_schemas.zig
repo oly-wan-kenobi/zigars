@@ -18,9 +18,12 @@ pub const backend_apply_risk = types.ToolRisk{ .writes_require_apply = true, .pr
 /// Apply-gated backend run that also writes an artifact: combines
 /// backend_apply_risk with writes_artifacts for tools that capture output files.
 pub const backend_run_risk = types.ToolRisk{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true, .executes_project_code = true, .executes_user_command = true };
+/// backend_run_risk for tools whose artifact goes to a caller-chosen `output`
+/// path, which may replace an existing file.
+pub const backend_run_output_risk = types.ToolRisk{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true, .executes_project_code = true, .executes_user_command = true, .overwrites_files = true };
 /// Apply-gated user command run that writes an artifact but does not require a
 /// named backend binary (e.g. libFuzzer runs the caller-provided command directly).
-pub const command_run_risk = types.ToolRisk{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_project_code = true, .executes_user_command = true };
+pub const command_run_risk = types.ToolRisk{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_project_code = true, .executes_user_command = true, .overwrites_files = true };
 
 /// Shared input schema for tools that parse caller-supplied diagnostic evidence
 /// (text, inline content, workspace path, optional command rerun, target, and a
@@ -34,8 +37,8 @@ pub const evidence_schema = schema(&.{
     .{ "limit", "integer", false },
 });
 /// Input schema for LLDB-backed debug tools: binary and core identify the debug
-/// target; lldb_path overrides the configured LLDB for a single call;
-/// probe_backend runs an availability check before planning.
+/// target; lldb_path must equal the server-configured LLDB (it cannot choose a
+/// different executable); probe_backend runs an availability check before planning.
 pub const debug_schema = schemaWithHints(&.{
     .{ "binary", "string", false },
     .{ "core", "string", false },
@@ -48,10 +51,11 @@ pub const debug_schema = schemaWithHints(&.{
 }, &.{
     fieldHint("binary", .{ .description = "Workspace-relative executable or test binary path.", .path_kind = "input_file" }),
     fieldHint("core", .{ .description = "Workspace-relative core dump path.", .path_kind = "input_file" }),
-    fieldHint("lldb_path", .{ .description = "Optional LLDB executable path for this call only." }),
+    fieldHint("lldb_path", .{ .description = "Optional; must equal the server-configured LLDB (`--backend-path lldb=<path>`, default `lldb` from PATH). Omit to use it." }),
     fieldHint("probe_backend", .{ .description = "Run an LLDB availability probe for this call.", .default_bool = false }),
 });
-/// Optional heaptrack executable path for this call only.
+/// Input schema for memory-tool runs; backend paths must equal the
+/// server-configured heaptrack/Valgrind executables.
 pub const memory_run_schema = schemaWithHints(&.{
     .{ "command", "string", true },
     .{ "output", "string", false },
@@ -60,8 +64,8 @@ pub const memory_run_schema = schemaWithHints(&.{
     .{ "heaptrack_path", "string", false },
     .{ "valgrind_path", "string", false },
 }, &.{
-    fieldHint("heaptrack_path", .{ .description = "Optional heaptrack executable path for this call only." }),
-    fieldHint("valgrind_path", .{ .description = "Optional Valgrind executable path for this call only." }),
+    fieldHint("heaptrack_path", .{ .description = "Optional; must equal the server-configured heaptrack (`--backend-path heaptrack=<path>`, default `heaptrack` from PATH). Omit to use it." }),
+    fieldHint("valgrind_path", .{ .description = "Optional; must equal the server-configured Valgrind (`--backend-path valgrind=<path>`, default `valgrind` from PATH). Omit to use it." }),
 });
 /// Workspace-relative callgrind report path.
 pub const callgrind_schema = schemaWithHints(&.{
@@ -75,10 +79,10 @@ pub const callgrind_schema = schemaWithHints(&.{
     .{ "valgrind_path", "string", false },
 }, &.{
     fieldHint("path", .{ .description = "Workspace-relative callgrind report path.", .path_kind = "input_file" }),
-    fieldHint("valgrind_path", .{ .description = "Optional Valgrind executable path for this call only." }),
+    fieldHint("valgrind_path", .{ .description = "Optional; must equal the server-configured Valgrind (`--backend-path valgrind=<path>`, default `valgrind` from PATH). Omit to use it." }),
 });
-/// Input schema for AFL++ runs: seed corpus, output dir, optional afl-fuzz path,
-/// and a target hint, all of which the handler reads.
+/// Input schema for AFL++ runs: seed corpus, output dir, the afl-fuzz path
+/// (must equal the server-configured one), and a target hint.
 pub const afl_run_schema = schemaWithHints(&.{
     .{ "command", "string", true },
     .{ "corpus", "string", false },
@@ -89,7 +93,7 @@ pub const afl_run_schema = schemaWithHints(&.{
     .{ "afl_path", "string", false },
 }, &.{
     fieldHint("corpus", .{ .description = "Workspace-relative fuzz corpus directory.", .path_kind = "input_path" }),
-    fieldHint("afl_path", .{ .description = "Optional AFL++ afl-fuzz executable path for this call only." }),
+    fieldHint("afl_path", .{ .description = "Optional; must equal the server-configured afl-fuzz (`--backend-path afl-fuzz=<path>`, default `afl-fuzz` from PATH). Omit to use it." }),
 });
 /// Input schema for libFuzzer runs. libFuzzer takes its corpus/dictionary inside
 /// the caller-provided `command`, so the handler reads only the command, output
@@ -112,9 +116,9 @@ pub const binary_schema = schemaWithHints(&.{
     .{ "timeout_ms", "integer", false },
 }, &.{
     fieldHint("baseline", .{ .description = "Workspace-relative baseline binary path.", .path_kind = "input_file" }),
-    fieldHint("objdump_path", .{ .description = "Optional llvm-objdump executable path for this call only." }),
-    fieldHint("dwarfdump_path", .{ .description = "Optional llvm-dwarfdump executable path for this call only." }),
-    fieldHint("symbolizer_path", .{ .description = "Optional llvm-symbolizer executable path for this call only." }),
+    fieldHint("objdump_path", .{ .description = "Optional; must equal the server-configured llvm-objdump (`--backend-path llvm-objdump=<path>`, default `llvm-objdump` from PATH). Omit to use it." }),
+    fieldHint("dwarfdump_path", .{ .description = "Optional; must equal the server-configured llvm-dwarfdump (`--backend-path llvm-dwarfdump=<path>`, default `llvm-dwarfdump` from PATH). Omit to use it." }),
+    fieldHint("symbolizer_path", .{ .description = "Optional; must equal the server-configured llvm-symbolizer (`--backend-path llvm-symbolizer=<path>`, default `llvm-symbolizer` from PATH). Omit to use it." }),
     fieldHint("addresses", .{ .description = "Whitespace or comma separated addresses to symbolize." }),
 });
 /// Workspace-relative cross-target executable path.
@@ -128,7 +132,7 @@ pub const cross_schema = schemaWithHints(&.{
     .{ "timeout_ms", "integer", false },
 }, &.{
     fieldHint("binary", .{ .description = "Workspace-relative cross-target executable path.", .path_kind = "input_file" }),
-    fieldHint("qemu_path", .{ .description = "Optional QEMU executable path for this call only." }),
+    fieldHint("qemu_path", .{ .description = "Optional; must equal the server-configured QEMU for the target (`--backend-path qemu-<arch>=<path>`, default `qemu-<arch>` from PATH). Omit to use it." }),
 });
 /// Workspace-relative firmware image path.
 pub const embedded_schema = schemaWithHints(&.{
@@ -141,6 +145,6 @@ pub const embedded_schema = schemaWithHints(&.{
     .{ "limit", "integer", false },
 }, &.{
     fieldHint("image", .{ .description = "Workspace-relative firmware image path.", .path_kind = "input_file" }),
-    fieldHint("flash_tool", .{ .description = "Optional flash backend command such as probe-rs, openocd, or pyocd." }),
+    fieldHint("flash_tool", .{ .description = "Optional flash backend: probe-rs (default), openocd, pyocd, or picotool, or the server-configured path of one of them (`--backend-path <tool>=<path>`)." }),
     fieldHint("probe_backend", .{ .description = "Run a flash-tool availability probe for this call.", .default_bool = false }),
 });

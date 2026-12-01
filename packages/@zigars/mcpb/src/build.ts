@@ -43,6 +43,40 @@ interface BuildOptions {
   signDev: boolean;
   stageOnly: boolean;
   validateOnly: boolean;
+  printManifest: boolean;
+}
+
+type UserConfigType = "string" | "number" | "boolean" | "directory" | "file";
+
+interface UserConfigEntry {
+  type: UserConfigType;
+  title: string;
+  description: string;
+  required?: boolean;
+  default?: string | number | boolean | string[];
+}
+
+interface ManifestTool {
+  name: string;
+  description: string;
+}
+
+interface Manifest {
+  manifest_version: string;
+  name: string;
+  version: string;
+  server: {
+    type: string;
+    entry_point: string;
+    mcp_config: {
+      command: string;
+      args: string[];
+      env: Record<string, string>;
+    };
+  };
+  user_config: Record<string, UserConfigEntry>;
+  tools: ManifestTool[];
+  [key: string]: unknown;
 }
 
 interface PackageJson {
@@ -103,6 +137,7 @@ function parseArgs(argv: string[]): BuildOptions {
     signDev: false,
     stageOnly: false,
     validateOnly: false,
+    printManifest: false,
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -127,6 +162,8 @@ function parseArgs(argv: string[]): BuildOptions {
       options.stageOnly = true;
     } else if (arg === "--validate-only") {
       options.validateOnly = true;
+    } else if (arg === "--print-manifest") {
+      options.printManifest = true;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
@@ -258,7 +295,27 @@ async function stageBinary(target: TargetConfig, assetsDir: string, serverDir: s
   await fs.chmod(output, archive.exe.endsWith(".exe") ? 0o644 : 0o755);
 }
 
-function manifestFor(target: TargetConfig, version: string): Record<string, unknown> {
+/** Tool profiles `zigars --profile` accepts; `core` is the bundle default. */
+const toolProfiles = ["core", "full"] as const;
+
+/**
+ * Tools the bundle lists for Claude Desktop's extension page. Every entry must
+ * be registered under the default `core` profile; `checkManifestTools` enforces
+ * that against the generated tool index.
+ */
+const manifestTools: ManifestTool[] = [
+  { name: "zigars_schema", description: "Describe zigars tool groups, risk metadata, backend setup, and discovery hints." },
+  { name: "zigars_workspace_info", description: "Report the configured workspace, cache directory, toolchain paths, and server settings." },
+  { name: "zigars_doctor", description: "Check Zig, ZLS, optional backend, workspace, transport, and timeout health." },
+  { name: "zig_build", description: "Run an explicit Zig build command in the configured workspace." },
+  { name: "zig_test", description: "Run Zig tests in the configured workspace." },
+  { name: "zig_check", description: "Run zig ast-check on a workspace Zig file." },
+  { name: "zig_format", description: "Preview or apply Zig formatting for workspace files." },
+  { name: "zig_diagnostics", description: "Return ZLS-backed diagnostics for a workspace file when ZLS is configured." },
+  { name: "zig_std_search", description: "Search the local Zig standard library sources." },
+];
+
+function manifestFor(target: TargetConfig, version: string): Manifest {
   return {
     manifest_version: "0.3",
     name: "zigars-mcp",
@@ -284,7 +341,15 @@ function manifestFor(target: TargetConfig, version: string): Record<string, unkn
       entry_point: target.entryPoint,
       mcp_config: {
         command: target.command,
-        args: ["--transport", "stdio", "--workspace", "${user_config.workspace}"],
+        // Every ${user_config.*} here must resolve to a non-empty value: the
+        // MCPB host keeps an unset placeholder verbatim, and zigars rejects
+        // empty and unsubstituted flag values at startup (checkManifestSafety).
+        args: [
+          "--transport", "stdio",
+          "--workspace", "${user_config.workspace}",
+          "--zig-path", "${user_config.zig_path}",
+          "--profile", "${user_config.profile}",
+        ],
         env: {},
       },
     },
@@ -295,29 +360,116 @@ function manifestFor(target: TargetConfig, version: string): Record<string, unkn
       workspace: {
         type: "directory",
         title: "Zig workspace",
-        description: "The Zig project directory that zigars is allowed to inspect and modify when apply=true is explicitly requested.",
+        description: "The Zig project directory zigars may inspect, and modify when apply=true is explicitly requested. Choose the project itself: zigars refuses to start on your home directory, a directory that contains it, or a drive root.",
         required: true,
-        default: "${HOME}",
+      },
+      zig_path: {
+        type: "file",
+        title: "Zig executable",
+        description: "Path to the zig executable (Zig 0.16.0), for example /opt/homebrew/bin/zig, /usr/local/bin/zig, or C:\\zig\\zig.exe. Claude Desktop started from the Dock, Finder, or Start menu usually does not see your shell PATH, so choose the binary here. Keep the default `zig` only if zig is on the PATH Claude Desktop sees.",
+        required: false,
+        default: "zig",
+      },
+      profile: {
+        type: "string",
+        title: "Tool profile",
+        description: `Which zigars tools to register: \`core\` (default) for the everyday build, test, format, ZLS, docs, and agent workflow tools; \`full\` for every tool, including static analysis, profiling, release, and dependency tools. Allowed values: ${toolProfiles.join(", ")}.`,
+        required: false,
+        default: "core",
       },
     },
-    tools: [
-      { name: "zigars_schema", description: "Describe zigars tool groups, risk metadata, backend setup, and discovery hints." },
-      { name: "zigars_workspace_info", description: "Report the configured workspace, cache directory, toolchain paths, and server settings." },
-      { name: "zigars_doctor", description: "Check Zig, ZLS, optional backend, workspace, transport, and timeout health." },
-      { name: "zig_build", description: "Run an explicit Zig build command in the configured workspace." },
-      { name: "zig_test", description: "Run Zig tests in the configured workspace." },
-      { name: "zig_format", description: "Preview or apply Zig formatting for workspace files." },
-      { name: "zig_diagnostics", description: "Return ZLS-backed diagnostics for a workspace file when ZLS is configured." },
-      { name: "zig_import_graph", description: "Summarize Zig imports from readable workspace source files." },
-      { name: "zigars_client_config_generate", description: "Preview MCP client configuration artifacts for zigars." },
-    ],
+    tools: manifestTools,
     tools_generated: true,
     prompts_generated: true,
   };
 }
 
+/** `${user_config.<key>}` references in a string, by key. */
+function userConfigRefs(value: string): string[] {
+  return [...value.matchAll(/\$\{user_config\.([^}]+)\}/g)].map((match) => match[1]);
+}
+
+/**
+ * Throws when a manifest could make zigars serve a broader directory than the
+ * user chose or start with a flag value it rejects:
+ * - the workspace must be required and have no default (a `${HOME}` default
+ *   would make the whole home directory the sandbox);
+ * - every user_config key the args reference must exist and be required or
+ *   carry a non-empty default, because an MCPB host passes an unset key as the
+ *   literal `${user_config.key}` and zigars refuses empty or placeholder values;
+ * - the profile default must be a profile zigars accepts.
+ */
+function checkManifestSafety(manifest: Manifest): void {
+  const workspace = manifest.user_config.workspace;
+  if (!workspace || workspace.type !== "directory" || workspace.required !== true) {
+    throw new Error("manifest user_config.workspace must be a required directory");
+  }
+  if (Object.hasOwn(workspace, "default")) {
+    throw new Error("manifest user_config.workspace must not have a default; the user chooses the project directory");
+  }
+  const args = manifest.server.mcp_config.args;
+  for (let i = 0; i < args.length; i += 1) {
+    for (const key of userConfigRefs(args[i])) {
+      const entry = manifest.user_config[key];
+      if (!entry) throw new Error(`manifest args reference undefined user_config.${key}`);
+      const hasDefault = typeof entry.default === "string" ? entry.default.length > 0 : entry.default !== undefined;
+      if (entry.required !== true && !hasDefault) {
+        throw new Error(`manifest user_config.${key} is optional without a default; an unset value would reach zigars as a literal placeholder`);
+      }
+    }
+  }
+  const profile = manifest.user_config.profile;
+  if (profile && !toolProfiles.includes(String(profile.default) as (typeof toolProfiles)[number])) {
+    throw new Error(`manifest user_config.profile default must be one of ${toolProfiles.join(", ")}`);
+  }
+}
+
+/** Parses `const core_groups = [_]ToolGroup{ .a, .b };` from src/manifest/profiles.zig. */
+function parseCoreGroups(profilesZig: string): Set<string> {
+  const match = profilesZig.match(/const core_groups = \[_\]ToolGroup\{([^}]*)\};/);
+  if (!match) throw new Error("Could not find core_groups in src/manifest/profiles.zig");
+  const groups = [...match[1].matchAll(/\.([a-z_]+)/g)].map((group) => group[1]);
+  if (groups.length === 0) throw new Error("core_groups in src/manifest/profiles.zig is empty");
+  return new Set(groups);
+}
+
+/** Maps each `### <group>` in docs/tool-index.generated.md to its `Tools:` line. */
+function parseToolIndexGroups(toolIndex: string): Map<string, Set<string>> {
+  const groups = new Map<string, Set<string>>();
+  for (const match of toolIndex.matchAll(/^### ([a-z_]+)\n\nTools: (.+)$/gm)) {
+    groups.set(match[1], new Set([...match[2].matchAll(/`([^`]+)`/g)].map((tool) => tool[1])));
+  }
+  if (groups.size === 0) throw new Error("Could not read tool groups from docs/tool-index.generated.md");
+  return groups;
+}
+
+/**
+ * Throws when a listed tool is missing from the generated tool index or is not
+ * registered under the bundle's default `core` profile, so a tool rename or a
+ * profile change cannot silently leave the bundle advertising absent tools.
+ */
+async function checkManifestTools(manifest: Manifest): Promise<void> {
+  const coreGroups = parseCoreGroups(await fs.readFile(path.join(repoRoot, "src", "manifest", "profiles.zig"), "utf8"));
+  const groups = parseToolIndexGroups(await fs.readFile(path.join(repoRoot, "docs", "tool-index.generated.md"), "utf8"));
+  for (const tool of manifest.tools) {
+    const group = [...groups].find(([, tools]) => tools.has(tool.name))?.[0];
+    if (!group) throw new Error(`manifest tool ${tool.name} is not in docs/tool-index.generated.md`);
+    if (!coreGroups.has(group)) {
+      throw new Error(`manifest tool ${tool.name} (group ${group}) is not registered under the default core profile`);
+    }
+  }
+}
+
+async function checkedManifest(target: TargetConfig, version: string): Promise<Manifest> {
+  const manifest = manifestFor(target, version);
+  checkManifestSafety(manifest);
+  await checkManifestTools(manifest);
+  return manifest;
+}
+
 async function writeStageFiles(stageDir: string, target: TargetConfig, version: string): Promise<void> {
-  await fs.writeFile(path.join(stageDir, "manifest.json"), `${JSON.stringify(manifestFor(target, version), null, 2)}\n`);
+  const manifest = await checkedManifest(target, version);
+  await fs.writeFile(path.join(stageDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   await fs.writeFile(path.join(stageDir, ".mcpbignore"), [
     "# Exclude local build and verification junk from MCPB packages.",
     "*.log",
@@ -331,9 +483,14 @@ async function writeStageFiles(stageDir: string, target: TargetConfig, version: 
     "# zigars MCP",
     "",
     "This MCPB bundle installs zigars as a local stdio MCP server for Claude Desktop.",
-    "During installation, choose the Zig workspace directory that zigars should serve.",
+    "During installation, choose the Zig project directory that zigars should serve.",
+    "zigars refuses to start on your home directory, a directory that contains it, or a drive root.",
     "",
-    "Zig 0.16.0 must be available on PATH. ZLS and other analysis/profiling backends are optional and can still be configured through direct binary or npm-shim installs when needed.",
+    "Zig 0.16.0 is required. Claude Desktop launched from the Dock, Finder, or Start menu usually does not inherit your shell PATH, so set \"Zig executable\" to the full path of zig (for example /opt/homebrew/bin/zig or C:\\zig\\zig.exe) unless zig is on the PATH Claude Desktop sees.",
+    "",
+    "\"Tool profile\" selects core (default: build, test, format, ZLS, docs, and agent workflow tools) or full (every zigars tool).",
+    "",
+    "ZLS and other analysis/profiling backends are optional and can be configured through direct binary or npm-shim installs when needed.",
     "",
   ].join("\n"));
   await copyIfExists(path.join(repoRoot, "LICENSE"), path.join(stageDir, "LICENSE"));
@@ -378,6 +535,13 @@ async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
   const version = await resolveVersion();
   const chosen = selectedTargets(options.target);
+  if (options.printManifest) {
+    // Dry mode: check and print the manifests without release archives or the MCPB CLI.
+    const manifests: Record<string, Manifest> = {};
+    for (const [name, target] of chosen) manifests[name] = await checkedManifest(target, version);
+    console.log(JSON.stringify(manifests, null, 2));
+    return;
+  }
   await fs.mkdir(options.outDir, { recursive: true });
   await fs.mkdir(options.stageRoot, { recursive: true });
 

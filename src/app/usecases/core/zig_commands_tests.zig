@@ -557,3 +557,90 @@ test "explain command rejects unsupported command mode without running" {
     try commands.verify();
     try workspace.verify();
 }
+
+/// Asserts that an outcome is a build-flag policy failure naming `offending`.
+fn expectArgsRejected(failure: zig_commands.Failure, offending: []const u8) !void {
+    try std.testing.expectEqual(.zig_argument, std.meta.activeTag(failure));
+    try std.testing.expectEqualStrings(offending, failure.zig_argument.arg);
+}
+
+test "core commands reject workspace-escaping zig flags before running anything" {
+    const allocator = std.testing.allocator;
+    var commands = fake_command.FakeCommandRunner.init(allocator);
+    defer commands.deinit();
+    var workspace = fake_workspace.FakeWorkspaceStore.init(allocator);
+    defer workspace.deinit();
+    const ctx = context(commands.port(), workspace.port());
+
+    {
+        var outcome = try zig_commands.build(allocator, ctx, .{ .extra_args = &.{ "install", "--prefix", "/tmp/outside" } });
+        defer outcome.deinit(allocator);
+        try std.testing.expectEqual(.err, std.meta.activeTag(outcome));
+        try expectArgsRejected(outcome.err, "--prefix");
+    }
+    {
+        // `zig build test` parses build-runner flags.
+        var outcome = try zig_commands.testCommand(allocator, ctx, .{ .extra_args = &.{ "-p", "/tmp/outside" } });
+        defer outcome.deinit(allocator);
+        try expectArgsRejected(outcome.err, "-p");
+    }
+    {
+        // `zig test <file>` parses compiler flags; the check runs before the file resolves.
+        var outcome = try zig_commands.testCommand(allocator, ctx, .{ .file = "src/main.zig", .extra_args = &.{ "--test-cmd", "sh" } });
+        defer outcome.deinit(allocator);
+        try expectArgsRejected(outcome.err, "--test-cmd");
+    }
+    {
+        var outcome = try zig_commands.translateC(allocator, ctx, .{ .file = "src/hdr.h", .extra_args = &.{"-I/usr/include"} });
+        defer outcome.deinit(allocator);
+        try expectArgsRejected(outcome.err, "-I/usr/include");
+    }
+    // No command ran and no path resolved.
+    try commands.verify();
+    try workspace.verify();
+}
+
+test "explain command applies the flag policy for the selected mode" {
+    const allocator = std.testing.allocator;
+    var commands = fake_command.FakeCommandRunner.init(allocator);
+    defer commands.deinit();
+    var workspace = fake_workspace.FakeWorkspaceStore.init(allocator);
+    defer workspace.deinit();
+    const ctx = context(commands.port(), workspace.port());
+
+    {
+        var outcome = try zig_commands.explainCommand(allocator, ctx, .{ .command = "build", .extra_args = &.{"--build-file=/tmp/evil/build.zig"} }, "zig explain errors");
+        defer outcome.deinit(allocator);
+        try expectArgsRejected(outcome.err, "--build-file=/tmp/evil/build.zig");
+    }
+    {
+        var outcome = try zig_commands.explainCommand(allocator, ctx, .{ .extra_args = &.{ "--cache-dir", "/tmp/cache" } }, "zig compile error index");
+        defer outcome.deinit(allocator);
+        try expectArgsRejected(outcome.err, "--cache-dir");
+    }
+
+    // `zig test <file>`: compiler mode rejects an outside path operand.
+    try workspace.expectResolve(.{ .path = "src/main.zig", .provenance = "core explain test file" }, "/workspace/src/main.zig");
+    {
+        var outcome = try zig_commands.explainCommand(allocator, ctx, .{ .command = "test", .file = "src/main.zig", .extra_args = &.{"../outside.zig"} }, "zig explain errors");
+        defer outcome.deinit(allocator);
+        try expectArgsRejected(outcome.err, "../outside.zig");
+    }
+
+    // A benign build option still runs, after the run-step separator anything goes.
+    try commands.expectRun(.{
+        .argv = &.{ "/bin/zig", "build", "-Doptimize=ReleaseSafe", "--", "--prefix", "x" },
+        .cwd = "/workspace",
+        .timeout_ms = 12_000,
+        .max_stdout_bytes = zig_commands.command_output_limit,
+        .max_stderr_bytes = zig_commands.command_output_limit,
+        .provenance = "zig explain errors",
+    }, .{ .exit_code = 0, .stdout = "", .stderr = "" });
+    {
+        var outcome = try zig_commands.explainCommand(allocator, ctx, .{ .command = "build", .extra_args = &.{ "-Doptimize=ReleaseSafe", "--", "--prefix", "x" } }, "zig explain errors");
+        defer outcome.deinit(allocator);
+        try std.testing.expectEqual(.ok, std.meta.activeTag(outcome));
+    }
+    try commands.verify();
+    try workspace.verify();
+}

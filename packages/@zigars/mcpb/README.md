@@ -27,6 +27,36 @@ Linux arm64 and Windows arm64 users should use `@zigars/mcp` or the direct
 release archive until MCPB consumers have an architecture-selectable package
 flow or those bundles are separately smoke-tested.
 
+## Bundle Settings
+
+Each manifest runs
+`zigars --transport stdio --workspace ${user_config.workspace} --zig-path ${user_config.zig_path} --profile ${user_config.profile}`
+and asks the user for:
+
+| Key | Type | Required | Default | Purpose |
+|---|---|---|---|---|
+| `workspace` | directory | yes | none | The Zig project to serve. There is deliberately no default: a `${HOME}` default would make the whole home directory, including SSH keys and dotfiles, the zigars sandbox. The server also refuses to start on the home directory, a directory that contains it, or a drive root. |
+| `zig_path` | file | no | `zig` | Zig `0.16.0` executable. Claude Desktop launched from the Dock, Finder, or Start menu usually does not inherit the shell `PATH`, so users whose zig comes from Homebrew, a version manager, or a manual install should pick the binary (for example `/opt/homebrew/bin/zig` or `C:\zig\zig.exe`). The default `zig` looks it up on the `PATH` Claude Desktop sees. |
+| `profile` | string | no | `core` | `core` registers the everyday build, test, format, ZLS, docs, and agent workflow tools; `full` registers every tool. zigars refuses any other value at startup. |
+
+An MCPB host passes an unset `${user_config.<key>}` through as that literal
+text, and zigars refuses empty flag values and unsubstituted placeholders at
+startup. So every optional setting the arguments reference carries a non-empty
+default, and no flag is ever passed empty.
+
+Before writing a manifest, the build script checks that:
+
+- `workspace` is a required directory with no default;
+- every `${user_config.<key>}` in the arguments names a setting that is
+  required or has a non-empty default;
+- the `profile` default is `core` or `full`;
+- every listed tool appears in `docs/tool-index.generated.md` in a group the
+  `core` profile registers (`src/manifest/profiles.zig`).
+
+`npm --prefix packages/@zigars/mcpb run manifest` (or `bun run --cwd
+packages/@zigars/mcpb manifest:bun`) runs those checks and prints the manifests
+for every target, without release archives or the MCPB CLI.
+
 ## Commands
 
 From the repository root:
@@ -48,6 +78,7 @@ bun run --cwd packages/@zigars/mcpb pack:bun
 Useful variants:
 
 ```sh
+npm --prefix packages/@zigars/mcpb run manifest
 npm --prefix packages/@zigars/mcpb run stage
 npm --prefix packages/@zigars/mcpb run validate
 npm --prefix packages/@zigars/mcpb run build:darwin

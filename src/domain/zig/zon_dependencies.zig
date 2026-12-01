@@ -274,6 +274,59 @@ pub fn upgradeDependency(allocator: std.mem.Allocator, model: Model, name: []con
     return updated;
 }
 
+/// URI schemes that zigars passes to `zig fetch`, compared case-insensitively
+/// as Zig itself does. `git+http` is left out so git fetches use TLS.
+/// Schemeless local paths are left out because `zig fetch <path>` reads any
+/// host path; a local package must be named with an explicit `file://` URL.
+pub const fetch_url_schemes = [_][]const u8{ "https", "http", "git+https", "file" };
+
+/// Why a URL was refused before it reached `zig fetch`.
+pub const FetchUrlRejection = enum {
+    /// The URL is empty.
+    empty,
+    /// The URL starts with `-`, so `zig fetch` would parse it as a flag.
+    flag_like,
+    /// The URL contains whitespace or a control character.
+    control_character,
+    /// The URL has no `<scheme>://` prefix.
+    missing_scheme,
+    /// The scheme is not one of `fetch_url_schemes`.
+    unsupported_scheme,
+
+    /// Stable snake_case code for structured results.
+    pub fn code(self: FetchUrlRejection) []const u8 {
+        return @tagName(self);
+    }
+
+    /// One-sentence explanation for the structured error `resolution`.
+    pub fn message(self: FetchUrlRejection) []const u8 {
+        return switch (self) {
+            .empty => "The dependency URL is empty.",
+            .flag_like => "The URL starts with '-', so zig fetch would parse it as a flag; zigars does not forward zig fetch flags.",
+            .control_character => "The URL contains whitespace or a control character.",
+            .missing_scheme => "The URL has no scheme; use an https://, http://, git+https://, or file:// URL.",
+            .unsupported_scheme => "The URL scheme is not supported; use https://, http://, git+https://, or file://.",
+        };
+    }
+};
+
+/// Checks a URL before zigars passes it to `zig fetch` as a positional
+/// operand. Returns null when the URL is acceptable.
+pub fn checkFetchUrl(url: []const u8) ?FetchUrlRejection {
+    if (url.len == 0) return .empty;
+    if (url[0] == '-') return .flag_like;
+    for (url) |byte| {
+        if (byte <= ' ' or byte == 0x7f) return .control_character;
+    }
+    const separator = std.mem.indexOf(u8, url, "://") orelse return .missing_scheme;
+    const scheme = url[0..separator];
+    if (scheme.len == 0) return .missing_scheme;
+    for (fetch_url_schemes) |allowed| {
+        if (std.ascii.eqlIgnoreCase(scheme, allowed)) return null;
+    }
+    return .unsupported_scheme;
+}
+
 const Block = struct {
     open_brace: usize,
     close_brace: usize,

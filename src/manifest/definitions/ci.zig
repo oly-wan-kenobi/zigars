@@ -1,8 +1,9 @@
 //! Tool definitions for the `ci_artifacts` group: CI annotation conversion,
 //! JUnit XML generation, and multi-binary matrix checks.
 //! All three tools execute backend commands and therefore carry executes_backend
-//! risk. zig_matrix_check also accepts user-supplied Zig binary paths
-//! (executes_user_command) — callers should validate those paths before use.
+//! risk. zig_matrix_check runs `zig build test` once per Zig toolchain; it runs
+//! only toolchains configured at server startup (`--zig-path` and
+//! `--extra-zig-path`) and keeps its conservative executes_user_command flag.
 const types = @import("../types.zig");
 
 const schema = types.schema;
@@ -30,8 +31,10 @@ pub const zig_junit = tool(.{
 });
 /// Run build/test checks across configured Zig binaries with direct per-entry status fields.
 pub const zig_matrix_check = tool(.{
-    .description = "Run build/test checks across configured Zig binaries with direct per-entry status fields.",
-    .input_schema = schema(&.{ .{ "zig_paths", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }),
+    .description = "Run `zig build test` with each Zig toolchain configured at server startup (--zig-path and --extra-zig-path) and return per-entry status fields.",
+    .input_schema = schemaWithHints(&.{ .{ "zig_paths", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
+        fieldHint("zig_paths", .{ .description = "Optional comma or space separated subset of the configured toolchains (--zig-path or an --extra-zig-path value). Other paths are refused. Omit to run every configured toolchain." }),
+    }),
     .read_only = false,
     .group = .ci_artifacts,
     .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_user_command = true, .executes_backend = true },

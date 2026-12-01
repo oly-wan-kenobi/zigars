@@ -74,6 +74,13 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     try http_smoke_tools_list.assertRequiredTools(allocator, io, port, expected.value);
     scenarios += 1;
     try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"resources/read\",\"params\":{\"uri\":\"zigars://trust/manifest\"}}", "zigars_trust_manifest", &scenarios);
+    try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":43,\"method\":\"resources/read\",\"params\":{\"uri\":\"zigars://trust/manifest\"}}", "child_environment", &scenarios);
+    // timeout_ms above the advertised one-hour maximum is rejected before the command runs.
+    try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":44,\"method\":\"tools/call\",\"params\":{\"name\":\"zig_check\",\"arguments\":{\"file\":\"src/main.zig\",\"timeout_ms\":3600001}}}", "above_maximum", &scenarios);
+    // Per-call backend paths must equal the server-configured executable.
+    try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":45,\"method\":\"tools/call\",\"params\":{\"name\":\"zig_debug_plan\",\"arguments\":{\"probe_backend\":true,\"lldb_path\":\"/tmp/zigars-unconfigured-lldb\"}}}", "--backend-path lldb=<path>", &scenarios);
+    // Forwarded zig args cannot redirect install output outside the workspace.
+    try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":46,\"method\":\"tools/call\",\"params\":{\"name\":\"zig_build\",\"arguments\":{\"args\":\"--prefix /tmp/zigars-prefix-escape\"}}}", "install_output", &scenarios);
     try http_transport_smoke.run(allocator, io, port, expected.value, &scenarios);
 
     try http_tool_contract_smoke.assertToolPaths(allocator, io, port, 3, "zigars_schema", "{}", expected.value, "schema_paths", &scenarios);

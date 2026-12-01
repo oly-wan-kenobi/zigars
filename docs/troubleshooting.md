@@ -6,6 +6,20 @@ Call `zigars_capabilities`, `zigars_tool_index`, or `zigars_schema`, then search
 `fmt`, `formatter`, `formatting`, or `zig fmt`. The formatter tools are
 `zig_format` and `zig_format_check`.
 
+## Server Refuses To Serve The Workspace
+
+``zigars: refusing to serve `<dir>` as the workspace`` on stderr, with exit
+code 3, means the workspace is your home directory, a directory that contains
+it, or a filesystem root. This often happens when `--workspace` is omitted and
+the client launches the server from your home directory. Pass
+`--workspace /absolute/path/to/zig/project`. To serve the home directory
+anyway, add `--allow-broad-workspace`; a filesystem root cannot be served.
+
+`zigars: UnexpandedPlaceholder` means a launcher passed a setting such as
+`${user_config.zig_path}` through unsubstituted, usually because the setting
+was cleared in the client's extension settings. Set it again (for the MCPB
+bundle, `zig` looks Zig up on `PATH`).
+
 ## PermissionDenied Or Workspace Errors
 
 Call `zigars_workspace_info` and confirm that `workspace` is the Zig project you
@@ -62,6 +76,12 @@ If ZLS requests time out, raise the dedicated timeout:
 ```sh
 zigars --zls-timeout-ms 60000
 ```
+
+If a command-backed tool reports `timeout`, pass a larger per-call `timeout_ms`
+(up to 3600000) or raise the server default with `--timeout-ms`. Long-running
+tools such as `zig_build`, `zig_test`, and `zig_translate_c` already default to
+300000 ms because cold Zig compiles often take longer than 30 s. Quick probes
+use `--timeout-ms` (30000 by default).
 
 Unsaved documents opened through `zig_document_open` or `zig_document_change` are
 retained in process memory and replayed if zigars restarts its ZLS session. Close

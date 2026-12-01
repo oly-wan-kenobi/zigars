@@ -45,6 +45,7 @@ pub const ToolEntry = struct {
     risk: types.ToolRisk,
     plan: types.PlanPolicy,
     static_analysis_tier: ?types.StaticAnalysisTier,
+    timeout_class: types.TimeoutClass,
 };
 
 /// Ordered table of all registered tool entries. Declaration order matches
@@ -61,7 +62,7 @@ fn buildEntries() [definition_count]ToolEntry {
     // validateDefinition scans each apply-gated schema for an `apply` boolean
     // via comptime string compares; raise the eval branch budget so the
     // cumulative comptime work across every definition stays in bounds.
-    @setEvalBranchQuota(10_000);
+    @setEvalBranchQuota(100_000);
     var result: [definition_count]ToolEntry = undefined;
     comptime var index: usize = 0;
     inline for (definition_groups) |group| {
@@ -71,11 +72,13 @@ fn buildEntries() [definition_count]ToolEntry {
             const id = @field(ToolId, decl.name);
             const definition = @field(group, decl.name);
             comptime validateDefinition(decl.name, definition);
+            const timeout_class = comptime types.timeoutClassOf(definition);
             const meta = ToolMeta{
                 .id = id,
                 .name = decl.name,
                 .description = definition.description,
-                .input_schema = definition.input_schema,
+                // Long-running tools advertise their default timeout in the schema.
+                .input_schema = comptime types.tooling.withTimeoutClass(definition.input_schema, timeout_class),
                 .output_schema = definition.output_schema,
                 .read_only = definition.read_only,
             };
@@ -87,6 +90,7 @@ fn buildEntries() [definition_count]ToolEntry {
                 .risk = definition.risk,
                 .plan = definition.plan,
                 .static_analysis_tier = definition.static_analysis_tier,
+                .timeout_class = timeout_class,
             };
         }
     }
@@ -147,6 +151,16 @@ fn validateDefinition(comptime name: []const u8, comptime definition: types.Tool
     if (definition.risk.writes_require_apply and !schemaHasApplyBoolean(definition.input_schema)) {
         @compileError(name ++ ": apply-gated tools must declare an `apply` boolean input field");
     }
+    // A writing tool that takes a caller-chosen output path can replace an
+    // existing file there, so it must say so (and is then advertised with
+    // destructiveHint=true). The flag means nothing on a tool that never writes.
+    const writes = definition.risk.writes_artifacts or definition.risk.writes_source;
+    if (writes and schemaHasOutputPath(definition.input_schema) and !definition.risk.overwrites_files) {
+        @compileError(name ++ ": tools that write a caller-chosen output path must set risk.overwrites_files");
+    }
+    if (definition.risk.overwrites_files and !writes) {
+        @compileError(name ++ ": overwrites_files requires writes_artifacts or writes_source");
+    }
     switch (definition.plan) {
         .apply_gated_mutation => {
             if (!definition.risk.writes_require_apply or !definition.risk.preview_by_default) {
@@ -183,6 +197,20 @@ fn validateDefinition(comptime name: []const u8, comptime definition: types.Tool
 fn schemaHasApplyBoolean(comptime input_schema: types.tooling.SchemaSpec) bool {
     inline for (input_schema.fields) |field| {
         if (std.mem.eql(u8, field[0], "apply") and std.mem.eql(u8, field[1], "boolean")) return true;
+    }
+    return false;
+}
+
+/// Returns whether a schema declares a caller-chosen output path: a field
+/// whose resolved hint has path_kind "output_path" (the default for `output`),
+/// or the flamegraph diff `intermediate` file.
+fn schemaHasOutputPath(comptime input_schema: types.tooling.SchemaSpec) bool {
+    inline for (input_schema.fields) |field| {
+        if (std.mem.eql(u8, field[0], "intermediate")) return true;
+        const hint = types.tooling.hintFor(input_schema, field);
+        if (hint.path_kind) |kind| {
+            if (std.mem.eql(u8, kind, "output_path")) return true;
+        }
     }
     return false;
 }

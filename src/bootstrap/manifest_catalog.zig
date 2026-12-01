@@ -57,6 +57,7 @@ fn mapEntry(entry: manifest.ToolEntry) ports.ToolManifestEntry {
             .executes_project_code = entry.risk.executes_project_code,
             .executes_user_command = entry.risk.executes_user_command,
             .executes_backend = entry.risk.executes_backend,
+            .overwrites_files = entry.risk.overwrites_files,
         },
     };
 }

@@ -1,7 +1,9 @@
 //! Bootstraps process-scoped dependencies and starts the selected MCP transport.
 const std = @import("std");
+const builtin = @import("builtin");
 
 const config_mod = @import("config.zig");
+const child_env_mod = @import("../infra/process/child_env.zig");
 const audit = @import("../infra/observability/audit.zig");
 const cli_adapter = @import("../adapters/cli/root.zig");
 const command_mod = @import("../infra/process/command.zig");
@@ -15,6 +17,7 @@ const mcp_resources = @import("../adapters/mcp/resources.zig");
 const trust_usecase = @import("../app/usecases/environment/trust.zig");
 const runtime_ports_mod = @import("runtime_ports.zig");
 const workspace_mod = @import("../infra/workspace/workspace.zig");
+const workspace_scope = @import("../domain/workspace_scope.zig");
 const LspClient = @import("../infra/zls/client.zig").LspClient;
 const DocumentState = @import("../infra/zls/documents.zig").DocumentState;
 const version = @import("../manifest/version.zig").string;
@@ -42,6 +45,7 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
     defer if (cfg_owned) cfg.deinit(allocator);
 
     const workspace_started = startup.begin();
+    if (try refuseBroadWorkspaceToStderr(allocator, init.io, homeDirectory(init.environ_map), &cfg)) |exit_code| return exit_code;
     var ws = workspace_mod.Workspace.init(allocator, init.io, cfg.workspace, cfg.cache_dir) catch |err| {
         logger.warn("main", "workspace resolution failed for `{s}`: {}", .{ cfg.workspace, err });
         return err;
@@ -68,9 +72,9 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
         .logger = logger,
         .config = cfg,
         .workspace = ws,
-        // Borrow the parent environment so allowlist-policy commands (e.g.
-        // zig_profile_run) can scrub the child env instead of inheriting secrets.
-        .environ_map = init.environ_map,
+        // Spawned commands get the allowlisted environment (or, with
+        // --inherit-env, the full one for zigars-managed commands only).
+        .child_env = try child_env_mod.ChildEnv.init(allocator, init.environ_map, if (cfg.inherit_env) .inherit else .allowlist),
         .zls_slots = .{
             .process = &zls_proc,
             .client = &lsp_client,
@@ -114,6 +118,7 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
         .zls_timeout_ms = runtime.config.zls_timeout_ms,
         .logger = runtime.logger,
         .observability = &runtime.observability,
+        .environ_map = if (runtime.childEnv()) |env| env.forManagedCommands() else null,
     }) catch |err| {
         runtime.zls.status = @errorName(err);
         runtime.zls.last_failure = @errorName(err);
@@ -198,6 +203,7 @@ fn runCli(init: std.process.Init, args: []const []const u8) !cli_adapter.ExitCod
         .config = cfg,
         .workspace = ws,
         .runtime_ux = .{ .wall_clock = .{ .io = init.io } },
+        .child_env = try child_env_mod.ChildEnv.init(allocator, init.environ_map, if (cfg.inherit_env) .inherit else .allowlist),
     };
     cfg_owned = false;
     defer runtime.deinit();
@@ -222,6 +228,71 @@ fn runCli(init: std.process.Init, args: []const []const u8) !cli_adapter.ExitCod
     return .success;
 }
 
+/// The user's home directory as the environment reports it: `USERPROFILE`
+/// (then `HOME`) on Windows, `HOME` elsewhere. Null when unset.
+fn homeDirectory(environ_map: *const std.process.Environ.Map) ?[]const u8 {
+    if (builtin.os.tag == .windows) {
+        if (environ_map.get("USERPROFILE")) |profile| if (profile.len > 0) return profile;
+    }
+    return environ_map.get("HOME");
+}
+
+/// `refuseBroadWorkspace` with its diagnostic written to stderr.
+fn refuseBroadWorkspaceToStderr(allocator: std.mem.Allocator, io: std.Io, home: ?[]const u8, cfg: *const config_mod.Config) !?cli_adapter.ExitCode {
+    var buffer: [2048]u8 = undefined;
+    var writer = std.Io.File.stderr().writer(io, &buffer);
+    defer writer.interface.flush() catch {};
+    return refuseBroadWorkspace(allocator, io, home, cfg, &writer.interface);
+}
+
+/// Refuses to serve a workspace that is too broad (src/domain/workspace_scope.zig):
+/// a filesystem root, the home directory, or a directory containing it. Writes
+/// the reason to `diagnostics` and returns the exit code to stop with, or null
+/// to continue. `--allow-broad-workspace` turns a home-directory refusal into
+/// a warning; a filesystem root is always refused. A root that does not
+/// canonicalize is left to Workspace.init, which reports it.
+fn refuseBroadWorkspace(allocator: std.mem.Allocator, io: std.Io, home: ?[]const u8, cfg: *const config_mod.Config, diagnostics: *std.Io.Writer) !?cli_adapter.ExitCode {
+    const root = workspace_mod.canonicalRoot(allocator, io, cfg.workspace) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    defer allocator.free(root);
+    const scope = (try workspace_mod.broadScope(allocator, io, root, home)) orelse return null;
+    const serve = broadWorkspaceAllowed(scope, cfg.allow_broad_workspace);
+    writeBroadWorkspaceMessage(diagnostics, scope, root, home, serve) catch {};
+    return if (serve) null else .workspace_error;
+}
+
+/// Whether a broad workspace is served: only an overridable scope, and only
+/// with `--allow-broad-workspace`.
+fn broadWorkspaceAllowed(scope: workspace_scope.BroadWorkspace, allow_broad_workspace: bool) bool {
+    return allow_broad_workspace and scope.overridable();
+}
+
+/// Writes the stderr diagnostic for a broad workspace: a refusal naming the
+/// remedy, or, when `served`, a warning that the override is in effect.
+fn writeBroadWorkspaceMessage(writer: *std.Io.Writer, scope: workspace_scope.BroadWorkspace, root: []const u8, home: ?[]const u8, served: bool) !void {
+    const what: []const u8 = switch (scope) {
+        .filesystem_root => "a filesystem root",
+        .home_directory => "your home directory",
+        .contains_home_directory => "a directory that contains your home directory",
+    };
+    if (served) {
+        try writer.print("zigars: WARNING: serving `{s}`, {s}, because --allow-broad-workspace is set; every file under it (SSH keys, credentials, shell history, dotfiles) is inside the workspace sandbox.\n", .{ root, what });
+        return;
+    }
+    try writer.print("zigars: refusing to serve `{s}` as the workspace: it is {s}", .{ root, what });
+    if (scope == .contains_home_directory) {
+        if (home) |home_dir| try writer.print(" (`{s}`)", .{home_dir});
+    }
+    try writer.writeAll(", so every file under it (SSH keys, credentials, shell history, dotfiles) would be inside the workspace sandbox.\n");
+    if (scope.overridable()) {
+        try writer.writeAll("zigars: pass --workspace <your Zig project directory>, or --allow-broad-workspace to serve it anyway.\n");
+    } else {
+        try writer.writeAll("zigars: pass --workspace <your Zig project directory>; --allow-broad-workspace does not apply to filesystem roots.\n");
+    }
+}
+
 /// Reuses the server config parser for shared CLI process configuration.
 fn configFromCli(allocator: std.mem.Allocator, io: std.Io, invocation: cli_adapter.Invocation) !config_mod.Config {
     var config_args: std.ArrayList([]const u8) = .empty;
@@ -243,6 +314,7 @@ fn cliConfigExitCode(err: anyerror) cli_adapter.ExitCode {
         error.InvalidProfile,
         error.EmptyFlagValue,
         error.UnsafeHttpHost,
+        error.UnexpandedPlaceholder,
         => .invalid_args,
         else => .fatal_internal,
     };
@@ -331,7 +403,7 @@ fn elapsedMs(start_ns: i128, end_ns: i128) u64 {
 fn warnOnZigVersionPreflight(runtime: *App) void {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const build_zon = runtime.workspace.readFileAlloc(runtime.io, "build.zig.zon", 256 * 1024) catch |err| switch (err) {
-        error.FileNotFound, error.PathOutsideWorkspace, error.EmptyPath => return,
+        error.FileNotFound, error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return,
         else => {
             runtime.logger.warn("main", "zig_version_preflight unavailable: could not read build.zig.zon ({s})", .{@errorName(err)});
             return;
@@ -340,7 +412,7 @@ fn warnOnZigVersionPreflight(runtime: *App) void {
     defer runtime.allocator.free(build_zon);
     const required_minimum = doctor_usecase.minimumZigVersionFromBuildZon(build_zon) orelse return;
 
-    var result = command_mod.runWithOutputLimit(
+    var result = command_mod.runWithOutputLimitCancellableEnv(
         runtime.allocator,
         runtime.io,
         runtime.workspace.root,
@@ -348,6 +420,8 @@ fn warnOnZigVersionPreflight(runtime: *App) void {
         @min(runtime.config.timeout_ms, 5000),
         64 * 1024,
         64 * 1024,
+        null,
+        if (runtime.childEnv()) |env| env.forManagedCommands() else null,
     ) catch |err| {
         const preflight = doctor_usecase.zigVersionPreflight(runtime.allocator, .{
             .zig_path = runtime.config.zig_path,
@@ -414,7 +488,11 @@ fn handleConfigParseError(io: std.Io, err: anyerror) !cli_adapter.ExitCode {
             return .success;
         },
         else => {
-            try stderrPrint(io, "zigars: {s}\n\n{s}", .{ @errorName(err), config_mod.usage() });
+            if (config_mod.parseErrorHint(err)) |hint| {
+                try stderrPrint(io, "zigars: {s}: {s}\n\n{s}", .{ @errorName(err), hint, config_mod.usage() });
+            } else {
+                try stderrPrint(io, "zigars: {s}\n\n{s}", .{ @errorName(err), config_mod.usage() });
+            }
             return err;
         },
     }
@@ -456,4 +534,90 @@ test "bootstrap runtime zls session logging helper is side-effect safe when disa
 
 test "bootstrap runtime stderr printer flushes formatted text" {
     try stderrPrint(std.testing.io, "zigars runtime stderr smoke {d}\n", .{@as(u8, 1)});
+}
+
+test "bootstrap refuses broad workspaces unless the home-directory override applies" {
+    try std.testing.expect(!broadWorkspaceAllowed(.home_directory, false));
+    try std.testing.expect(broadWorkspaceAllowed(.home_directory, true));
+    try std.testing.expect(broadWorkspaceAllowed(.contains_home_directory, true));
+    try std.testing.expect(!broadWorkspaceAllowed(.filesystem_root, true));
+    try std.testing.expect(!broadWorkspaceAllowed(.filesystem_root, false));
+    try std.testing.expectEqual(cli_adapter.ExitCode.invalid_args, cliConfigExitCode(error.UnexpandedPlaceholder));
+}
+
+test "bootstrap broad workspace diagnostics name the root and the remedy" {
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+
+    try writeBroadWorkspaceMessage(&aw.writer, .home_directory, "/home/me", "/home/me", false);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "refusing to serve `/home/me` as the workspace: it is your home directory") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "--allow-broad-workspace to serve it anyway") != null);
+    aw.clearRetainingCapacity();
+
+    try writeBroadWorkspaceMessage(&aw.writer, .contains_home_directory, "/home", "/home/me", false);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "contains your home directory (`/home/me`)") != null);
+    aw.clearRetainingCapacity();
+
+    try writeBroadWorkspaceMessage(&aw.writer, .filesystem_root, "/", null, false);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "it is a filesystem root") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "does not apply to filesystem roots") != null);
+    aw.clearRetainingCapacity();
+
+    try writeBroadWorkspaceMessage(&aw.writer, .home_directory, "/home/me", "/home/me", true);
+    try std.testing.expect(std.mem.startsWith(u8, aw.written(), "zigars: WARNING: serving `/home/me`, your home directory, because --allow-broad-workspace is set"));
+    try std.testing.expect(std.mem.indexOf(u8, aw.written(), "refusing") == null);
+}
+
+test "bootstrap refuseBroadWorkspace refuses a home workspace and honors the override" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "home/proj");
+    const base = try tmp.dir.realPathFileAlloc(io, ".", allocator);
+    defer allocator.free(base);
+    const home = try std.fs.path.join(allocator, &.{ base, "home" });
+    defer allocator.free(home);
+    const project = try std.fs.path.join(allocator, &.{ home, "proj" });
+    defer allocator.free(project);
+
+    var diagnostics: std.Io.Writer.Allocating = .init(allocator);
+    defer diagnostics.deinit();
+
+    var home_cfg = try config_mod.parse(allocator, io, &.{ "zigars", "--workspace", home });
+    defer home_cfg.deinit(allocator);
+    try std.testing.expectEqual(@as(?cli_adapter.ExitCode, .workspace_error), try refuseBroadWorkspace(allocator, io, home, &home_cfg, &diagnostics.writer));
+    try std.testing.expect(std.mem.indexOf(u8, diagnostics.written(), "refusing to serve") != null);
+    try std.testing.expect(std.mem.indexOf(u8, diagnostics.written(), home) != null);
+    diagnostics.clearRetainingCapacity();
+
+    // Without a known home directory only filesystem roots are refused.
+    try std.testing.expectEqual(@as(?cli_adapter.ExitCode, null), try refuseBroadWorkspace(allocator, io, null, &home_cfg, &diagnostics.writer));
+    try std.testing.expectEqual(@as(usize, 0), diagnostics.written().len);
+
+    var allowed_cfg = try config_mod.parse(allocator, io, &.{ "zigars", "--workspace", home, "--allow-broad-workspace" });
+    defer allowed_cfg.deinit(allocator);
+    try std.testing.expectEqual(@as(?cli_adapter.ExitCode, null), try refuseBroadWorkspace(allocator, io, home, &allowed_cfg, &diagnostics.writer));
+    try std.testing.expect(std.mem.startsWith(u8, diagnostics.written(), "zigars: WARNING: serving"));
+    diagnostics.clearRetainingCapacity();
+
+    var project_cfg = try config_mod.parse(allocator, io, &.{ "zigars", "--workspace", project });
+    defer project_cfg.deinit(allocator);
+    try std.testing.expectEqual(@as(?cli_adapter.ExitCode, null), try refuseBroadWorkspace(allocator, io, home, &project_cfg, &diagnostics.writer));
+    try std.testing.expectEqual(@as(usize, 0), diagnostics.written().len);
+
+    var root_cfg = try config_mod.parse(allocator, io, &.{ "zigars", "--workspace", "/", "--allow-broad-workspace" });
+    defer root_cfg.deinit(allocator);
+    try std.testing.expectEqual(@as(?cli_adapter.ExitCode, .workspace_error), try refuseBroadWorkspace(allocator, io, home, &root_cfg, &diagnostics.writer));
+    try std.testing.expect(std.mem.indexOf(u8, diagnostics.written(), "does not apply to filesystem roots") != null);
+    diagnostics.clearRetainingCapacity();
+
+    // A workspace that does not exist is left to Workspace.init to report.
+    const missing = try std.fs.path.join(allocator, &.{ base, "missing" });
+    defer allocator.free(missing);
+    var missing_cfg = try config_mod.parse(allocator, io, &.{ "zigars", "--workspace", missing });
+    defer missing_cfg.deinit(allocator);
+    try std.testing.expectEqual(@as(?cli_adapter.ExitCode, null), try refuseBroadWorkspace(allocator, io, home, &missing_cfg, &diagnostics.writer));
+    try std.testing.expectEqual(@as(usize, 0), diagnostics.written().len);
 }

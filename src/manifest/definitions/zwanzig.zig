@@ -41,16 +41,19 @@ pub const zig_lint_rules = tool(.{
     .plan = .{ .dynamic_command = "Backend-backed workflow whose exact argv depends on runtime arguments, workspace state, or configured helper paths." },
     .static_analysis_tier = .zwanzig_backed,
 });
-/// Run an optional zwanzig-backed graph dump mode, writing DOT files under an explicit workspace output directory.
+/// Run an optional zwanzig-backed graph dump mode, writing DOT files under an
+/// explicit workspace output directory. Without apply=true the directory must
+/// lie under an artifact root.
 pub const zig_analysis_graphs = tool(.{
-    .description = "Run an optional zwanzig-backed graph dump mode, writing DOT files under an explicit workspace output directory.",
-    .input_schema = schemaWithHints(&.{ .{ "mode", "string", true }, .{ "path", "string", true }, .{ "output", "string", true }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
+    .description = "Run an optional zwanzig-backed graph dump mode, writing DOT files under an explicit workspace output directory. Without apply=true the directory must be under .zigars-cache/ or zig-out/.",
+    .input_schema = schemaWithHints(&.{ .{ "mode", "string", true }, .{ "path", "string", true }, .{ "output", "string", true }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false }, .{ "apply", "boolean", false } }, &.{
         fieldHint("mode", .{ .description = "zwanzig graph dump mode.", .enum_values = backend_contracts.zwanzig_graph_mode_names[0..] }),
-        fieldHint("output", .{ .description = "Workspace-relative graph output directory.", .path_kind = "output_path" }),
+        fieldHint("output", .{ .description = "Workspace-relative graph output directory, for example .zigars-cache/graphs. Without apply=true it must be under .zigars-cache/ or zig-out/; .git/ is always refused.", .path_kind = "output_path" }),
+        fieldHint("apply", .{ .description = "Set true to write DOT files to a directory outside .zigars-cache/ and zig-out/; existing .dot files there may be replaced.", .default_bool = false }),
     }),
     .read_only = false,
     .group = .zwanzig,
-    .risk = .{ .writes_artifacts = true, .executes_backend = true },
-    .plan = .{ .workspace_artifact = "Writes an explicit workspace-local artifact path and may use a configured backend; never writes source by default." },
+    .risk = .{ .writes_artifacts = true, .executes_backend = true, .overwrites_files = true },
+    .plan = .{ .workspace_artifact = "Writes DOT files under .zigars-cache/ or zig-out/, or another workspace directory only with apply=true, using the configured zwanzig backend; never writes source." },
     .static_analysis_tier = .zwanzig_backed,
 });

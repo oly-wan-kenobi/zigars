@@ -26,7 +26,9 @@ without overstating what a benchmark, coverage map, or profiler capture proves.
    `zig_profile_run`, `zig_flamegraph`, `zig_flamegraph_diff`,
    `zig_samply_record`, `zig_samply_summary`, `zig_tracy_plan`,
    `zig_tracy_capture`, and related artifact tools only within their apply and
-   backend constraints.
+   backend constraints. Write SVGs under `.zigars-cache/profile/` (for example
+   `.zigars-cache/profile/flame.svg`); other locations need `apply: true`, and
+   artifact tools never overwrite source files.
 5. Compare against a baseline before claiming regression or improvement.
 6. Preserve artifacts with paths, hashes, skipped validation, backend status, and
    limitations.

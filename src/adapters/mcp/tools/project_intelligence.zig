@@ -6,6 +6,7 @@
 //! unavailable the deterministic evidence is returned and the result records
 //! why no sampled summary was produced.
 const std = @import("std");
+const command_timeouts = @import("../../../domain/command_timeouts.zig");
 const mcp = @import("mcp");
 
 const app_context = @import("../../../app/context.zig");
@@ -53,14 +54,16 @@ pub fn zigarsFailureFusion(allocator: std.mem.Allocator, context: app_context.Pr
     // Keep this logic centralized so callers observe one consistent behavior path.
     const extra_args = splitToolArgs(allocator, argString(args, "args")) catch |err| return splitArgsError(allocator, "zigars_failure_fusion", err);
     defer freeStringList(allocator, extra_args);
-    var value = pi.failureFusionFromCommandValue(allocator, context, .{
+    const request: pi.FailureFusionRequest = .{
         .text = argString(args, "text"),
         .command = argString(args, "command"),
         .file = argString(args, "file"),
         .filter = argString(args, "filter"),
         .extra_args = extra_args,
         .timeout_ms = timeoutMs(context, args),
-    }) catch |err| return workflowError(allocator, "zigars_failure_fusion", "failure_fusion", err);
+    };
+    if (pi.failureFusionArgsRejection(request)) |rejection| return mcp_errors.zigArgumentRejected(allocator, "zigars_failure_fusion", rejection);
+    var value = pi.failureFusionFromCommandValue(allocator, context, request) catch |err| return workflowError(allocator, "zigars_failure_fusion", "failure_fusion", err);
     defer deinitTopLevel(allocator, &value);
     if (value == .object) try applyFailureFusionSampling(allocator, &value.object, context.protocol_client, argBool(args, "summarize", false), value);
     return mcp_result.structured(allocator, value);
@@ -161,7 +164,7 @@ fn commandEventsTool(allocator: std.mem.Allocator, context: app_context.ProjectI
     // only read `filter` for the test command kind to keep schema and handler in
     // sync.
     const filter = if (kind == .test_cmd) argString(args, "filter") else null;
-    return structured(allocator, tool_name, "build_events", pi.commandEventsValue(allocator, context, tool_name, .{
+    const request: pi.CommandEventsRequest = .{
         .text = argString(args, "text"),
         .command = argString(args, "command"),
         .file = argString(args, "file"),
@@ -169,7 +172,9 @@ fn commandEventsTool(allocator: std.mem.Allocator, context: app_context.ProjectI
         .extra_args = extra_args,
         .timeout_ms = timeoutMs(context, args),
         .kind = kind,
-    }));
+    };
+    if (pi.commandEventsArgsRejection(request)) |rejection| return mcp_errors.zigArgumentRejected(allocator, tool_name, rejection);
+    return structured(allocator, tool_name, "build_events", pi.commandEventsValue(allocator, context, tool_name, request));
 }
 
 /// Handles MCP `zig_test_timing` requests by delegating to app logic and shaping owned results/errors.
@@ -514,6 +519,7 @@ fn workflowError(allocator: std.mem.Allocator, tool_name: []const u8, phase: []c
     if (err == error.MissingFile) return mcp_errors.missingArgument(allocator, tool_name, "file", "workspace-relative Zig file for this command");
     if (err == error.InvalidCommand) return mcp_errors.invalidArgument(allocator, tool_name, "command", "one of build, build-test, test, check, fmt-check", argActual(err), "Choose an allow-listed command.");
     if (err == error.InvalidArguments) return mcp_errors.invalidArgument(allocator, tool_name, null, "valid tool arguments", "invalid", "Inspect the tool inputSchema and retry with supported values.");
+    if (err == error.UnsafeBuildFlag) return mcp_errors.invalidArgument(allocator, tool_name, "args", "zig arguments allowed by the zigars build-flag policy", "rejected", "Drop flags that redirect zig output, caches, toolchain, build logic, or system roots, and keep path operands workspace-relative.");
     if (err == error.PathOutsideWorkspace or err == error.EmptyPath) return mcp_errors.workspacePath(allocator, tool_name, "", "", err);
     return mcp_errors.fromError(allocator, .{
         .tool = tool_name,
@@ -564,6 +570,7 @@ fn capabilityEntries(allocator: std.mem.Allocator) ![]pi.CapabilityEntry {
                 .executes_project_code = risk.executes_project_code,
                 .executes_user_command = risk.executes_user_command,
                 .executes_backend = risk.executes_backend,
+                .overwrites_files = risk.overwrites_files,
             },
             .plan_kind = manifest.planKind(entry.plan),
         };
@@ -588,7 +595,7 @@ fn argInt(args: ?std.json.Value, name: []const u8, default: i64) i64 {
 
 /// Clamps requested timeout to the supported command timeout range.
 fn timeoutMs(context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) i64 {
-    return @max(1, @min(argInt(args, "timeout_ms", context.timeouts.command_ms), 60 * 60 * 1000));
+    return command_timeouts.clampPerCall(argInt(args, "timeout_ms", context.timeouts.command_ms));
 }
 
 /// Tokenizes an optional shell-style argument string into an owned argv slice,

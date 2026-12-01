@@ -22,6 +22,12 @@ const default_manifest_path = "build.zig.zon";
 const manifest_read_limit: usize = 2 * 1024 * 1024;
 const migration_session_kind = "dependency_migration";
 const dependency_elicitation_reason = "MCP elicitation is not invoked by this deterministic dependency workflow; apply=true and expected preimages remain the fallback confirmation contract.";
+/// Shared caveats for every dependency lifecycle result. Emitted as a JSON
+/// array of strings to match the `limitations` type declared by the
+/// analysis_result outputSchema that the zig_pkg_* tools advertise.
+const dependency_limitations = [_][]const u8{
+    "build.zig.zon edits are text-preserving for common Zig 0.16 dependency literals; unsupported computed expressions are reported as diagnostics.",
+};
 
 /// Holds manifest source bytes and their origin. `owned` is non-null only when
 /// the bytes were read from disk (and must be freed); `is_inline` marks caller-
@@ -66,8 +72,25 @@ pub fn zigZonDepSync(a: *App, allocator: std.mem.Allocator, args: ?std.json.Valu
     const entry = model.find(dependency) orelse return dependencyFailure(allocator, "zig_zon_dep_sync", "dependency_not_found", "No dependency with that name exists in build.zig.zon.", dependency);
     const url = if (support.argString(args, "url")) |override| override else if (entry.url) |field| field.value else return dependencyFailure(allocator, "zig_zon_dep_sync", "missing_url", "The selected dependency does not have a URL and cannot be synced with zig fetch.", dependency);
 
+    // `zig fetch` takes the URL as a positional operand. A value starting with
+    // `-` would be parsed as a flag, and a schemeless value is read as a host
+    // path, so both are refused (with any other unsupported scheme) before
+    // anything is spawned.
+    if (zon.checkFetchUrl(url)) |rejection| return support.invalidArgumentResult(
+        allocator,
+        "zig_zon_dep_sync",
+        "url",
+        "https://, http://, git+https://, or file:// URL that does not start with '-'",
+        url,
+        rejection.message(),
+    );
     const argv = [_][]const u8{ a.context.tool_paths.zig, "fetch", url };
     const timeout_ms = support.toolTimeout(a, args);
+    // `zig fetch` makes a network request and writes the package cache, so it
+    // only runs on apply=true. A preview reports the planned command instead.
+    if (!support.argBool(args, "apply", false)) {
+        return syncFetchPreview(allocator, a, input.path, dependency, url, entry, model, &argv, timeout_ms);
+    }
     const command_result = support.runCommand(allocator, a, &argv, timeout_ms) catch |err| return dependencyError(allocator, "zig_zon_dep_sync", "zig_fetch", err);
     defer command_result.deinit(allocator);
 
@@ -392,6 +415,53 @@ fn extractFetchedHash(text: []const u8) ?[]const u8 {
     return null;
 }
 
+/// Returns the zig_zon_dep_sync preview. A preview runs nothing: it reports
+/// the exact `zig fetch` argv that apply=true would run, says that apply makes
+/// a network request, and leaves build.zig.zon unchanged. The new hash, and
+/// therefore the diff, is only known after that fetch, so apply=true fetches
+/// and writes in one call behind the patch-session preimage check.
+fn syncFetchPreview(
+    allocator: std.mem.Allocator,
+    a: *App,
+    manifest_path: []const u8,
+    dependency: []const u8,
+    url: []const u8,
+    entry: zon.Dependency,
+    model: zon.Model,
+    argv: []const []const u8,
+    timeout_ms: i64,
+) !Result {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    var obj = std.json.ObjectMap.empty;
+    try putBase(scratch, &obj, "zig_zon_dep_sync", "build.zig.zon dependency hash sync preview (zig fetch not run)", "medium");
+    try obj.put(scratch, "operation", .{ .string = "sync" });
+    try obj.put(scratch, "manifest_path", .{ .string = manifest_path });
+    try obj.put(scratch, "dependency", .{ .string = dependency });
+    try obj.put(scratch, "current_manifest_entry", try dependencyEntryValue(scratch, entry));
+    try obj.put(scratch, "url", .{ .string = url });
+    try obj.put(scratch, "fetched_hash", .null);
+
+    var planned = std.json.ObjectMap.empty;
+    try planned.put(scratch, "argv", try support.argvValue(scratch, argv));
+    try planned.put(scratch, "cwd", .{ .string = a.context.workspace.root });
+    try planned.put(scratch, "timeout_ms", .{ .integer = timeout_ms });
+    try planned.put(scratch, "network", .{ .bool = true });
+    try planned.put(scratch, "writes_global_package_cache", .{ .bool = true });
+    try planned.put(scratch, "runs_on", .{ .string = "apply=true" });
+    try obj.put(scratch, "planned_fetch_command", .{ .object = planned });
+    try obj.put(scratch, "network_fetch_on_apply", .{ .bool = true });
+    try obj.put(scratch, "fetch_run", .{ .bool = false });
+    try obj.put(scratch, "applied", .{ .bool = false });
+    try obj.put(scratch, "requires_apply", .{ .bool = true });
+    try support.putElicitationUnavailable(scratch, &obj, dependency_elicitation_reason);
+    try obj.put(scratch, "validation_recommendations", try stringArray(scratch, &.{ "zig build --fetch", "zig build test" }));
+    try obj.put(scratch, "diagnostics", try diagnosticsValue(scratch, model.diagnostics));
+    try obj.put(scratch, "resolution", .{ .string = "No command ran and no file changed. Re-run with apply=true to run the planned zig fetch, which makes a network request to the URL and writes the global package cache, then replace the hash in build.zig.zon behind the patch-session preimage check. Pass expected_preimage_sha256 to pin the manifest you reviewed." });
+    return support.structured(allocator, .{ .object = obj });
+}
+
 /// Returns a structured failure result when `zig fetch` either failed or did
 /// not produce a usable hash. Includes the full fetch command evidence so the
 /// caller can rerun or debug without re-triggering the tool.
@@ -499,7 +569,7 @@ fn migrationEnvelopeValue(allocator: std.mem.Allocator, workspace_root: []const 
     try obj.put(allocator, "ok", .{ .bool = true });
     try obj.put(allocator, "evidence_source", .{ .string = "resumable dependency migration plan" });
     try obj.put(allocator, "confidence", .{ .string = "medium" });
-    try obj.put(allocator, "limitations", .{ .string = "build.zig.zon edits are text-preserving for common Zig 0.16 dependency literals; unsupported computed expressions are reported as diagnostics." });
+    try obj.put(allocator, "limitations", try stringArray(allocator, &dependency_limitations));
     try obj.put(allocator, "migration_session_id", .{ .string = session_id });
     try obj.put(allocator, "session_kind", .{ .string = migration_session_kind });
     try obj.put(allocator, "state", .{ .string = "planned" });
@@ -547,7 +617,7 @@ fn putBase(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, kind: []const
     try obj.put(allocator, "schema_version", .{ .integer = schema_version });
     try obj.put(allocator, "evidence_source", .{ .string = evidence_source });
     try obj.put(allocator, "confidence", .{ .string = confidence });
-    try obj.put(allocator, "limitations", .{ .string = "build.zig.zon edits are text-preserving for common Zig 0.16 dependency literals; unsupported computed expressions are reported as diagnostics." });
+    try obj.put(allocator, "limitations", try stringArray(allocator, &dependency_limitations));
 }
 
 /// Builds the `current_manifest_entry` JSON object for a dependency. When the

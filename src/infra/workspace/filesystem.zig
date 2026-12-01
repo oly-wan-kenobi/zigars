@@ -97,23 +97,33 @@ pub const Store = struct {
             self.workspace.resolve(request.path) catch |err| return mapPortError(err);
         defer self.workspace.allocator.free(resolved);
         const max_bytes = request.max_bytes orelse self.default_read_limit;
+        // Every open goes through the contained parent handle without
+        // following a final-component symlink, so a file swapped for an
+        // outside-pointing symlink after `resolve` is never read.
         if (max_bytes == 0) {
             // max_bytes == 0 means the caller wants an existence/openability check
             // without reading any bytes; open and immediately close, return empty.
-            var file = std.Io.Dir.cwd().openFile(self.io, resolved, .{}) catch |err| return mapPortError(err);
+            var file = self.workspace.openResolvedFile(self.io, resolved) catch |err| return mapPortError(err);
             file.close(self.io);
             return .{ .bytes = "" };
         }
-        const bytes = std.Io.Dir.cwd().readFileAlloc(self.io, resolved, allocator, .limited(max_bytes)) catch |err| return mapPortError(err);
+        const bytes = self.workspace.readResolvedAlloc(self.io, allocator, resolved, max_bytes) catch |err| return mapPortError(err);
         return .{ .bytes = bytes, .owns_bytes = true };
     }
 
-    /// Writes bytes through this port implementation.
+    /// Writes bytes through this port implementation. An `.artifact` write
+    /// (the default) is refused with ProtectedSourcePath when its canonical
+    /// target is protected source; only `.source_mutation` writes, which
+    /// usecases issue after their apply gate, may write source files.
     fn write(ptr: *anyopaque, request: ports.WorkspaceWriteRequest) ports.PortError!ports.WorkspaceWriteResult {
         // Keep this logic centralized so callers observe one consistent behavior path.
         const self: *Self = @ptrCast(@alignCast(ptr));
         if (self.isCancelled()) return error.Cancelled;
-        self.workspace.writeFile(self.io, request.path, request.bytes) catch |err| return mapPortError(err);
+        const written = switch (request.intent) {
+            .artifact => self.workspace.writeArtifactFile(self.io, request.path, request.bytes),
+            .source_mutation => self.workspace.writeFile(self.io, request.path, request.bytes),
+        };
+        written catch |err| return mapPortError(err);
         return .{
             .bytes_written = request.bytes.len,
             .replaced_existing = false,
@@ -127,7 +137,7 @@ pub const Store = struct {
         if (self.isCancelled()) return error.Cancelled;
         const resolved = self.workspace.resolve(request.path) catch |err| return mapPortError(err);
         defer self.workspace.allocator.free(resolved);
-        std.Io.Dir.cwd().deleteFile(self.io, resolved) catch |err| switch (err) {
+        self.workspace.deleteResolvedFile(self.io, resolved) catch |err| switch (err) {
             error.FileNotFound => {
                 if (!request.missing_ok) return error.FileNotFound;
                 return .{ .deleted = false };
@@ -146,8 +156,8 @@ pub const Store = struct {
             self.workspace.resolve(request.path) catch |err| return existsResolveError(err);
         defer self.workspace.allocator.free(resolved);
 
-        var dir = std.Io.Dir.openDirAbsolute(self.io, resolved, .{ .iterate = true }) catch {
-            var file = std.Io.Dir.cwd().openFile(self.io, resolved, .{}) catch return .{ .exists = false };
+        var dir = self.workspace.openResolvedDir(self.io, resolved, true) catch {
+            var file = self.workspace.openResolvedFile(self.io, resolved) catch return .{ .exists = false };
             file.close(self.io);
             return .{ .exists = true, .kind = .file };
         };
@@ -196,7 +206,7 @@ pub const Store = struct {
         else
             self.workspace.resolve(request.path) catch |err| return mapPortError(err);
         defer self.workspace.allocator.free(resolved);
-        var dir = std.Io.Dir.openDirAbsolute(self.io, resolved, .{ .iterate = true }) catch |err| return mapPortError(err);
+        var dir = self.workspace.openResolvedDir(self.io, resolved, true) catch |err| return mapPortError(err);
         defer dir.close(self.io);
         var walker = dir.walk(allocator) catch |err| return mapPortError(err);
         defer walker.deinit();
@@ -242,6 +252,8 @@ pub fn mapPortError(err: anyerror) ports.PortError {
         error.Cancelled => error.Cancelled,
         error.PathOutsideWorkspace => error.PathOutsideWorkspace,
         error.EmptyPath => error.EmptyPath,
+        error.ProtectedSourcePath => error.ProtectedSourcePath,
+        error.UnsafeWindowsPath => error.UnsafeWindowsPath,
         error.StreamTooLong => error.StreamTooLong,
         error.InvalidArguments => error.InvalidRequest,
         else => error.Unavailable,

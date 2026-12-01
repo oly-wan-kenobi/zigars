@@ -1,6 +1,7 @@
 //! MCP adapters for ZLS/editor workflows, including formatting, document sync,
 //! LSP position requests, and static-source fallbacks.
 const std = @import("std");
+const command_timeouts = @import("../../../domain/command_timeouts.zig");
 const mcp = @import("mcp");
 
 const app_context = @import("../../../app/context.zig");
@@ -475,7 +476,7 @@ fn contextError(allocator: std.mem.Allocator, tool_name: []const u8, operation: 
 
 /// Clamps requested tool timeout to the supported command timeout range.
 fn toolTimeout(context: app_context.Context, args: ?std.json.Value) i64 {
-    return @max(1, @min(argInt(args, "timeout_ms", context.timeouts.command_ms), 60 * 60 * 1000));
+    return command_timeouts.clampPerCall(argInt(args, "timeout_ms", context.timeouts.command_ms));
 }
 
 /// Reads a string argument when it is present with the expected type.

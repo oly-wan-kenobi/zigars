@@ -161,12 +161,43 @@ Chosen artifact strategy:
 Each MCPB manifest should:
 
 - run zigars with `--transport stdio`;
-- request a required workspace directory from the user;
+- request a required workspace directory from the user, with no default. A
+  `${HOME}` default would make the whole home directory, including SSH keys and
+  dotfiles, the zigars sandbox if the user accepted it. The server also refuses
+  to start on the home directory, a directory that contains it, or a
+  filesystem root unless `--allow-broad-workspace` is passed (filesystem roots
+  are refused even then), and the bundle never passes that flag;
+- offer an optional `zig_path` file setting, passed as `--zig-path`, because a
+  Claude Desktop launched from the Dock, Finder, or Start menu usually does not
+  inherit the shell `PATH`;
+- offer an optional `profile` setting (`core`, the default, or `full`), passed
+  as `--profile`;
+- give every optional setting the args reference a non-empty default. An MCPB
+  host passes an unset `${user_config.<key>}` through as that literal text, and
+  zigars refuses empty flag values and unsubstituted `${user_config.` values at
+  startup instead of guessing;
+- list only tools registered under the default `core` profile;
 - avoid embedding optional backend paths by default;
 - document that Zig is required and ZLS/other backends are optional;
 - include only claims covered by the release evidence for that version;
 - be validated with the MCPB CLI and a real Claude Desktop install smoke before
   publication.
+
+The bundle's `user_config` and the arguments it produces:
+
+| Setting | Type | Required | Default | Passed as |
+|---|---|---|---|---|
+| `workspace` | directory | yes | none | `--workspace <dir>` |
+| `zig_path` | file | no | `zig` (looked up on `PATH`) | `--zig-path <file>` |
+| `profile` | string (`core` or `full`) | no | `core` | `--profile <name>` |
+
+The build script enforces these rules before it writes a manifest: it fails if
+the workspace has a default or is not required, if an argument references an
+optional setting without a non-empty default, if the profile default is not a
+profile zigars accepts, or if a listed tool is missing from
+`docs/tool-index.generated.md` or is outside the `core` profile's groups.
+`npm --prefix packages/@zigars/mcpb run manifest` prints the checked manifests
+without release archives or the MCPB CLI.
 
 MCPB build tooling lives in `packages/@zigars/mcpb/`. It consumes the
 `zig build dist` release archives, stages `manifest.json`, `server/zigars` or

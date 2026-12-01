@@ -187,6 +187,7 @@ fn mapZlsError(err: anyerror) ports.PortError {
         error.PermissionDenied => error.PermissionDenied,
         error.PathOutsideWorkspace => error.PathOutsideWorkspace,
         error.EmptyPath => error.EmptyPath,
+        error.UnsafeWindowsPath => error.UnsafeWindowsPath,
         error.DocumentTooLarge => error.DocumentTooLarge,
         error.OpenDocumentLimitExceeded => error.OpenDocumentLimitExceeded,
         error.RetainedContentLimitExceeded => error.RetainedContentLimitExceeded,

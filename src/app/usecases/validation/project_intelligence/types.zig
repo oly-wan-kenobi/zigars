@@ -134,6 +134,7 @@ pub const ToolRisk = struct {
     executes_project_code: bool,
     executes_user_command: bool,
     executes_backend: bool,
+    overwrites_files: bool = false,
 };
 
 /// Carries capability entry data across use case and port boundaries.
