@@ -13,6 +13,7 @@ const app_context = @import("../../../app/context.zig");
 const manifest = @import("../../../manifest/mod.zig");
 const ports = @import("../../../app/ports.zig");
 const project_intelligence = @import("../../../app/usecases/validation/project_intelligence.zig");
+const runtime_ux = @import("../../../app/usecases/runtime_ux/workflows.zig");
 const toolchain_awareness = @import("../../../app/usecases/static_analysis/toolchain_awareness.zig");
 const workflows = @import("../../../app/usecases/validation/workflows.zig");
 const mcp_errors = @import("../errors.zig");
@@ -47,9 +48,16 @@ pub fn zigarsNextAction(allocator: std.mem.Allocator, _: app_context.ProjectInte
     return mcp_errors.invalidArgument(allocator, "zigars_next_action", "mode", "one of route, match, sequence", mode, "Set mode to route (next tool steps), match (ranked tool matches), or sequence (ordered tool sequence), or omit it.");
 }
 
-/// Handles MCP `zigars_agent_guide` requests by delegating to app logic and shaping owned results/errors.
+/// Handles MCP `zigars_agent_guide` requests: topic=tools (default) returns
+/// rules, workflow hints, and tool aliases; topic=runtime the runtime
+/// principles and core sequences; topic=mcp the MCP surface guidance.
 pub fn zigarsAgentGuide(allocator: std.mem.Allocator, _: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return structured(allocator, "zigars_agent_guide", "agent_guide", pi.agentGuideValue(allocator, argString(args, "client") orelse "generic", argString(args, "task") orelse "any"));
+    const topic = argString(args, "topic") orelse "tools";
+    const client = argString(args, "client") orelse "generic";
+    if (std.mem.eql(u8, topic, "tools")) return structured(allocator, "zigars_agent_guide", "agent_guide", pi.agentGuideValue(allocator, client, argString(args, "task") orelse "any"));
+    if (std.mem.eql(u8, topic, "runtime")) return structured(allocator, "zigars_agent_guide", "agent_guide", runtime_ux.agentGuideV2Value(allocator, client, argString(args, "task") orelse "zig development"));
+    if (std.mem.eql(u8, topic, "mcp")) return structured(allocator, "zigars_agent_guide", "agent_guide", runtime_ux.clientGuideValue(allocator, client, argString(args, "task") orelse "mcp integration"));
+    return mcp_errors.invalidArgument(allocator, "zigars_agent_guide", "topic", "one of tools, runtime, mcp", topic, "Set topic to tools (rules and aliases), runtime (principles and core sequences), or mcp (MCP surface guidance), or omit it.");
 }
 
 /// Handles MCP `zigars_validate_patch` requests by delegating to app logic and shaping owned results/errors.

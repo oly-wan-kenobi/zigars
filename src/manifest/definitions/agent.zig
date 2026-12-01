@@ -35,10 +35,13 @@ pub const zigars_next_action = tool(.{
     .group = .agent_workflows,
     .plan = .{ .pure_analysis = "Goal router over manifest metadata; returns deterministic tool suggestions without executing tools." },
 });
-/// Return compact client-specific instructions for using zigars efficiently.
+/// Return compact client-specific guidance for using zigars: tool rules and
+/// aliases (topic=tools), runtime principles and core sequences
+/// (topic=runtime), or MCP surface guidance (topic=mcp).
 pub const zigars_agent_guide = tool(.{
-    .description = "Return compact Codex/Claude/Gemini/Hermes/generic instructions for using zigars efficiently.",
-    .input_schema = schemaWithHints(&.{ .{ "client", "string", false }, .{ "task", "string", false } }, &.{
+    .description = "Return compact Codex/Claude/Gemini/Hermes/generic guidance for using zigars efficiently. topic=tools (default): rules, workflow hints, and tool aliases for the task; topic=runtime: principles, core tool sequences, and next tools for runtime, setup, analysis, and release work; topic=mcp: the MCP surfaces zigars supports (resources, prompts, completion, tasks, roots) with recommended startup calls and runtime notes.",
+    .input_schema = schemaWithHints(&.{ .{ "topic", "string", false }, .{ "client", "string", false }, .{ "task", "string", false } }, &.{
+        fieldHint("topic", .{ .description = "Guidance: \"tools\" (default) rules, workflow hints, and tool aliases; \"runtime\" principles and core tool sequences; \"mcp\" MCP surfaces, startup calls, and runtime notes.", .default_string = "tools", .enum_values = &.{ "tools", "runtime", "mcp" } }),
         fieldHint("client", .{ .description = "Agent/client profile.", .default_string = "generic", .enum_values = &.{ "codex", "claude", "gemini", "hermes", "generic" } }),
     }),
     .read_only = true,

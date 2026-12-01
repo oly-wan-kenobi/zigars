@@ -313,7 +313,8 @@ pub fn agentGuideV2Value(allocator: std.mem.Allocator, client: []const u8, task:
     // Keep this logic centralized so callers observe one consistent behavior path.
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zigars_agent_guide_v2" });
+    try obj.put(allocator, "kind", .{ .string = "zigars_agent_guide" });
+    try obj.put(allocator, "topic", .{ .string = "runtime" });
     try obj.put(allocator, "client", .{ .string = client });
     try obj.put(allocator, "task", .{ .string = task });
     try obj.put(allocator, "principles", try stringArrayValue(allocator, &.{
@@ -324,7 +325,7 @@ pub fn agentGuideV2Value(allocator: std.mem.Allocator, client: []const u8, task:
         "treat apply=true as the only write gate for generated setup, profile, artifact, and edit operations",
     }));
     try obj.put(allocator, "core_sequences", try workflowSummariesValue(allocator));
-    try obj.put(allocator, "next_tools", try stringArrayValue(allocator, &.{ "zigars_workspace_map", "zigars_prompt_pack", "zigars_client_guide", "zigars_job_start" }));
+    try obj.put(allocator, "next_tools", try stringArrayValue(allocator, &.{ "zigars_workspace_map", "zigars_prompt_pack", "zigars_agent_guide", "zigars_job_start" }));
     try obj.put(allocator, "workflow_contract", try workflowContractValue(allocator, "workspace/tool/profile/runtime discovery", "deterministic tool sequence guidance", "medium", "guidance is not evidence that commands passed", "collect job or tool evidence before reporting success", "stop when requested evidence exists or a structured tool_error blocks progress", &.{ "zigars_job_result", "zigars_run_events" }));
     return .{ .object = obj };
 }
@@ -334,7 +335,8 @@ pub fn clientGuideValue(allocator: std.mem.Allocator, client: []const u8, task: 
     // Keep this logic centralized so callers observe one consistent behavior path.
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zigars_client_guide" });
+    try obj.put(allocator, "kind", .{ .string = "zigars_agent_guide" });
+    try obj.put(allocator, "topic", .{ .string = "mcp" });
     try obj.put(allocator, "client", .{ .string = client });
     try obj.put(allocator, "task", .{ .string = task });
     try obj.put(allocator, "supported_surfaces", try stringArrayValue(allocator, &.{ "tools", "resources", "resource templates", "resource subscriptions", "prompts", "completion", "tasks", "roots guidance" }));

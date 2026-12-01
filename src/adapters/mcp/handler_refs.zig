@@ -216,8 +216,6 @@ pub fn handlerFor(id: manifest.ToolId) HandlerRef {
         .zigars_roots_sync => .{ .module = .runtime_ux, .name = "zigarsRootsSync" },
         .zigars_workspace_map => .{ .module = .runtime_ux, .name = "zigarsWorkspaceMap" },
         .zigars_workspace_select => .{ .module = .runtime_ux, .name = "zigarsWorkspaceSelect" },
-        .zigars_agent_guide_v2 => .{ .module = .runtime_ux, .name = "zigarsAgentGuideV2" },
-        .zigars_client_guide => .{ .module = .runtime_ux, .name = "zigarsClientGuide" },
         .zigars_prompt_pack => .{ .module = .runtime_ux, .name = "zigarsPromptPack" },
         .zig_imports => .{ .module = .static_analysis, .name = "zigImports" },
         .zig_import_cycles => .{ .module = .static_analysis, .name = "zigImportCycles" },

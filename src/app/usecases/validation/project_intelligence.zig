@@ -193,6 +193,7 @@ pub fn agentGuideValue(allocator: std.mem.Allocator, client: []const u8, task: [
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = "zigars_agent_guide" });
+    try obj.put(allocator, "topic", .{ .string = "tools" });
     try obj.put(allocator, "client", .{ .string = client });
     try obj.put(allocator, "task", .{ .string = task });
     try obj.put(allocator, "rules", try agentRulesValue(allocator, client, task));

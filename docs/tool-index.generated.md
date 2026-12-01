@@ -106,7 +106,7 @@ Keywords: `profile v2`, `project profile`, `bootstrap`, `environment pack`, `too
 
 ### runtime_ux
 
-Tools: `zigars_job_start`, `zigars_job_status`, `zigars_job_result`, `zigars_job_cancel`, `zigars_cancel_status`, `zigars_run_events`, `zigars_resource_query`, `zigars_resource_subscribe`, `zigars_resource_unsubscribe`, `zigars_roots_sync`, `zigars_workspace_map`, `zigars_workspace_select`, `zigars_agent_guide_v2`, `zigars_client_guide`, `zigars_prompt_pack`
+Tools: `zigars_job_start`, `zigars_job_status`, `zigars_job_result`, `zigars_job_cancel`, `zigars_cancel_status`, `zigars_run_events`, `zigars_resource_query`, `zigars_resource_subscribe`, `zigars_resource_unsubscribe`, `zigars_roots_sync`, `zigars_workspace_map`, `zigars_workspace_select`, `zigars_prompt_pack`
 
 Keywords: `job`, `task`, `run stream`, `events`, `cancellation`, `resource query`, `subscription`, `completion`, `roots`, `workspace map`, `prompt pack`, `client guide`
 
@@ -390,8 +390,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_zwanzig`: optional `path: string`, `format: string`, `rules_do: string`, `rules_skip: string`, `config: string`, `args: string`, `timeout_ms: integer`
 - `zig_zwanzig_rules`: optional `timeout_ms: integer`
 - `zigars_adoption_pack`: optional `client: string`, `transport: string`, `backend: string`, `mode: string`
-- `zigars_agent_guide`: optional `client: string`, `task: string`
-- `zigars_agent_guide_v2`: optional `client: string`, `task: string`
+- `zigars_agent_guide`: optional `topic: string`, `client: string`, `task: string`
 - `zigars_artifact_index`: optional `path: string`, `limit: integer`, `include_hashes: boolean`, `mode: string`
 - `zigars_artifact_prune`: optional `apply: boolean`, `mode: string`
 - `zigars_artifact_read`: required `path: string`; optional `max_bytes: integer`, `mode: string`
@@ -404,7 +403,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_capabilities`: optional `view: string`
 - `zigars_clean_tree_gate`: optional `timeout_ms: integer`
 - `zigars_client_config_generate`: optional `client: string`, `transport: string`, `kind: string`, `output: string`, `server_path: string`, `apply: boolean`
-- `zigars_client_guide`: optional `client: string`, `task: string`
 - `zigars_command_provenance`: optional `tool: string`
 - `zigars_conformance_report`: optional `input: string`, `content: string`, `backend: string`, `output: string`, `apply: boolean`
 - `zigars_context_pack`: optional `mode: string`, `token_budget: integer`
@@ -652,7 +650,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_zwanzig_rules`: `dynamic_command` runtime-dependent backend plan
 - `zigars_adoption_pack`: `pure_analysis` read-only analysis
 - `zigars_agent_guide`: `pure_analysis` read-only analysis
-- `zigars_agent_guide_v2`: `pure_analysis` read-only analysis
 - `zigars_artifact_index`: `pure_analysis` read-only analysis
 - `zigars_artifact_prune`: `apply_gated_mutation` preview/apply mutation
 - `zigars_artifact_read`: `pure_analysis` read-only analysis
@@ -666,7 +663,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_capabilities`: `pure_analysis` read-only analysis
 - `zigars_clean_tree_gate`: `dynamic_command` runtime-dependent backend plan
 - `zigars_client_config_generate`: `apply_gated_mutation` preview/apply mutation
-- `zigars_client_guide`: `pure_analysis` read-only analysis
 - `zigars_command_provenance`: `pure_analysis` read-only analysis
 - `zigars_conformance_report`: `apply_gated_mutation` preview/apply mutation
 - `zigars_context_pack`: `pure_analysis` read-only analysis

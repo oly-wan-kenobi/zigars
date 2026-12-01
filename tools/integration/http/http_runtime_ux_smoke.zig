@@ -17,8 +17,8 @@ pub fn run(allocator: std.mem.Allocator, io: Io, port: u16, expected: JsonValue,
     try assertToolPaths(allocator, io, port, 71, "zigars_roots_sync", "{\"roots\":\"file://src\\n\",\"apply\":false}", expected, "roots_sync_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 72, "zigars_resource_query", "{\"uri\":\"zigars://jobs\"}", expected, "resource_query_jobs_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 73, "zigars_prompt_pack", "{\"workflow\":\"zigars_test_workflow\"}", expected, "prompt_pack_paths", scenario_count);
-    try assertToolPaths(allocator, io, port, 74, "zigars_agent_guide_v2", "{\"client\":\"codex\",\"task\":\"test\"}", expected, "agent_guide_v2_paths", scenario_count);
-    try assertToolPaths(allocator, io, port, 75, "zigars_client_guide", "{\"client\":\"codex\"}", expected, "client_guide_paths", scenario_count);
+    try assertToolPaths(allocator, io, port, 74, "zigars_agent_guide", "{\"topic\":\"runtime\",\"client\":\"codex\",\"task\":\"test\"}", expected, "agent_guide_v2_paths", scenario_count);
+    try assertToolPaths(allocator, io, port, 75, "zigars_agent_guide", "{\"topic\":\"mcp\",\"client\":\"codex\"}", expected, "client_guide_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 76, "zigars_job_start", "{\"command\":\"fmt-check\",\"file\":\"src/main.zig\",\"timeout_ms\":10000}", expected, "job_start_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 77, "zigars_job_status", "{\"job_id\":\"job-1\"}", expected, "job_status_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 78, "zigars_job_result", "{\"job_id\":\"job-1\",\"limit\":5}", expected, "job_result_paths", scenario_count);

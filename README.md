@@ -557,7 +557,7 @@ optional-backend support is claimed only from a release evidence artifact.
   `zigars_workspace_info`, `zigars_metrics`, `zigars_http_status`,
   `zig_tool_plan`, `zig_toolchain_resolve`
 - Agent workflows: `zigars_context_pack`, `zigars_next_action`,
-  `zigars_agent_guide_v2`, `zigars_client_guide`, `zigars_validate_patch`,
+  `zigars_agent_guide`, `zigars_validate_patch`,
   `zigars_failure_fusion`,
   `zigars_impact`, `zigars_project_profile`, `zigars_patch_guard`,
   `zigars_validation_plan`, `zigars_validation_run`,
@@ -692,7 +692,7 @@ checked in CI.
 
 For agent workflows, see [docs/agent-workflows.md](docs/agent-workflows.md).
 The short version is: start with `zigars_context_pack`, ask
-`zigars_agent_guide_v2` for the client profile, route uncertain work through
+`zigars_agent_guide` for the client profile, route uncertain work through
 `zigars_next_action`, and finish with `zigars_validate_patch`.
 
 ## Safety Model

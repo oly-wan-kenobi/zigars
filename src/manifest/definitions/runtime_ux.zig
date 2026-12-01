@@ -1,6 +1,6 @@
 //! Tool definitions for the `runtime_ux` group: job lifecycle (start/status/
-//! result/cancel), streaming runs, resource query/subscribe, workspace root
-//! management, and agent/client guidance tools. All writes to process-local
+//! result/cancel), run events, resource query/subscribe, workspace root
+//! management, and workflow prompt packs. All writes to process-local
 //! state require no apply gate; workspace root mutations require apply=true.
 const types = @import("../types.zig");
 
@@ -136,24 +136,6 @@ pub const zigars_workspace_select = tool(.{
     .group = .runtime_ux,
     .risk = .{ .writes_require_apply = true, .preview_by_default = true },
     .plan = .{ .apply_gated_mutation = "Updates process-local selected workspace only when apply=true." },
-});
-
-/// Return current agent guidance for using shipped zigars runtime, setup, analysis, and release tools.
-pub const zigars_agent_guide_v2 = tool(.{
-    .description = "Return current agent guidance for using shipped zigars runtime, setup, analysis, and release tools.",
-    .input_schema = schema(&.{ .{ "client", "string", false }, .{ "task", "string", false } }),
-    .read_only = true,
-    .group = .runtime_ux,
-    .plan = .{ .pure_analysis = "Returns static shipped-capability guidance." },
-});
-
-/// Return client-specific guidance for MCP roots, completions, resources, jobs, and prompts.
-pub const zigars_client_guide = tool(.{
-    .description = "Return client-specific guidance for MCP roots, completions, resources, jobs, and prompts.",
-    .input_schema = schema(&.{ .{ "client", "string", false }, .{ "task", "string", false } }),
-    .read_only = true,
-    .group = .runtime_ux,
-    .plan = .{ .pure_analysis = "Returns static shipped-capability client guidance." },
 });
 
 /// Return shipped zigars workflow prompt text and tool sequences.

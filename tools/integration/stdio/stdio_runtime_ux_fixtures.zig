@@ -65,12 +65,14 @@ pub fn run(client: anytype) !void {
     defer client.allocator.free(prompt_pack);
     try client.expectPathString(prompt_pack, "kind", "zigars_prompt_pack");
     try client.expectPathJson(prompt_pack, "workflow_count", .{ .integer = 1 });
-    const agent_guide_v2 = try client.callTool("zigars_agent_guide_v2", "{\"client\":\"codex\",\"task\":\"test\"}");
+    const agent_guide_v2 = try client.callTool("zigars_agent_guide", "{\"topic\":\"runtime\",\"client\":\"codex\",\"task\":\"test\"}");
     defer client.allocator.free(agent_guide_v2);
-    try client.expectPathString(agent_guide_v2, "kind", "zigars_agent_guide_v2");
-    const client_guide = try client.callTool("zigars_client_guide", "{\"client\":\"codex\"}");
+    try client.expectPathString(agent_guide_v2, "kind", "zigars_agent_guide");
+    try client.expectPathString(agent_guide_v2, "topic", "runtime");
+    const client_guide = try client.callTool("zigars_agent_guide", "{\"topic\":\"mcp\",\"client\":\"codex\"}");
     defer client.allocator.free(client_guide);
-    try client.expectPathString(client_guide, "kind", "zigars_client_guide");
+    try client.expectPathString(client_guide, "kind", "zigars_agent_guide");
+    try client.expectPathString(client_guide, "topic", "mcp");
 
     const run_stream = try client.callTool("zigars_job_start", "{\"command\":\"check\",\"file\":\"src/tests.zig\",\"timeout_ms\":10000,\"include_events\":true}");
     defer client.allocator.free(run_stream);

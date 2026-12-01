@@ -49,14 +49,16 @@ After connection, useful first calls are:
 
 ```text
 zigars_context_pack {"mode":"standard"}
-zigars_agent_guide_v2 {"client":"generic"}
+zigars_agent_guide {"client":"generic"}
 zigars_next_action {"goal":"orient in this Zig repository"}
 zigars_workspace_map {}
 zigars_prompt_pack {}
 ```
 
-`zigars_agent_guide_v2` and `zigars_client_guide` accept client labels such as
-`codex`, `claude`, `gemini`, and `generic`. Clients that support completions can
+`zigars_agent_guide` accepts the client labels `codex`, `claude`, `gemini`,
+`hermes`, and `generic`, and a `topic`: `tools` (default) for rules and tool
+aliases, `runtime` for runtime principles and core sequences, or `mcp` for MCP
+surface guidance. Clients that support completions can
 use `completion/complete` for workflow names, resource URIs, command names, and
 client names.
 
@@ -88,8 +90,8 @@ Codex uses TOML config. Keep using the focused setup guide and examples:
 Use:
 
 ```text
-zigars_agent_guide_v2 {"client":"codex"}
-zigars_client_guide {"client":"codex"}
+zigars_agent_guide {"client":"codex","topic":"runtime"}
+zigars_agent_guide {"client":"codex","topic":"mcp"}
 ```
 
 ## Claude Code And Claude Desktop
@@ -130,8 +132,8 @@ Use absolute executable paths when the desktop app does not inherit the shell
 Use:
 
 ```text
-zigars_agent_guide_v2 {"client":"claude"}
-zigars_client_guide {"client":"claude"}
+zigars_agent_guide {"client":"claude","topic":"runtime"}
+zigars_agent_guide {"client":"claude","topic":"mcp"}
 ```
 
 ## Gemini CLI
@@ -163,8 +165,8 @@ Template: [examples/gemini-settings.json](../examples/gemini-settings.json).
 Use:
 
 ```text
-zigars_agent_guide_v2 {"client":"gemini"}
-zigars_client_guide {"client":"gemini"}
+zigars_agent_guide {"client":"gemini","topic":"runtime"}
+zigars_agent_guide {"client":"gemini","topic":"mcp"}
 ```
 
 ## Hermes And Skill-Based Agents
@@ -206,8 +208,8 @@ unauthenticated remote mode. Clients should expect the following:
 Use:
 
 ```text
-zigars_agent_guide_v2 {"client":"generic"}
-zigars_client_guide {"client":"generic"}
+zigars_agent_guide {"client":"generic","topic":"runtime"}
+zigars_agent_guide {"client":"generic","topic":"mcp"}
 ```
 
 If an agent can only run shell commands and cannot speak MCP, zigars currently

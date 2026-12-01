@@ -133,22 +133,6 @@ pub fn zigarsWorkspaceSelect(allocator: std.mem.Allocator, context: app_context.
     return mcp_result.structured(allocator, value);
 }
 
-/// Handles MCP `zigars_agent_guide_v2` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsAgentGuideV2(allocator: std.mem.Allocator, _: app_context.RuntimeUxContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    const value = runtime_ux.agentGuideV2Value(arena.allocator(), argString(args, "client") orelse "generic", argString(args, "task") orelse "zig development") catch return error.OutOfMemory;
-    return mcp_result.structured(allocator, value);
-}
-
-/// Handles MCP `zigars_client_guide` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsClientGuide(allocator: std.mem.Allocator, _: app_context.RuntimeUxContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    const value = runtime_ux.clientGuideValue(arena.allocator(), argString(args, "client") orelse "generic", argString(args, "task") orelse "mcp integration") catch return error.OutOfMemory;
-    return mcp_result.structured(allocator, value);
-}
-
 /// Handles MCP `zigars_prompt_pack` requests by delegating to app logic and shaping owned results/errors.
 pub fn zigarsPromptPack(allocator: std.mem.Allocator, _: app_context.RuntimeUxContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
     var arena = std.heap.ArenaAllocator.init(allocator);

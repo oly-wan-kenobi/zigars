@@ -14,8 +14,6 @@ const zigars_resource_unsubscribe = subject.zigars_resource_unsubscribe;
 const zigars_roots_sync = subject.zigars_roots_sync;
 const zigars_workspace_map = subject.zigars_workspace_map;
 const zigars_workspace_select = subject.zigars_workspace_select;
-const zigars_agent_guide_v2 = subject.zigars_agent_guide_v2;
-const zigars_client_guide = subject.zigars_client_guide;
 const zigars_prompt_pack = subject.zigars_prompt_pack;
 
 test "runtime UX definitions expose job metadata" {

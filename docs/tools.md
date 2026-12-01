@@ -369,8 +369,8 @@ names, allow-listed command names, and client names. A resource-template
 reference (`ref/resource` with `uri` set to a registered template such as
 `zigars://file/{+path}/imports`) that asks for a template variable like `path`
 returns an empty list rather than URI strings, which are never valid variable
-values. `zigars_agent_guide_v2`,
-`zigars_client_guide`, and `zigars_prompt_pack` summarize shipped workflows for
+values. `zigars_agent_guide` (with `topic: "runtime"` or `"mcp"`) and
+`zigars_prompt_pack` summarize shipped workflows for
 compile errors, tests, refactors, API changes, releases, and performance work.
 
 MCP protocol enhancements are capability-gated. `tools/list` publishes declared

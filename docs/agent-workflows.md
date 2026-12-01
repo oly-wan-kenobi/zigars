@@ -15,9 +15,9 @@ Use `zigars_next_action` with the current goal when the next step is unclear.
 Common goals such as `fix compile error`, `fix failing tests`, `format`, `review`,
 and `profile` route to concrete zigars tools.
 
-Use `zigars_agent_guide_v2`, `zigars_client_guide`, and `zigars_prompt_pack` when
-a client needs compact operating instructions, client-specific MCP guidance, or
-workflow prompt text for compile errors, tests, refactors, API changes,
+Use `zigars_agent_guide` (`topic: "tools"`, `"runtime"`, or `"mcp"`) and
+`zigars_prompt_pack` when a client needs compact operating instructions,
+client-specific MCP guidance, or workflow prompt text for compile errors, tests, refactors, API changes,
 releases, and performance work.
 
 When a client wants retained build or test evidence, use `zigars_job_start`

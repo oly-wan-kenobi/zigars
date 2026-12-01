@@ -321,9 +321,11 @@ test "runtime UX guidance, metrics, prompts, and import graph render from app la
 
     const agent = try workflows.agentGuideV2Value(arena.allocator(), "codex", "fix");
     try std.testing.expectEqualStrings("codex", agent.object.get("client").?.string);
+    try std.testing.expectEqualStrings("runtime", agent.object.get("topic").?.string);
 
     const client = try workflows.clientGuideValue(arena.allocator(), "mcp", "discover");
     try std.testing.expectEqualStrings("mcp", client.object.get("client").?.string);
+    try std.testing.expectEqualStrings("zigars_agent_guide", client.object.get("kind").?.string);
 
     const pack = try workflows.promptPackValue(arena.allocator(), "zigars_perf_workflow", "deep");
     try std.testing.expectEqual(@as(i64, 1), pack.object.get("workflow_count").?.integer);
