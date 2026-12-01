@@ -686,6 +686,7 @@ fn validationRunsHistoryValue(allocator: std.mem.Allocator, tool_name: []const u
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = tool_name });
+    try obj.put(allocator, "view", .{ .string = @tagName(result.view) });
     try obj.put(allocator, "schema_version", .{ .integer = result.schema_version });
     try obj.put(allocator, "history_available", .{ .bool = result.history_available });
     try obj.put(allocator, "run_count", .{ .integer = @intCast(result.runs.len) });
@@ -703,6 +704,7 @@ fn validationFlakeHistoryValue(allocator: std.mem.Allocator, tool_name: []const 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = tool_name });
+    try obj.put(allocator, "view", .{ .string = @tagName(result.view) });
     try obj.put(allocator, "schema_version", .{ .integer = result.schema_version });
     try obj.put(allocator, "history_available", .{ .bool = result.history_available });
     try obj.put(allocator, "flakes", try failureGroupsValueFromUsecase(allocator, result.failure_groups));
@@ -717,6 +719,7 @@ fn validationFailureHistoryValue(allocator: std.mem.Allocator, tool_name: []cons
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = tool_name });
+    try obj.put(allocator, "view", .{ .string = @tagName(result.view) });
     try obj.put(allocator, "schema_version", .{ .integer = result.schema_version });
     try obj.put(allocator, "history_available", .{ .bool = result.history_available });
     try obj.put(allocator, "recurring_failures", try failureGroupsValueFromUsecase(allocator, result.failure_groups));
@@ -923,7 +926,7 @@ pub fn toolSequencePlanValue(allocator: std.mem.Allocator, goal: []const u8, cha
     var steps = std.json.Array.init(allocator);
     if (std.mem.indexOf(u8, lower, "test") != null or std.mem.indexOf(u8, lower, "fail") != null) {
         try steps.append(try sequenceStepValue(allocator, "zig_test_events", "Parse failing test output or run a focused test command.", false));
-        try steps.append(try sequenceStepValue(allocator, "zig_failure_history", "Check whether the failure is recurring.", false));
+        try steps.append(try sequenceStepValue(allocator, "zigars_validation_history", "Check whether the failure is recurring (view=failures).", false));
         try steps.append(try sequenceStepValue(allocator, "zigars_validation_plan", "Plan the post-fix validation gate.", false));
         try steps.append(try sequenceStepValue(allocator, "zigars_validation_run", "Execute selected command phases.", true));
     } else if (std.mem.indexOf(u8, lower, "impact") != null or changed_files != null) {
@@ -1673,9 +1676,9 @@ fn projectIntelligenceAllocationScenario(allocator: std.mem.Allocator) !void {
     var history = workflows.HistoryResult{ .view = .runs, .history_available = true, .runs = runs[0..], .last_run_index = 0, .last_good_index = 2, .failure_groups = groups[0..] };
     _ = try validationHistoryToolValue(allocator, "zigars_validation_history", history);
     history.view = .flakes;
-    _ = try validationHistoryToolValue(allocator, "zig_test_flake_history", history);
+    _ = try validationHistoryToolValue(allocator, "zigars_validation_history", history);
     history.view = .failures;
-    _ = try validationHistoryToolValue(allocator, "zig_failure_history", history);
+    _ = try validationHistoryToolValue(allocator, "zigars_validation_history", history);
 
     _ = try testTimingValue(allocator, "PASS util_test 12ms\nslow case 340ms\n");
     _ = try sessionSnapshotValue(allocator, context, .{ .kind = "zigars_session_snapshot", .goal = "finish", .changed_files = "src/main.zig", .validation = "{\"ok\":false}", .last_error = "error: bad" });

@@ -74,28 +74,14 @@ pub const zig_test_timing = tool(.{
     .plan = .{ .pure_analysis = validation_parse },
 });
 
-/// Read validation history records and summarize last run, last good run, recurring failures, slow phases, and history limitations.
+/// Read retained validation history records (supplied text or workspace JSONL)
+/// and summarize them as one of three views: runs, recurring failures, or
+/// flake candidates.
 pub const zigars_validation_history = tool(.{
-    .description = "Read validation history records and summarize last run, last good run, recurring failures, slow phases, and history limitations.",
-    .input_schema = schema(&.{ .{ "history", "string", false }, .{ "path", "string", false }, .{ "limit", "integer", false } }),
-    .read_only = true,
-    .group = .agent_workflows,
-    .plan = .{ .pure_analysis = workflow_state },
-});
-
-/// Summarize recurring test/failure fingerprints from retained validation records with explicit confidence limits.
-pub const zig_test_flake_history = tool(.{
-    .description = "Summarize recurring test/failure fingerprints from retained validation records with explicit confidence limits.",
-    .input_schema = schema(&.{ .{ "history", "string", false }, .{ "path", "string", false }, .{ "limit", "integer", false } }),
-    .read_only = true,
-    .group = .agent_workflows,
-    .plan = .{ .pure_analysis = workflow_state },
-});
-
-/// Group recurring validation failures from retained history records for agent triage.
-pub const zig_failure_history = tool(.{
-    .description = "Group recurring validation failures from retained history records for agent triage.",
-    .input_schema = schema(&.{ .{ "history", "string", false }, .{ "path", "string", false }, .{ "limit", "integer", false } }),
+    .description = "Read retained validation history records (history text or the workspace JSONL file) and summarize them. view=runs (default): last run, last good run, runs, and a failure summary; view=failures: recurring failure fingerprints grouped for triage; view=flakes: recurring test/failure fingerprints as flake candidates with explicit confidence limits.",
+    .input_schema = schemaWithHints(&.{ .{ "view", "string", false }, .{ "history", "string", false }, .{ "path", "string", false }, .{ "limit", "integer", false } }, &.{
+        fieldHint("view", .{ .description = "Summary: \"runs\" (default) last/last-good runs and failure summary; \"failures\" recurring failure groups; \"flakes\" recurrence-based flake candidates with confidence.", .default_string = "runs", .enum_values = &.{ "runs", "failures", "flakes" } }),
+    }),
     .read_only = true,
     .group = .agent_workflows,
     .plan = .{ .pure_analysis = workflow_state },

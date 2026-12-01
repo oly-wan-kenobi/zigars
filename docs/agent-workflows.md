@@ -70,10 +70,12 @@ timing events and keep the raw command output as the audit source. Without
 captured text, they run bounded allow-listed Zig commands. `zig_test_timing`
 extracts timing rows from captured test output only.
 
-Use `zigars_validation_history`, `zig_test_flake_history`, and
-`zig_failure_history` to summarize retained JSONL validation records. They report
-last run, last good run, recurring failure fingerprints, and history limits.
-They are summaries of supplied or zigars-written history, not a CI database.
+Use `zigars_validation_history` to summarize retained JSONL validation
+records: `view: "runs"` (default) reports the last run, last good run, and a
+failure summary, `view: "failures"` groups recurring failure fingerprints, and
+`view: "flakes"` lists recurrence-based flake candidates with a confidence
+level. These are summaries of supplied or zigars-written history, not a CI
+database.
 
 ## Runtime Diagnostics
 

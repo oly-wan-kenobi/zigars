@@ -16,7 +16,7 @@ Keywords: `capabilities`, `tool index`, `schema`, `doctor`, `health`, `workspace
 
 ### agent_workflows
 
-Tools: `zigars_context_pack`, `zigars_next_action`, `zigars_agent_guide`, `zigars_validate_patch`, `zigars_failure_fusion`, `zigars_impact`, `zigars_project_profile`, `zigars_patch_guard`, `zigars_validation_plan`, `zigars_validation_run`, `zigars_validation_history`, `zig_build_events`, `zig_test_events`, `zig_test_timing`, `zig_test_flake_history`, `zig_failure_history`, `zigars_session_snapshot`, `zigars_handoff_pack`, `zigars_decision_record`, `zigars_project_notes`, `zigars_project_memory`, `zigars_capability_match`, `zigars_tool_sequence_plan`, `zigars_patch_session_create`, `zigars_patch_session_validate`
+Tools: `zigars_context_pack`, `zigars_next_action`, `zigars_agent_guide`, `zigars_validate_patch`, `zigars_failure_fusion`, `zigars_impact`, `zigars_project_profile`, `zigars_patch_guard`, `zigars_validation_plan`, `zigars_validation_run`, `zigars_validation_history`, `zig_build_events`, `zig_test_events`, `zig_test_timing`, `zigars_session_snapshot`, `zigars_handoff_pack`, `zigars_decision_record`, `zigars_project_notes`, `zigars_project_memory`, `zigars_capability_match`, `zigars_tool_sequence_plan`, `zigars_patch_session_create`, `zigars_patch_session_validate`
 
 Keywords: `agent`, `agent client`, `mcp client`, `codex`, `claude`, `gemini`, `hermes`, `context pack`, `next action`, `validate patch`, `patch session`, `transactional editing`, `validation plan`, `validation run`, `build events`, `test events`, `validation history`, `flake history`, `failure history`, `handoff`, `project memory`, `capability match`, `tool sequence`, `failure fusion`, `impact analysis`, `project profile`, `patch guard`, `done check`, `readiness`
 
@@ -164,7 +164,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - catalog tests and safety review sites: prefer `zig_test_name_resolve, zig_test_fixture_inventory, zig_safety_site_catalog, zig_test_select`
 - analyze Zig migration, comptime, memory, and unsafe-operation pain points: prefer `zig_io_migration_scan, zig_comptime_diagnose, zig_leak_triage, zig_memory_layout, zig_unsafe_operations_audit, zig_abi_layout_diff`
 - risk-rank a planned source change: prefer `zigars_impact, zig_changed_files_plan, zig_test_select`
-- summarize validation history: prefer `zigars_validation_history, zig_test_flake_history, zig_failure_history`
+- summarize validation history: prefer `zigars_validation_history`
 - prepare an agent handoff: prefer `zigars_session_snapshot, zigars_handoff_pack`
 - read project memory: prefer `zigars_project_memory, zigars_project_notes, zigars_decision_record`
 - match goals to zigars tools: prefer `zigars_capability_match, zigars_tool_sequence_plan`
@@ -284,7 +284,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_error_sets`: required `file: string`
 - `zig_explain_errors`: optional `command: string`, `file: string`, `args: string`, `timeout_ms: integer`
 - `zig_extract_decl`: required `file: string`, `target_file: string`, `start_line: integer`, `end_line: integer`; optional `apply: boolean`
-- `zig_failure_history`: optional `history: string`, `path: string`, `limit: integer`
 - `zig_file_owner`: required `file: string`
 - `zig_flamegraph`: required `format: string`, `input: string`, `output: string`; optional `title: string`, `subtitle: string`, `colors: string`, `width: integer`, `min_width: integer`, `hash: boolean`, `apply: boolean`
 - `zig_flamegraph_diff`: required `before: string`, `after: string`, `output: string`; optional `intermediate: string`, `title: string`, `subtitle: string`, `colors: string`, `width: integer`, `min_width: integer`, `hash: boolean`, `apply: boolean`
@@ -370,7 +369,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_test_events`: optional `text: string`, `command: string`, `file: string`, `filter: string`, `args: string`, `timeout_ms: integer`
 - `zig_test_failure_triage`: optional `text: string`, `file: string`, `filter: string`, `args: string`, `timeout_ms: integer`
 - `zig_test_fixture_inventory`: optional `path: string`, `limit: integer`
-- `zig_test_flake_history`: optional `history: string`, `path: string`, `limit: integer`
 - `zig_test_name_resolve`: optional `filters: string`, `limit: integer`
 - `zig_test_select`: optional `mode: string`, `files: string`, `symbols: string`, `diff: string`, `symbol: string`, `limit: integer`
 - `zig_test_timing`: required `text: string`
@@ -466,7 +464,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_tool_sequence_plan`: optional `goal: string`, `error: string`, `diff: string`, `changed_files: string`
 - `zigars_trust_report`: optional `include_clean_tree: boolean`, `timeout_ms: integer`
 - `zigars_validate_patch`: optional `mode: string`, `changed_files: string`, `stop_on_failure: boolean`, `timeout_ms: integer`
-- `zigars_validation_history`: optional `history: string`, `path: string`, `limit: integer`
+- `zigars_validation_history`: optional `view: string`, `history: string`, `path: string`, `limit: integer`
 - `zigars_validation_plan`: optional `changed_files: string`, `diff: string`, `goal: string`, `mode: string`, `include_semantic: boolean`
 - `zigars_validation_run`: optional `changed_files: string`, `diff: string`, `goal: string`, `mode: string`, `include_semantic: boolean`, `stop_on_failure: boolean`, `apply: boolean`, `output: string`, `timeout_ms: integer`
 - `zigars_workspace_select`: required `workspace_id: string`; optional `apply: boolean`
@@ -553,7 +551,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_error_sets`: `pure_analysis` read-only analysis
 - `zig_explain_errors`: `dynamic_command` runtime-dependent backend plan
 - `zig_extract_decl`: `apply_gated_mutation` preview/apply mutation
-- `zig_failure_history`: `pure_analysis` read-only analysis
 - `zig_file_owner`: `pure_analysis` read-only analysis
 - `zig_flamegraph`: `workspace_artifact` explicit workspace artifact
 - `zig_flamegraph_diff`: `workspace_artifact` explicit workspace artifact
@@ -641,7 +638,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_test_events`: `dynamic_command` runtime-dependent backend plan
 - `zig_test_failure_triage`: `dynamic_command` runtime-dependent backend plan
 - `zig_test_fixture_inventory`: `dynamic_command` runtime-dependent backend plan
-- `zig_test_flake_history`: `pure_analysis` read-only analysis
 - `zig_test_name_resolve`: `dynamic_command` runtime-dependent backend plan
 - `zig_test_select`: `dynamic_command` runtime-dependent backend plan
 - `zig_test_timing`: `pure_analysis` read-only analysis

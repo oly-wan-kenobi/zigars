@@ -168,6 +168,23 @@ const cases = [_]Case{
     .{ .id = .zigars_impact, .args = "{\"mode\":\"blast\"}", .expect_error = true, .checks = &.{
         .{ "field", "mode" },
     } },
+    .{ .id = .zigars_validation_history, .args = "{\"history\":\"{\\\"ok\\\":true}\\n\"}", .checks = &.{
+        .{ "kind", "zigars_validation_history" },
+        .{ "view", "runs" },
+        .{ "history_available", "true" },
+    } },
+    .{ .id = .zigars_validation_history, .args = "{\"view\":\"failures\",\"history\":\"{\\\"ok\\\":true}\\n\"}", .checks = &.{
+        .{ "kind", "zigars_validation_history" },
+        .{ "view", "failures" },
+    } },
+    .{ .id = .zigars_validation_history, .args = "{\"view\":\"flakes\"}", .checks = &.{
+        .{ "kind", "zigars_validation_history" },
+        .{ "view", "flakes" },
+        .{ "confidence", "low" },
+    } },
+    .{ .id = .zigars_validation_history, .args = "{\"view\":\"timeline\"}", .expect_error = true, .checks = &.{
+        .{ "field", "view" },
+    } },
     // The fixture's zig path does not exist, so the job fails to spawn; the
     // result still reports the job, the selector echo, and the events page.
     .{ .id = .zigars_job_start, .args = "{\"command\":\"fmt-check\",\"file\":\"src/root.zig\",\"include_events\":true}", .checks = &.{
@@ -236,6 +253,7 @@ test "merged tool selector arguments are advertised enums" {
         .{ .zig_test_discover, "engine", null },
         .{ .zig_test_select, "mode", null },
         .{ .zigars_impact, "mode", "semantic" },
+        .{ .zigars_validation_history, "view", "runs" },
     };
     for (selectors) |selector| {
         const meta = manifest.entryFor(selector[0]).meta;

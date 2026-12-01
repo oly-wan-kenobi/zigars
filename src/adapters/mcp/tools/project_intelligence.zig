@@ -204,17 +204,10 @@ pub fn zigTestTiming(allocator: std.mem.Allocator, _: app_context.ProjectIntelli
 
 /// Handles MCP `zigars_validation_history` requests by delegating to app logic and shaping owned results/errors.
 pub fn zigarsValidationHistory(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return historyTool(allocator, context, args, "zigars_validation_history", .runs);
-}
-
-/// Handles MCP `zig_test_flake_history` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigTestFlakeHistory(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return historyTool(allocator, context, args, "zig_test_flake_history", .flakes);
-}
-
-/// Handles MCP `zig_failure_history` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigFailureHistory(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return historyTool(allocator, context, args, "zig_failure_history", .failures);
+    const view_name = argString(args, "view") orelse "runs";
+    const view = std.meta.stringToEnum(workflows.HistoryView, view_name) orelse
+        return mcp_errors.invalidArgument(allocator, "zigars_validation_history", "view", "one of runs, failures, flakes", view_name, "Set view to runs (last and last-good runs), failures (recurring failure groups), or flakes (flake candidates), or omit it.");
+    return historyTool(allocator, context, args, "zigars_validation_history", view);
 }
 
 /// Invokes the project-intelligence history workflow.

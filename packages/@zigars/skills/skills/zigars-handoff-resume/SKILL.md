@@ -17,9 +17,10 @@ workspace.
 1. Snapshot the current session with `zigars_session_snapshot`: goal, changed
    files, validation status, profile state, workspace facts. Treat the snapshot
    as a hint, not a lock.
-2. Summarize retained evidence with `zigars_validation_history`,
-   `zig_test_flake_history`, and `zig_failure_history`. These are summaries of
-   supplied or zigars-written JSONL, not a CI database.
+2. Summarize retained evidence with `zigars_validation_history`: the default
+   `view: "runs"`, then `view: "failures"` and `view: "flakes"` for recurring
+   failures and flake candidates. These are summaries of supplied or
+   zigars-written JSONL, not a CI database.
 3. Bundle the handoff with `zigars_handoff_pack` so a new client can read
    workspace facts and recommended next steps without re-running discovery.
 4. Plan the resume sequence with `zigars_tool_sequence_plan` for the current

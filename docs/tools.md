@@ -401,10 +401,11 @@ command vocabulary as runtime jobs and reports argv, cwd, timeout, stdout/stderr
 tails, diagnostic summaries, test failures, timing rows, confidence, and
 limitations.
 
-`zigars_validation_history`, `zig_test_flake_history`, and
-`zig_failure_history` read supplied history text or workspace-local JSONL
-history and summarize last runs, recurring failure fingerprints, slow phases,
-and history availability. They are workflow memory over observed records, not a
+`zigars_validation_history` reads supplied history text or workspace-local
+JSONL history and summarizes it as `view: "runs"` (default: last runs and a
+failure summary), `view: "failures"` (recurring failure fingerprints), or
+`view: "flakes"` (flake candidates with a confidence level), with history
+availability. They are workflow memory over observed records, not a
 replacement for CI logs.
 
 `zigars_session_snapshot` and `zigars_handoff_pack` package current goal,

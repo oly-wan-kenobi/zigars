@@ -295,8 +295,6 @@ pub fn handlerFor(id: manifest.ToolId) HandlerRef {
         .zig_test_events => .{ .module = .validation_workflows, .name = "zigTestEvents" },
         .zig_test_timing => .{ .module = .validation_workflows, .name = "zigTestTiming" },
         .zigars_validation_history => .{ .module = .validation_workflows, .name = "zigarsValidationHistory" },
-        .zig_test_flake_history => .{ .module = .validation_workflows, .name = "zigTestFlakeHistory" },
-        .zig_failure_history => .{ .module = .validation_workflows, .name = "zigFailureHistory" },
         .zigars_session_snapshot => .{ .module = .validation_workflows, .name = "zigarsSessionSnapshot" },
         .zigars_handoff_pack => .{ .module = .validation_workflows, .name = "zigarsHandoffPack" },
         .zigars_decision_record => .{ .module = .validation_workflows, .name = "zigarsDecisionRecord" },

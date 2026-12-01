@@ -23,8 +23,8 @@ pub fn run(allocator: std.mem.Allocator, io: Io, port: u16, expected: JsonValue,
     try assertToolPaths(allocator, io, port, 106, "zig_test_events", "{\"text\":\"1/1 test.foo...FAIL (TestExpectedEqual) 12ms\\n\"}", expected, "test_events_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 107, "zig_test_timing", "{\"text\":\"1/1 test.foo...PASS 12ms\\n\"}", expected, "test_timing_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 108, "zigars_validation_history", "{}", expected, "validation_history_paths", scenario_count);
-    try assertToolPaths(allocator, io, port, 109, "zig_test_flake_history", "{}", expected, "flake_history_paths", scenario_count);
-    try assertToolPaths(allocator, io, port, 110, "zig_failure_history", "{}", expected, "failure_history_paths", scenario_count);
+    try assertToolPaths(allocator, io, port, 109, "zigars_validation_history", "{\"view\":\"flakes\"}", expected, "flake_history_paths", scenario_count);
+    try assertToolPaths(allocator, io, port, 110, "zigars_validation_history", "{\"view\":\"failures\"}", expected, "failure_history_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 111, "zigars_session_snapshot", "{\"goal\":\"handoff validation\",\"changed_files\":\"src/main.zig\"}", expected, "session_snapshot_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 112, "zigars_handoff_pack", "{\"goal\":\"handoff validation\",\"changed_files\":\"src/main.zig\"}", expected, "handoff_pack_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 113, "zigars_decision_record", "{\"title\":\"Use apply gates\",\"decision\":\"Writes require apply=true\",\"apply\":false}", expected, "decision_record_paths", scenario_count);

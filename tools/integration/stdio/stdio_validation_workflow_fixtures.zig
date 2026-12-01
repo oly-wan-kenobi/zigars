@@ -50,13 +50,15 @@ pub fn run(client: anytype) !void {
     try client.expectPathString(validation_history, "kind", "zigars_validation_history");
     try client.expectPathJson(validation_history, "run_count", .{ .integer = 0 });
 
-    const flake_history = try client.callTool("zig_test_flake_history", "{}");
+    const flake_history = try client.callTool("zigars_validation_history", "{\"view\":\"flakes\"}");
     defer client.allocator.free(flake_history);
-    try client.expectPathString(flake_history, "kind", "zig_test_flake_history");
+    try client.expectPathString(flake_history, "kind", "zigars_validation_history");
+    try client.expectPathString(flake_history, "view", "flakes");
 
-    const failure_history = try client.callTool("zig_failure_history", "{}");
+    const failure_history = try client.callTool("zigars_validation_history", "{\"view\":\"failures\"}");
     defer client.allocator.free(failure_history);
-    try client.expectPathString(failure_history, "kind", "zig_failure_history");
+    try client.expectPathString(failure_history, "kind", "zigars_validation_history");
+    try client.expectPathString(failure_history, "view", "failures");
 
     const session_snapshot = try client.callTool("zigars_session_snapshot", "{\"goal\":\"handoff validation\",\"changed_files\":\"src/main.zig\"}");
     defer client.allocator.free(session_snapshot);
