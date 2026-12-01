@@ -4,7 +4,16 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { sha256 } from "../src/checksums";
-import { assertContainedRegularFile, installZigars, isContainedWithin, userCacheRoot, verifiedCachedExecutable } from "../src/install";
+import {
+  DEFAULT_DOWNLOAD_TIMEOUTS,
+  assertContainedRegularFile,
+  installZigars,
+  isContainedWithin,
+  resolveDownloadTimeouts,
+  tarCommand,
+  userCacheRoot,
+  verifiedCachedExecutable,
+} from "../src/install";
 import { resolveHostTarget } from "../src/targets";
 
 const target = resolveHostTarget({ platform: "linux", arch: "x64" });
@@ -433,4 +442,182 @@ test("userCacheRoot ignores relative cache env paths and warns on stderr", () =>
   assert.equal(warnings.length, 2);
   assert.match(warnings[0], /ZIGARS_MCP_CACHE_DIR must be an absolute path/);
   assert.match(warnings[1], /XDG_CACHE_HOME must be an absolute path/);
+});
+
+function writeExecutable(destination: string, name = "zigars") {
+  fs.mkdirSync(destination, { recursive: true });
+  fs.writeFileSync(path.join(destination, name), "executable");
+  return { status: 0, stderr: "" };
+}
+
+test("tarCommand uses the absolute System32 tar.exe on Windows and PATH tar elsewhere", () => {
+  assert.equal(tarCommand("linux", {}), "tar");
+  assert.equal(tarCommand("darwin", { SystemRoot: "D:\\Windows" }), "tar");
+  assert.equal(tarCommand("win32", { SystemRoot: "D:\\Windows" }), "D:\\Windows\\System32\\tar.exe");
+  assert.equal(tarCommand("win32", { windir: "E:\\WINNT" }), "E:\\WINNT\\System32\\tar.exe");
+  // Missing, relative, drive-relative, and UNC roots never let a bare or
+  // attacker-chosen tar run; they fall back to the default system root.
+  for (const env of [{}, { SystemRoot: "Windows" }, { SystemRoot: "C:Windows" }, { SystemRoot: "\\\\server\\share" }]) {
+    assert.equal(tarCommand("win32", env), "C:\\Windows\\System32\\tar.exe");
+  }
+});
+
+test("extracts with absolute System32 tar on Windows from inside the private temp dir", async () => {
+  await withTempDir(async (cacheRoot) => {
+    const winTarget = resolveHostTarget({ platform: "win32", arch: "x64" });
+    const archive = Buffer.from("archive bytes");
+    let tarCall: { command: string; cwd: unknown; destination: string } | undefined;
+    const executablePath = await installZigars(winTarget, {
+      version: "0.2.0",
+      cacheRoot,
+      env: { SystemRoot: "C:\\Windows" },
+      fetch: async (url) => {
+        if (url.endsWith("zigars-checksums.txt")) {
+          return response(`${sha256(archive)}  ${winTarget.archiveName}\n`);
+        }
+        return response(archive);
+      },
+      spawnSync: (command, args, options) => {
+        tarCall = { command, cwd: options.cwd, destination: args[3] };
+        assert.equal(options.shell, false);
+        return writeExecutable(args[3], "zigars.exe");
+      },
+    });
+
+    assert.ok(tarCall);
+    assert.equal(tarCall.command, "C:\\Windows\\System32\\tar.exe");
+    // cwd is the install temp root that holds the extraction dir, never the client's cwd.
+    assert.equal(tarCall.cwd, path.dirname(tarCall.destination));
+    assert.notEqual(tarCall.cwd, process.cwd());
+    assert.equal(path.basename(executablePath), "zigars.exe");
+  });
+});
+
+test("runs tar from the private temp dir on POSIX hosts", async () => {
+  await withTempDir(async (cacheRoot) => {
+    const archive = Buffer.from("archive bytes");
+    let cwd: unknown;
+    await installZigars(target, {
+      version: "0.2.0",
+      cacheRoot,
+      fetch: async (url) => (url.endsWith("zigars-checksums.txt")
+        ? response(`${sha256(archive)}  ${target.archiveName}\n`)
+        : response(archive)),
+      spawnSync: (command, args, options) => {
+        assert.equal(command, "tar");
+        cwd = options.cwd;
+        return writeExecutable(args[3]);
+      },
+    });
+
+    assert.equal(typeof cwd, "string");
+    assert.equal(path.dirname(cwd as string), cacheRoot);
+    assert.match(path.basename(cwd as string), /^\.install-/);
+  });
+});
+
+test("passes an abort signal to every download and times out a stalled checksum fetch", async () => {
+  await withTempDir(async (cacheRoot) => {
+    const signals: (AbortSignal | undefined)[] = [];
+    const started = Date.now();
+    await assert.rejects(
+      () => installZigars(target, {
+        version: "0.2.0",
+        cacheRoot,
+        downloadTimeouts: { checksumMs: 25 },
+        fetch: (url, init) => {
+          signals.push(init?.signal);
+          // Honors the signal the way the global fetch does.
+          return new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+          });
+        },
+      }),
+      (error: Error & { code?: string }) => {
+        assert.equal(error.name, "InstallError");
+        assert.equal(error.code, "ERR_ZIGARS_DOWNLOAD_TIMEOUT");
+        assert.match(error.message, /Timed out after 25 ms downloading .*zigars-checksums\.txt/);
+        return true;
+      },
+    );
+    assert.equal(signals.length, 3, "each attempt gets its own timeout");
+    for (const signal of signals) {
+      assert.ok(signal instanceof AbortSignal);
+      assert.equal(signal.aborted, true);
+    }
+    assert.ok(Date.now() - started < 10_000);
+  });
+});
+
+test("times out a fetch implementation that ignores its abort signal", async () => {
+  await withTempDir(async (cacheRoot) => {
+    let attempts = 0;
+    await assert.rejects(
+      () => installZigars(target, {
+        version: "0.2.0",
+        cacheRoot,
+        downloadTimeouts: { checksumMs: 20 },
+        fetch: () => {
+          attempts += 1;
+          return new Promise(() => {});
+        },
+      }),
+      { name: "InstallError", code: "ERR_ZIGARS_DOWNLOAD_TIMEOUT" },
+    );
+    assert.equal(attempts, 3);
+  });
+});
+
+test("retries an archive whose body read stalls past the archive timeout", async () => {
+  await withTempDir(async (cacheRoot) => {
+    const archive = Buffer.from("archive bytes");
+    let archiveAttempts = 0;
+    const executablePath = await installZigars(target, {
+      version: "0.2.0",
+      cacheRoot,
+      downloadTimeouts: { archiveMs: 30 },
+      fetch: async (url) => {
+        if (url.endsWith("zigars-checksums.txt")) {
+          return response(`${sha256(archive)}  ${target.archiveName}\n`);
+        }
+        archiveAttempts += 1;
+        if (archiveAttempts === 1) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => "",
+            arrayBuffer: () => new Promise<ArrayBuffer>(() => {}),
+          };
+        }
+        return response(archive);
+      },
+      spawnSync: (command, args) => writeExecutable(args[3]),
+    });
+
+    assert.equal(archiveAttempts, 2);
+    assert.equal(await fs.promises.readFile(executablePath, "utf8"), "executable");
+  });
+});
+
+test("resolveDownloadTimeouts honors explicit limits, then the archive env override", () => {
+  assert.deepEqual(resolveDownloadTimeouts({}, {}), { ...DEFAULT_DOWNLOAD_TIMEOUTS });
+  assert.deepEqual(
+    resolveDownloadTimeouts({}, { ZIGARS_MCP_DOWNLOAD_TIMEOUT_MS: "600000" }),
+    { checksumMs: DEFAULT_DOWNLOAD_TIMEOUTS.checksumMs, archiveMs: 600_000 },
+  );
+  assert.deepEqual(
+    resolveDownloadTimeouts({ archiveMs: 5, checksumMs: 7 }, { ZIGARS_MCP_DOWNLOAD_TIMEOUT_MS: "600000" }),
+    { checksumMs: 7, archiveMs: 5 },
+  );
+
+  const warnings: string[] = [];
+  const stderr = { write: (chunk: string | Uint8Array) => { warnings.push(chunk.toString()); return true; } };
+  for (const bad of ["0", "-5", "1.5", "soon", "99999999999999999999"]) {
+    assert.deepEqual(
+      resolveDownloadTimeouts({}, { ZIGARS_MCP_DOWNLOAD_TIMEOUT_MS: bad }, stderr),
+      { ...DEFAULT_DOWNLOAD_TIMEOUTS },
+    );
+  }
+  assert.equal(warnings.length, 5);
+  assert.match(warnings[0], /ZIGARS_MCP_DOWNLOAD_TIMEOUT_MS must be a positive integer/);
 });
