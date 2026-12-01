@@ -599,6 +599,17 @@ test("retries an archive whose body read stalls past the archive timeout", async
   });
 });
 
+// The README states the per-attempt download deadlines; keep it in step
+// with DEFAULT_DOWNLOAD_TIMEOUTS. The README ships in the package, so this
+// runs inside and outside a repository checkout.
+test("README states the default download deadlines", () => {
+  const readme = fs.readFileSync(path.resolve(process.cwd(), "README.md"), "utf8").replace(/\s+/g, " ");
+  const checksumSeconds = DEFAULT_DOWNLOAD_TIMEOUTS.checksumMs / 1000;
+  const archiveSeconds = DEFAULT_DOWNLOAD_TIMEOUTS.archiveMs / 1000;
+  const sentence = `${checksumSeconds} seconds for \`zigars-checksums.txt\` and ${archiveSeconds} seconds for the archive`;
+  assert.ok(readme.includes(sentence), `README.md must say: ${sentence}`);
+});
+
 test("resolveDownloadTimeouts honors explicit limits, then the archive env override", () => {
   assert.deepEqual(resolveDownloadTimeouts({}, {}), { ...DEFAULT_DOWNLOAD_TIMEOUTS });
   assert.deepEqual(

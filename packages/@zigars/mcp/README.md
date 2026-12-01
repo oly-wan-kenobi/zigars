@@ -340,7 +340,7 @@ Startup sequence:
 | 7 | Execute the cached binary with `shell:false`. |
 
 Each download attempt has a deadline: 30 seconds for `zigars-checksums.txt` and
-180 seconds for the archive, covering both the request and the body. A failed or
+300 seconds for the archive, covering both the request and the body. A failed or
 timed-out attempt is retried up to three times in total. Set
 `ZIGARS_MCP_DOWNLOAD_TIMEOUT_MS` to a positive number of milliseconds to give
 the archive download more time on a slow link.
