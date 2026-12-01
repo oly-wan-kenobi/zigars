@@ -1,12 +1,204 @@
 # Changelog
 
-## Unreleased
+## Unreleased (planned 0.3.0)
 
-Breaking tool-surface change: overlapping static-analysis, lint, semantic, and
-test tools were merged into tools that take a `mode`, `engine`, or `format`
-argument, and stub tools that could never return real data were removed. See
-[docs/tool-migration.md](docs/tool-migration.md) for every old call and its
-replacement.
+Everything on the integration branch since `v0.2.0`. Package versions are
+still `0.2.0`; they are bumped when 0.3.0 is cut. This release changes the
+MCP tool surface, the default tool profile, the toolchain used to build
+zigars, and several security defaults, so read the upgrade notes first.
+
+### Upgrade notes (breaking)
+
+- **Tool ids.** The manifest shrinks from 316 tools at 0.2.0 to 260.
+  Overlapping tools were merged into selector-driven tools and stub tools
+  were removed; every retired id is listed with its replacement call in
+  [docs/tool-migration.md](docs/tool-migration.md). A `tools/call` for a
+  retired id fails with "Tool not found" and carries `retired_tool`,
+  `replacement`, `replacement_arguments`, and `note` in `error.data`;
+  `zigars_tool_call` answers a retired name with a `retired_tool` argument
+  error with the same fields.
+- **Default profile.** Without `--profile`, zigars now registers the `core`
+  profile: 75 tools, about 68 KB of `tools/list` (build, test, check,
+  formatting and edits, ZLS, docs, and agent workflows). `--profile standard`
+  (142 tools) adds static analysis, lint, public API, CI-report, and trust
+  tools; `--profile full` registers all 262. Every profile registers
+  `zigars_tool_search`, which finds any tool with its schema and the smallest
+  profile that registers it, and `zigars_tool_call`, which runs read-only
+  tools the profile does not register.
+- **Building zigars needs Zig 0.17.1** (`minimum_zig_version` 0.17.0).
+  zigars still drives projects on Zig 0.16.x and 0.17.x through
+  `--zig-path`; pair ZLS by major.minor (ZLS 0.17.0 with Zig 0.17.x, ZLS
+  0.16.1 with Zig 0.16.x).
+- **Spawned commands get an allowlisted environment** (PATH, HOME, locale,
+  temp and cache directories, `ZIG_*`, and a few platform variables) instead
+  of the whole server environment. `--inherit-env` restores full inheritance
+  for zigars-managed commands; `zig_profile_run` always uses the allowlist.
+- **Only server-configured executables run.** Optional backends come from
+  `--backend-path <name>=<path>` (or PATH by name), extra Zig toolchains for
+  `zig_matrix_check` from `--extra-zig-path`, and per-call path arguments
+  such as `lldb_path` must equal the configured path. argv is spawned
+  verbatim; zigars no longer re-launches non-executable `#!` files through
+  their interpreter.
+- **Workspace scope.** The server refuses to start on a filesystem root, the
+  home directory, or a directory that contains it. `--allow-broad-workspace`
+  lifts the home-directory refusal only. The MCPB bundle no longer defaults
+  the workspace to `${HOME}`; it is required, and the bundle gains
+  `zig_path` and `profile` settings.
+- **Forwarded zig flags.** Every tool that forwards `args` to zig rejects
+  flags that escape the workspace or replace the toolchain, build logic, or
+  test executor (`--prefix`, `--cache-dir`, `--zig-lib-dir`, `--build-file`,
+  `--test-cmd`, `--sysroot`, and similar), the `--listen` compiler server,
+  and the build web interface (`--webui`, bare `--fuzz`, `--time-report`).
+- **Writes.** `zig_zon_dep_sync` runs `zig fetch` only with `apply=true` (the
+  preview returns the planned command) and refuses `file://` URLs. Artifact
+  writers cannot overwrite protected source files (Zig, ZON, and C-family
+  sources outside `.zigars-cache/` and `zig-out/`, and anything under
+  `.git/`), and `zig_flamegraph`, `zig_flamegraph_diff`, and
+  `zig_analysis_graphs` write elsewhere than `.zigars-cache/` or `zig-out/`
+  only with `apply=true`.
+- **Schemas and validation.** Input schemas are closed
+  (`additionalProperties: false`), every declared JSON type is enforced
+  exactly, and list arguments (`edits`, `files`, `symbols`, `changed_files`,
+  lint findings, and others) are JSON arrays; the old string forms are still
+  accepted where they were before.
+- **`initialize` and resources.** The trust manifest link moved from a
+  top-level `zigars` field to `_meta["dev.zigars/trustManifest"]`. Resource
+  and template `name`s are identifiers (`trust-manifest`, `jobs`, ...) with
+  the old display names as `title`. Every `listChanged` flag is `false`.
+
+### Before this cycle's integration branch (20 commits on `main`)
+
+- Removed the `*_elicit` compatibility aliases of the setup, profile, and
+  backend guidance tools (breaking, eb3485d).
+- Merged the seven `*_json` docs and analysis twins into their text tools
+  with `output_format: "text" | "json"` (breaking, d3c3f2b).
+- Merged the read-only coverage map, diff, and budget tools into
+  `zig_coverage` with `mode` (breaking, 38a2cc2).
+- Bounded consecutive ZLS restart failures so a broken ZLS no longer
+  respawns forever.
+- Added the skill tool-reference drift gate, `QUICKSTART.md`,
+  `docs/INDEX.md`, the skills inventory, a release-asset verification gate
+  before `npm publish`, and a Windows release gate.
+- Fixed buffered nested inbound requests during protocol helper waits,
+  transport-frame leaks, leak and double-free paths in domain parsing and
+  ZLS responses, and dropped `$schema` from output schemas.
+- npm shim: reuse the verified cache, install atomically, retry transient
+  download failures, and parse flags correctly.
+- `--port 0` is rejected; split the validation, static-analysis, and lint
+  modules into focused files.
+
+### Bugs and security on Zig 0.16 (Phase 1)
+
+The Gate 1 merge (8d1c55b) with its follow-up fixes, ending at 116ae08, was
+verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
+
+- Spawned commands: allowlisted environment, argv spawned verbatim, the
+  whole process tree terminated on timeout, cancel, and output limit, and
+  timeouts and cancellation kept in force after a command closes its output.
+- Long-running tools (build, test, translate-c, validation runs, and
+  others) default to a 5-minute timeout; `timeout_ms` is capped at 1 hour.
+- Security fixes listed in the upgrade notes: configured-only backends,
+  forwarded-flag denylist, apply-gated `zig fetch`, artifact output
+  confinement, broad-workspace refusal, and symlink-safe sandboxed reads
+  (files are opened through a verified parent without following symlinks).
+- `structuredContent` conforms to every declared `outputSchema`, so SDK
+  clients that validate results no longer reject static-analysis calls.
+- stdio stays responsive (ping, tools/list) while a cancellable tool runs.
+- The HTTP transport follows Streamable HTTP 2025-11-25: 202 for
+  notifications and responses, per-session `Mcp-Session-Id` with DELETE,
+  per-session lifecycle and log level, and a request gate so one client
+  cannot wedge another.
+- File resource templates are `zigars://file/{+path}/...` (RFC 6570
+  reserved expansion) and the path is decoded once, so SDK-built URIs
+  resolve; task timestamps are ISO 8601, task-augmented tool calls are no
+  longer advertised, and `resources/read` allocations use a per-request
+  arena.
+- `zig_zon_dep_sync` writes the bare hash `zig fetch` prints.
+- HTTP smoke and stdio fixtures fail on server leak reports.
+
+### Zig 0.17 and the toolchain support window
+
+- zigars builds with Zig 0.17.1 and drives Zig 0.16.x and 0.17.x projects.
+  The backend catalog, `zig_zls_match_check`, `zig_toolchain_resolve`, and
+  the env pack report the Zig/ZLS release pairing, and zigars hands the
+  configured Zig to ZLS as `zig_exe_path`.
+- Parser-backed results report a parser/toolchain version mismatch;
+  `-Doptimize` hints use the project's Zig release spelling.
+- Bundled builtin and language-reference data is keyed by Zig release, and
+  `zig_io_migration_scan` gains a Zig 0.16 to 0.17 table.
+- `zig_build_graph`, `zig_build_targets`, and `zig_build_options` read
+  `zig build --print-configuration` when the project's Zig supports it, with
+  the `build.zig` text scan as fallback.
+- CI pins ZLS 0.17.0 and 0.16.1 and runs a support-window conformance lane.
+- The JSON-RPC serializer escapes every string it writes.
+
+### Vendored protocol module
+
+- The subset of `mcp.zig` 0.0.5 that zigars uses is vendored under
+  `src/adapters/mcp/protocol/` as the `mcp` module (MIT notice kept), so
+  `build.zig.zon` has no dependencies and the Zig 0.17 port is not blocked
+  by the upstream build script. Wire bytes are unchanged.
+
+### Tool surface and metadata
+
+- Tool merges, each with a selector argument that the result echoes:
+  `zig_imports` (`mode`), `zig_decl_summary` (`engine`, `public_only`),
+  `zig_test_discover` (`engine`), `zig_test_select` and `zigars_impact`
+  (`mode`), `zig_api_check` (`mode`), `zig_semantic_index_build`
+  (`refresh`, `engine`), `zig_zlint` and `zig_zwanzig` (`format`),
+  `zigars_validation_history` (`view`), `zig_panic_trace_analyze` (`mode`),
+  `zig_std_item` and `zig_lang_ref_search` (`mode`),
+  `zigars_setup_guidance` and `zigars_agent_guide` (`topic`),
+  `zigars_capabilities` and `zigars_metrics` (`view`), `zigars_next_action`
+  (`mode`), `zigars_project_profile` (`mode`), `zigars_job_start`
+  (`include_events`), and more; see
+  [docs/tool-migration.md](docs/tool-migration.md).
+- Removed stubs that never returned real data: `zig_code_action_batch` and
+  the `zig_pkg_*` registry tools. `zig_code_action_apply` is renamed
+  `zig_code_action_preview` because it never wrote source.
+- Every tool has a human-readable `title`, and every argument a real
+  description with enums, defaults, and bounds where they apply;
+  `tools/list` publishes the full JSON Schema the manifest builds.
+- Annotations are derived from risk metadata: `openWorldHint` is set for
+  tools that run project code, caller commands, or network fetches; ZLS read
+  requests are read-only and non-destructive; session-state tools are not
+  destructive; idempotency is declared per tool.
+
+### Protocol hygiene
+
+- `notifications/progress` during long command-backed tool calls over stdio
+  when the call carries a `progressToken` (about every 2 s, with the command
+  and its output line counts).
+- Capabilities match behavior: `logging` is real over stdio
+  (`notifications/message` at or above `logging/setLevel`), and
+  `resources/subscribe` covers `zigars://jobs`, `zigars://run/events`, and
+  `zigars://metrics`. The HTTP transport, which has no SSE stream, advertises
+  neither.
+- Vendor data lives in `_meta`; patch-session elicitations use form mode;
+  `serverInfo` carries an icon; the `initialize` instructions cover first
+  calls, profiles, tool search, apply gating, evidence labels, and supported
+  toolchains.
+- Read-only tool calls start on one of two side workers instead of waiting
+  behind a running command-backed call.
+
+### Distribution and CI
+
+- npm shim: bounded download deadlines (`ZIGARS_MCP_DOWNLOAD_TIMEOUT_MS`),
+  the Windows system `tar.exe` by absolute path, signal forwarding to the
+  server, and the full set of value-taking flags.
+- MCP Registry `server.json` for the npm launcher (not yet published).
+- Release workflow split into read-only build, attest, release, and publish
+  jobs, with an SPDX SBOM, attestations for every archive, bundle, checksum
+  file, and the SBOM, and npm trusted publishing via OIDC.
+- The skills package's Claude Code plugin and Gemini CLI extension start the
+  zigars MCP server for the open project with the `core` profile.
+- Dependabot, CodeQL, and OpenSSF Scorecard workflows; unpersisted checkout
+  credentials everywhere; an expanded `SECURITY.md`.
+- New private `packages/@zigars/contract-tests`: MCP SDK contract checks
+  (default and full `tools/list`, every `outputSchema` tool, liveness during
+  a slow build, cancellation, leak-free resource reads, resource templates,
+  and the SDK v2 client) and the official conformance scenarios against one
+  HTTP server, run in CI.
 
 ## 0.2.0 - 2026-05-19
 
