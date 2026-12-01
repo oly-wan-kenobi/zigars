@@ -4,6 +4,8 @@ const std = @import("std");
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
 const docs_domain = @import("../../../domain/release/docs_index.zig");
+const parser_toolchain = @import("../../../domain/zig/parser_toolchain.zig");
+const toolchain_awareness = @import("../static_analysis/toolchain_awareness.zig");
 
 /// Default docs index limit used when the caller omits an explicit value.
 pub const default_docs_index_limit: usize = 200;
@@ -65,16 +67,18 @@ const OwnedTextFiles = struct {
     }
 };
 
-/// Lists Zig builtin functions for the active toolchain, recording source-drift
-/// status when the installed BuiltinFn.zig is available. Returns an
-/// allocator-owned result the caller must deinit.
+/// Lists the Zig builtins of the project's toolchain: the names in the
+/// installed std/zig/BuiltinFn.zig when readable, else the bundled catalog of
+/// the Zig release selected from the project version, with drift status
+/// between the two. Returns an allocator-owned result the caller must deinit.
 pub fn builtinList(allocator: std.mem.Allocator, context: app_context.ReleaseDocsContext) Error!docs_domain.BuiltinListResult {
     const input = try builtinIndexInput(allocator, context);
-    return docs_domain.builtinList(input);
+    return docs_domain.builtinList(allocator, input) catch return error.OutOfMemory;
 }
 
-/// Looks up builtin-function docs matching `query` (limit floored at 1). Returns
-/// an allocator-owned result the caller must deinit.
+/// Looks up builtin-function docs matching `query` (limit floored at 1) in the
+/// same name set as `builtinList`. Returns an allocator-owned result the
+/// caller must deinit.
 pub fn builtinDoc(allocator: std.mem.Allocator, context: app_context.ReleaseDocsContext, query: []const u8, limit: usize) Error!docs_domain.BuiltinDocResult {
     const input = try builtinIndexInput(allocator, context);
     return docs_domain.builtinDoc(allocator, query, @max(limit, 1), input) catch return error.OutOfMemory;
@@ -113,14 +117,19 @@ pub fn stdItem(allocator: std.mem.Allocator, context: app_context.ReleaseDocsCon
 }
 
 /// Searches the Zig language reference for `query`. Probes known candidate paths
-/// under the toolchain lib dir; the first that reads and looks like langref is
-/// parsed (installed result), otherwise it falls back to the bundled langref with
-/// a fallback_reason and probe tallies. Returns an allocator-owned result the
-/// caller must deinit; limit is floored at 1.
+/// relative to the toolchain lib dir (including `../doc/langref.html`, where
+/// official release archives install it); the first that reads and looks like
+/// langref is parsed (installed result, versioned with the project toolchain),
+/// otherwise it falls back to the bundled langref of the Zig release selected
+/// from the project version, with a fallback_reason and probe tallies. Returns
+/// an allocator-owned result the caller must deinit; limit is floored at 1.
 pub fn langrefSearch(allocator: std.mem.Allocator, context: app_context.ReleaseDocsContext, query: []const u8, limit: usize) Error!docs_domain.LangrefSearchResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const lib_dir = try envValue(allocator, context, "lib_dir", "release_docs.langref");
     defer lib_dir.deinit(allocator);
+    const project = try projectVersion(allocator, context, "release_docs.langref_version");
+    defer project.deinit(allocator);
+    const release_context = docs_domain.ReleaseContext.forVersion(project.version, project.source);
     var probe: docs_domain.LangrefProbe = .{};
     for (docs_domain.langref_candidates) |rel| {
         probe.candidates_checked += 1;
@@ -144,7 +153,7 @@ pub fn langrefSearch(allocator: std.mem.Allocator, context: app_context.ReleaseD
                 .max_bytes = docs_domain.langref_html_read_limit,
                 .provenance = "release_docs.langref_read",
             }) catch {
-                return docs_domain.langrefBundled(allocator, query, @max(limit, 1), .{
+                return docs_domain.langrefBundled(allocator, query, @max(limit, 1), release_context, .{
                     .installed_doc_available = true,
                     .candidate_count = probe.candidates_checked,
                     .skipped_candidate_count = probe.skippedCandidates(),
@@ -155,11 +164,11 @@ pub fn langrefSearch(allocator: std.mem.Allocator, context: app_context.ReleaseD
                 }) catch return error.OutOfMemory;
             };
             defer full.deinit(allocator);
-            return docs_domain.langrefInstalled(allocator, path, full.bytes, query, @max(limit, 1), probe) catch return error.OutOfMemory;
+            return docs_domain.langrefInstalled(allocator, path, full.bytes, query, @max(limit, 1), probe, release_context) catch return error.OutOfMemory;
         }
         probe.rejected_candidates += 1;
     }
-    return docs_domain.langrefBundled(allocator, query, @max(limit, 1), .{
+    return docs_domain.langrefBundled(allocator, query, @max(limit, 1), release_context, .{
         .candidate_count = probe.candidates_checked,
         .skipped_candidate_count = probe.skippedCandidates(),
         .rejected_candidate_count = probe.rejected_candidates,
@@ -219,48 +228,71 @@ pub fn readmeCommandCheck(allocator: std.mem.Allocator, context: app_context.Rel
     return docs_domain.readmeCommandCheck(allocator, input.source_kind, input.path, input.bytes, @max(limit, 1)) catch return error.OutOfMemory;
 }
 
-/// Assembles the input for the builtin-functions index: the toolchain version
-/// plus, when discoverable, the installed BuiltinFn.zig source (for drift
-/// detection). Missing version/source degrade gracefully to a bundled index.
+/// Assembles the input for the builtin-functions index: the project version
+/// (`zig env` of the configured Zig, else the cached `zig version` or the
+/// build.zig.zon minimum) and, when discoverable, the installed
+/// BuiltinFn.zig source. Missing version or source degrade gracefully to the
+/// bundled catalog of the newest or selected release.
 fn builtinIndexInput(allocator: std.mem.Allocator, context: app_context.ReleaseDocsContext) Error!docs_domain.BuiltinIndexInput {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const version = envValue(allocator, context, "version", "release_docs.builtin_version") catch null;
-    errdefer if (version) |value| value.deinit(allocator);
+    const project = try projectVersion(allocator, context, "release_docs.builtin_version");
+    defer project.deinit(allocator);
     const std_dir = envValue(allocator, context, "std_dir", "release_docs.builtin_source") catch null;
     defer if (std_dir) |value| value.deinit(allocator);
     var source_path: ?[]u8 = null;
-    var source_bytes: ?[]const u8 = null;
+    defer if (source_path) |path| allocator.free(path);
+    var read: ?ports.DocsReadResult = null;
+    defer if (read) |value| value.deinit(allocator);
     if (std_dir) |dir| {
         // Docs-scanner port paths are `/`-separated on every platform.
         source_path = std.fmt.allocPrint(allocator, "{s}/zig/BuiltinFn.zig", .{dir.value}) catch return error.OutOfMemory;
-        if (source_path) |path| {
-            defer allocator.free(path);
-            const read = context.docs_scanner.readAbsolute(allocator, .{
-                .path = path,
-                .max_bytes = docs_domain.std_source_read_limit,
-                .provenance = "release_docs.builtin_source",
-            }) catch null;
-            if (read) |value| source_bytes = value.bytes;
-            defer if (read) |value| value.deinit(allocator);
-            const input = docs_domain.buildBuiltinIndexInput(
-                allocator,
-                if (version) |value| value.value else null,
-                path,
-                source_bytes,
-            ) catch return error.OutOfMemory;
-            if (version) |value| value.deinit(allocator);
-            return input;
-        }
+        read = context.docs_scanner.readAbsolute(allocator, .{
+            .path = source_path.?,
+            .max_bytes = docs_domain.std_source_read_limit,
+            .provenance = "release_docs.builtin_source",
+        }) catch null;
     }
-    defer if (source_path) |path| allocator.free(path);
-    const input = docs_domain.buildBuiltinIndexInput(
-        allocator,
-        if (version) |value| value.value else null,
-        source_path,
-        source_bytes,
-    ) catch return error.OutOfMemory;
-    if (version) |value| value.deinit(allocator);
-    return input;
+    const from_env = std.mem.eql(u8, project.source, "zig_env");
+    return docs_domain.buildBuiltinIndexInput(allocator, .{
+        .toolchain_version = if (from_env) project.version else null,
+        .fallback_version = if (from_env) null else project.version,
+        .fallback_version_source = project.source,
+        .active_source_path = source_path,
+        .active_source = if (read) |value| value.bytes else null,
+    }) catch return error.OutOfMemory;
+}
+
+/// The project Zig version for docs lookups and where it came from.
+const ProjectVersion = struct {
+    /// Owned by the caller's allocator when non-null.
+    version: ?[]u8 = null,
+    /// `zig_env`, `zig_version`, `build_zon_minimum`, or `none` (static).
+    source: []const u8 = "none",
+
+    fn deinit(self: ProjectVersion, allocator: std.mem.Allocator) void {
+        if (self.version) |version| allocator.free(version);
+    }
+};
+
+/// Resolves the project Zig version: `zig env` of the configured Zig first
+/// (the toolchain whose std and langref these tools read), then the cached
+/// `zig version` or build.zig.zon `minimum_zig_version` without spawning.
+fn projectVersion(allocator: std.mem.Allocator, context: app_context.ReleaseDocsContext, provenance: []const u8) Error!ProjectVersion {
+    if (envValue(allocator, context, "version", provenance)) |value| {
+        defer value.deinit(allocator);
+        return .{ .version = allocator.dupe(u8, value.value) catch return error.OutOfMemory, .source = "zig_env" };
+    } else |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {},
+    }
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const detection = toolchain_awareness.detect(arena.allocator(), toolchain_awareness.fromReleaseDocs(context)) catch return error.OutOfMemory;
+    const version = detection.assessment.project_version orelse return .{};
+    return .{
+        .version = allocator.dupe(u8, version) catch return error.OutOfMemory,
+        .source = parser_toolchain.sourceName(detection.assessment.source),
+    };
 }
 
 /// Reads a toolchain environment value (e.g. std_dir, lib_dir, version) through

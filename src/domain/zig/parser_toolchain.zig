@@ -24,6 +24,84 @@ pub const supported_window_text = "projects on Zig 0.16.x and 0.17.x";
 /// The cross-check command zigars runs with the project toolchain.
 pub const crosscheck_tool = "zig ast-check";
 
+/// A supported Zig minor release. Version-keyed data bundled with zigars
+/// (builtin catalog, langref fallback, migration tables) is keyed by these,
+/// one entry per `supported_minors` pair.
+pub const Release = enum {
+    @"0.16",
+    @"0.17",
+
+    /// Serialized release token (`0.16`, `0.17`).
+    pub fn text(self: Release) []const u8 {
+        return @tagName(self);
+    }
+};
+
+/// The newest bundled release; used when the project version is unknown.
+pub const newest_release: Release = .@"0.17";
+
+/// Every bundled release, oldest first.
+pub const bundled_releases = [_]Release{ .@"0.16", .@"0.17" };
+
+/// How a bundled release relates to the project's Zig version.
+pub const ReleaseMatch = enum {
+    /// The project release is a bundled release.
+    exact,
+    /// The project predates every bundled release; the oldest is used.
+    project_older_than_bundled,
+    /// The project is newer than every bundled release; the newest is used.
+    project_newer_than_bundled,
+    /// The project version is unknown or unparsable; the newest is used.
+    project_version_unknown,
+
+    /// Serialized match token.
+    pub fn text(self: ReleaseMatch) []const u8 {
+        return @tagName(self);
+    }
+};
+
+/// A bundled release chosen for a project version.
+pub const ReleaseSelection = struct {
+    release: Release,
+    match: ReleaseMatch,
+};
+
+/// Picks the bundled release for a project Zig version by major.minor: an
+/// exact release when bundled, otherwise the closest bundled release, and the
+/// newest one when the version is unknown.
+pub fn selectRelease(project_version: ?[]const u8) ReleaseSelection {
+    const unknown: ReleaseSelection = .{ .release = newest_release, .match = .project_version_unknown };
+    const minor = parseMajorMinor(project_version orelse return unknown) orelse return unknown;
+    for (bundled_releases) |release| {
+        const bundled = parseMajorMinor(release.text()).?;
+        if (bundled[0] == minor[0] and bundled[1] == minor[1]) return .{ .release = release, .match = .exact };
+    }
+    const oldest = parseMajorMinor(bundled_releases[0].text()).?;
+    if (minor[0] < oldest[0] or (minor[0] == oldest[0] and minor[1] < oldest[1])) {
+        return .{ .release = bundled_releases[0], .match = .project_older_than_bundled };
+    }
+    return .{ .release = newest_release, .match = .project_newer_than_bundled };
+}
+
+/// The bundled releases one piece of version-keyed data applies to.
+pub const ReleaseSpan = enum {
+    /// Every bundled release.
+    all,
+    /// Zig 0.16 only (removed or replaced in 0.17).
+    only_0_16,
+    /// Zig 0.17 and later.
+    since_0_17,
+
+    /// True when the data applies to `release`.
+    pub fn includes(self: ReleaseSpan, release: Release) bool {
+        return switch (self) {
+            .all => true,
+            .only_0_16 => release == .@"0.16",
+            .since_0_17 => release == .@"0.17",
+        };
+    }
+};
+
 /// Where the effective project Zig version came from.
 pub const VersionSource = enum {
     /// `zig version` of the configured Zig.

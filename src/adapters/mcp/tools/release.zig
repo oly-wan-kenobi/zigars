@@ -10,6 +10,8 @@ const release_drift = @import("../../../app/usecases/release/drift.zig");
 const support = @import("../../../app/usecases/usecase_support.zig");
 const toolchain_awareness = @import("../../../app/usecases/static_analysis/toolchain_awareness.zig");
 const docs_domain = @import("../../../domain/release/docs_index.zig");
+const builtin_catalog = @import("../../../domain/release/builtin_catalog.zig");
+const parser_toolchain = @import("../../../domain/zig/parser_toolchain.zig");
 const mcp_errors = @import("../errors.zig");
 const mcp_result = @import("../result.zig");
 
@@ -377,7 +379,7 @@ fn sourceValue(allocator: std.mem.Allocator, source: docs_domain.Source) !std.js
     try obj.put(allocator, "completeness", .{ .string = source.completeness.text() });
     if (source.version) |version| {
         try obj.put(allocator, "version", .{ .string = version });
-        try obj.put(allocator, "version_status", .{ .string = if (std.mem.eql(u8, version, "zigars-bundled")) "bundled" else "available" });
+        try obj.put(allocator, "version_status", .{ .string = if (source.bundled) "bundled" else "available" });
     } else {
         try obj.put(allocator, "version", .{ .string = "unavailable" });
         try obj.put(allocator, "version_status", .{ .string = "unavailable" });
@@ -408,14 +410,14 @@ fn putContractFields(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, sou
 fn builtinListValue(allocator: std.mem.Allocator, result: docs_domain.BuiltinListResult) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var items = std.json.Array.init(allocator);
-    for (docs_domain.builtins) |item| try items.append(try builtinItemValue(allocator, item, null));
+    for (result.items) |item| try items.append(try builtinItemValue(allocator, item, null));
     var obj = std.json.ObjectMap.empty;
-    try putContractFields(allocator, &obj, docs_domain.curatedBuiltinsSource(), .{
-        .result_count = docs_domain.builtins.len,
-        .ranking = "curated builtin declaration order",
+    try putContractFields(allocator, &obj, result.input.source(), .{
+        .result_count = result.items.len,
+        .ranking = docs_domain.builtin_list_ranking,
     });
     try obj.put(allocator, "index_metadata", try builtinIndexMetadataValue(allocator, result.input));
-    try obj.put(allocator, "count", .{ .integer = @intCast(docs_domain.builtins.len) });
+    try obj.put(allocator, "count", .{ .integer = @intCast(result.items.len) });
     try obj.put(allocator, "builtins", .{ .array = items });
     return .{ .object = obj };
 }
@@ -425,26 +427,56 @@ fn builtinDocValue(allocator: std.mem.Allocator, result: docs_domain.BuiltinDocR
     // Keep this logic centralized so callers observe one consistent behavior path.
     var matches = std.json.Array.init(allocator);
     for (result.matches) |match| try matches.append(try builtinItemValue(allocator, match.item, match.rank));
+    var others = std.json.Array.init(allocator);
+    for (result.other_release_matches) |other| {
+        var other_obj = std.json.ObjectMap.empty;
+        try other_obj.put(allocator, "name", .{ .string = other.name });
+        try other_obj.put(allocator, "release", .{ .string = other.release });
+        try other_obj.put(allocator, "note", .{ .string = other.note });
+        try others.append(.{ .object = other_obj });
+    }
     var obj = std.json.ObjectMap.empty;
-    try putContractFields(allocator, &obj, docs_domain.curatedBuiltinsSource(), .{
+    try putContractFields(allocator, &obj, result.input.source(), .{
         .query = result.query,
         .limit = result.limit,
         .result_count = result.matches.len,
-        .no_result_reason = if (result.matches.len == 0) "no_builtin_match" else null,
-        .ranking = "case-insensitive builtin-name substring match in curated order; limit is applied after matching",
+        .no_result_reason = builtinNoResultReason(result),
+        .ranking = docs_domain.builtin_doc_ranking,
     });
     try obj.put(allocator, "index_metadata", try builtinIndexMetadataValue(allocator, result.input));
     try obj.put(allocator, "matches", .{ .array = matches });
+    try obj.put(allocator, "other_release_matches", .{ .array = others });
     return .{ .object = obj };
 }
 
-/// Returns an allocator-owned JSON value for builtin item.
-fn builtinItemValue(allocator: std.mem.Allocator, item: docs_domain.BuiltinDoc, rank: ?usize) !std.json.Value {
+/// No-result reason for a builtin doc lookup, distinguishing builtins that
+/// exist only in another bundled Zig release.
+fn builtinNoResultReason(result: docs_domain.BuiltinDocResult) ?[]const u8 {
+    if (result.matches.len > 0) return null;
+    return if (result.other_release_matches.len > 0) "builtin_not_in_selected_release" else "no_builtin_match";
+}
+
+/// Returns an allocator-owned JSON value for builtin item; optional release
+/// annotations are emitted only when set.
+fn builtinItemValue(allocator: std.mem.Allocator, item: docs_domain.BuiltinItem, rank: ?usize) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
     if (rank) |value_rank| try obj.put(allocator, "rank", .{ .integer = @intCast(value_rank) });
     try obj.put(allocator, "name", .{ .string = item.name });
-    try obj.put(allocator, "signature", .{ .string = item.signature });
+    try obj.put(allocator, "signature", if (item.signature) |signature| .{ .string = signature } else .null);
     try obj.put(allocator, "summary", .{ .string = item.summary });
+    try obj.put(allocator, "status", .{ .string = item.status });
+    try obj.put(allocator, "documented", .{ .bool = item.documented });
+    const optional_fields = [_]struct { []const u8, ?[]const u8 }{
+        .{ "doc_release", item.doc_release },
+        .{ "introduced_in", item.introduced_in },
+        .{ "removed_in", item.removed_in },
+        .{ "replacement", item.replacement },
+        .{ "previous_name", item.previous_name },
+        .{ "note", item.note },
+    };
+    for (optional_fields) |field| {
+        if (field[1]) |value| try obj.put(allocator, field[0], .{ .string = value });
+    }
     return .{ .object = obj };
 }
 
@@ -452,9 +484,16 @@ fn builtinItemValue(allocator: std.mem.Allocator, item: docs_domain.BuiltinDoc, 
 fn builtinIndexMetadataValue(allocator: std.mem.Allocator, input: docs_domain.BuiltinIndexInput) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var obj = std.json.ObjectMap.empty;
-    try obj.put(allocator, "index_strategy", .{ .string = "curated_builtin_index" });
-    try obj.put(allocator, "completeness_mode", .{ .string = "partial_curated" });
-    try obj.put(allocator, "curated_count", .{ .integer = @intCast(docs_domain.builtins.len) });
+    const from_toolchain = input.fromToolchainSource();
+    try obj.put(allocator, "index_strategy", .{ .string = if (from_toolchain) "toolchain_builtin_source" else "bundled_release_catalog" });
+    try obj.put(allocator, "completeness_mode", .{ .string = input.source().completeness.text() });
+    try obj.put(allocator, "selected_release", .{ .string = input.release.text() });
+    try obj.put(allocator, "release_match", .{ .string = input.release_match.text() });
+    try obj.put(allocator, "bundled_releases", try releaseTextArray(allocator));
+    try obj.put(allocator, "bundled_release_count", .{ .integer = @intCast(builtin_catalog.countIn(input.release)) });
+    try obj.put(allocator, "bundled_name_source", .{ .string = builtin_catalog.nameSource(input.release) });
+    try obj.put(allocator, "project_zig_version", if (input.projectVersion()) |version| .{ .string = version } else .null);
+    try obj.put(allocator, "project_version_source", .{ .string = input.version_source });
     try obj.put(allocator, "toolchain_version", if (input.toolchain_version) |version| .{ .string = version } else .null);
     const drift = input.drift orelse docs_domain.BuiltinDriftInfo{
         .status = if (input.toolchain_version == null) "toolchain_version_unavailable" else "toolchain_version_recorded_builtin_set_not_extracted",
@@ -464,12 +503,19 @@ fn builtinIndexMetadataValue(allocator: std.mem.Allocator, input: docs_domain.Bu
     try obj.put(allocator, "drift_check_confidence", .{ .string = drift.confidence });
     try obj.put(allocator, "active_builtin_source_path", if (drift.active_source_path) |path| .{ .string = path } else .null);
     try obj.put(allocator, "active_builtin_count", .{ .integer = @intCast(drift.active_count) });
-    try obj.put(allocator, "curated_missing_count", .{ .integer = @intCast(drift.curated_missing_count) });
+    try obj.put(allocator, "bundled_missing_count", .{ .integer = @intCast(drift.bundled_missing_count) });
     try obj.put(allocator, "active_extra_count", .{ .integer = @intCast(drift.active_extra_count) });
-    try obj.put(allocator, "missing_curated_builtins", try stringArrayValue(allocator, drift.missing_names));
+    try obj.put(allocator, "missing_bundled_builtins", try stringArrayValue(allocator, drift.missing_names));
     try obj.put(allocator, "extra_active_builtins_sample", try stringArrayValue(allocator, drift.extra_names_sample));
-    try obj.put(allocator, "drift_check_note", .{ .string = "When std/zig/BuiltinFn.zig is readable from the active Zig installation, zigars compares curated builtin entries against that offline source and reports missing curated names plus extra active names." });
+    try obj.put(allocator, "drift_check_note", .{ .string = "When std/zig/BuiltinFn.zig is readable from the configured Zig installation, zigars lists that toolchain's builtin names and compares them with the bundled catalog of the selected Zig release; otherwise it lists the bundled catalog, whose names come from that release's BuiltinFn.zig." });
     return .{ .object = obj };
+}
+
+/// The bundled Zig releases as a JSON string array.
+fn releaseTextArray(allocator: std.mem.Allocator) !std.json.Value {
+    var array = std.json.Array.init(allocator);
+    for (parser_toolchain.bundled_releases) |release| try array.append(.{ .string = release.text() });
+    return .{ .array = array };
 }
 
 /// Returns an allocator-owned JSON value for std search.
@@ -586,14 +632,14 @@ fn langrefValue(allocator: std.mem.Allocator, result: docs_domain.LangrefSearchR
     // Keep this logic centralized so callers observe one consistent behavior path.
     var matches = std.json.Array.init(allocator);
     for (result.matches) |match| try matches.append(try langrefMatchValue(allocator, match));
-    const bundled = std.mem.eql(u8, result.source.id, "bundled_langref_index");
+    const bundled = result.source.bundled;
     var obj = std.json.ObjectMap.empty;
     try putContractFields(allocator, &obj, result.source, .{
         .query = result.query,
         .limit = result.limit,
         .result_count = result.matches.len,
         .no_result_reason = if (result.matches.len == 0) "no_langref_match" else null,
-        .ranking = if (bundled) "bundled curated sections with title or anchor matches before summary/body matches; limit is applied after ranking" else "installed HTML heading order for matching language-reference sections; limit is applied after document-order ranking",
+        .ranking = if (bundled) docs_domain.bundled_ranking else docs_domain.installed_ranking,
     });
     try obj.put(allocator, "index_metadata", try langrefIndexMetadataValue(allocator, result.metadata));
     try obj.put(allocator, "matches", .{ .array = matches });
@@ -634,6 +680,11 @@ fn langrefIndexMetadataValue(allocator: std.mem.Allocator, metadata: docs_domain
     try obj.put(allocator, "unreadable_candidate_count", .{ .integer = @intCast(metadata.unreadable_candidate_count) });
     try obj.put(allocator, "parse_failure_count", .{ .integer = @intCast(metadata.parse_failure_count) });
     try obj.put(allocator, "fallback_reason", if (metadata.fallback_reason) |reason| .{ .string = reason } else .null);
+    try obj.put(allocator, "selected_release", .{ .string = metadata.release.text() });
+    try obj.put(allocator, "release_match", .{ .string = metadata.release_match.text() });
+    try obj.put(allocator, "bundled_releases", try releaseTextArray(allocator));
+    try obj.put(allocator, "project_zig_version", if (metadata.project_version) |version| .{ .string = version } else .null);
+    try obj.put(allocator, "project_version_source", .{ .string = metadata.version_source });
     try obj.put(allocator, "source_roots", .{ .array = roots });
     try obj.put(allocator, "section_summary", .{ .string = "HTML headings and anchors indexed with bounded section summaries, source path, and fallback counters" });
     return .{ .object = obj };
@@ -809,11 +860,15 @@ fn rawReferenceValue(allocator: std.mem.Allocator, reference: docs_domain.RawRef
 fn builtinListText(allocator: std.mem.Allocator, result: docs_domain.BuiltinListResult) ![]u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var out: std.ArrayList(u8) = .empty;
-    try appendSourceText(allocator, &out, docs_domain.curatedBuiltinsSource());
-    try appendContractText(allocator, &out, .{ .result_count = docs_domain.builtins.len, .ranking = "curated builtin declaration order" });
+    try appendSourceText(allocator, &out, result.input.source());
+    try appendContractText(allocator, &out, .{ .result_count = result.items.len, .ranking = docs_domain.builtin_list_ranking });
     try appendBuiltinIndexMetadataText(allocator, &out, result.input);
-    try out.print(allocator, "Known Zig builtins ({d} curated entries):\n\n", .{docs_domain.builtins.len});
-    for (docs_domain.builtins) |item| try out.print(allocator, "- `{s}`: {s}\n", .{ item.signature, item.summary });
+    try out.print(allocator, "Zig {s} builtins ({d} entries):\n\n", .{ result.input.release.text(), result.items.len });
+    for (result.items) |item| {
+        try out.print(allocator, "- `{s}`: {s}", .{ item.signature orelse item.name, item.summary });
+        try appendBuiltinItemAnnotation(allocator, &out, item);
+        try out.append(allocator, '\n');
+    }
     return out.toOwnedSlice(allocator);
 }
 
@@ -821,34 +876,66 @@ fn builtinListText(allocator: std.mem.Allocator, result: docs_domain.BuiltinList
 fn builtinDocText(allocator: std.mem.Allocator, result: docs_domain.BuiltinDocResult) ![]u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var out: std.ArrayList(u8) = .empty;
-    try appendSourceText(allocator, &out, docs_domain.curatedBuiltinsSource());
+    try appendSourceText(allocator, &out, result.input.source());
     try appendContractText(allocator, &out, .{
         .query = result.query,
         .limit = result.limit,
         .result_count = result.matches.len,
-        .no_result_reason = if (result.matches.len == 0) "no_builtin_match" else null,
-        .ranking = "case-insensitive builtin-name substring match in curated order; limit is applied after matching",
+        .no_result_reason = builtinNoResultReason(result),
+        .ranking = docs_domain.builtin_doc_ranking,
     });
     try appendBuiltinIndexMetadataText(allocator, &out, result.input);
     for (result.matches) |match| {
-        try out.print(allocator, "## {s}\n\n```zig\n{s}\n```\n\n{s}\n\n", .{ match.item.name, match.item.signature, match.item.summary });
+        try out.print(allocator, "## {s}\n\n```zig\n{s}\n```\n\n{s}", .{ match.item.name, match.item.signature orelse match.item.name, match.item.summary });
+        try appendBuiltinItemAnnotation(allocator, &out, match.item);
+        try out.appendSlice(allocator, "\n\n");
     }
-    if (result.matches.len == 0) try out.print(allocator, "No curated builtin documentation matched `{s}`. Try `zig_builtin_list` for available entries.\n", .{result.query});
+    if (result.matches.len == 0) {
+        try out.print(allocator, "No Zig {s} builtin matched `{s}`.", .{ result.input.release.text(), result.query });
+        for (result.other_release_matches) |other| try out.print(allocator, " `{s}` exists in Zig {s}.", .{ other.name, other.release });
+        try out.appendSlice(allocator, " Try `zig_builtin_list` for the available entries.\n");
+    }
     return out.toOwnedSlice(allocator);
+}
+
+/// Appends a bracketed release annotation (deprecation, rename, introduction,
+/// removal, or undocumented status) to one builtin line.
+fn appendBuiltinItemAnnotation(allocator: std.mem.Allocator, out: *std.ArrayList(u8), item: docs_domain.BuiltinItem) !void {
+    if (std.mem.eql(u8, item.status, "deprecated_alias")) {
+        try out.print(allocator, " [deprecated alias; use {s}]", .{item.replacement orelse "the replacement"});
+    } else if (item.removed_in) |release| {
+        try out.print(allocator, " [removed in Zig {s}]", .{release});
+    } else if (item.replacement) |replacement| {
+        try out.print(allocator, " [renamed to {s} in Zig 0.17]", .{replacement});
+    }
+    if (item.introduced_in) |release| {
+        try out.print(allocator, " [new in Zig {s}", .{release});
+        if (item.previous_name) |previous| try out.print(allocator, "; replaces {s}", .{previous});
+        try out.append(allocator, ']');
+    }
+    if (item.doc_release) |release| try out.print(allocator, " [documented from the Zig {s} catalog]", .{release});
+    if (!item.documented) try out.appendSlice(allocator, " [no bundled documentation]");
 }
 
 /// Appends builtin index metadata text to the caller-provided output list.
 fn appendBuiltinIndexMetadataText(allocator: std.mem.Allocator, out: *std.ArrayList(u8), input: docs_domain.BuiltinIndexInput) !void {
     // Append in deterministic order so completion and snapshot output remain stable.
-    try out.print(allocator, "Index strategy: curated_builtin_index\nCurated entries: {d}\n", .{docs_domain.builtins.len});
+    try out.print(allocator, "Index strategy: {s}\nSelected Zig release: {s} ({s})\nBundled entries for this release: {d}\n", .{
+        if (input.fromToolchainSource()) "toolchain_builtin_source" else "bundled_release_catalog",
+        input.release.text(),
+        input.release_match.text(),
+        builtin_catalog.countIn(input.release),
+    });
     const drift = input.drift orelse docs_domain.BuiltinDriftInfo{ .status = if (input.toolchain_version == null) "toolchain_version_unavailable" else "toolchain_version_recorded_builtin_set_not_extracted", .confidence = "version_only" };
     if (input.toolchain_version) |version| {
         try out.print(allocator, "Toolchain version: {s}\n", .{version});
+    } else if (input.projectVersion()) |version| {
+        try out.print(allocator, "Toolchain version: unavailable (project version {s} from {s})\n", .{ version, input.version_source });
     } else {
         try out.appendSlice(allocator, "Toolchain version: unavailable\n");
     }
     if (drift.active_source_path) |path| try out.print(allocator, "Active builtin source: {s}\n", .{path});
-    try out.print(allocator, "Drift check: {s}\nDrift confidence: {s}\nActive builtins: {d}\nCurated missing: {d}\nActive extras: {d}\n\n", .{ drift.status, drift.confidence, drift.active_count, drift.curated_missing_count, drift.active_extra_count });
+    try out.print(allocator, "Drift check: {s}\nDrift confidence: {s}\nActive builtins: {d}\nBundled missing: {d}\nActive extras: {d}\n\n", .{ drift.status, drift.confidence, drift.active_count, drift.bundled_missing_count, drift.active_extra_count });
 }
 
 /// Returns an allocator-owned JSON value for std search text from.
@@ -901,6 +988,16 @@ fn langrefTextFromValue(allocator: std.mem.Allocator, value: std.json.Value) ![]
     try out.print(allocator, "Language reference search source: {s}\n", .{source_obj.get("id").?.string});
     try appendSourceObjectText(allocator, &out, source_obj);
     try appendContractObjectText(allocator, &out, obj);
+    if (obj.get("index_metadata")) |metadata_value| {
+        const metadata = metadata_value.object;
+        const project = metadata.get("project_zig_version").?;
+        try out.print(allocator, "Zig release: {s} ({s}); project Zig {s} from {s}\n\n", .{
+            metadata.get("selected_release").?.string,
+            metadata.get("release_match").?.string,
+            if (project == .string) project.string else "unknown",
+            metadata.get("project_version_source").?.string,
+        });
+    }
     const matches = obj.get("matches").?.array.items;
     for (matches) |match_value| {
         const match = match_value.object;

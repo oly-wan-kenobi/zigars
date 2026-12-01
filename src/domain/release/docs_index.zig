@@ -1,9 +1,18 @@
-//! Docs indexing domain: curated builtins, stdlib source scans, language-reference
-//! search (bundled fallback and installed HTML), workspace docs querying, and
-//! fenced-snippet parse verification. All results carry provenance metadata so
-//! callers can surface completeness and ranking contracts to clients.
+//! Docs indexing domain: version-keyed builtins, stdlib source scans,
+//! language-reference search (bundled fallback and installed HTML), workspace
+//! docs querying, and fenced-snippet parse verification. Bundled builtin and
+//! langref data is keyed by Zig release (see `builtin_catalog` and
+//! `parser_toolchain.Release`), and every result carries provenance metadata
+//! naming the source and version actually used.
 
 const std = @import("std");
+const builtin_catalog = @import("builtin_catalog.zig");
+const parser_toolchain = @import("../zig/parser_toolchain.zig");
+
+/// A bundled Zig release (`0.16`, `0.17`).
+pub const Release = parser_toolchain.Release;
+/// How the bundled release relates to the project's Zig version.
+pub const ReleaseMatch = parser_toolchain.ReleaseMatch;
 
 /// Maximum bytes read from local stdlib source files.
 pub const std_source_read_limit: usize = 512 * 1024;
@@ -17,9 +26,9 @@ pub const evidence_read_limit: usize = 8 * 1024 * 1024;
 pub const default_path_scan_limit: usize = 10_000;
 
 /// Ranking contract text for builtin list results.
-const builtin_list_ranking = "curated builtin declaration order";
+pub const builtin_list_ranking = "case-insensitive alphabetical builtin-name order, ignoring the leading @";
 /// Ranking contract text for builtin doc results.
-const builtin_doc_ranking = "case-insensitive builtin-name substring match in curated order; limit is applied after matching";
+pub const builtin_doc_ranking = "exact builtin name (case-insensitive, @ optional) first, then case-insensitive name substring matches in list order; limit is applied after ranking";
 /// Ranking contract text for std search results.
 const std_search_ranking = "case-insensitive declaration/source hit sorted by relative path then line; limit is applied after sorting";
 /// Ranking contract text for std item results.
@@ -27,9 +36,9 @@ const std_item_ranking = "exact declaration-name match, preferring the path impl
 /// Limitation text shared by stdlib source-scan results.
 pub const std_scan_limitations = "Source scan only: no semantic import resolution, no rendered autodoc, and declaration docs are adjacent triple-slash comments only.";
 /// Ranking contract text for bundled results.
-const bundled_ranking = "bundled curated sections with title or anchor matches before summary/body matches; limit is applied after ranking";
+pub const bundled_ranking = "bundled curated sections for the selected Zig release with title or anchor matches before summary/body matches; limit is applied after ranking";
 /// Ranking contract text for installed results.
-const installed_ranking = "installed HTML heading order for matching language-reference sections; limit is applied after document-order ranking";
+pub const installed_ranking = "installed HTML heading order for matching language-reference sections; limit is applied after document-order ranking";
 
 /// Completeness class for a documentation source.
 /// `installed_complete` means full HTML from the local toolchain installation.
@@ -58,8 +67,12 @@ pub const Source = struct {
     label: []const u8,
     provenance: []const u8,
     completeness: Completeness,
+    /// Zig version the data belongs to: a toolchain version for local sources,
+    /// the bundled release (`0.16`, `0.17`) for bundled data.
     version: ?[]const u8 = null,
     path: ?[]const u8 = null,
+    /// True when the data is bundled with zigars rather than read from the toolchain.
+    bundled: bool = false,
 };
 
 /// Result contract metadata describing ranking and no-result state.
@@ -72,15 +85,34 @@ pub const Contract = struct {
     ranking: []const u8,
 };
 
-/// Returns metadata for the bundled curated builtin docs.
-pub fn curatedBuiltinsSource() Source {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+/// Returns metadata for the bundled builtin catalog of one Zig release.
+pub fn bundledBuiltinsSource(release: Release) Source {
     return .{
-        .id = "curated_zigars_builtins",
-        .label = "Curated Zig builtin documentation bundled with zigars",
-        .provenance = "curated zigars data",
+        .id = "bundled_zig_builtins",
+        .label = switch (release) {
+            .@"0.16" => "Zig 0.16 builtin catalog bundled with zigars",
+            .@"0.17" => "Zig 0.17 builtin catalog bundled with zigars",
+        },
+        .provenance = switch (release) {
+            .@"0.16" => "zigars-bundled catalog: builtin names from Zig 0.16.0 lib/std/zig/BuiltinFn.zig, signatures and summaries curated by zigars",
+            .@"0.17" => "zigars-bundled catalog: builtin names from Zig 0.17.1 lib/std/zig/BuiltinFn.zig, signatures and summaries curated by zigars",
+        },
         .completeness = .partial_curated,
-        .version = "zigars-bundled",
+        .version = release.text(),
+        .bundled = true,
+    };
+}
+
+/// Returns metadata for builtin names read from the active toolchain's
+/// std/zig/BuiltinFn.zig; `version` is its `zig env` version.
+pub fn toolchainBuiltinsSource(path: []const u8, version: ?[]const u8) Source {
+    return .{
+        .id = "toolchain_builtin_source",
+        .label = "Builtin names from the active Zig toolchain's std/zig/BuiltinFn.zig",
+        .provenance = "local Zig installation std/zig/BuiltinFn.zig source scan; signatures and summaries from the zigars-bundled catalog",
+        .completeness = .source_scan,
+        .version = version,
+        .path = path,
     };
 }
 
@@ -97,7 +129,8 @@ pub fn stdlibSource(path: []const u8, version: ?[]const u8) Source {
     };
 }
 
-/// Returns metadata for an installed Zig language-reference HTML file.
+/// Returns metadata for an installed Zig language-reference HTML file;
+/// `version` is the toolchain version it was installed with, when known.
 pub fn installedLangrefSource(path: []const u8, version: ?[]const u8) Source {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return .{
@@ -110,83 +143,119 @@ pub fn installedLangrefSource(path: []const u8, version: ?[]const u8) Source {
     };
 }
 
-/// Returns metadata for the bundled language-reference fallback index.
-pub fn bundledLangrefSource() Source {
+/// Returns metadata for the bundled language-reference fallback index of one Zig release.
+pub fn bundledLangrefSource(release: Release) Source {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return .{
         .id = "bundled_langref_index",
-        .label = "Bundled Zig language-reference index",
-        .provenance = "curated zigars fallback data",
+        .label = switch (release) {
+            .@"0.16" => "Bundled Zig 0.16 language-reference index",
+            .@"0.17" => "Bundled Zig 0.17 language-reference index",
+        },
+        .provenance = "curated zigars fallback data keyed by Zig release",
         .completeness = .partial_curated,
-        .version = "zigars-bundled",
+        .version = release.text(),
+        .bundled = true,
     };
 }
 
-/// Curated builtin documentation entry.
-pub const BuiltinDoc = struct {
+/// One builtin as listed for the selected release. Strings borrow static
+/// catalog data or the owning `BuiltinIndexInput`'s active names.
+pub const BuiltinItem = struct {
     name: []const u8,
-    signature: []const u8,
+    /// Null when zigars bundles no documentation for the builtin.
+    signature: ?[]const u8,
     summary: []const u8,
+    /// `available` or `deprecated_alias`.
+    status: []const u8,
+    /// Whether the signature and summary come from the bundled catalog.
+    documented: bool,
+    /// Bundled release that documents the builtin when it is not the selected one.
+    doc_release: ?[]const u8 = null,
+    introduced_in: ?[]const u8 = null,
+    removed_in: ?[]const u8 = null,
+    replacement: ?[]const u8 = null,
+    previous_name: ?[]const u8 = null,
+    note: ?[]const u8 = null,
 };
 
-/// Drift evidence comparing curated builtins with active toolchain source.
-/// Populated by `buildBuiltinIndexInput` when the toolchain source is available;
-/// a nil drift field means the toolchain source was not supplied by the caller.
+/// Drift evidence comparing the bundled release catalog with the active
+/// toolchain's builtin source. A nil drift field means the toolchain source
+/// was not supplied by the caller.
 pub const BuiltinDriftInfo = struct {
     status: []const u8,
     confidence: []const u8,
     active_source_path: ?[]const u8 = null,
     active_count: usize = 0,
-    curated_missing_count: usize = 0,
+    /// Bundled names for the selected release that the active source lacks.
+    bundled_missing_count: usize = 0,
+    /// Active names the bundled catalog for the selected release lacks.
     active_extra_count: usize = 0,
     missing_names: []const []const u8 = &.{},
     extra_names_sample: []const []const u8 = &.{},
 };
 
-/// Optional toolchain evidence used when listing builtin docs.
-/// `owns_*` flags control deallocation in `deinitBuiltinIndexInput`; callers that
-/// build this struct directly must set owns_toolchain_version and
-/// owns_active_source_path to match which strings were heap-allocated.
+/// Builtin index evidence: the project version, the bundled release chosen
+/// for it, and (when readable) the active toolchain's builtin names.
+/// `owns_*` flags control deallocation in `deinitBuiltinIndexInput`; callers
+/// that build this struct directly must set them to match which strings were
+/// heap-allocated. `active_names` and its strings are always owned when non-empty.
 pub const BuiltinIndexInput = struct {
+    /// `zig env` version of the configured Zig.
     toolchain_version: ?[]const u8 = null,
     owns_toolchain_version: bool = false,
+    /// Cached `zig version` or build.zig.zon minimum, used when `zig env` gave none.
+    fallback_version: ?[]const u8 = null,
+    owns_fallback_version: bool = false,
+    /// Where the project version came from: `zig_env`, `zig_version`, `build_zon_minimum`, or `none`.
+    version_source: []const u8 = "none",
+    release: Release = parser_toolchain.newest_release,
+    release_match: ReleaseMatch = .project_version_unknown,
     drift: ?BuiltinDriftInfo = null,
     owns_active_source_path: bool = false,
+    /// Builtin names parsed from the active toolchain, sorted by `builtin_catalog.nameLessThan`.
+    active_names: []const []const u8 = &.{},
+
+    /// The project version used to select `release`, if any.
+    pub fn projectVersion(self: BuiltinIndexInput) ?[]const u8 {
+        return self.toolchain_version orelse self.fallback_version;
+    }
+
+    /// Whether the builtin name set comes from the active toolchain.
+    pub fn fromToolchainSource(self: BuiltinIndexInput) bool {
+        return self.active_names.len > 0;
+    }
+
+    /// Provenance of the listed builtin name set.
+    pub fn source(self: BuiltinIndexInput) Source {
+        if (self.fromToolchainSource()) {
+            if (self.drift) |drift| if (drift.active_source_path) |path| return toolchainBuiltinsSource(path, self.toolchain_version);
+        }
+        return bundledBuiltinsSource(self.release);
+    }
 };
 
-/// Curated builtin docs bundled with zigars.
-pub const builtins = [_]BuiltinDoc{
-    .{ .name = "@import", .signature = "@import(comptime path: []const u8) type", .summary = "Imports a Zig source file or package module at comptime." },
-    .{ .name = "@This", .signature = "@This() type", .summary = "Returns the innermost container type." },
-    .{ .name = "@TypeOf", .signature = "@TypeOf(...) type", .summary = "Returns the type of an expression or peer-resolved expressions." },
-    .{ .name = "@as", .signature = "@as(comptime T: type, expression) T", .summary = "Performs an explicit type coercion." },
-    .{ .name = "@intCast", .signature = "@intCast(integer) anytype", .summary = "Casts an integer to the inferred integer type with safety checks when enabled." },
-    .{ .name = "@floatFromInt", .signature = "@floatFromInt(int) anytype", .summary = "Converts an integer to the inferred floating-point type." },
-    .{ .name = "@ptrCast", .signature = "@ptrCast(value) anytype", .summary = "Changes pointer type without changing the address." },
-    .{ .name = "@alignCast", .signature = "@alignCast(ptr) anytype", .summary = "Asserts or adjusts pointer alignment to the inferred alignment." },
-    .{ .name = "@field", .signature = "@field(lhs, comptime field_name: []const u8) anytype", .summary = "Accesses a field by comptime-known name." },
-    .{ .name = "@hasDecl", .signature = "@hasDecl(comptime Container: type, comptime name: []const u8) bool", .summary = "Checks whether a container has a declaration." },
-    .{ .name = "@hasField", .signature = "@hasField(comptime Container: type, comptime name: []const u8) bool", .summary = "Checks whether a container type has a field." },
-    .{ .name = "@compileError", .signature = "@compileError(comptime msg: []const u8) noreturn", .summary = "Emits a compile error during semantic analysis." },
-    .{ .name = "@compileLog", .signature = "@compileLog(...) void", .summary = "Prints compile-time debugging information." },
-    .{ .name = "@memcpy", .signature = "@memcpy(noalias dest, noalias source) void", .summary = "Copies memory from source to destination." },
-    .{ .name = "@memset", .signature = "@memset(dest, elem) void", .summary = "Sets all elements of a destination to a value." },
-    .{ .name = "@sizeOf", .signature = "@sizeOf(comptime T: type) comptime_int", .summary = "Returns the ABI size of a type in bytes." },
-    .{ .name = "@alignOf", .signature = "@alignOf(comptime T: type) comptime_int", .summary = "Returns the ABI alignment of a type." },
-    .{ .name = "@bitSizeOf", .signature = "@bitSizeOf(comptime T: type) comptime_int", .summary = "Returns the bit size of a type." },
-    .{ .name = "@errorName", .signature = "@errorName(err: anyerror) [:0]const u8", .summary = "Returns the name of an error value." },
-    .{ .name = "@tagName", .signature = "@tagName(value: anytype) [:0]const u8", .summary = "Returns the tag name of an enum value." },
-    .{ .name = "@embedFile", .signature = "@embedFile(comptime path: []const u8) *const [N:0]u8", .summary = "Embeds a file in the binary at compile time." },
-    .{ .name = "@src", .signature = "@src() std.builtin.SourceLocation", .summary = "Returns source location information." },
-    .{ .name = "@panic", .signature = "@panic(message: []const u8) noreturn", .summary = "Terminates execution with a panic message." },
+/// Inputs for `buildBuiltinIndexInput`; slices are borrowed and copied.
+pub const BuiltinIndexOptions = struct {
+    /// `zig env` version of the configured Zig.
+    toolchain_version: ?[]const u8 = null,
+    /// Version to use when `toolchain_version` is null.
+    fallback_version: ?[]const u8 = null,
+    /// Static label for `fallback_version` (`zig_version` or `build_zon_minimum`).
+    fallback_version_source: []const u8 = "none",
+    active_source_path: ?[]const u8 = null,
+    /// Raw bytes of the active toolchain's std/zig/BuiltinFn.zig.
+    active_source: ?[]const u8 = null,
 };
 
-/// Builtin list result; owns only fields marked by its input.
+/// Builtin list result; owns `items` and the input.
 pub const BuiltinListResult = struct {
     input: BuiltinIndexInput,
+    items: []BuiltinItem,
 
-    /// Frees owned input evidence, if present.
+    /// Frees owned items and input evidence.
     pub fn deinit(self: BuiltinListResult, allocator: std.mem.Allocator) void {
+        allocator.free(self.items);
         deinitBuiltinIndexInput(self.input, allocator);
     }
 };
@@ -194,7 +263,15 @@ pub const BuiltinListResult = struct {
 /// Ranked builtin doc match.
 pub const BuiltinDocMatch = struct {
     rank: usize,
-    item: BuiltinDoc,
+    item: BuiltinItem,
+};
+
+/// A builtin that matched the query in another bundled release only.
+pub const OtherReleaseMatch = struct {
+    name: []const u8,
+    release: []const u8,
+    /// Status of the builtin in the selected release (`absent`).
+    note: []const u8,
 };
 
 /// Owned builtin-doc search result.
@@ -203,125 +280,254 @@ pub const BuiltinDocResult = struct {
     limit: usize,
     input: BuiltinIndexInput,
     matches: []BuiltinDocMatch,
+    /// Filled only when nothing matched in the selected release.
+    other_release_matches: []OtherReleaseMatch,
 
     /// Frees owned input evidence and match storage.
     pub fn deinit(self: BuiltinDocResult, allocator: std.mem.Allocator) void {
-        deinitBuiltinIndexInput(self.input, allocator);
         allocator.free(self.matches);
+        allocator.free(self.other_release_matches);
+        deinitBuiltinIndexInput(self.input, allocator);
     }
 };
 
-/// Frees owned optional strings and drift samples in builtin index input.
+/// Frees owned optional strings, active names, and drift samples in builtin index input.
 pub fn deinitBuiltinIndexInput(input: BuiltinIndexInput, allocator: std.mem.Allocator) void {
     if (input.owns_toolchain_version) if (input.toolchain_version) |version| allocator.free(version);
+    if (input.owns_fallback_version) if (input.fallback_version) |version| allocator.free(version);
     if (input.drift) |drift| {
         if (input.owns_active_source_path) if (drift.active_source_path) |path| allocator.free(path);
         allocator.free(drift.missing_names);
         allocator.free(drift.extra_names_sample);
     }
+    for (input.active_names) |name| allocator.free(name);
+    if (input.active_names.len > 0) allocator.free(input.active_names);
 }
 
-/// Wraps builtin index metadata for list responses.
-pub fn builtinList(input: BuiltinIndexInput) BuiltinListResult {
-    return .{ .input = input };
+/// Lists the builtins of the input's name set: the active toolchain's names
+/// when available, else the bundled catalog of the selected release. The
+/// result takes ownership of `input`, also on error.
+pub fn builtinList(allocator: std.mem.Allocator, input: BuiltinIndexInput) !BuiltinListResult {
+    errdefer deinitBuiltinIndexInput(input, allocator);
+    return .{ .input = input, .items = try collectBuiltinItems(allocator, input) };
 }
 
-/// Searches curated builtin docs by case-insensitive builtin name match.
-/// Matches when the normalized query is a substring of the builtin name or vice versa.
-/// `limit` is clamped to at least 1; the result owns `matches` and takes ownership of `input`.
+/// Searches the input's builtins by case-insensitive name: an exact name
+/// (ignoring `@`) ranks first, then names containing the query or contained
+/// in it, in list order. `limit` is clamped to at least 1. With no match, the
+/// other bundled releases are searched so the result can say where the
+/// builtin exists. The result takes ownership of `input`, also on error.
 pub fn builtinDoc(allocator: std.mem.Allocator, query: []const u8, limit: usize, input: BuiltinIndexInput) !BuiltinDocResult {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    errdefer deinitBuiltinIndexInput(input, allocator);
     const normalized_limit = @max(limit, 1);
+    const items = try collectBuiltinItems(allocator, input);
+    defer allocator.free(items);
     const lower_query = try asciiLowerAlloc(allocator, query);
     defer allocator.free(lower_query);
+    const bare_query = std.mem.trimStart(u8, std.mem.trim(u8, query, " \t\r\n"), "@");
 
     var matches: std.ArrayList(BuiltinDocMatch) = .empty;
     errdefer matches.deinit(allocator);
-    for (builtins) |item| {
+    for (items) |item| {
         if (matches.items.len >= normalized_limit) break;
-        const lower_name = try asciiLowerAlloc(allocator, item.name);
-        defer allocator.free(lower_name);
-        if (std.mem.indexOf(u8, lower_name, lower_query) == null and std.mem.indexOf(u8, lower_query, lower_name) == null) continue;
+        if (!std.ascii.eqlIgnoreCase(item.name[1..], bare_query)) continue;
+        try matches.append(allocator, .{ .rank = matches.items.len + 1, .item = item });
+    }
+    for (items) |item| {
+        if (matches.items.len >= normalized_limit) break;
+        if (std.ascii.eqlIgnoreCase(item.name[1..], bare_query)) continue;
+        if (!try builtinNameMatches(allocator, item.name, lower_query)) continue;
         try matches.append(allocator, .{ .rank = matches.items.len + 1, .item = item });
     }
 
+    var others: std.ArrayList(OtherReleaseMatch) = .empty;
+    errdefer others.deinit(allocator);
+    if (matches.items.len == 0) {
+        for (builtin_catalog.entries) |entry| {
+            if (builtin_catalog.availableIn(entry, input.release) or nameIn(input.active_names, entry.name)) continue;
+            if (!try builtinNameMatches(allocator, entry.name, lower_query)) continue;
+            for (parser_toolchain.bundled_releases) |release| {
+                if (release == input.release or !builtin_catalog.availableIn(entry, release)) continue;
+                try others.append(allocator, .{ .name = entry.name, .release = release.text(), .note = "absent from the selected release" });
+            }
+        }
+    }
+
+    const owned_matches = try matches.toOwnedSlice(allocator);
+    errdefer allocator.free(owned_matches);
     return .{
         .query = query,
         .limit = normalized_limit,
         .input = input,
-        .matches = try matches.toOwnedSlice(allocator),
+        .matches = owned_matches,
+        .other_release_matches = try others.toOwnedSlice(allocator),
     };
 }
 
-/// Builds owned builtin index input and drift evidence from active source text.
-/// `active_source` should be the raw bytes of BuiltinFn.zig from the installed toolchain.
-/// When nil, drift uses version-only confidence; when parse produces zero names, the
-/// status is set to active_builtin_source_parse_failed rather than treating 0 as drift-free.
-pub fn buildBuiltinIndexInput(
-    allocator: std.mem.Allocator,
-    toolchain_version: ?[]const u8,
-    active_source_path: ?[]const u8,
-    active_source: ?[]const u8,
-) !BuiltinIndexInput {
-    // Construct this value in a single path so required fields cannot drift.
-    const owned_version = if (toolchain_version) |version| try allocator.dupe(u8, version) else null;
+/// Returns whether a builtin name and a lowered query contain one another.
+fn builtinNameMatches(allocator: std.mem.Allocator, name: []const u8, lower_query: []const u8) !bool {
+    const lower_name = try asciiLowerAlloc(allocator, name);
+    defer allocator.free(lower_name);
+    return std.mem.indexOf(u8, lower_name, lower_query) != null or std.mem.indexOf(u8, lower_query, lower_name) != null;
+}
+
+/// Builds the caller-owned item list for the input's name set.
+fn collectBuiltinItems(allocator: std.mem.Allocator, input: BuiltinIndexInput) ![]BuiltinItem {
+    var items: std.ArrayList(BuiltinItem) = .empty;
+    errdefer items.deinit(allocator);
+    if (input.fromToolchainSource()) {
+        for (input.active_names) |name| try items.append(allocator, itemForActiveName(name, input.release));
+    } else {
+        for (builtin_catalog.entries) |entry| {
+            if (!builtin_catalog.availableIn(entry, input.release)) continue;
+            try items.append(allocator, itemFromView(builtin_catalog.view(entry, input.release)));
+        }
+    }
+    return items.toOwnedSlice(allocator);
+}
+
+/// Documents an active toolchain builtin from the selected release's catalog,
+/// else from the bundled release that has it, else marks it undocumented.
+fn itemForActiveName(name: []const u8, release: Release) BuiltinItem {
+    if (builtin_catalog.find(name)) |entry| {
+        if (builtin_catalog.availableIn(entry, release)) return itemFromView(builtin_catalog.view(entry, release));
+        for (parser_toolchain.bundled_releases) |other| {
+            if (!builtin_catalog.availableIn(entry, other)) continue;
+            var item = itemFromView(builtin_catalog.view(entry, other));
+            // The active toolchain has it, so it is available whatever the other release says.
+            item.status = builtin_catalog.Status.available.text();
+            item.removed_in = null;
+            item.doc_release = other.text();
+            return item;
+        }
+    }
+    return .{
+        .name = name,
+        .signature = null,
+        .summary = "Present in the active toolchain's std/zig/BuiltinFn.zig; zigars bundles no documentation for it.",
+        .status = builtin_catalog.Status.available.text(),
+        .documented = false,
+    };
+}
+
+/// Converts a catalog release view into a listed item.
+fn itemFromView(entry: builtin_catalog.ReleaseEntry) BuiltinItem {
+    return .{
+        .name = entry.name,
+        .signature = entry.signature,
+        .summary = entry.summary,
+        .status = entry.status.text(),
+        .documented = true,
+        .introduced_in = entry.introduced_in,
+        .removed_in = entry.removed_in,
+        .replacement = entry.replacement,
+        .previous_name = entry.previous_name,
+        .note = entry.note,
+    };
+}
+
+/// Builds owned builtin index input: copies the versions, selects the bundled
+/// release for the project version (`zig env` first, then the fallback), and,
+/// when `active_source` is given, parses the active builtin names and compares
+/// them with that release's catalog. A source that yields zero names is
+/// reported as active_builtin_source_parse_failed rather than drift-free.
+pub fn buildBuiltinIndexInput(allocator: std.mem.Allocator, options: BuiltinIndexOptions) !BuiltinIndexInput {
+    const owned_version = if (options.toolchain_version) |version| try allocator.dupe(u8, version) else null;
     errdefer if (owned_version) |version| allocator.free(version);
-    const owned_source_path = if (active_source_path) |path| try allocator.dupe(u8, path) else null;
+    const owned_fallback: ?[]u8 = fallback: {
+        if (owned_version != null) break :fallback null;
+        const version = options.fallback_version orelse break :fallback null;
+        break :fallback try allocator.dupe(u8, version);
+    };
+    errdefer if (owned_fallback) |version| allocator.free(version);
+    const owned_source_path = if (options.active_source_path) |path| try allocator.dupe(u8, path) else null;
     errdefer if (owned_source_path) |path| allocator.free(path);
+
+    const selection = parser_toolchain.selectRelease(owned_version orelse owned_fallback);
     var drift = BuiltinDriftInfo{
         .status = if (owned_version == null) "toolchain_version_unavailable" else "toolchain_builtin_source_unavailable",
         .confidence = if (owned_version == null) "unavailable" else "version_only",
         .active_source_path = owned_source_path,
     };
-    if (active_source) |source| {
-        try fillBuiltinDrift(allocator, source, &drift);
+    var active_names: []const []const u8 = &.{};
+    if (options.active_source) |source_bytes| {
+        active_names = try fillBuiltinDrift(allocator, source_bytes, selection.release, &drift);
     }
     return .{
         .toolchain_version = owned_version,
         .owns_toolchain_version = owned_version != null,
+        .fallback_version = owned_fallback,
+        .owns_fallback_version = owned_fallback != null,
+        .version_source = if (owned_version != null) "zig_env" else if (owned_fallback != null) options.fallback_version_source else "none",
+        .release = selection.release,
+        .release_match = selection.match,
         .drift = drift,
         .owns_active_source_path = owned_source_path != null,
+        .active_names = active_names,
     };
 }
 
 const max_drift_name_sample = 16;
 
-/// Fills builtin drift counts and samples from active toolchain source text.
-fn fillBuiltinDrift(allocator: std.mem.Allocator, source: []const u8, drift: *BuiltinDriftInfo) !void {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const active_names = try parseActiveBuiltinNames(allocator, source);
-    defer allocator.free(active_names);
-    drift.active_count = active_names.len;
+/// Parses the active builtin names into an owned sorted slice and fills drift
+/// counts against the bundled catalog of `release`. Returns an empty slice
+/// (status active_builtin_source_parse_failed) when no names parse.
+fn fillBuiltinDrift(allocator: std.mem.Allocator, source: []const u8, release: Release, drift: *BuiltinDriftInfo) ![]const []const u8 {
+    const borrowed = try parseActiveBuiltinNames(allocator, source);
+    defer allocator.free(borrowed);
+    drift.active_count = borrowed.len;
     drift.confidence = "source_backed";
-    if (active_names.len == 0) {
+    if (borrowed.len == 0) {
         drift.status = "active_builtin_source_parse_failed";
-        return;
+        return &.{};
     }
-    var missing: std.ArrayList([]const u8) = .empty;
-    var extra: std.ArrayList([]const u8) = .empty;
+
+    const names = try allocator.alloc([]const u8, borrowed.len);
+    var copied: usize = 0;
     errdefer {
-        missing.deinit(allocator);
-        extra.deinit(allocator);
+        for (names[0..copied]) |name| allocator.free(name);
+        allocator.free(names);
     }
-    for (builtins) |item| {
-        if (!nameIn(active_names, item.name)) {
-            drift.curated_missing_count += 1;
-            if (missing.items.len < max_drift_name_sample) try missing.append(allocator, item.name);
-        }
+    for (borrowed) |name| {
+        names[copied] = try allocator.dupe(u8, name);
+        copied += 1;
     }
-    for (active_names) |name| {
-        if (!curatedBuiltinName(name)) {
-            drift.active_extra_count += 1;
-            if (extra.items.len < max_drift_name_sample) try extra.append(allocator, name);
-        }
+    std.mem.sort([]const u8, names, {}, nameSortLessThan);
+
+    var missing: std.ArrayList([]const u8) = .empty;
+    defer missing.deinit(allocator);
+    var extra: std.ArrayList([]const u8) = .empty;
+    defer extra.deinit(allocator);
+    for (builtin_catalog.entries) |entry| {
+        if (!builtin_catalog.availableIn(entry, release) or nameIn(names, entry.name)) continue;
+        drift.bundled_missing_count += 1;
+        if (missing.items.len < max_drift_name_sample) try missing.append(allocator, entry.name);
     }
-    drift.missing_names = try missing.toOwnedSlice(allocator);
-    errdefer allocator.free(drift.missing_names);
-    drift.extra_names_sample = try extra.toOwnedSlice(allocator);
-    drift.status = if (drift.curated_missing_count == 0) "curated_subset_matches_active_builtin_source" else "curated_entries_missing_from_active_builtin_source";
+    for (names) |name| {
+        const entry = builtin_catalog.find(name);
+        if (entry != null and builtin_catalog.availableIn(entry.?, release)) continue;
+        drift.active_extra_count += 1;
+        if (extra.items.len < max_drift_name_sample) try extra.append(allocator, name);
+    }
+    const missing_names = try missing.toOwnedSlice(allocator);
+    errdefer allocator.free(missing_names);
+    const extra_names = try extra.toOwnedSlice(allocator);
+    drift.missing_names = missing_names;
+    drift.extra_names_sample = extra_names;
+    drift.status = if (drift.bundled_missing_count == 0 and drift.active_extra_count == 0)
+        "bundled_release_matches_active_builtin_source"
+    else
+        "bundled_release_differs_from_active_builtin_source";
+    return names;
 }
 
-/// Parses active builtin names from toolchain source into an owned name slice.
+/// Sort adapter for builtin names.
+fn nameSortLessThan(_: void, lhs: []const u8, rhs: []const u8) bool {
+    return builtin_catalog.nameLessThan(lhs, rhs);
+}
+
+/// Parses active builtin names from toolchain source into a slice whose
+/// strings borrow `source`; the caller frees only the slice.
 fn parseActiveBuiltinNames(allocator: std.mem.Allocator, source: []const u8) ![]const []const u8 {
     // Normalize input here so downstream paths can rely on validated shape.
     const list_start = std.mem.indexOf(u8, source, "pub const list") orelse return allocator.alloc([]const u8, 0);
@@ -347,12 +553,6 @@ fn looksLikeBuiltinName(name: []const u8) bool {
         if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
     }
     return true;
-}
-
-/// Returns whether a builtin name exists in the curated bundled index.
-fn curatedBuiltinName(name: []const u8) bool {
-    for (builtins) |item| if (std.mem.eql(u8, item.name, name)) return true;
-    return false;
 }
 
 /// Returns whether a name appears in a string slice set.
@@ -731,16 +931,25 @@ pub const Section = struct {
     anchor: []const u8,
     summary: []const u8,
     body: []const u8,
+    /// Bundled releases the section text describes; release-specific
+    /// variants of one topic share a title and anchor.
+    span: parser_toolchain.ReleaseSpan = .all,
 };
 
-/// Bundled fallback language-reference sections.
+/// Bundled fallback language-reference sections, keyed by Zig release.
 pub const sections = [_]Section{
     .{ .title = "Assignment", .anchor = "Assignment", .summary = "Assignment writes a value to a mutable memory location.", .body = "Use var for mutable local variables and const for immutable bindings. Assignment is not an expression and does not produce a value." },
-    .{ .title = "Arrays", .anchor = "Arrays", .summary = "Arrays have a compile-time-known length and element type.", .body = "Array syntax is [N]T. Slices use []T and carry pointer plus length at runtime." },
-    .{ .title = "Builtins", .anchor = "Builtin-Functions", .summary = "Builtin functions are compiler-provided operations whose names start with @.", .body = "Examples include @import, @as, @sizeOf, @alignOf, @TypeOf, @compileError, and @panic." },
+    .{ .title = "Arrays", .anchor = "Arrays", .summary = "Arrays have a compile-time-known length and element type.", .body = "Array syntax is [N]T. ++ concatenates and ** repeats comptime-known arrays; @splat fills an array of the result type from one value. Slices use []T and carry pointer plus length at runtime.", .span = .only_0_16 },
+    .{ .title = "Arrays", .anchor = "Arrays", .summary = "Arrays have a compile-time-known length and element type.", .body = "Array syntax is [N]T. ++ concatenates comptime-known arrays. Zig 0.17 removed the ** repetition operator: use @splat(value) with an array result type, or spell the repeated literal out. Slices use []T and carry pointer plus length at runtime.", .span = .since_0_17 },
+    .{ .title = "Builtins", .anchor = "Builtin-Functions", .summary = "Builtin functions are compiler-provided operations whose names start with @.", .body = "Examples include @import, @as, @sizeOf, @alignOf, @TypeOf, @compileError, and @panic. zig_builtin_list lists every builtin of the project's Zig release." },
+    .{ .title = "C Interop", .anchor = "C", .summary = "Zig calls C through extern declarations and translated C headers.", .body = "@cImport translates C code at compile time, with @cInclude, @cDefine, and @cUndef inside its block; build.zig translate-c steps (b.addTranslateC) are the alternative.", .span = .only_0_16 },
+    .{ .title = "C Interop", .anchor = "C", .summary = "Zig calls C through extern declarations and translated C headers.", .body = "Zig 0.17 removed @cImport, @cInclude, @cDefine, and @cUndef: translate headers in build.zig with b.addTranslateC(...).createModule() and @import the resulting module.", .span = .since_0_17 },
     .{ .title = "Compile-Time Parameters", .anchor = "comptime", .summary = "comptime marks values and parameters that must be known during semantic analysis.", .body = "comptime enables generic functions, type construction, and compile-time execution. Branches and loops can also execute at comptime when their controlling values are comptime-known." },
     .{ .title = "Defer", .anchor = "defer", .summary = "defer schedules an expression to run when control leaves the current scope.", .body = "Deferred expressions run in reverse order. errdefer runs only when the scope exits with an error and is commonly used for cleanup after partial initialization." },
-    .{ .title = "Enums", .anchor = "enum", .summary = "Enums define a set of named values with an optional integer tag type.", .body = "Use @tagName to get the current tag name. Extern and packed enum layout have ABI and storage implications." },
+    .{ .title = "Division", .anchor = "Division", .summary = "Integer division builtins make the rounding mode explicit.", .body = "Use @divTrunc (toward zero), @divFloor (toward negative infinity), or @divExact (asserts no remainder), plus @rem and @mod for remainders.", .span = .only_0_16 },
+    .{ .title = "Division", .anchor = "Division", .summary = "Integer division builtins make the rounding mode explicit.", .body = "Use @divTrunc (toward zero), @divFloor (toward negative infinity), @divCeil (toward positive infinity, new in Zig 0.17), or @divExact (asserts no remainder), plus @rem and @mod for remainders.", .span = .since_0_17 },
+    .{ .title = "Enums", .anchor = "enum", .summary = "Enums define a set of named values with an optional integer tag type.", .body = "Use @tagName to get the current tag name and @intFromEnum/@enumFromInt to convert to and from the integer tag. Extern and packed enum layout have ABI and storage implications.", .span = .only_0_16 },
+    .{ .title = "Enums", .anchor = "enum", .summary = "Enums define a set of named values with an optional integer tag type.", .body = "Use @tagName to get the current tag name and @backingInt/@fromBackingInt to convert to and from the backing integer; @intFromEnum and @enumFromInt remain only as deprecated aliases that Zig 0.17 zig fmt rewrites. Extern and packed enum layout have ABI and storage implications.", .span = .since_0_17 },
     .{ .title = "Error Sets", .anchor = "Error-Set-Type", .summary = "Error sets describe named error values.", .body = "Error unions combine an error set with a payload type using E!T. Use try, catch, if, and switch to handle or propagate errors." },
     .{ .title = "Functions", .anchor = "Functions", .summary = "Functions declare typed parameters and a return type.", .body = "Function bodies are analyzed when referenced. Parameters can be comptime-known, noalias, or ordinary runtime values." },
     .{ .title = "If", .anchor = "if", .summary = "if selects between branches using a boolean condition.", .body = "if can unwrap optionals and error unions. if expressions require compatible branch result types when used as a value." },
@@ -750,12 +959,26 @@ pub const sections = [_]Section{
     .{ .title = "Structs", .anchor = "struct", .summary = "Structs group named fields and declarations.", .body = "Struct declarations can contain fields, methods, comptime declarations, and nested types. Layout defaults to Zig-defined unless extern or packed is requested." },
     .{ .title = "Switch", .anchor = "switch", .summary = "switch performs exhaustive selection over values.", .body = "Switch is commonly used with enums, tagged unions, integers, and error sets. Exhaustive handling is required unless an else branch is present." },
     .{ .title = "Tests", .anchor = "Zig-Test", .summary = "test declarations define code executed by zig test.", .body = "Use std.testing helpers for expectations and allocations. Test declarations are discovered by the test runner when their containing file is analyzed." },
+    .{ .title = "Type Reflection", .anchor = "typeInfo", .summary = "@typeInfo describes a type at compile time.", .body = "@typeInfo returns std.builtin.Type. Struct, union, and enum info carry fields and decls slices of field and declaration structs, function info carries params, and std.meta.fields wraps the field slice.", .span = .only_0_16 },
+    .{ .title = "Type Reflection", .anchor = "typeInfo", .summary = "@typeInfo describes a type at compile time.", .body = "@typeInfo returns std.lang.Type (std.builtin is a deprecated alias). Container info uses parallel arrays such as field_names, field_types, field_attrs, and decl_names; function info carries param_types and param_attrs; std.meta.fieldNames replaces the removed std.meta.fields.", .span = .since_0_17 },
     .{ .title = "Undefined", .anchor = "undefined", .summary = "undefined leaves a value uninitialized.", .body = "Reading undefined memory is illegal behavior. It is useful only when every byte will be initialized before the value is observed." },
     .{ .title = "Unions", .anchor = "union", .summary = "Unions store one field at a time, optionally with a tag.", .body = "Tagged unions combine a union payload with an enum tag and work naturally with switch." },
     .{ .title = "While", .anchor = "while", .summary = "while repeats a body while a condition holds.", .body = "while supports continue expressions, optional captures, error-union captures, and else clauses for natural completion." },
 };
 
-/// Candidate relative paths for installed language reference HTML.
+/// Number of bundled sections that describe `release`.
+pub fn sectionCount(release: Release) usize {
+    var count: usize = 0;
+    for (sections) |section| {
+        if (section.span.includes(release)) count += 1;
+    }
+    return count;
+}
+
+/// Candidate paths for installed language reference HTML, relative to the
+/// toolchain lib directory. Official Zig release archives ship
+/// `doc/langref.html` next to `lib/`, hence `../doc/langref.html`; the rest
+/// cover source checkouts and distribution layouts.
 pub const langref_candidates = [_][]const u8{
     "doc/langref.html",
     "doc/langref.html.in",
@@ -763,6 +986,7 @@ pub const langref_candidates = [_][]const u8{
     "docs/langref.html.in",
     "langref.html",
     "docs/index.html",
+    "../doc/langref.html",
 };
 
 /// Probe counters collected while looking for installed language reference HTML.
@@ -793,6 +1017,27 @@ pub fn looksLikeLangref(rel_path: []const u8, bytes: []const u8) bool {
     return std.mem.indexOf(u8, bytes, "Zig") != null or std.mem.indexOf(u8, bytes, "zig") != null;
 }
 
+/// The project Zig version and the bundled release chosen for it. Strings
+/// are borrowed; `version_source` is a static label (`zig_env`,
+/// `zig_version`, `build_zon_minimum`, or `none`).
+pub const ReleaseContext = struct {
+    project_version: ?[]const u8 = null,
+    version_source: []const u8 = "none",
+    release: Release = parser_toolchain.newest_release,
+    match: ReleaseMatch = .project_version_unknown,
+
+    /// Selects the bundled release for a project version.
+    pub fn forVersion(project_version: ?[]const u8, version_source: []const u8) ReleaseContext {
+        const selection = parser_toolchain.selectRelease(project_version);
+        return .{
+            .project_version = project_version,
+            .version_source = if (project_version == null) "none" else version_source,
+            .release = selection.release,
+            .match = selection.match,
+        };
+    }
+};
+
 /// Metadata explaining why bundled langref fallback was used.
 pub const BundledFallbackMetadata = struct {
     installed_doc_available: bool = false,
@@ -818,6 +1063,13 @@ pub const LangrefIndexMetadata = struct {
     unreadable_candidate_count: usize = 0,
     parse_failure_count: usize = 0,
     fallback_reason: ?[]const u8 = null,
+    /// Bundled release the fallback data is keyed to (also reported for
+    /// installed results, where it names the release the project maps to).
+    release: Release = parser_toolchain.newest_release,
+    release_match: ReleaseMatch = .project_version_unknown,
+    /// Owned by the result when non-null.
+    project_version: ?[]const u8 = null,
+    version_source: []const u8 = "none",
 };
 
 /// Owned language-reference match.
@@ -850,20 +1102,21 @@ pub const LangrefSearchResult = struct {
     metadata: LangrefIndexMetadata,
     matches: []LangrefMatch,
 
-    /// Frees query, source path metadata, and all matches.
+    /// Frees query, source path and version metadata, and all matches.
     pub fn deinit(self: LangrefSearchResult, allocator: std.mem.Allocator) void {
         allocator.free(self.query);
         if (self.source.path) |path| allocator.free(path);
         if (self.metadata.source_path) |path| allocator.free(path);
+        if (self.metadata.project_version) |version| allocator.free(version);
         for (self.matches) |match| match.deinit(allocator);
         allocator.free(self.matches);
     }
 };
 
-/// Searches the bundled curated language-reference fallback.
-/// Two-pass ranking: title/anchor matches come before summary/body matches so the
-/// most structurally relevant sections appear first.
-pub fn langrefBundled(allocator: std.mem.Allocator, query: []const u8, limit: usize, fallback: BundledFallbackMetadata) !LangrefSearchResult {
+/// Searches the bundled curated language-reference fallback for the release
+/// in `release_context`. Two-pass ranking: title/anchor matches come before
+/// summary/body matches so the most structurally relevant sections appear first.
+pub fn langrefBundled(allocator: std.mem.Allocator, query: []const u8, limit: usize, release_context: ReleaseContext, fallback: BundledFallbackMetadata) !LangrefSearchResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const normalized_limit = @max(limit, 1);
     const lower_query = try asciiLowerAlloc(allocator, query);
@@ -874,18 +1127,22 @@ pub fn langrefBundled(allocator: std.mem.Allocator, query: []const u8, limit: us
         for (matches.items) |match| match.deinit(allocator);
         matches.deinit(allocator);
     }
-    _ = try appendBundledMatches(allocator, &matches, lower_query, normalized_limit, .title);
+    _ = try appendBundledMatches(allocator, &matches, lower_query, normalized_limit, release_context.release, .title);
     if (matches.items.len < normalized_limit) {
-        _ = try appendBundledMatches(allocator, &matches, lower_query, normalized_limit - matches.items.len, .body);
+        _ = try appendBundledMatches(allocator, &matches, lower_query, normalized_limit - matches.items.len, release_context.release, .body);
     }
 
+    const owned_query = try allocator.dupe(u8, query);
+    errdefer allocator.free(owned_query);
+    const owned_version = if (release_context.project_version) |version| try allocator.dupe(u8, version) else null;
+    errdefer if (owned_version) |version| allocator.free(version);
     return .{
-        .query = try allocator.dupe(u8, query),
+        .query = owned_query,
         .limit = normalized_limit,
-        .source = bundledLangrefSource(),
+        .source = bundledLangrefSource(release_context.release),
         .metadata = .{
             .strategy = "bundled_curated_langref_index",
-            .indexed_sections = sections.len,
+            .indexed_sections = sectionCount(release_context.release),
             .installed_doc_available = fallback.installed_doc_available,
             .candidate_count = fallback.candidate_count,
             .skipped_candidate_count = fallback.skipped_candidate_count,
@@ -893,6 +1150,10 @@ pub fn langrefBundled(allocator: std.mem.Allocator, query: []const u8, limit: us
             .unreadable_candidate_count = fallback.unreadable_candidate_count,
             .parse_failure_count = fallback.parse_failure_count,
             .fallback_reason = fallback.fallback_reason,
+            .release = release_context.release,
+            .release_match = release_context.match,
+            .project_version = owned_version,
+            .version_source = release_context.version_source,
         },
         .matches = try matches.toOwnedSlice(allocator),
     };
@@ -901,8 +1162,10 @@ pub fn langrefBundled(allocator: std.mem.Allocator, query: []const u8, limit: us
 /// Searches installed language-reference HTML headings and section text.
 /// Sections without a non-empty title or anchor are skipped and counted in
 /// skipped_heading_count. The returned result owns both the source.path and
-/// metadata.source_path strings even though both duplicate `path`.
-pub fn langrefInstalled(allocator: std.mem.Allocator, path: []const u8, html: []const u8, query: []const u8, limit: usize, probe: LangrefProbe) !LangrefSearchResult {
+/// metadata.source_path strings even though both duplicate `path`; the source
+/// version is the project version from `release_context` (the toolchain the
+/// installed file belongs to), copied into the result.
+pub fn langrefInstalled(allocator: std.mem.Allocator, path: []const u8, html: []const u8, query: []const u8, limit: usize, probe: LangrefProbe, release_context: ReleaseContext) !LangrefSearchResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const normalized_limit = @max(limit, 1);
     const lower_query = try asciiLowerAlloc(allocator, query);
@@ -965,6 +1228,8 @@ pub fn langrefInstalled(allocator: std.mem.Allocator, path: []const u8, html: []
     errdefer allocator.free(metadata_source_path);
     const owned_query = try allocator.dupe(u8, query);
     errdefer allocator.free(owned_query);
+    const owned_version = if (release_context.project_version) |version| try allocator.dupe(u8, version) else null;
+    errdefer if (owned_version) |version| allocator.free(version);
     const owned_matches = try matches.toOwnedSlice(allocator);
     errdefer {
         for (owned_matches) |match| match.deinit(allocator);
@@ -973,7 +1238,7 @@ pub fn langrefInstalled(allocator: std.mem.Allocator, path: []const u8, html: []
     return .{
         .query = owned_query,
         .limit = normalized_limit,
-        .source = installedLangrefSource(source_path, null),
+        .source = installedLangrefSource(source_path, owned_version),
         .metadata = .{
             .strategy = "installed_html_heading_scan",
             .source_path = metadata_source_path,
@@ -985,6 +1250,10 @@ pub fn langrefInstalled(allocator: std.mem.Allocator, path: []const u8, html: []
             .skipped_candidate_count = probe.skippedCandidates(),
             .rejected_candidate_count = probe.rejected_candidates,
             .unreadable_candidate_count = probe.unreadable_candidates,
+            .release = release_context.release,
+            .release_match = release_context.match,
+            .project_version = owned_version,
+            .version_source = release_context.version_source,
         },
         .matches = owned_matches,
     };
@@ -993,20 +1262,30 @@ pub fn langrefInstalled(allocator: std.mem.Allocator, path: []const u8, html: []
 /// Ranking pass used when matching bundled language-reference sections.
 const MatchPass = enum { title, body };
 
-/// Appends bundled langref matches for one ranking pass; allocation failures are returned.
-fn appendBundledMatches(allocator: std.mem.Allocator, matches: *std.ArrayList(LangrefMatch), lower_query: []const u8, limit: usize, pass: MatchPass) !usize {
+/// Appends bundled langref matches of `release` for one ranking pass;
+/// allocation failures are returned without leaking partial matches.
+fn appendBundledMatches(allocator: std.mem.Allocator, matches: *std.ArrayList(LangrefMatch), lower_query: []const u8, limit: usize, release: Release, pass: MatchPass) !usize {
     // Append in deterministic order so completion and snapshot output remain stable.
     var count: usize = 0;
     for (sections) |section| {
         if (count >= limit) break;
+        if (!section.span.includes(release)) continue;
         if (!sectionMatches(section, lower_query, pass)) continue;
         count += 1;
+        const title = try allocator.dupe(u8, section.title);
+        errdefer allocator.free(title);
+        const anchor = try allocator.dupe(u8, section.anchor);
+        errdefer allocator.free(anchor);
+        const summary = try allocator.dupe(u8, section.summary);
+        errdefer allocator.free(summary);
+        const body = try allocator.dupe(u8, section.body);
+        errdefer allocator.free(body);
         try matches.append(allocator, .{
             .rank = matches.items.len + 1,
-            .title = try allocator.dupe(u8, section.title),
-            .anchor = try allocator.dupe(u8, section.anchor),
-            .summary = try allocator.dupe(u8, section.summary),
-            .body = try allocator.dupe(u8, section.body),
+            .title = title,
+            .anchor = anchor,
+            .summary = summary,
+            .body = body,
             .match_pass = @tagName(pass),
         });
     }
@@ -1842,7 +2121,7 @@ test "langref bundled and installed indexes handle headings anchors and snippets
     try std.testing.expect(!looksLikeLangref("readme.html", "plain"));
     try std.testing.expectEqual(@as(usize, 5), (LangrefProbe{ .rejected_candidates = 2, .unreadable_candidates = 3 }).skippedCandidates());
 
-    var bundled = try langrefBundled(allocator, "sentinel-terminated", 2, .{
+    var bundled = try langrefBundled(allocator, "sentinel-terminated", 2, ReleaseContext.forVersion("0.16.0", "zig_env"), .{
         .installed_doc_available = true,
         .candidate_count = 3,
         .skipped_candidate_count = 2,
@@ -1855,6 +2134,9 @@ test "langref bundled and installed indexes handle headings anchors and snippets
     try std.testing.expectEqualStrings("bundled_curated_langref_index", bundled.metadata.strategy);
     try std.testing.expect(bundled.matches.len >= 1);
     try std.testing.expectEqualStrings("body", bundled.matches[0].match_pass);
+    try std.testing.expectEqualStrings("0.16", bundled.source.version.?);
+    try std.testing.expectEqualStrings("0.16.0", bundled.metadata.project_version.?);
+    try std.testing.expectEqual(ReleaseMatch.exact, bundled.metadata.release_match);
 
     const html =
         \\<html><body>
@@ -1865,13 +2147,15 @@ test "langref bundled and installed indexes handle headings anchors and snippets
         \\<h4 name='Errors'>Errors</h4><p>No query here.</p>
         \\</body></html>
     ;
-    var installed = try langrefInstalled(allocator, "/zig/doc/langref.html", html, "docs", 1, .{ .candidates_checked = 4, .rejected_candidates = 1, .unreadable_candidates = 1 });
+    var installed = try langrefInstalled(allocator, "/zig/doc/langref.html", html, "docs", 1, .{ .candidates_checked = 4, .rejected_candidates = 1, .unreadable_candidates = 1 }, ReleaseContext.forVersion("0.17.1", "zig_env"));
     defer installed.deinit(allocator);
     try std.testing.expectEqualStrings("installed_html_heading_scan", installed.metadata.strategy);
     try std.testing.expectEqual(@as(usize, 4), installed.metadata.heading_count);
     try std.testing.expectEqual(@as(usize, 1), installed.metadata.skipped_heading_count);
     try std.testing.expectEqual(@as(usize, 1), installed.matches.len);
     try std.testing.expectEqualStrings("Pointers", installed.matches[0].anchor);
+    try std.testing.expectEqualStrings("0.17.1", installed.source.version.?);
+    try std.testing.expectEqual(Release.@"0.17", installed.metadata.release);
     try std.testing.expect(std.mem.indexOf(u8, installed.matches[0].snippet.?, "<data>") != null);
 
     const no_hit = snippetForQuery("prefix body", "prefix body", "absent");
@@ -1998,7 +2282,7 @@ test "docs index domain covers parser sort and documentation edge cases" {
         \\<h2 id="Unknown">Unknown &bogus; entity</h2>
         \\<p>Text with query inside a sentence. Tail.</p>
     ;
-    var installed = try langrefInstalled(allocator, "/zig/doc/langref.html", html, "query", 2, .{});
+    var installed = try langrefInstalled(allocator, "/zig/doc/langref.html", html, "query", 2, .{}, .{});
     defer installed.deinit(allocator);
     try std.testing.expectEqual(@as(usize, 1), installed.matches.len);
 

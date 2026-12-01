@@ -150,3 +150,46 @@ test "optimize modes are spelled for the project's Zig release" {
     try std.testing.expectEqualStrings("Debug|ReleaseSafe|ReleaseFast|ReleaseSmall", parser_toolchain.optimizeModeChoices("0.16.0"));
     try std.testing.expectEqualStrings("Debug|ReleaseSafe|ReleaseFast|ReleaseSmall", parser_toolchain.optimizeModeChoices(null));
 }
+
+test "selectRelease keys bundled data by the project's major.minor release" {
+    const zig16 = parser_toolchain.selectRelease("0.16.0");
+    try std.testing.expectEqual(parser_toolchain.Release.@"0.16", zig16.release);
+    try std.testing.expectEqual(parser_toolchain.ReleaseMatch.exact, zig16.match);
+    const zig17 = parser_toolchain.selectRelease("0.17.1\n");
+    try std.testing.expectEqual(parser_toolchain.Release.@"0.17", zig17.release);
+    try std.testing.expectEqualStrings("exact", zig17.match.text());
+    const dev17 = parser_toolchain.selectRelease("0.17.0-dev.12+abc");
+    try std.testing.expectEqual(parser_toolchain.Release.@"0.17", dev17.release);
+
+    const older = parser_toolchain.selectRelease("0.15.2");
+    try std.testing.expectEqual(parser_toolchain.Release.@"0.16", older.release);
+    try std.testing.expectEqual(parser_toolchain.ReleaseMatch.project_older_than_bundled, older.match);
+    const newer = parser_toolchain.selectRelease("0.18.0");
+    try std.testing.expectEqual(parser_toolchain.Release.@"0.17", newer.release);
+    try std.testing.expectEqual(parser_toolchain.ReleaseMatch.project_newer_than_bundled, newer.match);
+    const major = parser_toolchain.selectRelease("1.0.0");
+    try std.testing.expectEqual(parser_toolchain.ReleaseMatch.project_newer_than_bundled, major.match);
+
+    for ([_]?[]const u8{ null, "", "zig" }) |unknown_version| {
+        const unknown = parser_toolchain.selectRelease(unknown_version);
+        try std.testing.expectEqual(parser_toolchain.newest_release, unknown.release);
+        try std.testing.expectEqual(parser_toolchain.ReleaseMatch.project_version_unknown, unknown.match);
+    }
+    try std.testing.expectEqualStrings("0.17", parser_toolchain.newest_release.text());
+}
+
+test "bundled releases mirror the supported window" {
+    try std.testing.expectEqual(parser_toolchain.supported_minors.len, parser_toolchain.bundled_releases.len);
+    for (parser_toolchain.bundled_releases, parser_toolchain.supported_minors) |release, minor| {
+        try std.testing.expectEqual(minor, parser_toolchain.parseMajorMinor(release.text()).?);
+    }
+}
+
+test "release spans include the releases their data applies to" {
+    try std.testing.expect(parser_toolchain.ReleaseSpan.all.includes(.@"0.16"));
+    try std.testing.expect(parser_toolchain.ReleaseSpan.all.includes(.@"0.17"));
+    try std.testing.expect(parser_toolchain.ReleaseSpan.only_0_16.includes(.@"0.16"));
+    try std.testing.expect(!parser_toolchain.ReleaseSpan.only_0_16.includes(.@"0.17"));
+    try std.testing.expect(!parser_toolchain.ReleaseSpan.since_0_17.includes(.@"0.16"));
+    try std.testing.expect(parser_toolchain.ReleaseSpan.since_0_17.includes(.@"0.17"));
+}

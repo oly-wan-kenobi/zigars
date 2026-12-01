@@ -180,7 +180,7 @@ pub const zig_std_signature = tool(.{
 
 /// Look up a language reference item with source/completeness metadata and no-result guidance.
 pub const zig_langref_item = tool(.{
-    .description = "Look up a language reference item with source/completeness metadata and no-result guidance.",
+    .description = "Look up a language reference item in the installed langref or the bundled langref of the project Zig release (0.16 or 0.17), with source, version, completeness metadata, and no-result guidance.",
     .input_schema = schema(&.{ .{ "query", "string", true }, .{ "limit", "integer", false } }),
     .read_only = true,
     .group = .docs,

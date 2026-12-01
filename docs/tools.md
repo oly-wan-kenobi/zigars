@@ -602,19 +602,47 @@ tools, or unclear executable-path failures. Probe results are cached for the
 server process and surfaced through `zigars_workspace_info` and `zigars_metrics`.
 
 Docs tools are intentionally split by source, and each source reports
-provenance/completeness. `zig_builtin_*` uses curated zigars data, records the
-active Zig version when `zig env` is available, and is marked
-`partial_curated`. Builtin metadata includes `drift_check_status` and, when the
-active toolchain source is available, `active_builtin_source_path`.
+provenance/completeness. Bundled builtin and language-reference data is keyed
+by Zig release (0.16 and 0.17). The release is chosen from the project's Zig
+version: `zig env` of the configured Zig first, then the cached `zig version`
+or build.zig.zon `minimum_zig_version`, and the newest bundled release when the
+version is unknown. `index_metadata` reports `selected_release`,
+`release_match` (`exact`, `project_older_than_bundled`,
+`project_newer_than_bundled`, or `project_version_unknown`),
+`project_zig_version`, and `project_version_source`.
+
+`zig_builtin_*` records the active Zig version from `zig env` and lists the
+configured toolchain's own builtin names when its
+`std/zig/BuiltinFn.zig` is readable (source `toolchain_builtin_source`,
+`source_scan`, versioned with the `zig env` version). Otherwise it lists the
+bundled catalog of the selected release (source `bundled_zig_builtins`,
+`partial_curated`, version `0.16` or `0.17`). Each bundled name set was taken
+from that release's `BuiltinFn.zig` (Zig 0.16.0 and 0.17.1); signatures and
+summaries are curated by zigars. Zig 0.17 adds `@backingInt`,
+`@fromBackingInt`, `@divCeil`, and `@SpirvType` and removes `@cImport`,
+`@cInclude`, `@cDefine`, and `@cUndef`. It keeps `@intFromEnum` and
+`@enumFromInt` only as deprecated aliases, which Zig 0.17 `zig fmt` rewrites to
+`@backingInt(x)` and `@fromBackingInt(@intCast(x))`. Entries carry `status`
+(`available` or `deprecated_alias`) and, where relevant, `replacement`,
+`previous_name`, `introduced_in`, and `removed_in`. `zig_builtin_doc` reports
+`other_release_matches` with `no_result_reason`
+`builtin_not_in_selected_release` when a builtin exists only in the other
+bundled release. Builtin metadata includes `drift_check_status`, which compares
+the toolchain's names with the bundled catalog of the selected release, and
+`active_builtin_source_path`.
 `zig_std_search` scans local Zig standard-library `.zig` source files and is
 marked `source_scan`. `zig_std_item` extracts adjacent triple-slash doc comments
 for declaration matches and returns `qualified_name`, `import_hint`, and
 `source_scan_limitations`. `zig_lang_ref_search` searches language-reference
-sections, reports whether it used `installed_langref_html` or
-`bundled_langref_index`, marks bundled fallback data as `partial_curated`, and
-does not scan Zig autodoc implementation files. Installed language-reference
-metadata includes `installed_doc_available`, `fallback_reason`, and
-`parse_failure_count` so fallback mode is explicit rather than silent.
+sections and reports whether it used `installed_langref_html` (versioned with
+the project toolchain) or `bundled_langref_index` (versioned with the selected
+release and marked `partial_curated`). It probes paths under the toolchain lib
+directory, including `../doc/langref.html` where official release archives
+install it; pip and some distribution packages ship no language reference, so
+those use the bundled index. It does not scan Zig autodoc implementation files.
+Installed language-reference metadata includes `installed_doc_available`,
+`fallback_reason`, and `parse_failure_count` so fallback mode is explicit
+rather than silent.
 
 Structured docs outputs use the same contract across builtin, stdlib source, std
 item, and language-reference workflows: `source`, `completeness_level`, `query`,
