@@ -913,8 +913,10 @@ fn compatibilityValueWithProbe(allocator: std.mem.Allocator, a: *App, probe: boo
     try obj.put(allocator, "kind", .{ .string = kind });
     try obj.put(allocator, "zig_path", .{ .string = a.config.zig_path });
     try obj.put(allocator, "zls_path", .{ .string = a.config.zls_path });
-    try obj.put(allocator, "zig_version", if (zig_version) |value| .{ .string = value } else .null);
-    try obj.put(allocator, "zls_version", if (zls_version) |value| .{ .string = value } else .null);
+    // The probed versions are freed when this function returns, so the result
+    // carries its own copies.
+    try obj.put(allocator, "zig_version", if (zig_version) |value| .{ .string = try allocator.dupe(u8, value) } else .null);
+    try obj.put(allocator, "zls_version", if (zls_version) |value| .{ .string = try allocator.dupe(u8, value) } else .null);
     try obj.put(allocator, "match", .{ .bool = std.mem.eql(u8, status, "match") });
     try obj.put(allocator, "status", .{ .string = status });
     try obj.put(allocator, "project_version_hints", try projectVersionHintsValue(allocator, a));
@@ -2105,6 +2107,12 @@ test "environment workflow use cases exercise environment packs, pins, backends,
 
     const zls_match = try zigZlsMatchCheck(&app, allocator, probe_args.value);
     try std.testing.expect(zls_match.value.object.get("match").?.bool);
+    // The probed versions outlive the probe buffers (freed memory reads as 0xaa).
+    try std.testing.expectEqualStrings("0.16.0", zls_match.value.object.get("zig_version").?.string);
+    try std.testing.expectEqualStrings("0.16.1", zls_match.value.object.get("zls_version").?.string);
+    const pack_compatibility = pack.value.object.get("compatibility").?.object;
+    try std.testing.expectEqualStrings("0.16.0", pack_compatibility.get("zig_version").?.string);
+    try std.testing.expectEqualStrings("0.16.1", pack_compatibility.get("zls_version").?.string);
 
     var pin_args = try parseArgs(allocator, "{\"apply\":true,\"zig_version\":\"0.16.0\",\"zls_version\":\"0.16.0\"}");
     defer pin_args.deinit();
