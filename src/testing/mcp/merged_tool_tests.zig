@@ -296,6 +296,24 @@ const cases = [_]Case{
     .{ .id = .zigars_agent_guide, .args = "{\"topic\":\"prompts\"}", .expect_error = true, .checks = &.{
         .{ "field", "topic" },
     } },
+    .{ .id = .zigars_project_profile, .args = "{}", .checks = &.{
+        .{ "kind", "zigars_project_profile" },
+        .{ "mode", "generate" },
+        .{ "applied", "false" },
+        .{ "requires_apply", "true" },
+        .{ "profile.generated_by", "zigars_project_profile" },
+    } },
+    .{ .id = .zigars_project_profile, .args = "{\"mode\":\"read\"}", .checks = &.{
+        .{ "kind", "zigars_project_profile" },
+        .{ "mode", "read" },
+        .{ "exists", "false" },
+    } },
+    .{ .id = .zigars_project_profile, .args = "{\"mode\":\"read\",\"apply\":true}", .expect_error = true, .checks = &.{
+        .{ "field", "apply" },
+    } },
+    .{ .id = .zigars_project_profile, .args = "{\"mode\":\"sync\"}", .expect_error = true, .checks = &.{
+        .{ "field", "mode" },
+    } },
     // The fixture has no Zig toolchain, so the std and langref lookups
     // themselves are covered by release_tests with fake scanners; only the
     // selector validation runs here.
@@ -379,6 +397,7 @@ test "merged tool selector arguments are advertised enums" {
         .{ .zigars_capabilities, "view", "index" },
         .{ .zigars_metrics, "view", "summary" },
         .{ .zigars_agent_guide, "topic", "tools" },
+        .{ .zigars_project_profile, "mode", "generate" },
     };
     for (selectors) |selector| {
         const meta = manifest.entryFor(selector[0]).meta;

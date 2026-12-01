@@ -15,7 +15,8 @@ concerns route to their own skills so this one stays sharp.
 ## Workflow
 
 1. Establish current and target versions with `zig_version`, `zig_env`,
-   `zigars_env_pack`, `zigars_profile_read`, or `zigars_profile_validate`.
+   `zigars_env_pack`, `zigars_project_profile` (`mode: "read"`), or
+   `zigars_profile_validate`.
 2. For a 0.16 to 0.17 bump, call `zig_io_migration_scan` with `migration` set
    to `"0.16-0.17"`. It catalogs the removed `**` repetition operator,
    `@intFromEnum`/`@enumFromInt` to `@backingInt`/`@fromBackingInt`, the

@@ -1,6 +1,7 @@
 //! Tool definitions for the `environment_profiles` group: toolchain and backend
-//! setup guidance, project-profile lifecycle (bootstrap, validate, read, import,
-//! diff, write), ZVM version management, Zig/ZLS compatibility checking, toolchain
+//! setup guidance, project-profile lifecycle (bootstrap, validate, import, diff;
+//! generate and read live in agent.zig as zigars_project_profile), ZVM version
+//! management, Zig/ZLS compatibility checking, toolchain
 //! pin files, backend verification, and dev-env artifact generation. Write-capable
 //! tools carry `writes_require_apply = true`; backend-probing tools carry
 //! `executes_backend = true`. Guidance tools are pure-analysis and never issue
@@ -32,16 +33,6 @@ pub const zigars_setup_guidance = tool(.{
     .plan = .{ .pure_analysis = "Workspace/profile inspection only; returns questions, detected facts, unknowns, and next tool suggestions without MCP protocol elicitation." },
 });
 
-/// Generate or explicitly write `.zigars/profile.json` when apply=true.
-pub const zigars_project_profile_v2 = tool(.{
-    .description = "Generate or explicitly write a deterministic project profile v2 at .zigars/profile.json.",
-    .input_schema = schema(&.{ .{ "apply", "boolean", false }, .{ "content", "string", false } }),
-    .read_only = false,
-    .group = .environment_profiles,
-    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
-    .plan = .{ .apply_gated_mutation = "Preview-first workspace artifact mutation; writes .zigars/profile.json only when apply=true." },
-});
-
 /// Validate a profile from supplied content or a workspace path.
 pub const zigars_profile_validate = tool(.{
     .description = "Validate a project profile v2 from content or .zigars/profile.json and return evidence-labeled findings.",
@@ -49,15 +40,6 @@ pub const zigars_profile_validate = tool(.{
     .read_only = true,
     .group = .environment_profiles,
     .plan = .{ .pure_analysis = "Parses profile JSON and reports deterministic schema findings without writing files." },
-});
-
-/// Read the project profile with validation and preimage identity.
-pub const zigars_profile_read = tool(.{
-    .description = "Read .zigars/profile.json as a bounded workspace file with validation and preimage identity.",
-    .input_schema = schema(&.{.{ "path", "string", false }}),
-    .read_only = true,
-    .group = .environment_profiles,
-    .plan = .{ .pure_analysis = "Reads one workspace-bound profile path and validates its public contract." },
 });
 
 /// Inspect the workspace and propose a profile v2 with detected facts, inferences, unknowns, and confidence.

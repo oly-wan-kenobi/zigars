@@ -185,14 +185,14 @@ signature-changed declarations as breaking change risk. The default
 
 ## Project Profile
 
-Use `zigars_project_profile` to inspect the generated deterministic profile.
-Writing `.zigars/profile.json` requires `apply: true`.
-
-Use `zigars_project_profile_v2` for the structured profile contract. It previews
-or writes `.zigars/profile.json` with `schema_version: 2`; `zigars_profile_read`,
-`zigars_profile_validate`, `zigars_profile_bootstrap`, `zigars_profile_import`, and
-`zigars_profile_diff` cover bounded reads, validation, generation, import, and
-top-level comparison.
+Use `zigars_project_profile` for the structured profile contract. Its default
+`mode: "generate"` previews the deterministic `.zigars/profile.json` with
+`schema_version: 2` and validation findings, and writes it only with
+`apply: true` and a valid profile; `mode: "read"` reads an existing profile
+with validation and preimage identity. `zigars_profile_validate`,
+`zigars_profile_bootstrap`, `zigars_profile_import`, and `zigars_profile_diff`
+cover validation, generation with detected facts, import, and top-level
+comparison.
 
 For setup work, start with `zigars_setup_guidance`, narrowed with
 `topic: "profile"` or `topic: "backend"` when only those questions matter. It
@@ -217,7 +217,7 @@ evidence reproducible.
   zigars_job_start -> zigars_job_result -> tasks/result`.
 - Handoff after an interrupted run: `zigars_session_snapshot` (with
   `handoff: true`) `-> zigars_next_action` (with `mode: "sequence"`).
-- Reproducible setup: `zigars_setup_guidance -> zigars_project_profile_v2 ->
+- Reproducible setup: `zigars_setup_guidance -> zigars_project_profile ->
   zigars_env_pack -> zig_zls_match_check -> zigars_backend_conformance`.
 - Profiling workflow routing: `zigars_next_action -> zig_profile_plan ->
   zig_profile_run` when an explicit command is needed, then `zig_flamegraph` or

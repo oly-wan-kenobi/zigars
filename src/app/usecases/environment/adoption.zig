@@ -727,7 +727,7 @@ fn profileStatusValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
     const exists = workspacePathExists(a, ".zigars/profile.json");
     try obj.put(allocator, "exists", .{ .bool = exists });
     try obj.put(allocator, "path", .{ .string = ".zigars/profile.json" });
-    try obj.put(allocator, "resolution", .{ .string = if (exists) "profile v2 can be validated with zigars_profile_validate" else "run zigars_project_profile_v2 with apply=true after reviewing the preview" });
+    try obj.put(allocator, "resolution", .{ .string = if (exists) "profile v2 can be validated with zigars_profile_validate" else "run zigars_project_profile with apply=true after reviewing the preview" });
     return .{ .object = obj };
 }
 

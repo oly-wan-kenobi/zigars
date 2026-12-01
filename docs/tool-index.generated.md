@@ -100,7 +100,7 @@ Keywords: `docs drift`, `release claims`, `tool index`, `generated docs`, `publi
 
 ### environment_profiles
 
-Tools: `zigars_setup_guidance`, `zigars_project_profile_v2`, `zigars_profile_validate`, `zigars_profile_read`, `zigars_profile_bootstrap`, `zigars_profile_import`, `zigars_profile_diff`, `zigars_env_pack`, `zigars_env_export`, `zigars_zvm_probe`, `zigars_zvm_install_plan`, `zigars_zvm_switch_plan`, `zig_zls_match_check`, `zig_toolchain_pin`, `zig_toolchain_pin_check`, `zigars_backend_install_plan`, `zigars_backend_verify`, `zigars_dev_env_generate`, `zigars_backend_conformance`, `zigars_backend_evidence_pack`
+Tools: `zigars_setup_guidance`, `zigars_profile_validate`, `zigars_profile_bootstrap`, `zigars_profile_import`, `zigars_profile_diff`, `zigars_env_pack`, `zigars_env_export`, `zigars_zvm_probe`, `zigars_zvm_install_plan`, `zigars_zvm_switch_plan`, `zig_zls_match_check`, `zig_toolchain_pin`, `zig_toolchain_pin_check`, `zigars_backend_install_plan`, `zigars_backend_verify`, `zigars_dev_env_generate`, `zigars_backend_conformance`, `zigars_backend_evidence_pack`
 
 Keywords: `profile v2`, `project profile`, `bootstrap`, `environment pack`, `toolchain pin`, `zvm`, `zls compatibility`, `dev environment`, `backend conformance`, `setup guidance`, `elicitation compatibility`
 
@@ -432,11 +432,9 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_profile_bootstrap`: optional `mode: string`
 - `zigars_profile_diff`: optional `content: string`, `path: string`
 - `zigars_profile_import`: required `content: string`; optional `apply: boolean`
-- `zigars_profile_read`: optional `path: string`
 - `zigars_profile_validate`: optional `content: string`, `path: string`
 - `zigars_project_memory`: optional `content: string`, `path: string`, `query: string`, `category: string`, `limit: integer`, `include_builtins: boolean`
-- `zigars_project_profile`: optional `apply: boolean`, `content: string`
-- `zigars_project_profile_v2`: optional `apply: boolean`, `content: string`
+- `zigars_project_profile`: optional `mode: string`, `apply: boolean`, `content: string`, `path: string`
 - `zigars_prompt_pack`: optional `workflow: string`
 - `zigars_release_claim_check`: optional `mode: string`
 - `zigars_resource_query`: required `uri: string`; optional `cursor: string`, `limit: integer`, `mode: string`
@@ -693,11 +691,9 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_profile_bootstrap`: `pure_analysis` read-only analysis
 - `zigars_profile_diff`: `pure_analysis` read-only analysis
 - `zigars_profile_import`: `apply_gated_mutation` preview/apply mutation
-- `zigars_profile_read`: `pure_analysis` read-only analysis
 - `zigars_profile_validate`: `pure_analysis` read-only analysis
 - `zigars_project_memory`: `pure_analysis` read-only analysis
 - `zigars_project_profile`: `apply_gated_mutation` preview/apply mutation
-- `zigars_project_profile_v2`: `apply_gated_mutation` preview/apply mutation
 - `zigars_prompt_pack`: `pure_analysis` read-only analysis
 - `zigars_release_claim_check`: `pure_analysis` read-only analysis
 - `zigars_resource_query`: `pure_analysis` read-only analysis

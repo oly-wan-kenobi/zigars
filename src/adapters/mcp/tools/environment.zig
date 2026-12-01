@@ -16,19 +16,15 @@ pub fn zigarsSetupGuidance(allocator: std.mem.Allocator, context: app_context.En
     return invokeEnvironment(allocator, context, args, "zigars_setup_guidance", environment.zigarsSetupGuidance);
 }
 
-/// Handles MCP `zigars_project_profile_v2` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsProjectProfileV2(allocator: std.mem.Allocator, context: app_context.EnvironmentContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return invokeEnvironment(allocator, context, args, "zigars_project_profile_v2", environment.zigarsProjectProfileV2);
+/// Handles MCP `zigars_project_profile` requests: mode=generate (default)
+/// previews or writes the profile v2, mode=read reads a profile file.
+pub fn zigarsProjectProfile(allocator: std.mem.Allocator, context: app_context.EnvironmentContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
+    return invokeEnvironment(allocator, context, args, "zigars_project_profile", environment.zigarsProjectProfile);
 }
 
 /// Handles MCP `zigars_profile_validate` requests by delegating to app logic and shaping owned results/errors.
 pub fn zigarsProfileValidate(allocator: std.mem.Allocator, context: app_context.EnvironmentContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
     return invokeEnvironment(allocator, context, args, "zigars_profile_validate", environment.zigarsProfileValidate);
-}
-
-/// Handles MCP `zigars_profile_read` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsProfileRead(allocator: std.mem.Allocator, context: app_context.EnvironmentContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return invokeEnvironment(allocator, context, args, "zigars_profile_read", environment.zigarsProfileRead);
 }
 
 /// Handles MCP `zigars_profile_bootstrap` requests by delegating to app logic and shaping owned results/errors.

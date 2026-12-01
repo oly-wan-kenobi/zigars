@@ -106,14 +106,6 @@ pub fn zigarsImpact(allocator: std.mem.Allocator, context: app_context.ProjectIn
     return mcp_errors.invalidArgument(allocator, "zigars_impact", "mode", "one of semantic, heuristic, risk", mode, "Set mode to semantic (parser-backed impact, default), heuristic (text and import scan), or risk (static risk ranking), or omit it.");
 }
 
-/// Handles MCP `zigars_project_profile` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsProjectProfile(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return structured(allocator, "zigars_project_profile", "project_profile", pi.projectProfileValue(allocator, context, .{
-        .content = argString(args, "content"),
-        .apply = argBool(args, "apply", false),
-    }));
-}
-
 /// Handles MCP `zigars_patch_guard` requests by delegating to app logic and shaping owned results/errors.
 pub fn zigarsPatchGuard(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
     return structured(allocator, "zigars_patch_guard", "patch_guard", pi.patchGuardValue(allocator, context, .{

@@ -86,14 +86,19 @@ pub const zigars_impact = tool(.{
     .risk = .{ .executes_backend = true },
     .plan = .{ .dynamic_command = "Reads parser-backed semantic index evidence (mode=semantic) or scans workspace source (heuristic, risk) and returns advisory impact or risk guidance without running builds or tests." ++ types.parser_toolchain_plan_note },
 });
-/// Read or explicitly write a workspace-local deterministic zigars project profile.
+/// Generate (and with apply=true write) the validated project profile v2 at
+/// `.zigars/profile.json`, or read a profile file with validation (mode=read).
 pub const zigars_project_profile = tool(.{
-    .description = "Read or explicitly write a workspace-local deterministic zigars project profile.",
-    .input_schema = schema(&.{ .{ "apply", "boolean", false }, .{ "content", "string", false } }),
+    .description = "Manage the workspace project profile v2 at .zigars/profile.json. mode=generate (default) previews a deterministic profile generated from the workspace (or from content) with validation findings and preimage identity, and writes it only with apply=true and a valid profile; mode=read reads a profile file (path, default .zigars/profile.json) with validation and preimage identity.",
+    .input_schema = schemaWithHints(&.{ .{ "mode", "string", false }, .{ "apply", "boolean", false }, .{ "content", "string", false }, .{ "path", "string", false } }, &.{
+        fieldHint("mode", .{ .description = "Action: \"generate\" (default) preview or write the profile; \"read\" read an existing profile file.", .default_string = "generate", .enum_values = &.{ "generate", "read" } }),
+        fieldHint("content", .{ .description = "mode=generate: profile v2 JSON to validate and write instead of the generated profile." }),
+        fieldHint("path", .{ .description = "mode=read: workspace profile path; defaults to .zigars/profile.json." }),
+    }),
     .read_only = false,
     .group = .agent_workflows,
     .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
-    .plan = .{ .apply_gated_mutation = "Preview-first workspace mutation; writes only when apply=true and reports risk metadata before changes." },
+    .plan = .{ .apply_gated_mutation = "Preview-first workspace artifact mutation; mode=generate writes .zigars/profile.json only when apply=true, and mode=read never writes." },
 });
 /// Validate proposed patch/file paths against zigars workspace and generated-path safety rules.
 pub const zigars_patch_guard = tool(.{

@@ -42,7 +42,7 @@ pub fn runWorkflowAssertions(
     try assertToolPaths(allocator, io, port, 24, "zigars_project_profile", "{}", expected, "project_profile_paths", scenarios);
     try assertToolPaths(allocator, io, port, 230, "zig_imports", "{\"file\":\"src/main.zig\"}", expected, "imports_file_paths", scenarios);
     try assertToolPaths(allocator, io, port, 231, "zig_imports", "{\"import\":\"std\"}", expected, "imports_resolve_paths", scenarios);
-    try assertToolPaths(allocator, io, port, 57, "zigars_project_profile_v2", "{}", expected, "project_profile_v2_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 57, "zigars_project_profile", "{\"mode\":\"generate\"}", expected, "project_profile_v2_paths", scenarios);
     try assertToolPaths(allocator, io, port, 58, "zigars_profile_bootstrap", "{}", expected, "profile_bootstrap_paths", scenarios);
     try assertToolPaths(allocator, io, port, 59, "zigars_env_pack", "{\"probe_backends\":false,\"include_hashes\":false}", expected, "env_pack_paths", scenarios);
     try assertToolPaths(allocator, io, port, 60, "zigars_zvm_install_plan", "{\"version\":\"0.16.0\"}", expected, "zvm_install_plan_paths", scenarios);

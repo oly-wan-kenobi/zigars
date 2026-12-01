@@ -18,7 +18,7 @@ to scaffolding new projects or refactoring existing source.
 2. For first-time configuration, call `zigars_setup_guidance`; for narrower
    prompts pass `topic: "profile"` or `topic: "backend"`. It returns questions
    and unknowns rather than blocking on interactive input.
-3. Generate or update the project profile with `zigars_project_profile_v2`
+3. Generate or update the project profile with `zigars_project_profile`
    (preview, then `apply: true`). Validate with `zigars_profile_validate`;
    compare against an existing profile with `zigars_profile_diff` when
    relevant.

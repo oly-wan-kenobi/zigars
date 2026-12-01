@@ -286,10 +286,6 @@ test "project intelligence validates patches, impact, profiles, and patch guard 
     })).object;
     try std.testing.expect(!guard.get("safe").?.bool);
     try std.testing.expectEqual(@as(usize, 1), guard.get("violations").?.array.items.len);
-
-    const profile = (try project_intelligence.projectProfileValue(allocator, context, .{ .apply = true })).object;
-    try std.testing.expect(profile.get("applied").?.bool);
-    try std.testing.expect(runtime.writes >= 1);
 }
 
 test "project intelligence derives semantic impact and focused tests from source scans" {
@@ -407,12 +403,6 @@ test "project intelligence covers command, path, and validation projection edge 
     })).object;
     try std.testing.expectEqualStrings("executed_command", events.get("parsing_basis").?.string);
     try std.testing.expect(events.get("summary").?.object.get("event_count").?.integer >= 1);
-
-    const profile_from_content = (try project_intelligence.projectProfileValue(allocator, context, .{
-        .content = "{\"schema_version\":9,\"custom\":true}",
-        .apply = false,
-    })).object;
-    try std.testing.expect(profile_from_content.get("requires_apply").?.bool);
 
     const memory_from_file = (try project_intelligence.projectMemoryValue(allocator, context, .{
         .path = project_intelligence.memory_path_default,

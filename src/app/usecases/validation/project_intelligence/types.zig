@@ -57,12 +57,6 @@ pub const ImpactRequest = struct {
     limit: usize = 300,
 };
 
-/// Carries project profile request data across use case and port boundaries.
-pub const ProjectProfileRequest = struct {
-    content: ?[]const u8 = null,
-    apply: bool = false,
-};
-
 /// Carries patch guard request data across use case and port boundaries.
 pub const PatchGuardRequest = struct {
     files: ?[]const u8 = null,

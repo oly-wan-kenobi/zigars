@@ -49,7 +49,6 @@ pub const ContextPackRequest = types.ContextPackRequest;
 pub const ValidatePatchRequest = types.ValidatePatchRequest;
 pub const FailureFusionRequest = types.FailureFusionRequest;
 pub const ImpactRequest = types.ImpactRequest;
-pub const ProjectProfileRequest = types.ProjectProfileRequest;
 pub const PatchGuardRequest = types.PatchGuardRequest;
 pub const SemanticImpactRequest = types.SemanticImpactRequest;
 pub const EventCommandKind = types.EventCommandKind;
@@ -386,48 +385,6 @@ pub fn impactValue(
     try obj.put(allocator, "recommended_commands", .{ .array = commands });
     try obj.put(allocator, "limitations", try stringArrayValue(allocator, &.{"heuristic text/import scan; not semantic dependency proof"}));
     try obj.put(allocator, "workflow_contract", try workflowContractValue(allocator, "workspace Zig file scan, import text, symbol text, and public declaration lines", "likely affected files/tests and commands", "medium", "heuristic text matches can over- or under-select; verify with compiler-backed commands", "zigars_validate_patch", "stop after focused commands or zigars_validate_patch pass", &.{ "zig_test_select", "zigars_validate_patch" }));
-    return .{ .object = obj };
-}
-
-/// Generates (or accepts supplied) a project profile and, only when
-/// request.apply is true, writes it to the default profile path through the
-/// sandboxed workspace. Without apply it previews and reports requires_apply.
-/// Returns an allocator-owned JSON result the caller must deinit.
-pub fn projectProfileValue(
-    allocator: std.mem.Allocator,
-    context: app_context.ProjectIntelligenceContext,
-    request: ProjectProfileRequest,
-) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const generated = if (request.content) |content| blk: {
-        var parsed = try std.json.parseFromSlice(std.json.Value, allocator, content, .{});
-        defer parsed.deinit();
-        break :blk try cloneValue(allocator, parsed.value);
-    } else try generatedProjectProfileValue(allocator, context);
-
-    if (request.apply) {
-        const bytes = try serializeValue(allocator, generated);
-        defer allocator.free(bytes);
-        _ = try context.workspace_store.write(.{
-            .path = profile_path_default,
-            .bytes = bytes,
-            .provenance = "project_intelligence.project_profile",
-        });
-    }
-
-    var obj = std.json.ObjectMap.empty;
-    errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zigars_project_profile" });
-    try obj.put(allocator, "path", .{ .string = profile_path_default });
-    try obj.put(allocator, "applied", .{ .bool = request.apply });
-    try obj.put(allocator, "requires_apply", .{ .bool = !request.apply });
-    if (context.workspace_store.read(allocator, .{ .path = profile_path_default, .max_bytes = 1024 * 1024, .provenance = "project_intelligence.project_profile.existing" }) catch null) |existing| {
-        defer existing.deinit(allocator);
-        try obj.put(allocator, "existing", try ownedString(allocator, existing.bytes));
-    } else {
-        try obj.put(allocator, "existing", .null);
-    }
-    try obj.put(allocator, "profile", generated);
     return .{ .object = obj };
 }
 
@@ -1298,20 +1255,6 @@ pub fn appendPublicDeclsForFile(allocator: std.mem.Allocator, out: *std.json.Arr
     }
 }
 
-/// Serializes generated project profile fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn generatedProjectProfileValue(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var obj = std.json.ObjectMap.empty;
-    errdefer obj.deinit(allocator);
-    try obj.put(allocator, "schema_version", .{ .integer = 1 });
-    try obj.put(allocator, "workspace", .{ .string = context.workspace.root });
-    try obj.put(allocator, "project_type", try projectTypeValue(allocator, context));
-    try obj.put(allocator, "quality", try qualityCommandsValue(allocator, context));
-    try obj.put(allocator, "generated_dirs", try generatedDirsValue(allocator));
-    try obj.put(allocator, "agent_entrypoint", .{ .string = "zigars_context_pack" });
-    return .{ .object = obj };
-}
-
 /// Serializes generated dirs fields into an allocator-owned JSON value; allocation failures propagate.
 pub fn generatedDirsValue(allocator: std.mem.Allocator) !std.json.Value {
     var dirs = std.json.Array.init(allocator);
@@ -1589,7 +1532,6 @@ fn projectIntelligenceAllocationScenario(allocator: std.mem.Allocator) !void {
     _ = try agentGuideValue(allocator, "codex", "profile api");
     _ = try validatePatchValue(allocator, context, .{ .mode = "quick", .changed_files = "src/main.zig", .timeout_ms = 1000 });
     _ = try impactValue(allocator, context, .{ .files = "src/util.zig", .symbols = "run", .limit = 10 });
-    _ = try projectProfileValue(allocator, context, .{});
     _ = try patchGuardValue(allocator, context, .{ .files = "src/main.zig zig-out/generated.zig ../secret" });
     _ = try semanticImpactValue(allocator, context, .{ .files = "src/util.zig", .symbols = "run", .limit = 10 });
     _ = try testSelectSemanticValue(allocator, context, .{ .files = "src/util.zig", .symbols = "run", .limit = 10 });
@@ -1705,7 +1647,6 @@ fn projectIntelligenceAllocationScenario(allocator: std.mem.Allocator) !void {
     try phase_values.append(.{ .object = failed_phase });
     _ = try validationNextActionValue(allocator, false, phase_values);
     _ = try failureFusionValue(allocator, "src/main.zig:1:1: error: bad\n", "PASS util_test 12ms\n", &.{ "zig", "build", "test" }, false);
-    _ = try generatedProjectProfileValue(allocator, context);
     _ = try commandTermValue(allocator, .signal);
     _ = try safeTextAlloc(allocator, "\xffok\xc3");
     _ = try backendErrorValue(allocator, "zig", "run", error.AccessDenied, "fix permissions");

@@ -11,17 +11,19 @@ const std = @import("std");
 /// the caller (stdio_fixtures) owns server lifecycle and workspace setup.
 pub fn run(client: anytype) !void {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const profile_v2 = try client.callTool("zigars_project_profile_v2", "{\"apply\":false}");
+    const profile_v2 = try client.callTool("zigars_project_profile", "{\"apply\":false}");
     defer client.allocator.free(profile_v2);
     try client.expectPathJson(profile_v2, "profile.schema_version", .{ .integer = 2 });
     try client.expectPathJson(profile_v2, "applied", .{ .bool = false });
+    try client.expectPathString(profile_v2, "mode", "generate");
 
-    const profile_apply = try client.callTool("zigars_project_profile_v2", "{\"apply\":true}");
+    const profile_apply = try client.callTool("zigars_project_profile", "{\"apply\":true}");
     defer client.allocator.free(profile_apply);
     try client.expectPathJson(profile_apply, "applied", .{ .bool = true });
 
-    const profile_read = try client.callTool("zigars_profile_read", "{}");
+    const profile_read = try client.callTool("zigars_project_profile", "{\"mode\":\"read\"}");
     defer client.allocator.free(profile_read);
+    try client.expectPathString(profile_read, "mode", "read");
     try client.expectPathJson(profile_read, "exists", .{ .bool = true });
     try client.expectPathJson(profile_read, "validation.valid", .{ .bool = true });
 

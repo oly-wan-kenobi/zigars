@@ -125,11 +125,11 @@ Environment profile tools make setup state explicit and reproducible. The
 profile contract is `.zigars/profile.json` with `schema_version: 2`; it records
 workspace facts, source sets, generated directories, targets, tests, toolchain
 paths, optional backend policy, unresolved unknowns, and verification tools.
-`zigars_project_profile_v2` previews or writes that file, and
-`zigars_profile_bootstrap`, `zigars_profile_import`, `zigars_profile_diff`,
-`zigars_profile_validate`, and `zigars_profile_read` cover generation, import,
-comparison, validation, and bounded reads. Writes are preview-first and require
-`apply=true`.
+`zigars_project_profile` previews or writes that file (`mode: "generate"`,
+the default) and reads it back with validation (`mode: "read"`);
+`zigars_profile_bootstrap`, `zigars_profile_import`, `zigars_profile_diff`, and
+`zigars_profile_validate` cover generation, import, comparison, and
+validation. Writes are preview-first and require `apply=true`.
 
 `zigars_setup_guidance` returns detected facts, questions, and unknowns for
 advisory setup: `topic: "setup"` (default) for all setup questions,

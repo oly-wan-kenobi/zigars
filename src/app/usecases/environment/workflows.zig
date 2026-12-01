@@ -95,13 +95,28 @@ fn guidanceResult(a: *App, allocator: std.mem.Allocator, topic: []const u8) !Res
     return structured(allocator, .{ .object = obj });
 }
 
-/// Executes the zigars project profile 2 workflow and returns an allocator-owned structured result.
-pub fn zigarsProjectProfileV2(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
+/// Tool id of the merged project-profile tool; both modes report it as `kind`.
+const project_profile_tool = "zigars_project_profile";
+
+/// Executes `zigars_project_profile`: mode=generate (default) previews, or
+/// with apply=true writes, a validated profile v2 at `.zigars/profile.json`
+/// (generated from the workspace, or from `content`); mode=read reads a
+/// profile file with validation and preimage identity. Arguments that belong
+/// to the other mode are refused instead of being silently ignored.
+pub fn zigarsProjectProfile(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
+    const mode = argString(args, "mode") orelse "generate";
+    if (std.mem.eql(u8, mode, "read")) {
+        if (argString(args, "content") != null) return invalidArgumentResult(allocator, project_profile_tool, "content", "omitted with mode=read", "content", "Use mode=generate to preview or write profile content; mode=read only reads an existing profile file.");
+        if (argBool(args, "apply", false)) return invalidArgumentResult(allocator, project_profile_tool, "apply", "omitted or false with mode=read", "true", "mode=read never writes; use mode=generate with apply=true to write the profile.");
+        return profileRead(a, allocator, args);
+    }
+    if (!std.mem.eql(u8, mode, "generate")) return invalidArgumentResult(allocator, project_profile_tool, "mode", "one of generate, read", mode, "Set mode to generate (preview or write the profile) or read (read an existing profile file), or omit it.");
+    if (argString(args, "path") != null) return invalidArgumentResult(allocator, project_profile_tool, "path", "omitted with mode=generate", "path", "mode=generate always targets .zigars/profile.json; pass path only with mode=read.");
     const profile = if (argString(args, "content")) |content|
-        parseJsonContent(allocator, "zigars_project_profile_v2", "content", content) catch |err| return parseContentError(allocator, "zigars_project_profile_v2", content, err)
+        parseJsonContent(allocator, project_profile_tool, "content", content) catch |err| return parseContentError(allocator, project_profile_tool, content, err)
     else
         try generatedProfileV2Value(allocator, a);
-    return profileWriteResult(a, allocator, args, "zigars_project_profile_v2", profile);
+    return profileWriteResult(a, allocator, args, project_profile_tool, profile);
 }
 
 /// Executes the zigars profile validate workflow and returns an allocator-owned structured result.
@@ -125,14 +140,15 @@ pub fn zigarsProfileValidate(a: *App, allocator: std.mem.Allocator, args: ?std.j
     return structured(allocator, .{ .object = obj });
 }
 
-/// Executes the zigars profile read workflow and returns an allocator-owned structured result.
-pub fn zigarsProfileRead(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
+/// `zigars_project_profile` mode=read: reads a bounded profile file with
+/// validation and preimage identity.
+fn profileRead(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const path = argString(args, "path") orelse profile_path;
     const bytes = a.workspace.readFileAlloc(a.io, path, 1024 * 1024) catch |err| switch (err) {
         error.FileNotFound => return missingProfileRead(allocator, path),
         else => return toolErrorFromError(allocator, .{
-            .tool = "zigars_profile_read",
+            .tool = project_profile_tool,
             .operation = "read_profile",
             .phase = "workspace_read",
             .code = "read_failed",
@@ -144,7 +160,7 @@ pub fn zigarsProfileRead(a: *App, allocator: std.mem.Allocator, args: ?std.json.
     defer allocator.free(bytes);
     const hash = artifacts.sha256Hex(allocator, bytes) catch return error.OutOfMemory;
     defer allocator.free(hash);
-    var parsed = std.json.parseFromSlice(std.json.Value, allocator, bytes, .{}) catch return parseContentError(allocator, "zigars_profile_read", bytes, error.InvalidJson);
+    var parsed = std.json.parseFromSlice(std.json.Value, allocator, bytes, .{}) catch return parseContentError(allocator, project_profile_tool, bytes, error.InvalidJson);
     defer parsed.deinit();
     const validation = try validateProfileValue(allocator, parsed.value);
 
@@ -155,7 +171,8 @@ pub fn zigarsProfileRead(a: *App, allocator: std.mem.Allocator, args: ?std.json.
 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zigars_profile_read" });
+    try obj.put(allocator, "kind", .{ .string = project_profile_tool });
+    try obj.put(allocator, "mode", .{ .string = "read" });
     try obj.put(allocator, "exists", .{ .bool = true });
     try obj.put(allocator, "path", .{ .string = path });
     try obj.put(allocator, "preimage_identity", .{ .object = preimage });
@@ -253,6 +270,7 @@ fn profileWriteResult(a: *App, allocator: std.mem.Allocator, args: ?std.json.Val
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = tool_name });
+    try obj.put(allocator, "mode", .{ .string = "generate" });
     try obj.put(allocator, "schema_version", .{ .integer = 2 });
     try obj.put(allocator, "path", .{ .string = profile_path });
     try obj.put(allocator, "applied", .{ .bool = apply });
@@ -538,7 +556,7 @@ fn generatedProfileV2Value(allocator: std.mem.Allocator, a: *App) !std.json.Valu
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "schema_version", .{ .integer = 2 });
     try obj.put(allocator, "workspace", .{ .string = a.workspace.root });
-    try obj.put(allocator, "generated_by", .{ .string = "zigars_project_profile_v2" });
+    try obj.put(allocator, "generated_by", .{ .string = "zigars_project_profile" });
     try obj.put(allocator, "project_type", try projectTypeValue(allocator, a));
     try obj.put(allocator, "toolchain", try profileToolchainValue(allocator, a));
     try obj.put(allocator, "source_sets", try sourceSetsValue(allocator, a));
@@ -771,7 +789,7 @@ fn validateProfileValue(allocator: std.mem.Allocator, profile: std.json.Value) !
         const version = obj.get("schema_version") orelse .null;
         if (version != .integer or version.integer != 2) {
             valid = false;
-            try findings.append(try findingValue(allocator, "schema.schema_version", "error", "profile schema_version must be integer 2", "regenerate with zigars_project_profile_v2"));
+            try findings.append(try findingValue(allocator, "schema.schema_version", "error", "profile schema_version must be integer 2", "regenerate with zigars_project_profile"));
         }
         const required = [_][]const u8{ "toolchain", "source_sets", "generated_dirs", "targets", "tests", "backends", "verification" };
         for (required) |field| {
@@ -1177,7 +1195,7 @@ fn artifactWriteErrorResult(allocator: std.mem.Allocator, tool_name: []const u8,
 /// Parses content error input using caller-provided storage; malformed input and allocation failures propagate.
 fn parseContentError(allocator: std.mem.Allocator, tool_name: []const u8, content: []const u8, err: anyerror) !Result {
     _ = content;
-    return invalidArgumentResult(allocator, tool_name, "content", "valid JSON object", if (err == error.InvalidJson) "invalid_json" else @errorName(err), "Pass a JSON object produced by zigars_profile_bootstrap or zigars_project_profile_v2.");
+    return invalidArgumentResult(allocator, tool_name, "content", "valid JSON object", if (err == error.InvalidJson) "invalid_json" else @errorName(err), "Pass a JSON object produced by zigars_profile_bootstrap or zigars_project_profile.");
 }
 
 /// Implements missing profile validation workflow logic using caller-owned inputs.
@@ -1197,7 +1215,8 @@ fn missingProfileValidation(allocator: std.mem.Allocator, tool_name: []const u8,
 fn missingProfileRead(allocator: std.mem.Allocator, path: []const u8) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var obj = std.json.ObjectMap.empty;
-    try obj.put(allocator, "kind", .{ .string = "zigars_profile_read" });
+    try obj.put(allocator, "kind", .{ .string = project_profile_tool });
+    try obj.put(allocator, "mode", .{ .string = "read" });
     try obj.put(allocator, "exists", .{ .bool = false });
     try obj.put(allocator, "path", .{ .string = path });
     try obj.put(allocator, "profile", .null);
@@ -2055,19 +2074,35 @@ test "environment workflow use cases exercise profile lifecycle and elicitation 
     const unknown_topic = try zigarsSetupGuidance(&app, allocator, unknown_topic_args.value);
     try std.testing.expect(unknown_topic.is_error);
 
-    const profile = try zigarsProjectProfileV2(&app, allocator, null);
+    const profile = try zigarsProjectProfile(&app, allocator, null);
     try std.testing.expectEqual(@as(i64, 2), profile.value.object.get("schema_version").?.integer);
+    try std.testing.expectEqualStrings("zigars_project_profile", profile.value.object.get("kind").?.string);
+    try std.testing.expectEqualStrings("generate", profile.value.object.get("mode").?.string);
+    try std.testing.expectEqualStrings("zigars_project_profile", profile.value.object.get("profile").?.object.get("generated_by").?.string);
     try std.testing.expectEqualStrings("0.16.0", profile.value.object.get("profile").?.object.get("toolchain").?.object.get("expected_zig_version").?.string);
 
     var invalid_profile_args = try parseArgs(allocator, "{\"content\":\"{bad\"}");
     defer invalid_profile_args.deinit();
-    const invalid_profile = try zigarsProjectProfileV2(&app, allocator, invalid_profile_args.value);
+    const invalid_profile = try zigarsProjectProfile(&app, allocator, invalid_profile_args.value);
     try std.testing.expect(invalid_profile.is_error);
+
+    // Arguments of the other mode, and unknown modes, are refused.
+    for ([_][]const u8{
+        "{\"mode\":\"read\",\"apply\":true}",
+        "{\"mode\":\"read\",\"content\":\"{}\"}",
+        "{\"path\":\".zigars/profile.json\"}",
+        "{\"mode\":\"write\"}",
+    }) |json| {
+        var refused_args = try parseArgs(allocator, json);
+        defer refused_args.deinit();
+        const refused = try zigarsProjectProfile(&app, allocator, refused_args.value);
+        try std.testing.expect(refused.is_error);
+    }
 
     var apply_args = try parseArgs(allocator, "{\"apply\":true}");
     defer apply_args.deinit();
     const generated = try generatedProfileV2Value(allocator, &app);
-    const write = try profileWriteResult(&app, allocator, apply_args.value, "zigars_project_profile_v2", generated);
+    const write = try profileWriteResult(&app, allocator, apply_args.value, "zigars_project_profile", generated);
     try std.testing.expect(write.value.object.get("applied").?.bool);
 
     var valid_import_args = try parseArgs(allocator, "{\"content\":\"{\\\"schema_version\\\":2,\\\"toolchain\\\":{},\\\"source_sets\\\":[],\\\"generated_dirs\\\":[],\\\"targets\\\":[],\\\"tests\\\":{},\\\"backends\\\":{},\\\"verification\\\":[],\\\"unknowns\\\":[]}\"}");
@@ -2085,8 +2120,11 @@ test "environment workflow use cases exercise profile lifecycle and elicitation 
     const validate_array = try zigarsProfileValidate(&app, allocator, array_content_args.value);
     try std.testing.expect(!validate_array.value.object.get("validation").?.object.get("valid").?.bool);
 
-    const read_profile = try zigarsProfileRead(&app, allocator, null);
+    var read_mode_args = try parseArgs(allocator, "{\"mode\":\"read\"}");
+    defer read_mode_args.deinit();
+    const read_profile = try zigarsProjectProfile(&app, allocator, read_mode_args.value);
     try std.testing.expect(read_profile.value.object.get("exists").?.bool);
+    try std.testing.expectEqualStrings("read", read_profile.value.object.get("mode").?.string);
 
     var bad_read_args = try parseArgs(allocator, "{\"path\":\".zigars/bad.json\"}");
     defer bad_read_args.deinit();
@@ -2097,7 +2135,7 @@ test "environment workflow use cases exercise profile lifecycle and elicitation 
     defer missing_read_args.deinit();
     const missing_validation = try zigarsProfileValidate(&app, allocator, missing_read_args.value);
     try std.testing.expect(!missing_validation.value.object.get("validation").?.object.get("valid").?.bool);
-    const missing_profile = try zigarsProfileRead(&sparse_app, allocator, null);
+    const missing_profile = try zigarsProjectProfile(&sparse_app, allocator, read_mode_args.value);
     try std.testing.expect(!missing_profile.value.object.get("exists").?.bool);
 
     var outside_args = try parseArgs(allocator, "{\"path\":\"../profile.json\"}");
@@ -2117,13 +2155,13 @@ test "environment workflow use cases exercise profile lifecycle and elicitation 
     var failed_write_runtime = TestEnvironmentRuntime{ .write_error = error.AccessDenied };
     var failed_write_app = App.init(failed_write_runtime.context(), allocator);
     const failed_write_profile = try generatedProfileV2Value(allocator, &failed_write_app);
-    const failed_write = try profileWriteResult(&failed_write_app, allocator, apply_args.value, "zigars_project_profile_v2", failed_write_profile);
+    const failed_write = try profileWriteResult(&failed_write_app, allocator, apply_args.value, "zigars_project_profile", failed_write_profile);
     try std.testing.expect(failed_write.is_error);
 
     var oom_write_runtime = TestEnvironmentRuntime{ .write_error = error.OutOfMemory };
     var oom_write_app = App.init(oom_write_runtime.context(), allocator);
     const oom_write_profile = try generatedProfileV2Value(allocator, &oom_write_app);
-    try std.testing.expectError(error.OutOfMemory, profileWriteResult(&oom_write_app, allocator, apply_args.value, "zigars_project_profile_v2", oom_write_profile));
+    try std.testing.expectError(error.OutOfMemory, profileWriteResult(&oom_write_app, allocator, apply_args.value, "zigars_project_profile", oom_write_profile));
 
     const bootstrap = try zigarsProfileBootstrap(&app, allocator, null);
     try std.testing.expectEqualStrings("zigars_profile_bootstrap", bootstrap.value.object.get("kind").?.string);
@@ -2271,9 +2309,8 @@ test "environment workflow values clean up partially allocated JSON on failure" 
     defer dev_env_args.deinit();
 
     sweepUsecaseAllocationFailures(zigarsSetupGuidance, null);
-    sweepUsecaseAllocationFailures(zigarsProjectProfileV2, null);
+    sweepUsecaseAllocationFailures(zigarsProjectProfile, null);
     sweepUsecaseAllocationFailures(zigarsProfileValidate, null);
-    sweepUsecaseAllocationFailures(zigarsProfileRead, null);
     sweepUsecaseAllocationFailures(zigarsProfileBootstrap, null);
     sweepUsecaseAllocationFailures(zigarsProfileDiff, null);
     sweepUsecaseAllocationFailures(zigarsEnvPack, null);

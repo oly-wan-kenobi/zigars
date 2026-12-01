@@ -277,7 +277,7 @@ const StdioClient = struct {
         try self.expectTool(tools, "zig_patch_preview");
         try self.expectTool(tools, "zigars_context_pack");
         try self.expectTool(tools, "zigars_validate_patch");
-        try self.expectTool(tools, "zigars_project_profile_v2");
+        try self.expectTool(tools, "zigars_project_profile");
         try self.expectTool(tools, "zigars_env_pack");
         try self.expectTool(tools, "zigars_backend_conformance");
         try self.expectTool(tools, "zigars_job_start");

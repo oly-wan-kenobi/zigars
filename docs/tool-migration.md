@@ -9,7 +9,7 @@ the message names the replacement call and `error.data` carries it as
 `retired_tool`, `replacement`, `replacement_arguments`, and `note`, so a client
 can retry without reading this page.
 
-The registered tool count drops from 304 to 262. Use the table below to
+The registered tool count drops from 304 to 260. Use the table below to
 rewrite each old call. Arguments not listed in the "Replacement call" column
 keep their old names and meaning. Every merged tool validates its selector
 argument and rejects unknown values with an argument error that names the
@@ -74,6 +74,8 @@ arguments.
 | `zig_std_signature` `{name, limit}` | `zig_std_item` `{"mode":"signature", name, limit}` | Same evidence envelope (`name`, `signature`, `source`, `confidence`, `limitations`), now with `kind: "zig_std_item"` and `mode: "signature"`. |
 | `zig_langref_item` `{query, limit}` | `zig_lang_ref_search` `{"mode":"item", query, limit}` | Same evidence envelope (`query`, `item`, `confidence`, `limitations`) and the same smaller default limit, now with `kind: "zig_lang_ref_search"` and `mode: "item"`. |
 | `zig_project_docs_query` `{query, scope, autodoc, limit}` | `zig_docs_query` `{query, scope, autodoc, limit}` | It called the `zig_docs_query` handler under another name; only `kind` changes. |
+| `zigars_project_profile_v2` `{apply, content}` | `zigars_project_profile` `{apply, content}` (`mode` defaults to `generate`) | Same generated or supplied profile v2, validation, preimage identity, and apply gate, now with `kind: "zigars_project_profile"` and `mode: "generate"`. The generated profile's `generated_by` is `zigars_project_profile`. |
+| `zigars_profile_read` `{path}` | `zigars_project_profile` `{"mode":"read", path}` | Same bounded read with `exists`, `preimage_identity`, `profile`, and `validation`, now with `kind: "zigars_project_profile"` and `mode: "read"`. |
 | `zigars_agent_guide_v2` `{client, task}` | `zigars_agent_guide` `{"topic":"runtime", client, task}` | Same principles, core sequences, next tools, and workflow contract, now with `kind: "zigars_agent_guide"` and `topic: "runtime"`. `client` must be one of `codex`, `claude`, `gemini`, `hermes`, `generic` (the old tool echoed any string). |
 | `zigars_client_guide` `{client, task}` | `zigars_agent_guide` `{"topic":"mcp", client, task}` | Same supported surfaces, recommended startup, and runtime notes, now with `kind: "zigars_agent_guide"` and `topic: "mcp"`. Same `client` values as above. |
 | `zigars_metrics_v2` `{}` | `zigars_metrics` `{"view":"full"}` | Same report (counters, observed calls, artifact registry, backend health history, ZLS timeline, startup timings, latency, command durations), now with `kind: "zigars_metrics"` and `view: "full"`. The default `view: "summary"` is the former `zigars_metrics` payload. |
@@ -130,6 +132,17 @@ return a different result:
   `backend_setup` (the former payload was about 420 KB). Pass
   `view: "full"` for the previous payload. Every view adds
   `kind: "zigars_capabilities"` and `view`.
+- `zigars_project_profile` now generates the validated profile v2
+  (`schema_version: 2`) that `zigars_profile_validate`, `zigars_profile_import`,
+  and `zigars_profile_diff` use, instead of its former schema-version-1
+  profile (`project_type`, `quality`, `generated_dirs`, `agent_entrypoint`).
+  `apply: true` now refuses a profile that fails validation, where before it
+  wrote any supplied JSON (even one the v2 validator rejects) to the same
+  `.zigars/profile.json`. The result is the profile v2 envelope (`mode`,
+  `schema_version`, `path`, `applied`, `requires_apply`, `preimage_identity`,
+  `validation`, `profile`, `limitations`) instead of `existing` plus
+  `profile`. Arguments of the other mode (`path` with `generate`; `apply` or
+  `content` with `read`) are argument errors.
 - `zigars_metrics` results add `kind: "zigars_metrics"` and `view`. The
   `analysis_cache.signature` and `semantic_index_cache.signature` fields are
   now 16 hex digits instead of an integer: the old integer encoding aborted
