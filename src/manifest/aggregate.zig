@@ -179,12 +179,41 @@ fn validateDefinition(comptime name: []const u8, comptime definition: types.Tool
         },
         else => {},
     }
+    validateInputFields(name, definition.input_schema);
     const needs_static_tier = definition.group == .static_analysis or definition.group == .zwanzig;
     if (needs_static_tier and definition.static_analysis_tier == null) {
         @compileError(name ++ ": static-analysis tools must declare a capability tier");
     }
     if (!needs_static_tier and definition.static_analysis_tier != null) {
         @compileError(name ++ ": only static-analysis tools may declare a capability tier");
+    }
+}
+
+/// Compile-time JSON Schema gate for one tool's input fields: every field
+/// declares a known JSON type and a description; `array` fields declare an
+/// `items` schema whose element (and object-property) types are known; only
+/// `array` fields may declare `items` or a legacy `list_encoding`.
+fn validateInputFields(comptime name: []const u8, comptime input_schema: types.tooling.SchemaSpec) void {
+    const tooling = types.tooling;
+    for (input_schema.fields) |field| {
+        const label = name ++ "." ++ field[0];
+        if (!tooling.isFieldJsonType(field[1])) @compileError(label ++ " declares unknown JSON type " ++ field[1]);
+        const hint = tooling.hintFor(input_schema, field);
+        if (hint.description.len == 0) @compileError(label ++ " needs a description");
+        const is_array = std.mem.eql(u8, field[1], "array");
+        if (!is_array and hint.items != null) @compileError(label ++ " declares items on a non-array field");
+        if (!is_array and hint.list_encoding != null) @compileError(label ++ " declares a list encoding on a non-array field");
+        if (!is_array) continue;
+        const items = hint.items orelse @compileError(label ++ " is an array without an items schema");
+        if (!tooling.isFieldJsonType(items.type) or std.mem.eql(u8, items.type, "array")) @compileError(label ++ " declares unsupported items type " ++ items.type);
+        if (items.properties.len > 0 and !std.mem.eql(u8, items.type, "object")) @compileError(label ++ " declares item properties on non-object items");
+        for (items.properties) |property| {
+            if (!tooling.isFieldJsonType(property.type) or std.mem.eql(u8, property.type, "array")) @compileError(label ++ "." ++ property.name ++ " declares unsupported item property type " ++ property.type);
+            if (property.description.len == 0) @compileError(label ++ "." ++ property.name ++ " needs a description");
+        }
+        if (hint.list_encoding) |encoding| {
+            if (encoding == .separated_text and !std.mem.eql(u8, items.type, "string")) @compileError(label ++ " joins separated text from non-string items");
+        }
     }
 }
 

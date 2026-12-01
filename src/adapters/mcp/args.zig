@@ -31,9 +31,11 @@ pub fn validateToolArgs(allocator: std.mem.Allocator, spec: manifest.ToolMeta, a
         const field = findSchemaField(spec.input_schema, entry.key_ptr.*) orelse {
             return try argumentErrorResult(allocator, spec.name, "unknown_argument", entry.key_ptr.*, "registered argument name", jsonTypeName(entry.value_ptr.*));
         };
-        if (!schemaTypeMatches(field[1], entry.value_ptr.*)) {
+        const hint = tooling.hintFor(spec.input_schema, field);
+        if (!schemaTypeMatches(field[1], entry.value_ptr.*) and !isListTextForm(hint, entry.value_ptr.*)) {
             return try argumentErrorResult(allocator, spec.name, "invalid_type", field[0], field[1], jsonTypeName(entry.value_ptr.*));
         }
+        if (try validateArrayItems(allocator, spec.name, field, hint, entry.value_ptr.*)) |validation_error| return validation_error;
         if (try validateFieldHint(allocator, spec.name, spec.input_schema, field, entry.value_ptr.*)) |validation_error| return validation_error;
     }
 
@@ -56,14 +58,119 @@ pub fn findSchemaField(input_schema: tooling.SchemaSpec, name: []const u8) ?tool
     return null;
 }
 
-/// Returns whether a JSON value satisfies the schema primitive type name.
-/// Unrecognized type names (e.g. "array", "object") match permissively so the
-/// manifest can declare richer types than this validator enforces by hand.
+/// Returns whether a JSON value satisfies a JSON Schema type name. Every
+/// type a manifest field may declare (`tooling.field_json_types`) is enforced
+/// exactly; an unknown type name never matches, so a schema typo rejects the
+/// argument instead of letting any value through.
 fn schemaTypeMatches(expected: []const u8, value: std.json.Value) bool {
     if (std.mem.eql(u8, expected, "string")) return value == .string;
     if (std.mem.eql(u8, expected, "boolean")) return value == .bool;
     if (std.mem.eql(u8, expected, "integer")) return value == .integer;
-    return true;
+    if (std.mem.eql(u8, expected, "number")) return switch (value) {
+        .integer, .float, .number_string => true,
+        else => false,
+    };
+    if (std.mem.eql(u8, expected, "array")) return value == .array;
+    if (std.mem.eql(u8, expected, "object")) return value == .object;
+    return false;
+}
+
+/// True when `value` is the legacy string form of an `array` field that still
+/// accepts it (the field declares a `list_encoding`). The handler parses that
+/// string exactly as it did before the field became an array.
+fn isListTextForm(hint: tooling.FieldHint, value: std.json.Value) bool {
+    return hint.list_encoding != null and value == .string;
+}
+
+/// Checks every element of an array argument against the field's `items`
+/// type. Returns an `invalid_type` result naming the first bad element.
+fn validateArrayItems(
+    allocator: std.mem.Allocator,
+    tool_name: []const u8,
+    field: tooling.SchemaField,
+    hint: tooling.FieldHint,
+    value: std.json.Value,
+) mcp.tools.ToolError!?mcp.tools.ToolResult {
+    const array = switch (value) {
+        .array => |array| array,
+        else => return null,
+    };
+    const items = hint.items orelse return null;
+    for (array.items, 0..) |item, index| {
+        if (schemaTypeMatches(items.type, item)) continue;
+        const location = std.fmt.allocPrint(allocator, "{s}[{d}]", .{ field[0], index }) catch return error.OutOfMemory;
+        defer allocator.free(location);
+        return try argumentErrorResult(allocator, tool_name, "invalid_type", location, items.type, jsonTypeName(item));
+    }
+    return null;
+}
+
+/// Rewrites array arguments of fields that declare a `list_encoding` into the
+/// legacy string form their handlers parse: JSON text for `.json_text`, and
+/// newline-joined elements for `.separated_text` (elements must be strings;
+/// validation has already checked them). Returns null when no argument needs
+/// rewriting, so the common call shares the caller's value untouched.
+///
+/// The returned object and every string it creates are allocated from
+/// `allocator` and never freed here: a handler result may borrow them, and
+/// the tools/call path passes a per-call arena that outlives serialization.
+/// Callers with a non-arena allocator must release the object themselves.
+pub fn normalizeListArgs(allocator: std.mem.Allocator, spec: manifest.ToolMeta, args: ?std.json.Value) error{OutOfMemory}!?std.json.Value {
+    const value = args orelse return null;
+    const obj = switch (value) {
+        .object => |object| object,
+        else => return null,
+    };
+    var needs_rewrite = false;
+    var scan = obj.iterator();
+    while (scan.next()) |entry| {
+        if (entry.value_ptr.* != .array) continue;
+        const field = findSchemaField(spec.input_schema, entry.key_ptr.*) orelse continue;
+        if (tooling.hintFor(spec.input_schema, field).list_encoding != null) needs_rewrite = true;
+    }
+    if (!needs_rewrite) return null;
+
+    var rewritten = std.json.ObjectMap.empty;
+    var it = obj.iterator();
+    while (it.next()) |entry| {
+        var item = entry.value_ptr.*;
+        if (item == .array) {
+            if (findSchemaField(spec.input_schema, entry.key_ptr.*)) |field| {
+                if (tooling.hintFor(spec.input_schema, field).list_encoding) |encoding| {
+                    // Encode before reassigning: `item` is the result location.
+                    const text = try listTextForm(allocator, encoding, item.array);
+                    item = .{ .string = text };
+                }
+            }
+        }
+        try rewritten.put(allocator, entry.key_ptr.*, item);
+    }
+    return .{ .object = rewritten };
+}
+
+/// Encodes an array argument as the legacy string a handler parses.
+fn listTextForm(allocator: std.mem.Allocator, encoding: tooling.ListEncoding, array: std.json.Array) error{OutOfMemory}![]const u8 {
+    switch (encoding) {
+        .json_text => return std.json.Stringify.valueAlloc(allocator, std.json.Value{ .array = array }, .{}),
+        .separated_text => {
+            var out: std.ArrayList(u8) = .empty;
+            errdefer out.deinit(allocator);
+            for (array.items, 0..) |element, index| {
+                if (index > 0) try out.append(allocator, '\n');
+                switch (element) {
+                    .string => |text| try out.appendSlice(allocator, text),
+                    // Validation admits only string elements here; encode any
+                    // other value as JSON rather than dropping it silently.
+                    else => {
+                        const encoded = try std.json.Stringify.valueAlloc(allocator, element, .{});
+                        defer allocator.free(encoded);
+                        try out.appendSlice(allocator, encoded);
+                    },
+                }
+            }
+            return out.toOwnedSlice(allocator);
+        },
+    }
 }
 
 /// Applies enum and integer-bound validation from manifest field hints.
@@ -161,9 +268,19 @@ fn argumentErrorResult(
     return tool_errors.argument(allocator, tool_name, code, field, expected, actual);
 }
 
-test "schema type matching accepts primitive types and unknown schema names" {
+test "schema type matching enforces every declared JSON type and rejects unknown names" {
     try std.testing.expect(schemaTypeMatches("string", .{ .string = "text" }));
     try std.testing.expect(schemaTypeMatches("boolean", .{ .bool = true }));
     try std.testing.expect(schemaTypeMatches("integer", .{ .integer = 1 }));
-    try std.testing.expect(schemaTypeMatches("custom", .null));
+    try std.testing.expect(schemaTypeMatches("number", .{ .float = 1.5 }));
+    try std.testing.expect(schemaTypeMatches("number", .{ .integer = 2 }));
+    try std.testing.expect(schemaTypeMatches("array", .{ .array = std.json.Array.init(std.testing.allocator) }));
+    try std.testing.expect(schemaTypeMatches("object", .{ .object = .empty }));
+    try std.testing.expect(!schemaTypeMatches("array", .{ .string = "[]" }));
+    try std.testing.expect(!schemaTypeMatches("object", .{ .array = std.json.Array.init(std.testing.allocator) }));
+    try std.testing.expect(!schemaTypeMatches("integer", .{ .float = 1.0 }));
+    // A misspelled or unknown type name no longer matches every value.
+    try std.testing.expect(!schemaTypeMatches("custom", .null));
+    try std.testing.expect(!schemaTypeMatches("custom", .{ .string = "text" }));
+    for (tooling.field_json_types) |name| try std.testing.expect(!schemaTypeMatches(name, .null));
 }

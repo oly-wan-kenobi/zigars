@@ -12,8 +12,12 @@ response adds static safety notes and common intents from
 `src/manifest/tool_catalog.json`.
 
 Standard MCP discovery is the first-class path: `tools/list` publishes each
-registered `inputSchema` with `properties`, `required` fields, defaults, enums,
-and zigars path hints. `zigars_capabilities` and the `zigars://tools/schema`
+registered `inputSchema` as a complete JSON Schema 2020-12 object with
+`properties`, `required` fields, defaults, enums, bounds, typed `items` for
+array arguments, zigars path hints, and `additionalProperties: false` (an
+undeclared argument is rejected with `unknown_argument`). List arguments are
+JSON arrays; their earlier string form (JSON text or comma-, whitespace-, or
+newline-separated text) is still accepted for compatibility. `zigars_capabilities` and the `zigars://tools/schema`
 resource (the full catalog) remain catalog views for grouping, risk, planning,
 and discovery keywords.
 

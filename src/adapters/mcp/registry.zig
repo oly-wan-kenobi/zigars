@@ -3,6 +3,7 @@ const std = @import("std");
 const mcp = @import("mcp");
 
 const mcp_args = @import("args.zig");
+const json_helpers = @import("server/json_helpers.zig");
 const json_result = @import("result.zig");
 const mcp_server = @import("server.zig");
 const schema_projection = @import("schema.zig");
@@ -28,10 +29,12 @@ pub fn addTool(
 ) !void {
     const RuntimePtr = @TypeOf(runtime);
     const schema_value = try schema_projection.buildInputSchema(allocator, spec.input_schema);
-    const output_schema_value = if (spec.output_schema) |output_schema|
+    errdefer json_helpers.deinitBorrowedJsonContainers(allocator, schema_value);
+    const output_schema_value: ?std.json.Value = if (spec.output_schema) |output_schema|
         try schema_projection.buildOutputSchema(allocator, output_schema)
     else
         null;
+    errdefer if (output_schema_value) |value| json_helpers.deinitBorrowedJsonContainers(allocator, value);
     // The registered callback owns the ToolResult memory contract via deinit_result.
     try server.addTool(.{
         .name = spec.name,
@@ -85,6 +88,14 @@ fn mcpHandler(
                 record_call(runtime, spec.name, elapsedMs(io, started_ns), validation_error.is_error, server.currentCorrelation());
                 return validation_error;
             }
+            // Array arguments that still accept their legacy string form reach
+            // the handler as that string, so one handler parses both shapes.
+            // `allocator` is the per-call arena (see `normalizeListArgs`).
+            const normalized_args = mcp_args.normalizeListArgs(allocator, spec, args) catch |err| {
+                record_call(runtime, spec.name, elapsedMs(io, started_ns), true, server.currentCorrelation());
+                return err;
+            };
+            const call_args = normalized_args orelse args;
             // Expose this call's protocol client and cancellation token on the
             // runtime for the handler's duration, then clear them. The defers
             // MUST sit at function scope (not inside the comptime `if` blocks):
@@ -104,7 +115,7 @@ fn mcpHandler(
             defer if (comptime runtimeHasActiveCancellation(RuntimePtr)) {
                 runtime.active_cancellation = null;
             };
-            const result = handler(runtime, allocator, args) catch |err| {
+            const result = handler(runtime, allocator, call_args) catch |err| {
                 record_call(runtime, spec.name, elapsedMs(io, started_ns), true, server.currentCorrelation());
                 return err;
             };

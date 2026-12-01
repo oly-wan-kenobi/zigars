@@ -451,6 +451,32 @@ fn richSchemaFieldValue(allocator: std.mem.Allocator, input_schema: tooling.Sche
         try obj.put(allocator, "enum", .{ .array = values });
         values_owned = false;
     }
+    if (hint.items) |items| try obj.put(allocator, "items", try itemsValue(allocator, items));
+    if (hint.list_encoding) |encoding| try obj.put(allocator, "legacy_string_form", .{ .string = @tagName(encoding) });
+    obj_owned = false;
+    return .{ .object = obj };
+}
+
+/// Builds the JSON Schema `items` object for an array field: `type`, plus
+/// `properties` and `required` for object elements.
+fn itemsValue(allocator: std.mem.Allocator, items: tooling.ItemSpec) !std.json.Value {
+    var obj = std.json.ObjectMap.empty;
+    var obj_owned = true;
+    defer if (obj_owned) obj.deinit(allocator);
+    try obj.put(allocator, "type", .{ .string = items.type });
+    if (items.properties.len > 0) {
+        var properties = std.json.ObjectMap.empty;
+        var required = std.json.Array.init(allocator);
+        for (items.properties) |property| {
+            var property_obj = std.json.ObjectMap.empty;
+            try property_obj.put(allocator, "type", .{ .string = property.type });
+            try property_obj.put(allocator, "description", .{ .string = property.description });
+            try properties.put(allocator, property.name, .{ .object = property_obj });
+            if (property.required) try required.append(.{ .string = property.name });
+        }
+        try obj.put(allocator, "properties", .{ .object = properties });
+        if (required.items.len > 0) try obj.put(allocator, "required", .{ .array = required });
+    }
     obj_owned = false;
     return .{ .object = obj };
 }

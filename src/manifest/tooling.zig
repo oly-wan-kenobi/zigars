@@ -9,9 +9,59 @@ const command_timeouts = @import("../domain/command_timeouts.zig");
 pub const catalog_json = @embedFile("tool_catalog.json");
 
 /// Minimal schema field tuple: name, JSON type, and required flag.
-/// Index 0 = field name, index 1 = JSON primitive type ("string"/"boolean"/"integer"),
+/// Index 0 = field name, index 1 = JSON Schema type (one of `field_json_types`),
 /// index 2 = true when the field is required in the MCP input schema.
+/// An `array` field must declare its element schema with `FieldHint.items`.
 pub const SchemaField = struct { []const u8, []const u8, bool };
+
+/// JSON Schema type names an input field may declare. The manifest aggregate
+/// rejects any other name at compile time, and argument validation enforces
+/// each of them exactly.
+pub const field_json_types = [_][]const u8{ "string", "boolean", "integer", "number", "array", "object" };
+
+/// Returns whether `name` is a JSON Schema type an input field may declare.
+pub fn isFieldJsonType(name: []const u8) bool {
+    for (field_json_types) |candidate| {
+        if (std.mem.eql(u8, candidate, name)) return true;
+    }
+    return false;
+}
+
+/// One property of an object element inside an `array` field.
+pub const ItemProperty = struct {
+    name: []const u8,
+    /// JSON Schema type of the property (one of `field_json_types`, not `array`).
+    type: []const u8,
+    required: bool = false,
+    description: []const u8,
+};
+
+/// Element schema of an `array` input field, projected as JSON Schema `items`.
+pub const ItemSpec = struct {
+    /// JSON Schema type of every element: `string`, `integer`, `number`,
+    /// `boolean`, or `object`.
+    type: []const u8,
+    /// Known properties of an `object` element. Elements may carry further
+    /// properties (tool results are accepted as they are), so the projection
+    /// does not close the element schema with `additionalProperties`.
+    properties: []const ItemProperty = &.{},
+};
+
+/// Element schema for arrays of strings.
+pub const string_items: ItemSpec = .{ .type = "string" };
+
+/// How a handler reads an `array` argument that also accepts its legacy
+/// string form. Before array support every list argument was a string; the
+/// adapter still accepts that string unchanged and turns an array into the
+/// same string form before the handler runs, so one handler parses both.
+pub const ListEncoding = enum {
+    /// Legacy form is JSON text such as `[{"file":"a.zig","content":"..."}]`;
+    /// an array argument is re-serialized as JSON text.
+    json_text,
+    /// Legacy form is comma-, whitespace-, or newline-separated text; an array
+    /// argument is joined with newlines.
+    separated_text,
+};
 /// Optional metadata override for one schema field.
 pub const SchemaFieldHint = struct {
     field_name: []const u8,
@@ -53,6 +103,10 @@ pub const FieldHint = struct {
     path_kind: ?[]const u8 = null,
     minimum: ?i64 = null,
     maximum: ?i64 = null,
+    /// Element schema; required for (and only valid on) `array` fields.
+    items: ?ItemSpec = null,
+    /// Legacy string form still accepted for an `array` field (see `ListEncoding`).
+    list_encoding: ?ListEncoding = null,
 };
 
 /// `timeout_ms` hint for tools in the standard timeout class.

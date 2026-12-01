@@ -10,6 +10,7 @@ const zigars = @import("../../root.zig");
 const analysis = zigars.domain.zig.analysis;
 const catalog = zigars.manifest.tool_catalog_render;
 const command = zigars.infra.process.command;
+const json_helpers = @import("../../adapters/mcp/server/json_helpers.zig");
 const json_result = zigars.adapters.mcp.result;
 const mcp_schema = zigars.adapters.mcp.schema;
 const manifest_metadata = zigars.manifest;
@@ -69,16 +70,10 @@ const testNameFromLine = project_values.testNameFromLine;
 const publicApiDiffValue = project_values.publicApiDiffValue;
 
 test "schema with required field" {
-    var s = try mcp_schema.buildInputSchema(std.testing.allocator, tooling.schema(&.{.{ "file", "string", true }}));
-    defer if (s.required) |required| std.testing.allocator.free(required);
-    defer if (s.properties) |*properties| {
-        var it = properties.object.iterator();
-        while (it.next()) |entry| {
-            entry.value_ptr.object.deinit(std.testing.allocator);
-        }
-        properties.object.deinit(std.testing.allocator);
-    };
-    try std.testing.expectEqualStrings("object", s.type);
+    const s = try mcp_schema.buildInputSchema(std.testing.allocator, tooling.schema(&.{.{ "file", "string", true }}));
+    defer json_helpers.deinitBorrowedJsonContainers(std.testing.allocator, s);
+    try std.testing.expectEqualStrings("object", s.object.get("type").?.string);
+    try std.testing.expectEqualStrings("file", s.object.get("required").?.array.items[0].string);
 }
 
 test "workspace path error messages distinguish empty and outside paths" {

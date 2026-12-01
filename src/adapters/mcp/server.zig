@@ -38,17 +38,23 @@ pub const Tool = struct {
     name: []const u8,
     description: ?[]const u8 = null,
     title: ?[]const u8 = null,
-    inputSchema: ?types.InputSchema = null,
-    outputSchema: ?types.OutputSchema = null,
+    /// Complete JSON Schema object published as `inputSchema`. It is emitted
+    /// as given, so every keyword it carries (`additionalProperties`, `$defs`,
+    /// `items`, and any other JSON Schema 2020-12 keyword) reaches the client.
+    /// Null publishes `{"type":"object"}`.
+    inputSchema: ?std.json.Value = null,
+    /// Complete JSON Schema object published as `outputSchema`, emitted as
+    /// given; null omits `outputSchema`.
+    outputSchema: ?std.json.Value = null,
     execution: ?types.ToolExecution = null,
     icons: ?[]const types.Icon = null,
     annotations: ?mcp.tools.ToolAnnotations = null,
     handler: *const fn (user_data: ?*anyopaque, server: *Server, io: std.Io, allocator: std.mem.Allocator, arguments: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult,
     deinit_result: ?ToolResultDeinit = null,
     user_data: ?*anyopaque = null,
-    /// When set, `Server.deinit` frees the schema containers (property maps,
-    /// enum arrays) and required-name slices with this allocator; schema
-    /// strings stay borrowed. Leave null when the schemas are borrowed/static.
+    /// When set, `Server.deinit` frees the schema containers (objects and
+    /// arrays at every depth) with this allocator; schema strings stay
+    /// borrowed. Leave null when the schemas are borrowed/static.
     schema_allocator: ?std.mem.Allocator = null,
     /// When true, a tools/call for this tool runs on a worker thread so the
     /// stdio dispatcher keeps answering lightweight requests, routes
@@ -275,8 +281,8 @@ pub const Server = struct {
         }
         for (self.tools.values()) |tool| {
             const schema_allocator = tool.schema_allocator orelse continue;
-            if (tool.inputSchema) |schema| deinitOwnedSchema(schema_allocator, schema);
-            if (tool.outputSchema) |schema| deinitOwnedSchema(schema_allocator, schema);
+            if (tool.inputSchema) |schema| json_helpers.deinitBorrowedJsonContainers(schema_allocator, schema);
+            if (tool.outputSchema) |schema| json_helpers.deinitBorrowedJsonContainers(schema_allocator, schema);
         }
         self.tools.deinit(self.allocator);
         self.resources.deinit(self.allocator);
@@ -293,14 +299,6 @@ pub const Server = struct {
         self.deferred_requests.deinit(self.allocator);
         if (self.dispatch.pending_roots) |text| self.allocator.free(text);
         self.dispatch.pending_roots = null;
-    }
-
-    /// Frees the owned containers of a registered tool schema: nested property
-    /// maps, enum arrays, and the required-name slice. Schema strings are
-    /// borrowed manifest data and stay untouched.
-    fn deinitOwnedSchema(allocator: std.mem.Allocator, schema: anytype) void {
-        if (schema.properties) |properties| json_helpers.deinitBorrowedJsonContainers(allocator, properties);
-        if (schema.required) |required| allocator.free(required);
     }
 
     /// Exchanges the server's per-client lifecycle fields with `other`; a second
@@ -870,36 +868,16 @@ pub const Server = struct {
                 try tool_obj.put(response_allocator, "title", .{ .string = t });
             }
 
-            var input_schema: std.json.ObjectMap = .empty;
+            // Schemas are complete JSON Schema objects owned by the tool
+            // registration; emit them verbatim so no keyword is dropped.
             if (tool.inputSchema) |schema| {
-                try input_schema.put(response_allocator, "type", .{ .string = schema.type });
-
-                if (schema.@"$schema") |s| try input_schema.put(response_allocator, "$schema", .{ .string = s });
-                if (schema.description) |d| try input_schema.put(response_allocator, "description", .{ .string = d });
-                if (schema.properties) |p| try input_schema.put(response_allocator, "properties", p);
-
-                if (schema.required) |req| {
-                    var arr: std.json.Array = .init(response_allocator);
-                    for (req) |name| try arr.append(.{ .string = name });
-                    try input_schema.put(response_allocator, "required", .{ .array = arr });
-                }
+                try tool_obj.put(response_allocator, "inputSchema", schema);
             } else {
+                var input_schema: std.json.ObjectMap = .empty;
                 try input_schema.put(response_allocator, "type", .{ .string = "object" });
+                try tool_obj.put(response_allocator, "inputSchema", .{ .object = input_schema });
             }
-            try tool_obj.put(response_allocator, "inputSchema", .{ .object = input_schema });
-
-            if (tool.outputSchema) |schema| {
-                var output_schema: std.json.ObjectMap = .empty;
-                try output_schema.put(response_allocator, "type", .{ .string = schema.type });
-                if (schema.@"$schema") |s| try output_schema.put(response_allocator, "$schema", .{ .string = s });
-                if (schema.properties) |p| try output_schema.put(response_allocator, "properties", p);
-                if (schema.required) |req| {
-                    var arr: std.json.Array = .init(response_allocator);
-                    for (req) |name| try arr.append(.{ .string = name });
-                    try output_schema.put(response_allocator, "required", .{ .array = arr });
-                }
-                try tool_obj.put(response_allocator, "outputSchema", .{ .object = output_schema });
-            }
+            if (tool.outputSchema) |schema| try tool_obj.put(response_allocator, "outputSchema", schema);
 
             if (tool.annotations) |ann| {
                 var ann_obj: std.json.ObjectMap = .empty;

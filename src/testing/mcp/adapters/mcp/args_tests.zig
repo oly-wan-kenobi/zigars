@@ -247,3 +247,119 @@ test "rejects integer arguments above schema maximum" {
     try std.testing.expectEqualStrings("integer <= 3", err.get("expected").?.string);
     try std.testing.expectEqualStrings("4", err.get("actual").?.string);
 }
+
+/// Fixture spec with one array field per legacy list encoding plus a plain
+/// array (no legacy string form), used by the array-argument tests below.
+fn listFixtureSpec() manifest.ToolMeta {
+    const base = manifest.find("zig_check").?;
+    return .{
+        .id = base.id,
+        .name = "list_tool",
+        .description = "list fixture",
+        .input_schema = tooling.schemaWithHints(&.{
+            .{ "files", "array", false },
+            .{ "edits", "array", false },
+            .{ "tags", "array", false },
+            .{ "goal", "string", false },
+        }, &.{
+            .{ .field_name = "files", .hint = .{ .description = "Files.", .items = tooling.string_items, .list_encoding = .separated_text } },
+            .{ .field_name = "edits", .hint = .{ .description = "Edits.", .items = .{ .type = "object" }, .list_encoding = .json_text } },
+            .{ .field_name = "tags", .hint = .{ .description = "Tags.", .items = tooling.string_items } },
+        }),
+        .output_schema = null,
+        .read_only = true,
+    };
+}
+
+test "array arguments accept arrays and the legacy string form only where declared" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const spec = listFixtureSpec();
+
+    var files = std.json.Array.init(allocator);
+    try files.append(.{ .string = "src/a.zig" });
+    var edits = std.json.Array.init(allocator);
+    var edit = std.json.ObjectMap.empty;
+    try edit.put(allocator, "file", .{ .string = "src/a.zig" });
+    try edits.append(.{ .object = edit });
+    var as_arrays = std.json.ObjectMap.empty;
+    try as_arrays.put(allocator, "files", .{ .array = files });
+    try as_arrays.put(allocator, "edits", .{ .array = edits });
+    try as_arrays.put(allocator, "tags", .{ .array = files });
+    try std.testing.expect((try args.validateToolArgs(allocator, spec, .{ .object = as_arrays })) == null);
+
+    // Legacy strings stay accepted for fields with a list encoding...
+    var as_strings = std.json.ObjectMap.empty;
+    try as_strings.put(allocator, "files", .{ .string = "src/a.zig, src/b.zig" });
+    try as_strings.put(allocator, "edits", .{ .string = "[{\"file\":\"src/a.zig\",\"content\":\"\"}]" });
+    try std.testing.expect((try args.validateToolArgs(allocator, spec, .{ .object = as_strings })) == null);
+
+    // ...but not for a plain array field, and an object is never an array.
+    var tag_string = std.json.ObjectMap.empty;
+    try tag_string.put(allocator, "tags", .{ .string = "a b" });
+    const tag_err = (try args.validateToolArgs(allocator, spec, .{ .object = tag_string })).?.structuredContent.?.object;
+    try std.testing.expectEqualStrings("invalid_type", tag_err.get("code").?.string);
+    try std.testing.expectEqualStrings("array", tag_err.get("expected").?.string);
+
+    var edit_object = std.json.ObjectMap.empty;
+    try edit_object.put(allocator, "edits", .{ .object = edit });
+    const object_err = (try args.validateToolArgs(allocator, spec, .{ .object = edit_object })).?.structuredContent.?.object;
+    try std.testing.expectEqualStrings("invalid_type", object_err.get("code").?.string);
+}
+
+test "array arguments reject elements of the wrong items type" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const spec = listFixtureSpec();
+
+    var files = std.json.Array.init(allocator);
+    try files.append(.{ .string = "src/a.zig" });
+    try files.append(.{ .integer = 7 });
+    var obj = std.json.ObjectMap.empty;
+    try obj.put(allocator, "files", .{ .array = files });
+    const err = (try args.validateToolArgs(allocator, spec, .{ .object = obj })).?.structuredContent.?.object;
+    try std.testing.expectEqualStrings("invalid_type", err.get("code").?.string);
+    try std.testing.expectEqualStrings("files[1]", err.get("field").?.string);
+    try std.testing.expectEqualStrings("string", err.get("expected").?.string);
+    try std.testing.expectEqualStrings("integer", err.get("actual").?.string);
+}
+
+test "list normalization turns arrays into the legacy string each handler parses" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const spec = listFixtureSpec();
+
+    // No array argument: the caller's value is shared untouched.
+    var plain = std.json.ObjectMap.empty;
+    try plain.put(allocator, "goal", .{ .string = "fix" });
+    try std.testing.expect((try args.normalizeListArgs(allocator, spec, .{ .object = plain })) == null);
+    try std.testing.expect((try args.normalizeListArgs(allocator, spec, null)) == null);
+
+    var files = std.json.Array.init(allocator);
+    try files.append(.{ .string = "src/a.zig" });
+    try files.append(.{ .string = "src/b.zig" });
+    var edits = std.json.Array.init(allocator);
+    var edit = std.json.ObjectMap.empty;
+    try edit.put(allocator, "file", .{ .string = "src/a.zig" });
+    try edit.put(allocator, "content", .{ .string = "const x = 1;\n" });
+    try edits.append(.{ .object = edit });
+    var tags = std.json.Array.init(allocator);
+    try tags.append(.{ .string = "kept" });
+    var obj = std.json.ObjectMap.empty;
+    try obj.put(allocator, "files", .{ .array = files });
+    try obj.put(allocator, "edits", .{ .array = edits });
+    try obj.put(allocator, "tags", .{ .array = tags });
+    try obj.put(allocator, "goal", .{ .string = "fix" });
+
+    const normalized = (try args.normalizeListArgs(allocator, spec, .{ .object = obj })).?.object;
+    try std.testing.expectEqualStrings("src/a.zig\nsrc/b.zig", normalized.get("files").?.string);
+    try std.testing.expectEqualStrings("[{\"file\":\"src/a.zig\",\"content\":\"const x = 1;\\n\"}]", normalized.get("edits").?.string);
+    // A field without a legacy string form keeps its array; others pass through.
+    try std.testing.expect(normalized.get("tags").? == .array);
+    try std.testing.expectEqualStrings("fix", normalized.get("goal").?.string);
+    // The caller's object is not mutated.
+    try std.testing.expect(obj.get("files").? == .array);
+}

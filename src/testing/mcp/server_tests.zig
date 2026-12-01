@@ -286,8 +286,8 @@ test "Server deinit frees registry-owned tool schemas" {
 
     const gate_tool = server.tools.get("zig_bench_regression_gate").?;
     try std.testing.expect(gate_tool.schema_allocator != null);
-    try std.testing.expect(gate_tool.inputSchema.?.required != null);
-    try std.testing.expect(gate_tool.outputSchema.?.required != null);
+    try std.testing.expect(gate_tool.inputSchema.?.object.get("required") != null);
+    try std.testing.expect(gate_tool.outputSchema.?.object.get("required") != null);
 
     // The registry derives Tool.cancellable from manifest risk: a backend/
     // project-code executor is worker-dispatched (cancellable); an artifact-only
@@ -361,23 +361,22 @@ test "Server routes JSON-RPC methods and serializes registered surfaces" {
     server.enableLogging();
     server.enableCompletions();
 
-    var props = std.json.ObjectMap.empty;
-    try props.put(allocator, "flag", .{ .object = .empty });
+    // Schemas are published verbatim: `$defs`, `$ref`, and
+    // `additionalProperties` must reach the client untouched.
+    const input_schema = try std.json.parseFromSliceLeaky(std.json.Value, allocator,
+        \\{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","description":"Tool input",
+        \\"properties":{"flag":{"type":"boolean"},"edit":{"$ref":"#/$defs/edit"}},"required":["flag"],
+        \\"additionalProperties":false,"$defs":{"edit":{"type":"object","properties":{"file":{"type":"string"}}}}}
+    , .{});
+    const output_schema = try std.json.parseFromSliceLeaky(std.json.Value, allocator,
+        \\{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"flag":{}},"required":["kind"]}
+    , .{});
     try server.addTool(.{
         .name = "ok_tool",
         .description = "A routed tool",
         .title = "OK Tool",
-        .inputSchema = .{
-            .@"$schema" = "https://json-schema.org/draft/2020-12/schema",
-            .description = "Tool input",
-            .properties = .{ .object = props },
-            .required = &.{"flag"},
-        },
-        .outputSchema = .{
-            .@"$schema" = "https://json-schema.org/draft/2020-12/schema",
-            .properties = .{ .object = props },
-            .required = &.{"kind"},
-        },
+        .inputSchema = input_schema,
+        .outputSchema = output_schema,
         .execution = .{ .taskSupport = "optional" },
         .annotations = .{ .title = "Annotation", .readOnlyHint = true, .destructiveHint = false, .idempotentHint = true, .openWorldHint = false },
         .handler = okToolHandler,
@@ -471,6 +470,9 @@ test "Server routes JSON-RPC methods and serializes registered surfaces" {
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"serverInfo\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"tools\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"outputSchema\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sent, "\"additionalProperties\":false") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sent, "\"$defs\":{\"edit\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sent, "\"$ref\":\"#/$defs/edit\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"structuredContent\":true") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"_meta\":{\"dev.zigars/correlation\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"resource_link\"") != null);
@@ -757,15 +759,16 @@ test "protocol response builders release response allocations" {
     server.enableLogging();
     server.enableCompletions();
 
+    // Borrowed schema (no schema_allocator): the test owns and frees it.
+    const input_schema = try std.json.parseFromSlice(std.json.Value, allocator,
+        \\{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","description":"Tool input","required":["flag"]}
+    , .{});
+    defer input_schema.deinit();
     try server.addTool(.{
         .name = "ok_tool",
         .description = "A routed tool",
         .title = "OK Tool",
-        .inputSchema = .{
-            .@"$schema" = "https://json-schema.org/draft/2020-12/schema",
-            .description = "Tool input",
-            .required = &.{"flag"},
-        },
+        .inputSchema = input_schema.value,
         .execution = .{ .taskSupport = "optional" },
         .annotations = .{ .title = "Annotation", .readOnlyHint = true, .destructiveHint = false, .idempotentHint = true, .openWorldHint = false },
         .handler = okToolHandler,

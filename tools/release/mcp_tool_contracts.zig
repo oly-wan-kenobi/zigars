@@ -20,15 +20,20 @@ pub fn checkToolContract(allocator: Allocator, io: Io, comptime entry: zigars.ma
     defer arena.deinit();
     const a = arena.allocator();
     var ok = true;
-    const schema = try zigars.adapters.mcp.schema.buildInputSchema(a, entry.meta.input_schema);
-    if (schema.properties == null) ok = (try missingTool(io, entry.name, "schema properties object")) and ok;
+    const schema = (try zigars.adapters.mcp.schema.buildInputSchema(a, entry.meta.input_schema)).object;
+    const properties: ?std.json.ObjectMap = if (schema.get("properties")) |value| if (value == .object) value.object else null else null;
+    if (properties == null) ok = (try missingTool(io, entry.name, "schema properties object")) and ok;
     var required_count: usize = 0;
     for (entry.meta.input_schema.fields) |field| {
-        if (schema.properties == null or schema.properties.?.object.get(field[0]) == null) ok = (try missingTool(io, entry.name, field[0])) and ok;
+        if (properties == null or properties.?.get(field[0]) == null) ok = (try missingTool(io, entry.name, field[0])) and ok;
         if (field[2]) required_count += 1;
     }
-    const actual_required = if (schema.required) |required| required.len else 0;
+    const actual_required = if (schema.get("required")) |required| required.array.items.len else 0;
     if (actual_required != required_count) ok = (try missingTool(io, entry.name, "required-field schema count")) and ok;
+    // Argument validation rejects undeclared arguments, so the schema must
+    // close itself; an open schema would invite arguments that then fail.
+    const closed = if (schema.get("additionalProperties")) |value| value == .bool and !value.bool else false;
+    if (!closed) ok = (try missingTool(io, entry.name, "additionalProperties false")) and ok;
     var obj: std.json.ObjectMap = .empty;
     try obj.put(a, "__zigars_contract_probe", .{ .bool = true });
     const invalid = (try zigars.adapters.mcp.registry.validateToolArgs(a, entry.meta, .{ .object = obj })) orelse {

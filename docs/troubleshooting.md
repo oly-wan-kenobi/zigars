@@ -141,7 +141,8 @@ an `argument_error` structured result with:
 
 - `code`: `missing_required_argument`, `invalid_type`, `unknown_argument`, or
   `invalid_arguments`
-- `field`: the relevant argument name, or `null` for a non-object payload
+- `field`: the relevant argument name (`name[index]` for a bad array
+  element), or `null` for a non-object payload
 - `expected` and `actual`: compact JSON type names
 
 Inspect the `tools/list` `inputSchema` for required fields, enums, defaults, and

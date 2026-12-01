@@ -38,6 +38,7 @@
   "tools_list_schema_paths": {
     "zig_format": {
       "inputSchema.type": "object",
+      "inputSchema.additionalProperties": false,
       "inputSchema.properties.file.type": "string",
       "inputSchema.properties.file.x-zigars-path-kind": "input_file",
       "inputSchema.properties.apply.type": "boolean",
