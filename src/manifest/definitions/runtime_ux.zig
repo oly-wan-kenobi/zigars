@@ -112,7 +112,7 @@ pub const zigars_resource_subscribe = tool(.{
 /// Deactivate a process-local zigars resource subscription by subscription id or URI.
 pub const zigars_resource_unsubscribe = tool(.{
     .description = "Deactivate a process-local zigars resource subscription by subscription id or URI.",
-    .input_schema = types.withRequireAny(schemaWithHints(&.{ .{ "subscription_id", "string", false }, .{ "uri", "string", false } }, &.{
+    .input_schema = types.tooling.withRequireAny(schemaWithHints(&.{ .{ "subscription_id", "string", false }, .{ "uri", "string", false } }, &.{
         resource_uri_hint,
         types.fieldHint("subscription_id", .{ .description = "Subscription id returned by zigars_resource_subscribe." }),
     }), &.{&.{ "subscription_id", "uri" }}),

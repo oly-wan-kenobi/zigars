@@ -73,7 +73,7 @@ test "manifest side-effect metadata stays aligned with planning policy" {
         // A ZLS read request's document sync only refreshes zigars' in-memory
         // ZLS session (annotations.readOnlyHintFor); every other LSP-state
         // change, write, or process spawn rules out readOnlyHint.
-        const zls_read = types.isZlsReadRequest(entry.plan);
+        const zls_read = derivations.isZlsReadRequest(entry.plan);
         if (risk.writes_artifacts or risk.executes_project_code or risk.executes_user_command or (risk.mutates_lsp_state and !zls_read) or (risk.executes_backend and !zls_read)) {
             try std.testing.expect(!manifest.readOnlyHintFor(entry.meta));
         }
@@ -205,6 +205,7 @@ test "tool group keyword metadata covers each group once" {
 const manifest = @import("mod.zig");
 const tooling = @import("tooling.zig");
 const types = @import("types.zig");
+const derivations = @import("derivations.zig");
 
 /// Returns the first schema field with the given name, or null when absent.
 /// Used to probe optional schema slots (e.g. `apply`, `args`, `output`)
@@ -323,8 +324,8 @@ test "every tool has a unique display title that differs from its id" {
     // Core-profile tools carry hand-written titles; the rest are generated.
     try std.testing.expectEqualStrings("Go to Definition", manifest.entryFor(.zig_definition).meta.title);
     try std.testing.expectEqualStrings("Zig Build Graph", manifest.entryFor(.zig_build_graph).meta.title);
-    try std.testing.expectEqualStrings("Zig I/O Migration Scan", comptime types.generatedTitle("zig_io_migration_scan"));
-    try std.testing.expectEqualStrings("Zig SBOM", comptime types.generatedTitle("zig_sbom"));
+    try std.testing.expectEqualStrings("Zig I/O Migration Scan", comptime derivations.generatedTitle("zig_io_migration_scan"));
+    try std.testing.expectEqualStrings("Zig SBOM", comptime derivations.generatedTitle("zig_sbom"));
 }
 
 test "every input field has a real description" {

@@ -4,6 +4,7 @@
 //! all read these functions.
 const aggregate = @import("aggregate.zig");
 const types = @import("types.zig");
+const derivations = @import("derivations.zig");
 
 const ToolMeta = aggregate.ToolMeta;
 const ToolEntry = aggregate.ToolEntry;
@@ -40,7 +41,7 @@ pub fn readOnlyHintFor(spec: ToolMeta) bool {
     if (!spec.read_only) return false;
     const risk = entry.risk;
     if (risk.writes_source or risk.writes_artifacts or risk.executes_project_code or risk.executes_user_command or risk.mutates_session_state) return false;
-    if (types.isZlsReadRequest(entry.plan)) return true;
+    if (derivations.isZlsReadRequest(entry.plan)) return true;
     return !risk.mutates_lsp_state and !risk.executes_backend;
 }
 
@@ -59,7 +60,7 @@ pub fn destructiveHintFor(spec: ToolMeta) bool {
     if (risk.writes_source or risk.overwrites_files or risk.executes_project_code or risk.executes_user_command) return true;
     if (risk.writes_require_apply and risk.preview_by_default) return false;
     if (risk.writes_artifacts) return true;
-    if (risk.mutates_lsp_state and !types.isZlsReadRequest(entry.plan)) return true;
+    if (risk.mutates_lsp_state and !derivations.isZlsReadRequest(entry.plan)) return true;
     if (risk.mutates_session_state) return false;
     return !spec.read_only;
 }

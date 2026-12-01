@@ -29,9 +29,9 @@ const embedded_schema = schemas.embedded_schema;
 /// Plan an LLDB-oriented debug session from a binary, core dump, command, target, or crash text.
 pub const zig_debug_plan = tool(.{ .description = "Plan an LLDB-oriented debug session from a binary, core dump, command, target, or crash text.", .input_schema = debug_schema, .group = group, .risk = backend_read_risk, .plan = .{ .dynamic_command = "Optionally probes LLDB and returns exact debugger argv without running a debuggee." } });
 /// Preview or capture an LLDB backtrace for a workspace binary or core dump.
-pub const zig_lldb_backtrace = tool(.{ .description = "Preview or capture an LLDB backtrace for a workspace binary or core dump.", .input_schema = types.withRequired(debug_schema, &.{"binary"}), .read_only = false, .group = group, .risk = backend_apply_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs LLDB only with apply=true." } });
+pub const zig_lldb_backtrace = tool(.{ .description = "Preview or capture an LLDB backtrace for a workspace binary or core dump.", .input_schema = types.tooling.withRequired(debug_schema, &.{"binary"}), .read_only = false, .group = group, .risk = backend_apply_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs LLDB only with apply=true." } });
 /// Inspect a core dump with LLDB planning metadata or an apply-gated LLDB summary.
-pub const zig_core_inspect = tool(.{ .description = "Inspect a core dump with LLDB planning metadata or an apply-gated LLDB summary.", .input_schema = types.withRequired(debug_schema, &.{"core"}), .read_only = false, .group = group, .risk = backend_apply_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs LLDB against a core dump only with apply=true." } });
+pub const zig_core_inspect = tool(.{ .description = "Inspect a core dump with LLDB planning metadata or an apply-gated LLDB summary.", .input_schema = types.tooling.withRequired(debug_schema, &.{"core"}), .read_only = false, .group = group, .risk = backend_apply_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs LLDB against a core dump only with apply=true." } });
 /// Analyze supplied crash evidence (text, content, or a workspace path):
 /// Zig panic traces (mode=panic), sanitizer and crash logs (mode=sanitizer),
 /// or debugger/symbolized stack frames (mode=frames).
@@ -73,7 +73,7 @@ pub const zig_objdump_summary = tool(.{ .description = "Preview or run llvm-objd
 /// Preview or run llvm-dwarfdump verification for debug information.
 pub const zig_dwarfdump_check = tool(.{ .description = "Preview or run llvm-dwarfdump verification for debug information.", .input_schema = binary_schema, .read_only = false, .group = group, .risk = backend_apply_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs llvm-dwarfdump only with apply=true." } });
 /// Preview or run llvm-symbolizer for addresses in a workspace binary.
-pub const zig_symbolize = tool(.{ .description = "Preview or run llvm-symbolizer for addresses in a workspace binary.", .input_schema = types.withRequired(binary_schema, &.{"addresses"}), .read_only = false, .group = group, .risk = backend_apply_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs llvm-symbolizer only with apply=true." } });
+pub const zig_symbolize = tool(.{ .description = "Preview or run llvm-symbolizer for addresses in a workspace binary.", .input_schema = types.tooling.withRequired(binary_schema, &.{"addresses"}), .read_only = false, .group = group, .risk = backend_apply_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs llvm-symbolizer only with apply=true." } });
 
 /// Preview or run a QEMU-backed smoke command for a selected target.
 pub const zig_qemu_test = tool(.{ .description = "Preview or run a QEMU-backed smoke command for a selected target.", .input_schema = cross_schema, .read_only = false, .group = group, .risk = backend_run_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs QEMU only with apply=true." } });

@@ -6,6 +6,7 @@ const std = @import("std");
 const manifest = @import("mod.zig");
 const annotations = @import("annotations.zig");
 const types = @import("types.zig");
+const derivations = @import("derivations.zig");
 
 /// Returns the derived annotations of a registered tool.
 fn hintsOf(id: manifest.ToolId) annotations.Annotations {
@@ -43,14 +44,14 @@ test "ZLS read requests are read-only and non-destructive" {
     for (reads) |id| {
         const hints = hintsOf(id);
         errdefer std.debug.print("{s} is not advertised as a read\n", .{@tagName(id)});
-        try std.testing.expect(types.isZlsReadRequest(manifest.planFor(id)));
+        try std.testing.expect(derivations.isZlsReadRequest(manifest.planFor(id)));
         try std.testing.expect(hints.read_only);
         try std.testing.expect(!hints.destructive);
         try std.testing.expect(hints.idempotent);
         try std.testing.expect(!hints.open_world);
     }
     // Opening or changing a document is an explicit ZLS state change.
-    try std.testing.expect(!types.isZlsReadRequest(manifest.planFor(.zig_document_open)));
+    try std.testing.expect(!derivations.isZlsReadRequest(manifest.planFor(.zig_document_open)));
     try std.testing.expect(!hintsOf(.zig_document_open).read_only);
     try std.testing.expect(!hintsOf(.zig_document_change).read_only);
 }

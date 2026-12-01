@@ -10,6 +10,7 @@ const std = @import("std");
 
 const definitions_mod = @import("definitions.zig");
 const types = @import("types.zig");
+const derivations = @import("derivations.zig");
 
 /// Flattened definition namespace re-exported from `definitions.zig`; the
 /// source-of-truth for all tool field values consumed by the aggregation loop.
@@ -28,7 +29,7 @@ pub const ToolId = buildToolId();
 pub const ToolMeta = struct {
     id: ToolId,
     name: []const u8,
-    /// Human-readable display name (`types.titleOf`), never equal to `name`.
+    /// Human-readable display name (`derivations.titleOf`), never equal to `name`.
     title: []const u8,
     description: []const u8,
     input_schema: types.tooling.SchemaSpec,
@@ -80,7 +81,7 @@ fn buildEntries() [definition_count]ToolEntry {
             const meta = ToolMeta{
                 .id = id,
                 .name = decl_name,
-                .title = comptime types.titleOf(decl_name, definition),
+                .title = comptime derivations.titleOf(decl_name, definition),
                 .description = definition.description,
                 // Long-running tools advertise their default timeout in the schema.
                 .input_schema = comptime types.tooling.withTimeoutClass(definition.input_schema, timeout_class),
@@ -96,7 +97,7 @@ fn buildEntries() [definition_count]ToolEntry {
                 .plan = definition.plan,
                 .static_analysis_tier = definition.static_analysis_tier,
                 .timeout_class = timeout_class,
-                .idempotent = comptime types.idempotentOf(definition),
+                .idempotent = comptime derivations.idempotentOf(definition),
             };
         }
     }
@@ -187,7 +188,7 @@ fn validateDefinition(comptime name: []const u8, comptime definition: types.Tool
     }
     validateInputFields(name, definition.input_schema);
     validateAnnotationInputs(name, definition);
-    const title = types.titleOf(name, definition);
+    const title = derivations.titleOf(name, definition);
     if (title.len == 0 or std.mem.eql(u8, title, name)) @compileError(name ++ ": the display title must differ from the tool id");
     const needs_static_tier = definition.group == .static_analysis or definition.group == .zwanzig;
     if (needs_static_tier and definition.static_analysis_tier == null) {
@@ -210,7 +211,7 @@ fn validateAnnotationInputs(comptime name: []const u8, comptime definition: type
     if (risk.mutates_session_state and definition.read_only) {
         @compileError(name ++ ": session-state tools cannot be read-only");
     }
-    const side_effects = types.hasSideEffects(definition);
+    const side_effects = derivations.hasSideEffects(definition);
     if (side_effects and definition.idempotent == null) {
         @compileError(name ++ ": tools with side effects must declare idempotent");
     }

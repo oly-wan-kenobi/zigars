@@ -169,7 +169,7 @@ pub const zig_extract_decl = tool(.{
 pub const zig_update_imports = tool(.{
     .title = "Update Imports",
     .description = "Preview or apply exact @import path replacements across one or more Zig files.",
-    .input_schema = types.withRequireAny(schemaWithHints(&.{ .{ "file", "string", false }, .{ "files", "array", false }, .{ "old_import", "string", true }, .{ "new_import", "string", true }, .{ "apply", "boolean", false } }, &.{
+    .input_schema = types.tooling.withRequireAny(schemaWithHints(&.{ .{ "file", "string", false }, .{ "files", "array", false }, .{ "old_import", "string", true }, .{ "new_import", "string", true }, .{ "apply", "boolean", false } }, &.{
         apply_hint,
         fieldHint("file", .{ .description = "One workspace-relative Zig file to update (combined with files).", .path_kind = "input_file" }),
         fieldHint("files", .{ .description = "Workspace-relative Zig files whose @import strings to update.", .items = types.tooling.string_items, .list_encoding = .separated_text }),

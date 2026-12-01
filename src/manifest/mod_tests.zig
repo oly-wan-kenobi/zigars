@@ -3,6 +3,7 @@
 const std = @import("std");
 const subject = @import("mod.zig");
 const types = @import("types.zig");
+const derivations = @import("derivations.zig");
 const tooling = subject.tooling;
 const tool_catalog_render = subject.tool_catalog_render;
 const version = subject.version;
@@ -186,7 +187,7 @@ test "tools that spawn a backend never advertise readOnlyHint" {
         const risk = entry.risk;
         // ZLS read requests query the long-lived ZLS session instead of
         // spawning a process per call (see annotations.readOnlyHintFor).
-        if (types.isZlsReadRequest(entry.plan)) continue;
+        if (derivations.isZlsReadRequest(entry.plan)) continue;
         if (risk.executes_backend or risk.executes_user_command) {
             try std.testing.expect(!readOnlyHintFor(entry.meta));
         }
