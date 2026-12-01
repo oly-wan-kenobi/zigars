@@ -284,11 +284,24 @@ and server memory through a lock-guarded wrapper of those allocators; runtime
 state keeps using the process allocator, which is itself thread-safe.
 
 Requests handled on the dispatcher (including non-cancellable tool calls) block
-it while they run, so they get no live cancellation token. HTTP mode handles one
-request per connection on one thread and does not use the dispatcher. When the
-`Io` implementation cannot run a concurrent reader, the loop falls back to the
-serial path: the loop thread reads the transport itself and runs every request
-inline.
+it while they run, so they get no live cancellation token. When the `Io`
+implementation cannot run a concurrent reader, the loop falls back to the serial
+path: the loop thread reads the transport itself and runs every request inline.
+
+HTTP mode does not use the stdio dispatcher (`src/adapters/mcp/server/http_*.zig`).
+The accept loop gives each connection its own task (at most 32 at once; further
+connections wait in the kernel backlog), so an idle or slow client never blocks
+another. A watchdog shuts down the socket of a connection that overstays its
+phase: 15 s waiting for a request head (including keep-alive idle time), 30 s
+reading a body, 30 s writing a response, 2 s draining unread input before close.
+Dispatch has no deadline. JSON-RPC dispatch is serialized by one dispatch lock
+that also guards the session table: `initialize` mints a session with a random
+`Mcp-Session-Id`, and every later message runs with that session's
+`ClientLifecycle` (handshake state, client info and capabilities, log level)
+swapped into the server. Sessions share the tool runtime. The table holds 64
+sessions and evicts the least recently used. A tool call over HTTP runs on its
+connection task without a live cancellation token, and a `shutdown` request
+stops the server once its reply is written.
 
 ## Heuristic Analysis Rules
 

@@ -87,6 +87,22 @@ clients, or bind HTTP to `127.0.0.1`, `localhost`, or `::1` when a local wrapper
 needs an HTTP endpoint. Non-loopback hosts such as `0.0.0.0` are rejected because
 zigars does not currently provide an authenticated remote HTTP mode.
 
+## HTTP Requests Get 400, 403, 404, or 415
+
+The HTTP transport follows MCP Streamable HTTP (2025-11-25):
+
+- 400 with "Mcp-Session-Id header is required": send `initialize` first, then
+  send the `Mcp-Session-Id` header it returns on every later request.
+- 404 "Session not found": the session ended, either through `DELETE` or
+  because it was evicted after 64 newer sessions. Send a new `initialize`
+  without the header.
+- 400 "unsupported MCP-Protocol-Version": send a supported revision, or omit the
+  header.
+- 403: the `Origin` header is not `http://<loopback host>:<server port>`, or the
+  `Host` header is not loopback. Browser pages on other ports cannot call the
+  endpoint.
+- 415: send `Content-Type: application/json`.
+
 ## Quoted `args` Values
 
 Tools with an `args` string support shell-like single quotes, double quotes, and

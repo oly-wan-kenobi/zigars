@@ -25,7 +25,12 @@ enforce them, and the product boundaries that should stay visible.
 5. zigars is not an OS sandbox. `zig build`, `zig test`, profilers, build
    scripts, and optional backends run with the user's local privileges.
 6. HTTP transport is loopback-only and unauthenticated by design. stdio remains
-   the default MCP transport for agent clients.
+   the default MCP transport for agent clients. The Streamable HTTP endpoint
+   rejects cross-origin browser traffic. A present `Origin` must be the
+   server's own origin and `Host` must be loopback (403). POST bodies must be
+   `application/json` (415), so a web page cannot use a CORS-simple request.
+   Sessions use random `Mcp-Session-Id` values. They are not an authentication
+   mechanism.
 
 ## Public Contract Stability
 

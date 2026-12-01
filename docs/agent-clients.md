@@ -180,9 +180,28 @@ For wrappers that prefer an HTTP process, start zigars explicitly:
 zigars --transport http --host 127.0.0.1 --port 8080 --workspace /absolute/path/to/zig/project
 ```
 
-The HTTP transport accepts MCP JSON-RPC requests at `/`. zigars supports it as a
-local loopback endpoint; non-loopback bind hosts are rejected instead of being
-treated as an unauthenticated remote mode.
+The HTTP transport implements MCP Streamable HTTP (protocol revision
+2025-11-25) in JSON-response mode at any path, for example
+`http://127.0.0.1:8080/mcp`. zigars supports it as a local loopback endpoint;
+non-loopback bind hosts are rejected instead of being treated as an
+unauthenticated remote mode. Clients should expect the following:
+
+- `initialize` returns an `Mcp-Session-Id` header. Send it on every later
+  request: a request without it gets 400, and an unknown or ended session gets
+  404 (start a new session with `initialize`). `DELETE` with the header ends the
+  session. Each session has its own handshake state, client capabilities, and
+  log level; all sessions share one tool runtime.
+- POST bodies must be `Content-Type: application/json`, framed by
+  `Content-Length` or chunked transfer encoding, and at most 4 MiB. A
+  notification or client response gets `202 Accepted` with no body.
+- When sent, `MCP-Protocol-Version` must be a supported revision (2025-11-25,
+  2025-06-18, 2025-03-26, or 2024-11-05). Without it, 2025-03-26 is assumed.
+- `GET` returns 405 with `Allow: POST, DELETE`. There is no server-sent event
+  stream, so server-to-client requests and notifications are not delivered over
+  HTTP.
+- Requests whose `Origin` is not the server's own origin (`http://`, a loopback
+  host, and the bound port) get 403. Requests whose `Host` is not loopback get
+  403 too.
 
 Use:
 

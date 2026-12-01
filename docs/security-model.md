@@ -40,6 +40,28 @@ rather than exposed as an unauthenticated remote endpoint. HTTP remains
 unauthenticated by design because its supported use is local integration; stdio
 is the default transport for agent clients.
 
+Because any local web page can make the browser send requests to a loopback
+port, the HTTP endpoint applies these checks before it reads a request body:
+
+- `Host` must name a loopback host. This defeats DNS rebinding.
+- A present `Origin` must be the server's own origin: `http`, a loopback host,
+  and the bound port. Pages served from another local port, such as a dev
+  server, are rejected with 403.
+- POST requires `Content-Type: application/json`. This rejects the CORS-simple
+  `text/plain` and form posts that a page could send without a preflight.
+
+zigars sends no CORS headers, so a browser blocks preflighted cross-origin
+requests.
+
+`Mcp-Session-Id` values are 128-bit random hex strings that scope the MCP
+lifecycle (handshake, client capabilities, log level) per client. They are not
+credentials: any local process that can reach the port can open a session.
+
+Connection deadlines bound how long a client can hold a connection while idle,
+reading, writing, or draining. Bodies are capped at 4 MiB (413). The listener
+sets `SO_REUSEADDR` but not `SO_REUSEPORT`, so a restart can rebind at once,
+while a second server on the same port still fails with `AddressInUse`.
+
 zigars uses the pinned upstream MCP package for protocol types, JSON-RPC helpers,
 and transport primitives, but the server adapter is first-party code under
 `src/adapters/mcp/server.zig`. There is no patched upstream MCP server in the build. That
@@ -55,7 +77,7 @@ cleanup of owned tool, resource, and prompt results.
 | Source writes | Mutating tools are preview-first and require `apply=true`; patch sessions also check preimage hashes. | Agents and users decide whether a preview is correct before applying it, and rerun previews after unrelated edits. |
 | Generated/vendor paths | Policy tools classify generated, cache, artifact, and vendored paths and route them to source or regeneration steps. | Maintainers still own generator behavior, dependency policy, and review of regenerated diffs. |
 | Command execution | Commands use argv vectors without shell expansion and bounded output/timeouts. | `zig build`, profilers, and user-provided commands still execute local project code. |
-| MCP transport | stdio is local-process only; HTTP binds only loopback hosts. | Do not place the unauthenticated HTTP endpoint behind a remote proxy. |
+| MCP transport | stdio is local-process only; HTTP binds only loopback hosts, requires a loopback `Host`, a same-origin `Origin` when present, and a JSON media type, and bounds connections with deadlines. | Do not place the unauthenticated HTTP endpoint behind a remote proxy; session ids are not credentials. |
 | Optional backends | Backend absence and unsupported capabilities are structured results. | Pin and validate backend versions when release or CI decisions depend on them. |
 
 See [security-audit.md](security-audit.md) for the release-review checklist.
