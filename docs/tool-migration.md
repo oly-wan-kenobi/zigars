@@ -9,7 +9,8 @@ MCP tool surface: the old tool ids are no longer registered. A `tools/call` for
 a retired id still fails with the JSON-RPC `-32602` "Tool not found" error, but
 the message names the replacement call and `error.data` carries it as
 `retired_tool`, `replacement`, `replacement_arguments`, and `note`, so a client
-can retry without reading this page.
+can retry without reading this page. `zigars_tool_call` with a retired `name`
+answers with a `retired_tool` argument error that carries the same fields.
 
 The manifest tool count drops from 304 to 260; with the `zigars_tool_search`
 and `zigars_tool_call` meta-tools that every profile registers, `--profile full`

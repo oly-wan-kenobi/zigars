@@ -199,6 +199,29 @@ test "tool call validates the dispatched tool's arguments before running it" {
     try std.testing.expectEqualStrings("missing_required_argument", structuredObject(missing).get("code").?.string);
 }
 
+test "tool call answers a retired tool id with its replacement call" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var runtime = Runtime{ .config = .{ .profile = .core } };
+    const result = try call_tool(&runtime, std.testing.allocator, try jsonArgs(arena.allocator(), "{\"name\":\"zig_import_graph\",\"arguments\":{\"limit\":5}}"));
+    defer mcp_result.deinitToolResult(std.testing.allocator, result);
+    try std.testing.expect(result.is_error);
+    try std.testing.expect(runtime.dispatched == null);
+    const obj = structuredObject(result);
+    try std.testing.expectEqualStrings("retired_tool", obj.get("code").?.string);
+    try std.testing.expectEqualStrings("zigars_tool_call", obj.get("tool").?.string);
+    try std.testing.expectEqualStrings("zig_import_graph", obj.get("retired_tool").?.string);
+    try std.testing.expectEqualStrings("zig_imports", obj.get("replacement").?.string);
+    try std.testing.expectEqualStrings("graph", obj.get("replacement_arguments").?.object.get("mode").?.string);
+    try std.testing.expect(std.mem.indexOf(u8, obj.get("resolution").?.string, "zig_imports") != null);
+
+    // A removed tool has no replacement.
+    const removed = try call_tool(&runtime, std.testing.allocator, try jsonArgs(arena.allocator(), "{\"name\":\"zig_pkg_search\"}"));
+    defer mcp_result.deinitToolResult(std.testing.allocator, removed);
+    try std.testing.expectEqualStrings("retired_tool", structuredObject(removed).get("code").?.string);
+    try std.testing.expect(structuredObject(removed).get("replacement").? == .null);
+}
+
 test "tool call refuses an unregistered mutating tool and names its profile" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

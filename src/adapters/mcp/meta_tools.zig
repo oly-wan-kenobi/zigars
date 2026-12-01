@@ -187,8 +187,10 @@ fn innerArguments(args: ?std.json.Value) ?std.json.Value {
     return obj.get("arguments");
 }
 
-/// Structured argument error for a name that is not a manifest tool.
+/// Structured argument error for a name that is not a manifest tool. A
+/// retired id gets its replacement call from the migration table instead.
 fn unknownTool(allocator: std.mem.Allocator, name: []const u8) mcp.tools.ToolError!mcp.tools.ToolResult {
+    if (manifest.migrations.find(name)) |migration| return retiredTool(allocator, migration);
     return mcp_errors.result(allocator, .{
         .kind = "argument_error",
         .tool = call_tool_name,
@@ -201,6 +203,40 @@ fn unknownTool(allocator: std.mem.Allocator, name: []const u8) mcp.tools.ToolErr
             .{ .key = "field", .value = .{ .string = "name" } },
             .{ .key = "expected", .value = .{ .string = "manifest tool name" } },
             .{ .key = "actual", .value = .{ .string = name } },
+        },
+    });
+}
+
+/// Structured argument error for a retired tool id, naming the replacement
+/// call (tool and selector arguments) the same way a direct tools/call of
+/// the retired id does (see server/retired_tools.zig).
+fn retiredTool(allocator: std.mem.Allocator, migration: manifest.migrations.Migration) mcp.tools.ToolError!mcp.tools.ToolResult {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    // The table's selector arguments are compact JSON pinned by manifest tests.
+    const replacement_arguments = std.json.parseFromSliceLeaky(std.json.Value, scratch, migration.replacement_args, .{}) catch return error.OutOfMemory;
+    const resolution = (if (migration.replacement) |replacement|
+        std.fmt.allocPrint(scratch, "{s} was retired; call {s} with {s} instead (directly, or through zigars_tool_call when it is read-only). {s}", .{ migration.old, replacement, migration.replacement_args, migration.note })
+    else
+        std.fmt.allocPrint(scratch, "{s} was retired. {s}", .{ migration.old, migration.note })) catch return error.OutOfMemory;
+    return mcp_errors.result(allocator, .{
+        .kind = "argument_error",
+        .tool = call_tool_name,
+        .operation = "dispatch_tool",
+        .phase = "resolve_tool",
+        .code = "retired_tool",
+        .category = "argument",
+        .resolution = resolution,
+        .details = &.{
+            .{ .key = "field", .value = .{ .string = "name" } },
+            .{ .key = "expected", .value = .{ .string = "manifest tool name" } },
+            .{ .key = "actual", .value = .{ .string = migration.old } },
+            .{ .key = "retired_tool", .value = .{ .string = migration.old } },
+            .{ .key = "replacement", .value = if (migration.replacement) |replacement| .{ .string = replacement } else .null },
+            .{ .key = "replacement_arguments", .value = replacement_arguments },
+            .{ .key = "note", .value = .{ .string = migration.note } },
+            .{ .key = "migration_guide", .value = .{ .string = "docs/tool-migration.md" } },
         },
     });
 }
