@@ -468,15 +468,6 @@ pub fn zigTestFailureTriage(
     return staticStructuredValue(allocator, scratch, "zig_test_failure_triage", value);
 }
 
-/// Handles MCP `zig_workspace_symbol_cache` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigWorkspaceSymbolCache(
-    allocator: std.mem.Allocator,
-    context: app_context.StaticAnalysisContext,
-    args: ?std.json.Value,
-) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return staticValueResult(allocator, context, "zig_workspace_symbol_cache", project_values.workspaceSymbolCacheValue(allocator, context, argString(args, "query"), argInt(args, "limit") orelse 500));
-}
-
 /// Handles MCP `zig_package_cache_doctor` requests by delegating to app logic and shaping owned results/errors.
 pub fn zigPackageCacheDoctor(
     allocator: std.mem.Allocator,
@@ -790,22 +781,20 @@ pub fn zigAnalysisGraphs(
     };
 }
 
-/// Handles MCP `zig_semantic_index_build` requests by delegating to app logic and shaping owned results/errors.
+/// Handles MCP `zig_semantic_index_build` requests. engine=ast (default)
+/// returns the cached parser-backed index (refresh=true rebuilds it);
+/// engine=heuristic returns the line-scan declaration/import index, filtered
+/// by `query` when given.
 pub fn zigSemanticIndexBuild(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
     args: ?std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return semanticIndexResult(allocator, context, args, "zig_semantic_index_build", argBool(args, "refresh", false));
-}
-
-/// Handles MCP `zig_semantic_index_refresh` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigSemanticIndexRefresh(
-    allocator: std.mem.Allocator,
-    context: app_context.StaticAnalysisContext,
-    args: ?std.json.Value,
-) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return semanticIndexResult(allocator, context, args, "zig_semantic_index_refresh", true);
+    const tool_name = "zig_semantic_index_build";
+    const engine = argString(args, "engine") orelse "ast";
+    if (std.mem.eql(u8, engine, "ast")) return semanticIndexResult(allocator, context, args, tool_name, argBool(args, "refresh", false));
+    if (std.mem.eql(u8, engine, "heuristic")) return variantValueResult(allocator, context, tool_name, "engine", "heuristic", project_values.workspaceSymbolCacheValue(allocator, context, argString(args, "query"), argInt(args, "limit") orelse 500));
+    return invalidSelector(allocator, tool_name, "engine", "ast or heuristic", engine, "Set engine to ast (parser-backed index, default) or heuristic (line-scan index with query).");
 }
 
 /// Handles MCP `zig_semantic_index_status` requests by delegating to app logic and shaping owned results/errors.
@@ -939,7 +928,7 @@ pub fn zigScipExport(
     return exportIndexResult(allocator, context, args, "zig_scip_export", "scip-like-json", ".zigars-cache/code-index.scip.json");
 }
 
-/// Returns the MCP tool result for semantic index.
+/// Returns the MCP tool result for the parser-backed (engine=ast) semantic index.
 fn semanticIndexResult(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
@@ -962,6 +951,7 @@ fn semanticIndexResult(
         .object => |*obj| {
             try putMetadata(scratch, obj, tool_name);
             try obj.put(scratch, "cache", try semanticCacheStatusValue(scratch, index.cache));
+            try obj.put(scratch, "engine", .{ .string = "ast" });
         },
         else => {},
     }
@@ -987,6 +977,40 @@ fn staticValueResult(
     try stampStaticMetadata(scratch, tool_name, &value);
     try stampParserToolchain(scratch, context, tool_name, &value);
     return mcp_result.structured(allocator, value);
+}
+
+/// Finishes a non-default selector variant of a merged tool: the use-case
+/// value gets the surviving tool id as `kind`, the selector echo
+/// (`selector` = `variant`), and the `<tool>/<variant>` evidence contract,
+/// plus parser/toolchain metadata when that contract is parser-backed.
+fn variantValueResult(
+    allocator: std.mem.Allocator,
+    context: app_context.StaticAnalysisContext,
+    comptime tool_name: []const u8,
+    comptime selector: []const u8,
+    comptime variant: []const u8,
+    result: anyerror!std.json.Value,
+) mcp.tools.ToolError!mcp.tools.ToolResult {
+    const contract_key = tool_name ++ "/" ++ variant;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    var value = result catch |err| return staticToolError(allocator, tool_name, "run_static_analysis", "static_analysis", err);
+    switch (value) {
+        .object => |*obj| {
+            try obj.put(scratch, "kind", .{ .string = tool_name });
+            try obj.put(scratch, selector, .{ .string = variant });
+            try putMetadata(scratch, obj, contract_key);
+        },
+        else => {},
+    }
+    try stampParserToolchain(scratch, context, contract_key, &value);
+    return mcp_result.structured(allocator, value);
+}
+
+/// Structured invalid-argument error for an unknown merged-tool selector value.
+fn invalidSelector(allocator: std.mem.Allocator, comptime tool_name: []const u8, comptime field: []const u8, comptime expected: []const u8, actual: []const u8, comptime resolution: []const u8) mcp.tools.ToolError!mcp.tools.ToolResult {
+    return mcp_errors.invalidArgument(allocator, tool_name, field, expected, actual, resolution);
 }
 
 /// Stamps parser/toolchain metadata onto parser-backed results (manifest tier

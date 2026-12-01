@@ -26,12 +26,24 @@ const artifact_plan = "Preview-first workspace artifact export; writes only when
 // Used by the parser-backed code-index and SCIP exports.
 const parser_artifact_plan = artifact_plan ++ types.parser_toolchain_plan_note;
 
-/// Build a parser-backed workspace semantic index with declarations, imports, tests, and evidence-source metadata.
-pub const zig_semantic_index_build = tool(.{ .description = "Build a parser-backed workspace semantic index with declarations, imports, tests, and evidence-source metadata.", .input_schema = schema(&.{ .{ "refresh", "boolean", false }, .{ "limit", "integer", false } }), .read_only = true, .group = .static_analysis, .risk = .{ .executes_backend = true }, .plan = .{ .dynamic_command = parser_plan }, .static_analysis_tier = .parser_backed });
+/// Engine selector for `zig_semantic_index_build`: parser-backed index or line scan.
+const index_engine_hint = types.fieldHint("engine", .{ .description = "Index engine: \"ast\" (default) builds the cached parser-backed std.zig.Ast semantic index; \"heuristic\" runs a line-based declaration and import scan that query can filter.", .default_string = "ast", .enum_values = &.{ "ast", "heuristic" } });
+/// Build the workspace semantic index (parser-backed by default) or a heuristic declaration/import scan.
+pub const zig_semantic_index_build = tool(.{
+    .description = "Build the workspace semantic index. engine=ast (default) returns the parser-backed index with declarations, imports, tests, and evidence-source metadata; refresh=true rebuilds the cached index. engine=heuristic returns a line-scan declaration and import index, filtered by query when given.",
+    .input_schema = schemaWithHints(&.{ .{ "engine", "string", false }, .{ "refresh", "boolean", false }, .{ "query", "string", false }, .{ "limit", "integer", false } }, &.{
+        index_engine_hint,
+        types.fieldHint("refresh", .{ .description = "engine=ast: rebuild the cached semantic index instead of reusing it.", .default_bool = false }),
+        types.fieldHint("query", .{ .description = "engine=heuristic: substring to match against indexed declaration names." }),
+    }),
+    .read_only = true,
+    .group = .static_analysis,
+    .risk = .{ .executes_backend = true },
+    .plan = .{ .dynamic_command = parser_plan },
+    .static_analysis_tier = .parser_backed,
+});
 /// Inspect the cached semantic index state, schema version, and refresh/hit counters.
 pub const zig_semantic_index_status = tool(.{ .description = "Inspect the cached semantic index state, schema version, and refresh/hit counters.", .input_schema = schema(&.{}), .read_only = true, .group = .static_analysis, .plan = .{ .pure_analysis = static_plan }, .static_analysis_tier = .advisory_orientation });
-/// Refresh the parser-backed workspace semantic index and return the rebuilt index.
-pub const zig_semantic_index_refresh = tool(.{ .description = "Refresh the parser-backed workspace semantic index and return the rebuilt index.", .input_schema = schema(&.{.{ "limit", "integer", false }}), .read_only = true, .group = .static_analysis, .risk = .{ .executes_backend = true }, .plan = .{ .dynamic_command = parser_plan }, .static_analysis_tier = .parser_backed });
 /// Query the semantic index for matching declarations, imports, tests, and files with evidence metadata.
 pub const zig_semantic_query = tool(.{ .description = "Query the semantic index for matching declarations, imports, tests, and files with evidence metadata.", .input_schema = schema(&.{ .{ "query", "string", true }, .{ "kind", "string", false }, .{ "limit", "integer", false }, .{ "refresh", "boolean", false } }), .read_only = true, .group = .static_analysis, .risk = .{ .executes_backend = true }, .plan = .{ .dynamic_command = parser_plan }, .static_analysis_tier = .parser_backed });
 /// Find heuristic references to a symbol across workspace Zig files and report parser/source-scan evidence limits.

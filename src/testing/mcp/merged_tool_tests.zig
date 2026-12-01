@@ -1,0 +1,134 @@
+//! Selector coverage for merged tools: every `mode`/`engine`/`format` value
+//! of a tool that replaced several retired tools runs through the real
+//! manifest handler (bound as registration binds it) against a temporary
+//! workspace, and its result must carry the surviving tool id as `kind`, the
+//! selector echo, and the evidence contract of the variant that ran. Unknown
+//! selector values must fail as structured argument errors.
+
+const std = @import("std");
+const zigars = @import("../../root.zig");
+const conformance = @import("output_schema_conformance_tests.zig");
+
+const handlers = zigars.adapters.mcp.handlers;
+const registry = zigars.adapters.mcp.registry;
+const manifest = zigars.manifest;
+const runtime_ports_mod = zigars.bootstrap.runtime_ports;
+
+const App = zigars.bootstrap.runtime_state.App;
+const Handler = registry.ToolHandler(*App);
+
+/// One expected string at a dotted result path (`a.b.0.c`).
+const Check = struct { []const u8, []const u8 };
+
+/// One merged-tool call and the result fields it must produce.
+const Case = struct {
+    id: manifest.ToolId,
+    args: []const u8,
+    /// True when the call must fail as a structured tool error.
+    expect_error: bool = false,
+    checks: []const Check = &.{},
+};
+
+const cases = [_]Case{
+    .{ .id = .zig_semantic_index_build, .args = "{}", .checks = &.{
+        .{ "kind", "zig_semantic_index_build" },
+        .{ "engine", "ast" },
+        .{ "capability_tier", "parser_backed" },
+    } },
+    .{ .id = .zig_semantic_index_build, .args = "{\"engine\":\"ast\",\"refresh\":true}", .checks = &.{
+        .{ "engine", "ast" },
+        .{ "analysis_kind", "parser_backed_semantic_workspace_index" },
+    } },
+    .{ .id = .zig_semantic_index_build, .args = "{\"engine\":\"heuristic\",\"query\":\"add\"}", .checks = &.{
+        .{ "kind", "zig_semantic_index_build" },
+        .{ "engine", "heuristic" },
+        .{ "capability_tier", "advisory_orientation" },
+        .{ "analysis_kind", "cached_heuristic_symbol_import_scan" },
+        .{ "matches.0.declaration.name", "add" },
+    } },
+    .{ .id = .zig_semantic_index_build, .args = "{\"engine\":\"bogus\"}", .expect_error = true, .checks = &.{
+        .{ "field", "engine" },
+    } },
+};
+
+const bound_handlers = blk: {
+    @setEvalBranchQuota(20_000);
+    var out: [cases.len]Handler = undefined;
+    for (cases, 0..) |case, index| out[index] = handlers.handlerFor(case.id, *App, runtime_ports_mod.RuntimePorts, runtime_ports_mod.Options);
+    break :blk out;
+};
+
+test "merged tool selectors run the matching variant" {
+    const allocator = std.testing.allocator;
+    var fixture: conformance.Fixture = undefined;
+    try fixture.init(allocator);
+    defer fixture.deinit();
+
+    for (cases, bound_handlers) |case, handler| {
+        const name = manifest.entryFor(case.id).name;
+        var call_arena = std.heap.ArenaAllocator.init(allocator);
+        defer call_arena.deinit();
+        const call_allocator = call_arena.allocator();
+        const parsed = try std.json.parseFromSliceLeaky(std.json.Value, call_allocator, case.args, .{});
+        // Handlers are called directly, as after registry argument validation;
+        // invalid selector values must still be refused by the handler.
+        const result = try handler(&fixture.app, call_allocator, parsed);
+        if (result.is_error != case.expect_error) {
+            std.debug.print("{s} {s}: is_error={} expected {}\n", .{ name, case.args, result.is_error, case.expect_error });
+            return error.UnexpectedOutcome;
+        }
+        const content = result.structuredContent orelse return error.MissingStructuredContent;
+        for (case.checks) |check| {
+            const actual = valueAt(content, check[0]) orelse {
+                std.debug.print("{s} {s}: missing {s}\n", .{ name, case.args, check[0] });
+                return error.MissingResultField;
+            };
+            if (actual != .string or !std.mem.eql(u8, actual.string, check[1])) {
+                std.debug.print("{s} {s}: {s} expected {s}\n", .{ name, case.args, check[0], check[1] });
+                return error.UnexpectedResultField;
+            }
+        }
+    }
+}
+
+test "merged tool selector arguments are advertised enums with a default" {
+    // Each selector-driven survivor advertises its selector as a string enum,
+    // so registry validation rejects unknown values before the handler runs.
+    const selectors = [_]struct { manifest.ToolId, []const u8 }{
+        .{ .zig_semantic_index_build, "engine" },
+        .{ .zig_zlint, "format" },
+        .{ .zig_zwanzig, "format" },
+    };
+    for (selectors) |selector| {
+        const meta = manifest.entryFor(selector[0]).meta;
+        var found = false;
+        for (meta.input_schema.fields) |field| {
+            if (!std.mem.eql(u8, field[0], selector[1])) continue;
+            found = true;
+            try std.testing.expectEqualStrings("string", field[1]);
+            try std.testing.expect(!field[2]);
+            const hint = manifest.tooling.hintFor(meta.input_schema, field);
+            try std.testing.expect(hint.enum_values.len >= 2);
+            try std.testing.expect(hint.default_string != null);
+        }
+        try std.testing.expect(found);
+    }
+}
+
+/// Returns the value at a dotted path; numeric segments index arrays.
+fn valueAt(root: std.json.Value, path: []const u8) ?std.json.Value {
+    var current = root;
+    var segments = std.mem.splitScalar(u8, path, '.');
+    while (segments.next()) |segment| {
+        current = switch (current) {
+            .object => |obj| obj.get(segment) orelse return null,
+            .array => |array| blk: {
+                const index = std.fmt.parseInt(usize, segment, 10) catch return null;
+                if (index >= array.items.len) return null;
+                break :blk array.items[index];
+            },
+            else => return null,
+        };
+    }
+    return current;
+}

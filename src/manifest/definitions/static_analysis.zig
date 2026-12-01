@@ -355,15 +355,6 @@ pub const zig_test_failure_triage = tool(.{
     .plan = .{ .dynamic_command = "Backend-backed workflow whose exact argv depends on runtime arguments, workspace state, or configured helper paths." },
     .static_analysis_tier = .compiler_backed,
 });
-/// Build or inspect a cached heuristic workspace symbol/import index for repeated MCP calls.
-pub const zig_workspace_symbol_cache = tool(.{
-    .description = "Build or inspect a cached heuristic workspace symbol/import index for repeated MCP calls.",
-    .input_schema = schema(&.{ .{ "refresh", "boolean", false }, .{ "query", "string", false }, .{ "limit", "integer", false } }),
-    .read_only = true,
-    .group = .static_analysis,
-    .plan = .{ .pure_analysis = "Static workspace analysis; reads project files and returns deterministic guidance without executing backends." },
-    .static_analysis_tier = .advisory_orientation,
-});
 /// Diagnose Zig package/cache directories, git-tracked generated artifacts, and package hash risks.
 pub const zig_package_cache_doctor = tool(.{
     .description = "Diagnose Zig package/cache directories, git-tracked generated artifacts, and package hash risks.",

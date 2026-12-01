@@ -4,7 +4,6 @@ const std = @import("std");
 const subject = @import("static_evidence.zig");
 const zig_semantic_index_build = subject.zig_semantic_index_build;
 const zig_semantic_index_status = subject.zig_semantic_index_status;
-const zig_semantic_index_refresh = subject.zig_semantic_index_refresh;
 const zig_semantic_query = subject.zig_semantic_query;
 const zig_semantic_refs = subject.zig_semantic_refs;
 const zig_semantic_decl = subject.zig_semantic_decl;

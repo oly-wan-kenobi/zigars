@@ -56,10 +56,10 @@ pub fn runStaticAnalysisAssertions(
     try assertToolPaths(allocator, io, port, 10, "zig_build_options", "{\"source\":\"heuristic\"}", expected, "build_options_paths", scenarios);
     try assertToolPaths(allocator, io, port, 11, "zig_changed_files_plan", "{}", expected, "changed_files_plan_paths", scenarios);
     try assertToolPaths(allocator, io, port, 12, "zig_test_failure_triage", "{\"text\":\"1/1 test.foo...FAIL (TestExpectedEqual)\\nexpected 1, found 2\\n\"}", expected, "test_failure_triage_paths", scenarios);
-    try assertToolPaths(allocator, io, port, 13, "zig_workspace_symbol_cache", "{\"query\":\"main\",\"limit\":20}", expected, "workspace_symbol_cache_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 13, "zig_semantic_index_build", "{\"engine\":\"heuristic\",\"query\":\"main\",\"limit\":20}", expected, "workspace_symbol_cache_paths", scenarios);
     try assertToolPaths(allocator, io, port, 80, "zig_semantic_index_build", "{\"limit\":20}", expected, "semantic_index_paths", scenarios);
     try assertToolPaths(allocator, io, port, 81, "zig_semantic_index_status", "{}", expected, "semantic_index_status_paths", scenarios);
-    try assertToolPaths(allocator, io, port, 82, "zig_semantic_index_refresh", "{\"limit\":20}", expected, "semantic_index_refresh_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 82, "zig_semantic_index_build", "{\"refresh\":true,\"limit\":20}", expected, "semantic_index_refresh_paths", scenarios);
     try assertToolPaths(allocator, io, port, 83, "zig_semantic_query", "{\"query\":\"main\",\"limit\":5}", expected, "semantic_query_paths", scenarios);
     try assertToolPaths(allocator, io, port, 84, "zig_semantic_refs", "{\"symbol\":\"main\",\"limit\":5}", expected, "semantic_refs_paths", scenarios);
     try assertToolPaths(allocator, io, port, 85, "zig_semantic_decl", "{\"symbol\":\"main\",\"limit\":5}", expected, "semantic_decl_paths", scenarios);

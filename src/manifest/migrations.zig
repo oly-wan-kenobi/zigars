@@ -30,6 +30,8 @@ pub const retired_tools = [_]Migration{
     .{ .old = "zig_lint", .replacement = "zig_zwanzig", .replacement_args = "{\"format\":\"json\"}", .note = "Renamed: the zwanzig runner is zig_zwanzig so zig_lint_* stays the backend-agnostic lint family." },
     .{ .old = "zig_lint_sarif", .replacement = "zig_zwanzig", .replacement_args = "{\"format\":\"sarif\"}", .note = "Merged: zig_zwanzig runs zwanzig --format sarif with format=sarif." },
     .{ .old = "zig_lint_rules", .replacement = "zig_zwanzig_rules", .note = "Renamed: zwanzig rule listing is zig_zwanzig_rules." },
+    .{ .old = "zig_semantic_index_refresh", .replacement = "zig_semantic_index_build", .replacement_args = "{\"refresh\":true}", .note = "Merged: zig_semantic_index_build rebuilds the cached parser-backed index with refresh=true." },
+    .{ .old = "zig_workspace_symbol_cache", .replacement = "zig_semantic_index_build", .replacement_args = "{\"engine\":\"heuristic\"}", .note = "Merged: zig_semantic_index_build with engine=heuristic returns the line-scan declaration/import index; query still filters it." },
 };
 
 /// Returns the migration record for a retired tool id, or null when `name`

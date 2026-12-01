@@ -589,9 +589,9 @@ optional-backend support is claimed only from a release evidence artifact.
   `zig_test_map`, `zig_test_select`, `zig_public_api_diff`,
   `zig_changed_files_plan`, `zig_dependency_inspect`, `zig_zon_dep_sync`,
   `zig_target_matrix_plan`, `zig_test_failure_triage`,
-  `zig_workspace_symbol_cache`, `zig_package_cache_doctor`,
-  `zig_semantic_index_build`, `zig_semantic_index_status`,
-  `zig_semantic_index_refresh`, `zig_semantic_query`, `zig_semantic_refs`,
+  `zig_package_cache_doctor`,
+  `zig_semantic_index_build` (`engine`: `ast` or `heuristic`; `refresh=true`
+  rebuilds), `zig_semantic_index_status`, `zig_semantic_query`, `zig_semantic_refs`,
   `zig_semantic_decl`, `zig_semantic_callers`, `zig_static_fusion`,
   `zig_code_index_export`, `zig_scip_export`
   (results carry capability tiers, confidence, limitations, and verification

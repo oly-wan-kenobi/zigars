@@ -30,7 +30,6 @@ const zig_changed_files_plan = subject.zig_changed_files_plan;
 const zig_dependency_inspect = subject.zig_dependency_inspect;
 const zig_target_matrix_plan = subject.zig_target_matrix_plan;
 const zig_test_failure_triage = subject.zig_test_failure_triage;
-const zig_workspace_symbol_cache = subject.zig_workspace_symbol_cache;
 const zig_package_cache_doctor = subject.zig_package_cache_doctor;
 const zig_test_map = subject.zig_test_map;
 const zig_test_select = subject.zig_test_select;

@@ -401,13 +401,14 @@ const FetchStub = struct {
 /// Temporary workspace plus a runtime App wired to it. The configured Zig path
 /// deliberately does not exist so no case can spawn a real toolchain or reach
 /// the network; command-backed paths surface their structured failure instead.
-const Fixture = struct {
+/// Shared with merged_tool_tests.zig.
+pub const Fixture = struct {
     tmp: std.testing.TmpDir,
     root: []u8,
     app: App,
 
     /// Creates the workspace files and the App; `self` must not move afterward.
-    fn init(self: *Fixture, allocator: std.mem.Allocator) !void {
+    pub fn init(self: *Fixture, allocator: std.mem.Allocator) !void {
         const io = std.testing.io;
         self.tmp = std.testing.tmpDir(.{});
         errdefer self.tmp.cleanup();
@@ -431,7 +432,7 @@ const Fixture = struct {
 
     /// Releases runtime caches, the workspace, and the temporary directory.
     /// Config strings are borrowed literals here, so `App.deinit` is not used.
-    fn deinit(self: *Fixture) void {
+    pub fn deinit(self: *Fixture) void {
         const allocator = self.app.allocator;
         self.app.analysis_cache.deinit(allocator);
         self.app.semantic_index_cache.deinit(allocator);
