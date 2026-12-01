@@ -203,7 +203,10 @@ transport.
 The task methods are backed by retained zigars runtime jobs. `tasks/list`,
 `tasks/get`, `tasks/result`, and `tasks/cancel` expose the same bounded
 process-local state returned by `zigars_job_start`, `zigars_run_stream`, and the
-job result tools. Resource subscriptions are acknowledged at the MCP protocol
+job result tools. Runtime jobs record wall-clock creation and update times, so
+task `createdAt`/`lastUpdatedAt` are RFC 3339 UTC timestamps. The `tasks`
+capability advertises `list` and `cancel` only; task-augmented `tools/call` is
+not claimed because no tool declares `execution.taskSupport`. Resource subscriptions are acknowledged at the MCP protocol
 boundary and mirrored by inspectable zigars subscription tools; zigars does not
 claim a filesystem watcher.
 

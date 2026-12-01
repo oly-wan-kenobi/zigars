@@ -42,9 +42,28 @@ pub const JobStatus = enum {
     }
 };
 
+/// Wall-clock source used to stamp job creation and update times. `io` reads
+/// the process real-time clock; `fixed_unix_ms` pins a deterministic value for
+/// tests. A `State` without a clock leaves the timestamps at 0 (the epoch).
+pub const WallClock = union(enum) {
+    io: std.Io,
+    fixed_unix_ms: i64,
+
+    /// Returns the current Unix time in milliseconds.
+    pub fn nowUnixMs(self: WallClock) i64 {
+        return switch (self) {
+            .io => |io| @intCast(@divTrunc(std.Io.Clock.now(.real, io).nanoseconds, std.time.ns_per_ms)),
+            .fixed_unix_ms => |ms| ms,
+        };
+    }
+};
+
 /// Fixed-size record for one runtime command job.
 /// `created_sequence` and `updated_sequence` are global event counters, not
 /// per-job counters; they enable stable oldest-first ordering across the ring.
+/// `created_unix_ms` and `updated_unix_ms` are the matching wall-clock stamps
+/// (Unix milliseconds) taken from `State.wall_clock` at the same transitions;
+/// they are for display (MCP task timestamps), never for ordering.
 pub const JobRecord = struct {
     id: FixedString(32) = .{},
     label: FixedString(max_label) = .{},
@@ -53,6 +72,8 @@ pub const JobRecord = struct {
     ok: bool = false,
     created_sequence: u64 = 0,
     updated_sequence: u64 = 0,
+    created_unix_ms: i64 = 0,
+    updated_unix_ms: i64 = 0,
     duration_ms: i64 = 0,
     timeout_ms: i64 = 0,
     term: FixedString(32) = .{},
@@ -100,6 +121,9 @@ pub const WorkspaceRoot = struct {
 
 /// In-memory runtime UX state with bounded job, event, subscription, and root storage.
 pub const State = struct {
+    /// Clock that stamps job creation/update times; bootstrap wires the
+    /// process `std.Io`. Null (tests that do not care) records 0.
+    wall_clock: ?WallClock = null,
     next_job_number: u64 = 1,
     next_subscription_number: u64 = 1,
     sequence: u64 = 0,
@@ -138,6 +162,9 @@ pub const State = struct {
         slot.timeout_ms = timeout_ms;
         slot.created_sequence = self.sequence;
         slot.updated_sequence = self.sequence;
+        const now_ms = self.nowUnixMs();
+        slot.created_unix_ms = now_ms;
+        slot.updated_unix_ms = now_ms;
         self.appendEvent(slot.id.slice(), "started", "status", "job started", command_text, 0);
         return slot;
     }
@@ -156,6 +183,7 @@ pub const State = struct {
         job.stdout_truncated = stdout_truncated or stdout_tail.len > job.stdout_tail.capacity();
         job.stderr_truncated = stderr_truncated or stderr_tail.len > job.stderr_tail.capacity();
         job.updated_sequence = self.sequence;
+        job.updated_unix_ms = self.nowUnixMs();
         self.appendEvent(job.id.slice(), status.text(), "status", "job finished", job.command.slice(), duration_ms);
         if (stdout_tail.len > 0) self.appendEvent(job.id.slice(), "stdout", "stdout", "stdout tail captured", stdout_tail, duration_ms);
         if (stderr_tail.len > 0) self.appendEvent(job.id.slice(), "stderr", "stderr", "stderr tail captured", stderr_tail, duration_ms);
@@ -171,6 +199,7 @@ pub const State = struct {
         job.term.set("error");
         job.stderr_tail.set(err_name);
         job.updated_sequence = self.sequence;
+        job.updated_unix_ms = self.nowUnixMs();
         self.appendEvent(job.id.slice(), "failed", "status", "job command failed", err_name, duration_ms);
     }
 
@@ -185,11 +214,18 @@ pub const State = struct {
             job.status = .cancelled;
             job.ok = false;
             job.updated_sequence = self.sequence;
+            job.updated_unix_ms = self.nowUnixMs();
             self.appendEvent(job.id.slice(), "cancelled", "status", "job cancellation requested", reason, job.duration_ms);
         } else {
             self.appendEvent(job.id.slice(), "cancel_requested", "status", "cancellation recorded for terminal job", reason, job.duration_ms);
         }
         return job;
+    }
+
+    /// Reads the configured wall clock, or 0 when none is wired.
+    fn nowUnixMs(self: *const State) i64 {
+        const clock = self.wall_clock orelse return 0;
+        return clock.nowUnixMs();
     }
 
     /// Finds a retained job by id.
@@ -368,6 +404,47 @@ test "runtime job state stores bounded command results" {
     try std.testing.expectEqualStrings("job-1", job.id.slice());
     try std.testing.expectEqual(JobStatus.completed, job.status);
     try std.testing.expectEqual(@as(u64, 3), state.event_count);
+}
+
+test "runtime jobs stamp wall-clock creation and update times" {
+    var state: State = .{ .wall_clock = .{ .fixed_unix_ms = 1_700_000_000_000 } };
+    const job = state.startJob("build", "zig build", 1000);
+    try std.testing.expectEqual(@as(i64, 1_700_000_000_000), job.created_unix_ms);
+    try std.testing.expectEqual(@as(i64, 1_700_000_000_000), job.updated_unix_ms);
+
+    // Each status transition refreshes only the update stamp.
+    state.wall_clock = .{ .fixed_unix_ms = 1_700_000_000_250 };
+    state.finishJob(job, .completed, true, 5, "exited", 0, "", "", false, false);
+    try std.testing.expectEqual(@as(i64, 1_700_000_000_000), job.created_unix_ms);
+    try std.testing.expectEqual(@as(i64, 1_700_000_000_250), job.updated_unix_ms);
+
+    const failed = state.startJob("test", "zig build test", 1000);
+    state.wall_clock = .{ .fixed_unix_ms = 1_700_000_000_500 };
+    state.failJob(failed, "FileNotFound", 1);
+    try std.testing.expectEqual(@as(i64, 1_700_000_000_250), failed.created_unix_ms);
+    try std.testing.expectEqual(@as(i64, 1_700_000_000_500), failed.updated_unix_ms);
+
+    const running = state.startJob("check", "zig ast-check", 1000);
+    state.wall_clock = .{ .fixed_unix_ms = 1_700_000_000_750 };
+    _ = state.cancelJob(running.id.slice(), "client requested").?;
+    try std.testing.expectEqual(@as(i64, 1_700_000_000_750), running.updated_unix_ms);
+
+    // A cancel on an already-terminal job records intent but is not an update.
+    state.wall_clock = .{ .fixed_unix_ms = 1_700_000_009_999 };
+    _ = state.cancelJob(job.id.slice(), "late").?;
+    try std.testing.expectEqual(@as(i64, 1_700_000_000_250), job.updated_unix_ms);
+}
+
+test "runtime jobs without a wall clock record the epoch and a real clock is current" {
+    var unclocked: State = .{};
+    const job = unclocked.startJob("build", "zig build", 1000);
+    try std.testing.expectEqual(@as(i64, 0), job.created_unix_ms);
+
+    var clocked: State = .{ .wall_clock = .{ .io = std.testing.io } };
+    const live = clocked.startJob("build", "zig build", 1000);
+    // 2020-01-01T00:00:00Z: any real clock reading is well past this.
+    try std.testing.expect(live.created_unix_ms > 1_577_836_800_000);
+    try std.testing.expectEqual(live.created_unix_ms, live.updated_unix_ms);
 }
 
 test "runtime roots preview and apply are separate" {

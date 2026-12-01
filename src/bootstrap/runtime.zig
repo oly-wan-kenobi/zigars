@@ -76,6 +76,9 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
             .client = &lsp_client,
             .documents = &doc_state,
         },
+        // Runtime jobs stamp wall-clock creation/update times so MCP task
+        // `createdAt`/`lastUpdatedAt` are real RFC 3339 timestamps.
+        .runtime_ux = .{ .wall_clock = .{ .io = init.io } },
     };
     startup.end("runtime_state_init", runtime_started);
     cfg_owned = false;
@@ -194,6 +197,7 @@ fn runCli(init: std.process.Init, args: []const []const u8) !cli_adapter.ExitCod
         .logger = logging.Logger.disabled(),
         .config = cfg,
         .workspace = ws,
+        .runtime_ux = .{ .wall_clock = .{ .io = init.io } },
     };
     cfg_owned = false;
     defer runtime.deinit();

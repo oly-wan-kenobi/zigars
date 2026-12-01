@@ -108,6 +108,8 @@ const FixtureJob = struct {
     stderr_truncated: bool,
     created_sequence: u64,
     updated_sequence: u64,
+    created_unix_ms: i64,
+    updated_unix_ms: i64,
 };
 
 /// Task state facade used to exercise task list, get, and cancel handlers.
@@ -150,6 +152,8 @@ fn fixtureTaskState() FixtureTaskState {
                 .stderr_truncated = false,
                 .created_sequence = 1,
                 .updated_sequence = 2,
+                .created_unix_ms = 1_767_323_045_678,
+                .updated_unix_ms = 1_767_323_046_000,
             },
             .{
                 .id = .{ .value = "job-2" },
@@ -162,6 +166,8 @@ fn fixtureTaskState() FixtureTaskState {
                 .stderr_truncated = true,
                 .created_sequence = 3,
                 .updated_sequence = 4,
+                .created_unix_ms = 1_767_323_050_000,
+                .updated_unix_ms = 1_767_323_051_500,
             },
             .{
                 .id = .{ .value = "job-3" },
@@ -174,6 +180,8 @@ fn fixtureTaskState() FixtureTaskState {
                 .stderr_truncated = false,
                 .created_sequence = 5,
                 .updated_sequence = 6,
+                .created_unix_ms = 1_767_323_060_000,
+                .updated_unix_ms = 1_767_323_061_000,
             },
         },
         .job_count = 3,
@@ -218,9 +226,14 @@ test "Server routes MCP tasks through retained job state" {
     try server.runWithTransport(std.testing.io, allocator, transport.transport());
 
     const sent = try joinedSent(allocator, &transport);
-    try std.testing.expect(std.mem.indexOf(u8, sent, "\"tasks\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, sent, "\"requests\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, sent, "\"call\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sent, "\"tasks\":{\"list\":{},\"cancel\":{}}") != null);
+    // Task-augmented tools/call is not claimed: no tool sets execution.taskSupport.
+    try std.testing.expect(std.mem.indexOf(u8, sent, "\"requests\"") == null);
+    try std.testing.expect(std.mem.indexOf(u8, sent, "\"call\"") == null);
+    // Task timestamps are ISO 8601 (RFC 3339 UTC), never synthetic sequences.
+    try std.testing.expect(std.mem.indexOf(u8, sent, "\"createdAt\":\"2026-01-02T03:04:05.678Z\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sent, "\"lastUpdatedAt\":\"2026-01-02T03:04:06.000Z\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sent, "process-sequence") == null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"nextCursor\":\"2\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"taskId\":\"job-1\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"job_id\":\"job-2\"") != null);

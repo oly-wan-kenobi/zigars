@@ -317,7 +317,14 @@ already completed.
 
 MCP task support is advertised for clients that use `tasks/list`, `tasks/get`,
 `tasks/result`, and `tasks/cancel`. The task surface is backed by the same
-retained zigars job records as the tools above, so task ids are job ids.
+retained zigars job records as the tools above, so task ids are job ids. Task
+`createdAt` and `lastUpdatedAt` are RFC 3339 UTC timestamps
+(`2026-01-02T03:04:05.678Z`) recorded from the wall clock when the job starts
+and on each status change. zigars does not advertise task-augmented
+`tools/call` (`tasks.requests.tools.call`): no tool declares
+`execution.taskSupport`, so `tools/call` always answers synchronously and
+retained jobs are started explicitly with `zigars_job_start` or
+`zigars_run_stream`.
 
 `zigars_resource_query` reads registered runtime resources and dynamic file
 resources. The server exposes `zigars://trust/manifest` for the connection-time

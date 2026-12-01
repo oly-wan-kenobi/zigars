@@ -19,6 +19,10 @@ pub const JobView = struct {
     stderr_truncated: bool,
     created_sequence: u64,
     updated_sequence: u64,
+    /// Wall-clock creation time in Unix milliseconds (0 when no clock is wired).
+    created_unix_ms: i64,
+    /// Wall-clock time of the last status change in Unix milliseconds.
+    updated_unix_ms: i64,
 };
 
 /// Runtime-owned task state bridge used by server task handlers.
@@ -110,6 +114,8 @@ fn jobView(job: anytype) JobView {
         .stderr_truncated = job.stderr_truncated,
         .created_sequence = job.created_sequence,
         .updated_sequence = job.updated_sequence,
+        .created_unix_ms = job.created_unix_ms,
+        .updated_unix_ms = job.updated_unix_ms,
     };
 }
 
@@ -198,9 +204,10 @@ fn taskIdFromParams(params: ?std.json.Value) ?[]const u8 {
     };
 }
 
-/// Builds the MCP task JSON object for status polling. Timestamps are reported
-/// as synthetic `process-sequence-{n}` strings rather than wall-clock values:
-/// jobs are tracked by monotonic sequence, keeping output deterministic.
+/// Builds the MCP task JSON object for status polling. `createdAt` and
+/// `lastUpdatedAt` are the ISO 8601 timestamps the MCP Task schema requires,
+/// rendered as RFC 3339 UTC with millisecond precision from the wall-clock
+/// stamps runtime jobs record (ordering still uses the monotonic sequences).
 /// `pollInterval` is a fixed client hint (ms) and `ttl` is left null (no expiry).
 fn taskValue(allocator: std.mem.Allocator, job: JobView) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
@@ -208,11 +215,35 @@ fn taskValue(allocator: std.mem.Allocator, job: JobView) !std.json.Value {
     try obj.put(allocator, "taskId", .{ .string = job.id });
     try obj.put(allocator, "status", .{ .string = taskStatusText(job.status) });
     try obj.put(allocator, "statusMessage", .{ .string = job.label });
-    try obj.put(allocator, "createdAt", .{ .string = try std.fmt.allocPrint(allocator, "process-sequence-{d}", .{job.created_sequence}) });
-    try obj.put(allocator, "lastUpdatedAt", .{ .string = try std.fmt.allocPrint(allocator, "process-sequence-{d}", .{job.updated_sequence}) });
+    try obj.put(allocator, "createdAt", .{ .string = try rfc3339Utc(allocator, job.created_unix_ms) });
+    try obj.put(allocator, "lastUpdatedAt", .{ .string = try rfc3339Utc(allocator, job.updated_unix_ms) });
     try obj.put(allocator, "ttl", .null);
     try obj.put(allocator, "pollInterval", .{ .integer = 500 });
     return .{ .object = obj };
+}
+
+/// Largest instant `rfc3339Utc` renders: 9999-12-31T23:59:59.999Z, the end of
+/// the four-digit year range RFC 3339 allows.
+const max_rfc3339_unix_ms: i64 = 253_402_300_799_999;
+
+/// Formats Unix milliseconds as an RFC 3339 / ISO 8601 UTC timestamp
+/// (`YYYY-MM-DDTHH:MM:SS.mmmZ`), owned by `allocator`. Values outside
+/// [epoch, year 9999] are clamped so the output always stays well-formed.
+pub fn rfc3339Utc(allocator: std.mem.Allocator, unix_ms: i64) ![]const u8 {
+    const clamped: u64 = @intCast(std.math.clamp(unix_ms, 0, max_rfc3339_unix_ms));
+    const epoch_seconds: std.time.epoch.EpochSeconds = .{ .secs = clamped / std.time.ms_per_s };
+    const year_day = epoch_seconds.getEpochDay().calculateYearDay();
+    const month_day = year_day.calculateMonthDay();
+    const day_seconds = epoch_seconds.getDaySeconds();
+    return std.fmt.allocPrint(allocator, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}.{d:0>3}Z", .{
+        year_day.year,
+        month_day.month.numeric(),
+        @as(u8, month_day.day_index) + 1,
+        day_seconds.getHoursIntoDay(),
+        day_seconds.getMinutesIntoHour(),
+        day_seconds.getSecondsIntoMinute(),
+        clamped % std.time.ms_per_s,
+    });
 }
 
 /// Builds the tasks/result payload with retained tails and a normalized status.
@@ -254,9 +285,12 @@ test "task value maps queued and running status to working" {
         .stderr_truncated = false,
         .created_sequence = 10,
         .updated_sequence = 11,
+        .created_unix_ms = 1_767_323_045_678,
+        .updated_unix_ms = 1_767_323_046_000,
     });
     try std.testing.expectEqualStrings("working", queued.object.get("status").?.string);
-    try std.testing.expectEqualStrings("process-sequence-10", queued.object.get("createdAt").?.string);
+    try std.testing.expectEqualStrings("2026-01-02T03:04:05.678Z", queued.object.get("createdAt").?.string);
+    try std.testing.expectEqualStrings("2026-01-02T03:04:06.000Z", queued.object.get("lastUpdatedAt").?.string);
     try std.testing.expectEqual(@as(i64, 500), queued.object.get("pollInterval").?.integer);
 
     const completed = try taskValue(allocator, .{
@@ -270,9 +304,41 @@ test "task value maps queued and running status to working" {
         .stderr_truncated = false,
         .created_sequence = 12,
         .updated_sequence = 13,
+        .created_unix_ms = 0,
+        .updated_unix_ms = 0,
     });
     try std.testing.expectEqualStrings("completed", completed.object.get("status").?.string);
     try std.testing.expectEqualStrings("working", taskStatusText("running"));
+}
+
+test "task timestamps render as RFC 3339 UTC" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    try std.testing.expectEqualStrings("1970-01-01T00:00:00.000Z", try rfc3339Utc(allocator, 0));
+    try std.testing.expectEqualStrings("2000-02-29T23:59:59.999Z", try rfc3339Utc(allocator, 951_868_799_999));
+    try std.testing.expectEqualStrings("2024-12-31T00:00:00.001Z", try rfc3339Utc(allocator, 1_735_603_200_001));
+    // Out-of-range stamps clamp instead of producing a malformed string.
+    try std.testing.expectEqualStrings("1970-01-01T00:00:00.000Z", try rfc3339Utc(allocator, -5));
+    try std.testing.expectEqualStrings("9999-12-31T23:59:59.999Z", try rfc3339Utc(allocator, std.math.maxInt(i64)));
+
+    const value = try taskValue(allocator, .{
+        .id = "job-1",
+        .label = "Build",
+        .status = "completed",
+        .ok = true,
+        .stdout_tail = "",
+        .stderr_tail = "",
+        .stdout_truncated = false,
+        .stderr_truncated = false,
+        .created_sequence = 1,
+        .updated_sequence = 2,
+        .created_unix_ms = 1_764_547_200_000,
+        .updated_unix_ms = 1_764_547_201_250,
+    });
+    try std.testing.expectEqualStrings("2025-12-01T00:00:00.000Z", value.object.get("createdAt").?.string);
+    try std.testing.expectEqualStrings("2025-12-01T00:00:01.250Z", value.object.get("lastUpdatedAt").?.string);
 }
 
 test "tasks/result top-level status agrees with normalized task status" {
@@ -293,6 +359,8 @@ test "tasks/result top-level status agrees with normalized task status" {
         .stderr_truncated = false,
         .created_sequence = 3,
         .updated_sequence = 4,
+        .created_unix_ms = 1,
+        .updated_unix_ms = 2,
     });
     const top_status = running.object.get("status").?.string;
     const task_status = running.object.get("task").?.object.get("status").?.string;
@@ -314,6 +382,8 @@ test "tasks/result top-level status agrees with normalized task status" {
         .stderr_truncated = false,
         .created_sequence = 5,
         .updated_sequence = 6,
+        .created_unix_ms = 3,
+        .updated_unix_ms = 4,
     });
     try std.testing.expectEqualStrings("failed", failed.object.get("status").?.string);
     try std.testing.expectEqualStrings("failed", failed.object.get("task").?.object.get("status").?.string);
@@ -323,10 +393,10 @@ test "tasks/list projection orders jobs by created_sequence" {
     // Physical ring slot order after wrap is not creation order; the projection
     // must sort by created_sequence so the list reads oldest-to-newest.
     var views = [_]JobView{
-        .{ .id = "job-33", .label = "", .status = "completed", .ok = true, .stdout_tail = "", .stderr_tail = "", .stdout_truncated = false, .stderr_truncated = false, .created_sequence = 33, .updated_sequence = 33 },
-        .{ .id = "job-3", .label = "", .status = "completed", .ok = true, .stdout_tail = "", .stderr_tail = "", .stdout_truncated = false, .stderr_truncated = false, .created_sequence = 3, .updated_sequence = 3 },
-        .{ .id = "job-34", .label = "", .status = "running", .ok = false, .stdout_tail = "", .stderr_tail = "", .stdout_truncated = false, .stderr_truncated = false, .created_sequence = 34, .updated_sequence = 34 },
-        .{ .id = "job-10", .label = "", .status = "completed", .ok = true, .stdout_tail = "", .stderr_tail = "", .stdout_truncated = false, .stderr_truncated = false, .created_sequence = 10, .updated_sequence = 10 },
+        .{ .id = "job-33", .label = "", .status = "completed", .ok = true, .stdout_tail = "", .stderr_tail = "", .stdout_truncated = false, .stderr_truncated = false, .created_sequence = 33, .updated_sequence = 33, .created_unix_ms = 0, .updated_unix_ms = 0 },
+        .{ .id = "job-3", .label = "", .status = "completed", .ok = true, .stdout_tail = "", .stderr_tail = "", .stdout_truncated = false, .stderr_truncated = false, .created_sequence = 3, .updated_sequence = 3, .created_unix_ms = 0, .updated_unix_ms = 0 },
+        .{ .id = "job-34", .label = "", .status = "running", .ok = false, .stdout_tail = "", .stderr_tail = "", .stdout_truncated = false, .stderr_truncated = false, .created_sequence = 34, .updated_sequence = 34, .created_unix_ms = 0, .updated_unix_ms = 0 },
+        .{ .id = "job-10", .label = "", .status = "completed", .ok = true, .stdout_tail = "", .stderr_tail = "", .stdout_truncated = false, .stderr_truncated = false, .created_sequence = 10, .updated_sequence = 10, .created_unix_ms = 0, .updated_unix_ms = 0 },
     };
 
     std.mem.sort(JobView, &views, {}, lessByCreatedSequence);

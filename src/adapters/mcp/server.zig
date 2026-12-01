@@ -334,16 +334,18 @@ pub const Server = struct {
         self.capabilities.resources = .{ .listChanged = list_changed, .subscribe = true };
     }
 
-    /// Enable task-augmented tools/call support backed by zigars runtime jobs.
+    /// Enable the MCP tasks surface (`tasks/get`, `tasks/result`, `tasks/list`,
+    /// `tasks/cancel`) backed by zigars runtime jobs. Only `list` and `cancel`
+    /// are advertised: `tasks.requests.tools.call` is deliberately absent
+    /// because no tool declares `execution.taskSupport` and `tools/call` does
+    /// not honor `params.task`, so claiming task-augmented calls would mislead
+    /// clients into waiting for a CreateTaskResult that never comes.
     pub fn enableTasks(self: *Self, state: anytype) void {
         // Keep this logic centralized so callers observe one consistent behavior path.
         self.task_state = tasks_ext.State.init(state);
         self.capabilities.tasks = .{
             .list = .{},
             .cancel = .{},
-            .requests = .{
-                .tools = .{ .call = .{} },
-            },
         };
     }
 
@@ -747,23 +749,13 @@ pub const Server = struct {
             try caps.put(response_allocator, "completions", .{ .object = .empty });
         }
         if (self.capabilities.tasks) |tasks| {
+            // Only the task-management methods are projected. `tasks.requests`
+            // (task-augmented requests such as tools/call) is never emitted:
+            // zigars tools/call ignores `params.task`, so advertising it would
+            // be a false capability claim (see `enableTasks`).
             var tasks_cap: std.json.ObjectMap = .empty;
             if (tasks.list != null) try tasks_cap.put(response_allocator, "list", .{ .object = .empty });
             if (tasks.cancel != null) try tasks_cap.put(response_allocator, "cancel", .{ .object = .empty });
-            if (tasks.requests) |requests| {
-                var requests_obj: std.json.ObjectMap = .empty;
-                if (requests.tools) |tools| {
-                    var tools_obj: std.json.ObjectMap = .empty;
-                    if (tools.call != null) try tools_obj.put(response_allocator, "call", .{ .object = .empty });
-                    // Touch the map so the optimizer keeps the (possibly empty)
-                    // nested object materialized; it must serialize as `{}` to
-                    // advertise the tasks/requests capability shape.
-                    std.mem.doNotOptimizeAway(tools_obj.count());
-                    try requests_obj.put(response_allocator, "tools", .{ .object = tools_obj });
-                }
-                std.mem.doNotOptimizeAway(requests_obj.count());
-                try tasks_cap.put(response_allocator, "requests", .{ .object = requests_obj });
-            }
             try caps.put(response_allocator, "tasks", .{ .object = tasks_cap });
         }
         try result.put(response_allocator, "capabilities", .{ .object = caps });
