@@ -1025,46 +1025,32 @@ pub const Server = struct {
     }
 
     /// Handles the resources read request and sends the JSON-RPC response or error.
+    ///
+    /// Every handler call runs against a per-request arena, mirroring the
+    /// `tool_arena` in `handleToolsCall`: resource builders assemble transient
+    /// `std.json` trees (and the dynamic handler parses source files) before
+    /// serializing them to owned text, and those intermediates have no
+    /// individual owner. The registered deinit contracts
+    /// (`resource_content_deinits`, `dynamic_resource_deinit`) still run against
+    /// the same arena allocator so a handler's documented cleanup stays coherent;
+    /// the arena then reclaims everything else at the end of the request.
     fn handleResourcesRead(self: *Self, io: std.Io, allocator: std.mem.Allocator, request: jsonrpc.Request) !void {
         const uri = mcp.tools.getString(request.params, "uri") orelse "";
 
+        var resource_arena = std.heap.ArenaAllocator.init(allocator);
+        defer resource_arena.deinit();
+        const resource_allocator = resource_arena.allocator();
+
         if (self.resources.get(uri)) |resource| {
-            const content = resource.handler(resource.user_data, io, allocator, uri) catch |err| {
-                var response_arena = std.heap.ArenaAllocator.init(allocator);
-                defer response_arena.deinit();
-                const error_response = jsonrpc.createInternalError(request.id, try resourceHandlerErrorValue(response_arena.allocator(), uri, err));
+            const content = resource.handler(resource.user_data, io, resource_allocator, uri) catch |err| {
+                const error_response = jsonrpc.createInternalError(request.id, try resourceHandlerErrorValue(resource_allocator, uri, err));
                 try self.sendResponse(io, allocator, .{ .error_response = error_response });
                 return;
             };
-            defer if (self.resource_content_deinits.get(uri)) |deinit_content| deinit_content(allocator, content);
-
-            var response_arena = std.heap.ArenaAllocator.init(allocator);
-            defer response_arena.deinit();
-            const response_allocator = response_arena.allocator();
-
-            var contents_array: std.json.Array = .init(response_allocator);
-            var content_obj: std.json.ObjectMap = .empty;
-            try content_obj.put(response_allocator, "uri", .{ .string = uri });
-            if (content.text) |text| {
-                try content_obj.put(response_allocator, "text", .{ .string = text });
-            }
-            if (content.blob) |blob| {
-                try content_obj.put(response_allocator, "blob", .{ .string = blob });
-            }
-            if (content.mimeType) |mime| {
-                try content_obj.put(response_allocator, "mimeType", .{ .string = mime });
-            }
-            try contents_array.append(.{ .object = content_obj });
-
-            var result: std.json.ObjectMap = .empty;
-            try result.put(response_allocator, "contents", .{ .array = contents_array });
-
-            const response = jsonrpc.createResponse(request.id, .{ .object = result });
-            try self.sendResponse(io, allocator, .{ .response = response });
+            defer if (self.resource_content_deinits.get(uri)) |deinit_content| deinit_content(resource_allocator, content);
+            try self.sendResourceContents(io, allocator, resource_allocator, request.id, uri, content);
         } else if (self.dynamic_resource_handler) |handler| {
-            const content = handler(self.dynamic_resource_user_data, io, allocator, uri) catch |err| {
-                var response_arena = std.heap.ArenaAllocator.init(allocator);
-                defer response_arena.deinit();
+            const content = handler(self.dynamic_resource_user_data, io, resource_allocator, uri) catch |err| {
                 // Any dynamic-handler failure (NotFound, ReadFailed, AccessDenied,
                 // …) collapses to one invalid-params response, mirroring the
                 // no-handler "Resource not found" branch below: a URI the fallback
@@ -1079,34 +1065,44 @@ pub const Server = struct {
                 // propagates via `try` — createInvalidParams does not allocate and
                 // sendResponse swallows serialization OOM, making this the sole
                 // OOM-propagation point on this path.
-                _ = try resourceHandlerErrorValue(response_arena.allocator(), uri, err);
+                _ = try resourceHandlerErrorValue(resource_allocator, uri, err);
                 const error_response = jsonrpc.createInvalidParams(request.id, "Dynamic resource not found or could not be read");
                 try self.sendResponse(io, allocator, .{ .error_response = error_response });
                 return;
             };
-            defer if (self.dynamic_resource_deinit) |deinit_content| deinit_content(allocator, content);
-
-            var response_arena = std.heap.ArenaAllocator.init(allocator);
-            defer response_arena.deinit();
-            const response_allocator = response_arena.allocator();
-
-            var contents_array: std.json.Array = .init(response_allocator);
-            var content_obj: std.json.ObjectMap = .empty;
-            try content_obj.put(response_allocator, "uri", .{ .string = uri });
-            if (content.text) |text| try content_obj.put(response_allocator, "text", .{ .string = text });
-            if (content.blob) |blob| try content_obj.put(response_allocator, "blob", .{ .string = blob });
-            if (content.mimeType) |mime| try content_obj.put(response_allocator, "mimeType", .{ .string = mime });
-            try contents_array.append(.{ .object = content_obj });
-
-            var result: std.json.ObjectMap = .empty;
-            try result.put(response_allocator, "contents", .{ .array = contents_array });
-
-            const response = jsonrpc.createResponse(request.id, .{ .object = result });
-            try self.sendResponse(io, allocator, .{ .response = response });
+            defer if (self.dynamic_resource_deinit) |deinit_content| deinit_content(resource_allocator, content);
+            try self.sendResourceContents(io, allocator, resource_allocator, request.id, uri, content);
         } else {
             const error_response = jsonrpc.createInvalidParams(request.id, "Resource not found");
             try self.sendResponse(io, allocator, .{ .error_response = error_response });
         }
+    }
+
+    /// Projects one resource content block into a `resources/read` result and
+    /// sends it. The JSON containers live in `response_allocator` (the request
+    /// arena); `allocator` is only used for serialization in `sendResponse`.
+    fn sendResourceContents(
+        self: *Self,
+        io: std.Io,
+        allocator: std.mem.Allocator,
+        response_allocator: std.mem.Allocator,
+        id: types.RequestId,
+        uri: []const u8,
+        content: mcp.resources.ResourceContent,
+    ) !void {
+        var contents_array: std.json.Array = .init(response_allocator);
+        var content_obj: std.json.ObjectMap = .empty;
+        try content_obj.put(response_allocator, "uri", .{ .string = uri });
+        if (content.text) |text| try content_obj.put(response_allocator, "text", .{ .string = text });
+        if (content.blob) |blob| try content_obj.put(response_allocator, "blob", .{ .string = blob });
+        if (content.mimeType) |mime| try content_obj.put(response_allocator, "mimeType", .{ .string = mime });
+        try contents_array.append(.{ .object = content_obj });
+
+        var result: std.json.ObjectMap = .empty;
+        try result.put(response_allocator, "contents", .{ .array = contents_array });
+
+        const response = jsonrpc.createResponse(id, .{ .object = result });
+        try self.sendResponse(io, allocator, .{ .response = response });
     }
 
     /// Returns the structured JSON payload for a failed resource callback.
@@ -1220,18 +1216,19 @@ pub const Server = struct {
         const arguments: ?std.json.Value = if (mcp.tools.getObject(request.params, "arguments")) |object| .{ .object = object } else null;
 
         if (self.prompts.get(prompt_name)) |prompt| {
-            const messages = prompt.handler(prompt.user_data, io, allocator, arguments) catch |err| {
-                var response_arena = std.heap.ArenaAllocator.init(allocator);
-                defer response_arena.deinit();
-                const error_response = jsonrpc.createInternalError(request.id, try promptHandlerErrorValue(response_arena.allocator(), prompt_name, err));
-                try self.sendResponse(io, allocator, .{ .error_response = error_response });
-                return;
-            };
-            defer if (self.prompt_message_deinits.get(prompt_name)) |deinit_messages| deinit_messages(allocator, messages);
-
+            // Same per-request arena contract as resources/read: the prompt
+            // handler and the response projection share one arena, and the
+            // registered deinit contract runs against it before it is released.
             var response_arena = std.heap.ArenaAllocator.init(allocator);
             defer response_arena.deinit();
             const response_allocator = response_arena.allocator();
+
+            const messages = prompt.handler(prompt.user_data, io, response_allocator, arguments) catch |err| {
+                const error_response = jsonrpc.createInternalError(request.id, try promptHandlerErrorValue(response_allocator, prompt_name, err));
+                try self.sendResponse(io, allocator, .{ .error_response = error_response });
+                return;
+            };
+            defer if (self.prompt_message_deinits.get(prompt_name)) |deinit_messages| deinit_messages(response_allocator, messages);
 
             var messages_array: std.json.Array = .init(response_allocator);
             for (messages) |msg| {

@@ -216,8 +216,14 @@ paths. zigars handlers may return owned `mcp.tools.ToolResult`,
 payloads must remain valid through response serialization. Registered tools,
 resources, and prompts carry `ToolResultDeinit`, `ResourceContentDeinit`, or
 `PromptMessagesDeinit` callbacks, and the adapter invokes those callbacks only
-after the JSON-RPC response has been serialized and sent. This preserves
-deterministic cleanup without carrying a patched upstream server.
+after the JSON-RPC response has been serialized and sent. Each of the three
+paths hands its handler a per-request `ArenaAllocator`: resource builders and
+prompt handlers assemble transient `std.json` trees (and parse source files for
+`zigars://file/...` reads) that have no individual owner, so the arena reclaims
+them once the response is out and repeated reads stay leak-free. The registered
+deinit callbacks run against that same arena allocator, keeping each documented
+cleanup contract coherent. This preserves deterministic cleanup without
+carrying a patched upstream server.
 
 The release gate scans `build.zig`, `build.zig.zon`, and the adapter contract so
 future dependency updates keep using upstream `mcp` APIs directly while
