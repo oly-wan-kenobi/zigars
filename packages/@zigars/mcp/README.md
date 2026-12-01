@@ -77,7 +77,7 @@ changes in Zig workspaces. Source writes require explicit `apply=true`.
 | ZLS intelligence | `zig_diagnostics`, `zig_hover`, `zig_definition`, `zig_references`, `zig_completion`, `zig_document_symbols` | Requires a compatible `zls` for live LSP-backed results. |
 | Docs lookup | `zig_builtin_doc`, `zig_std_search`, `zig_std_item`, `zig_lang_ref_search` | Uses installed source/docs and curated fallback data. |
 | Static analysis | `zig_import_graph`, `zig_decl_summary`, `zig_allocations`, `zig_public_api`, `zig_test_map`, `zig_static_fusion` | Results include confidence, limitations, and verification guidance. |
-| Optional lint backends | `zig_zlint`, `zig_zlint_sarif`, `zig_lint`, `zig_lint_gate`, `zig_lint_fix_plan` | ZLint and zwanzig are optional. Missing backends return structured errors. |
+| Optional lint backends | `zig_zlint`, `zig_zwanzig`, `zig_lint_gate`, `zig_lint_fix_plan` | ZLint and zwanzig are optional. Missing backends return structured errors. |
 | Profiling and performance | `zig_profile_plan`, `zig_flamegraph`, `zig_coverage_run`, `zig_bench_run`, `zig_perf_budget_check` | Command-running tools are apply-gated and preserve backend provenance. |
 | Runtime diagnostics | `zig_debug_plan`, `zig_lldb_backtrace`, `zig_valgrind_memcheck`, `zig_fuzz_plan`, `zig_binary_size` | Uses explicit local backend paths when needed. |
 | Release and adoption | `zigars_schema`, `zigars_doctor`, `zigars_client_config_generate`, `zigars_release_claim_check`, `zigars_smoke_plan` | Helps clients discover capabilities and package setup evidence. |
@@ -103,7 +103,7 @@ sampling is unavailable.
 | Docs | `zig_builtin_list`, `zig_builtin_doc`, `zig_std_search`, `zig_std_item`, `zig_lang_ref_search` |
 | Static analysis | `zig_import_graph`, `zig_ast_imports`, `zig_decl_summary`, `zig_error_sets`, `zig_public_api`, `zig_test_discover` |
 | Semantic index | `zig_semantic_index_build`, `zig_semantic_index_status`, `zig_semantic_query`, `zig_semantic_refs`, `zig_scip_export` |
-| Linting | `zig_zlint`, `zig_zlint_sarif`, `zig_lint`, `zig_lint_sarif`, `zig_lint_gate`, `zig_lint_baseline` |
+| Linting | `zig_zlint` and `zig_zwanzig` (each with `format`: `json` or `sarif`), `zig_lint_gate`, `zig_lint_baseline` |
 | Coverage and benchmarks | `zig_coverage_run`, `zig_coverage_map`, `zig_coverage_budget_check`, `zig_bench_run`, `zig_bench_compare` |
 | Profiling | `zig_profile_plan`, `zig_profile_run`, `zig_flamegraph`, `zig_flamegraph_diff`, `zig_samply_record`, `zig_tracy_capture` |
 | Runtime diagnostics | `zig_debug_plan`, `zig_lldb_backtrace`, `zig_valgrind_memcheck`, `zig_fuzz_plan`, `zig_qemu_test`, `zig_flash_plan` |

@@ -604,11 +604,12 @@ optional-backend support is claimed only from a release evidence artifact.
 - CI/test artifacts: `zig_ci_annotations`, `zig_junit`, `zig_matrix_check`
   (annotations expose parser confidence and raw output; JUnit is explicitly
   command-level; matrix entries expose direct status fields)
-- ZLint: `zig_zlint`, `zig_zlint_sarif`, `zig_zlint_rules`, `zig_zlint_fix`
-  (`zlint_backed`, optional), plus normalized lint intelligence tools
+- ZLint: `zig_zlint` (`format`: `json` or `sarif`), `zig_zlint_rules`,
+  `zig_zlint_fix` (`zlint_backed`, optional), plus backend-agnostic normalized
+  lint intelligence tools
   `zig_lint_compare`, `zig_lint_profile`, `zig_lint_gate`, `zig_lint_fix_plan`,
   `zig_lint_baseline`, `zig_lint_suppressions`, and `zig_lint_trend`
-- zwanzig: `zig_lint`, `zig_lint_sarif`, `zig_lint_rules`,
+- zwanzig: `zig_zwanzig` (`format`: `json` or `sarif`), `zig_zwanzig_rules`,
   `zig_analysis_graphs` (`zwanzig_backed`, optional)
 - Profiling/zflame: `zig_profile_plan` returns structured external-capture
   plans for `perf`, macOS `sample`/`xctrace`, DTrace, VTune, and already-folded

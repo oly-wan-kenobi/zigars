@@ -2,7 +2,21 @@
 //! coverage text, limitations, and cross-check recommendations surfaced in MCP
 //! tool results. The `contracts` table and `forTool` lookup must stay in sync;
 //! a comptime assertion enforces this at build time.
+//!
+//! A contract key is either a tool id (the contract of the tool's default
+//! `engine`/`mode`/`format`, whose tier the manifest advertises) or a variant
+//! key `<tool id>/<variant>` for another selector value of a merged tool.
 const std = @import("std");
+
+/// Separator between a tool id and a selector variant in a contract key.
+pub const variant_separator = '/';
+
+/// Returns the tool id a contract key belongs to (the key itself for a
+/// default contract, the part before `/` for a variant key).
+pub fn toolIdOf(contract_key: []const u8) []const u8 {
+    const end = std.mem.indexOfScalar(u8, contract_key, variant_separator) orelse return contract_key;
+    return contract_key[0..end];
+}
 
 /// Static-analysis capability source advertised to clients.
 pub const CapabilityTier = enum {
@@ -205,10 +219,10 @@ pub const contracts = [_]Contract{
     .{ .tool = "zig_code_index_export", .analysis_kind = "parser_backed_code_index_export", .tier = .parser_backed, .confidence = .high, .classification = .advisory, .source_coverage = semantic_index_coverage, .limitations = semantic_index_limits, .verify_with = &.{ "zig ast-check", "zig_semantic_index_build", "consumer schema validation" } },
     .{ .tool = "zig_scip_export", .analysis_kind = "parser_backed_scip_like_export", .tier = .parser_backed, .confidence = .high, .classification = .advisory, .source_coverage = semantic_index_coverage, .limitations = semantic_index_limits, .verify_with = &.{ "zig ast-check", "zig_semantic_index_build", "SCIP consumer validation" } },
     .{ .tool = "zig_zlint", .analysis_kind = "optional_zlint_diagnostics", .tier = .zlint_backed, .confidence = .high, .classification = .release_gating_candidate, .source_coverage = zlint_output_coverage, .limitations = zlint_limits, .verify_with = &.{"configured ZLint --help"} },
-    .{ .tool = "zig_zlint_sarif", .analysis_kind = "optional_zlint_sarif_export", .tier = .zlint_backed, .confidence = .high, .classification = .release_gating_candidate, .source_coverage = zlint_output_coverage, .limitations = zlint_limits, .verify_with = &.{"configured ZLint --help"} },
+    .{ .tool = "zig_zlint/sarif", .analysis_kind = "optional_zlint_sarif_export", .tier = .zlint_backed, .confidence = .high, .classification = .release_gating_candidate, .source_coverage = zlint_output_coverage, .limitations = zlint_limits, .verify_with = &.{"configured ZLint --help"} },
     .{ .tool = "zig_zlint_rules", .analysis_kind = "optional_zlint_rule_catalog", .tier = .zlint_backed, .confidence = .medium, .classification = .advisory, .source_coverage = zlint_output_coverage, .limitations = zlint_limits, .verify_with = &.{"configured ZLint --help"} },
     .{ .tool = "zig_zlint_fix", .analysis_kind = "optional_zlint_apply_gated_fix", .tier = .zlint_backed, .confidence = .medium, .classification = .advisory, .source_coverage = zlint_fix_coverage, .limitations = zlint_fix_limits, .verify_with = &.{ "configured ZLint --help", "git diff", "zig build test" } },
-    .{ .tool = "zig_lint_compare", .analysis_kind = "dual_linter_consensus_comparison", .tier = .advisory_orientation, .confidence = .medium, .classification = .advisory, .source_coverage = lint_evidence_coverage, .limitations = lint_intelligence_limits, .verify_with = &.{ "zig_zlint", "zig_lint" } },
+    .{ .tool = "zig_lint_compare", .analysis_kind = "dual_linter_consensus_comparison", .tier = .advisory_orientation, .confidence = .medium, .classification = .advisory, .source_coverage = lint_evidence_coverage, .limitations = lint_intelligence_limits, .verify_with = &.{ "zig_zlint", "zig_zwanzig" } },
     .{ .tool = "zig_lint_profile", .analysis_kind = "lint_gate_profile_policy", .tier = .advisory_orientation, .confidence = .medium, .classification = .orientation_only, .source_coverage = "Built-in lint gate profile policy table.", .limitations = &.{"Profiles are policy presets; they do not inspect source or run linters."}, .verify_with = &.{"zig_lint_gate"} },
     .{ .tool = "zig_lint_gate", .analysis_kind = "lint_findings_policy_gate", .tier = .advisory_orientation, .confidence = .medium, .classification = .advisory, .source_coverage = lint_evidence_coverage, .limitations = lint_intelligence_limits, .verify_with = &.{ "configured linters", "project CI" } },
     .{ .tool = "zig_lint_fix_plan", .analysis_kind = "lint_fix_planning", .tier = .advisory_orientation, .confidence = .low, .classification = .orientation_only, .source_coverage = lint_evidence_coverage, .limitations = &.{"Produces planning buckets over observed findings; source edits are delegated to apply-gated fix tools such as zig_zlint_fix."}, .verify_with = &.{ "code review", "zig build test" } },
@@ -217,9 +231,9 @@ pub const contracts = [_]Contract{
     .{ .tool = "zig_lint_trend", .analysis_kind = "lint_trend_comparison", .tier = .advisory_orientation, .confidence = .medium, .classification = .advisory, .source_coverage = lint_evidence_coverage, .limitations = lint_intelligence_limits, .verify_with = &.{ "configured linters", "project CI" } },
     .{ .tool = "zig_impact_semantic", .analysis_kind = "parser_backed_semantic_impact", .tier = .parser_backed, .confidence = .high, .classification = .advisory, .source_coverage = semantic_impact_coverage, .limitations = semantic_impact_limits, .verify_with = &.{ "zig ast-check on impacted files", "zig_test_select_semantic", "zigars_validation_plan", "zig build test" } },
     .{ .tool = "zig_test_select_semantic", .analysis_kind = "parser_backed_semantic_test_selection", .tier = .parser_backed, .confidence = .high, .classification = .advisory, .source_coverage = semantic_impact_coverage, .limitations = semantic_impact_limits, .verify_with = &.{ "zig ast-check on selected test files", "zigars_validation_run", "zig build test", "project CI" } },
-    .{ .tool = "zig_lint", .analysis_kind = "optional_zwanzig_lint_json", .tier = .zwanzig_backed, .confidence = .high, .classification = .release_gating_candidate, .source_coverage = zwanzig_output_coverage, .limitations = zwanzig_limits, .verify_with = &.{"configured zwanzig --help"} },
-    .{ .tool = "zig_lint_sarif", .analysis_kind = "optional_zwanzig_lint_sarif", .tier = .zwanzig_backed, .confidence = .high, .classification = .release_gating_candidate, .source_coverage = zwanzig_output_coverage, .limitations = zwanzig_limits, .verify_with = &.{"configured zwanzig --help"} },
-    .{ .tool = "zig_lint_rules", .analysis_kind = "optional_zwanzig_rule_catalog", .tier = .zwanzig_backed, .confidence = .medium, .classification = .advisory, .source_coverage = zwanzig_output_coverage, .limitations = zwanzig_limits, .verify_with = &.{"configured zwanzig --help"} },
+    .{ .tool = "zig_zwanzig", .analysis_kind = "optional_zwanzig_lint_json", .tier = .zwanzig_backed, .confidence = .high, .classification = .release_gating_candidate, .source_coverage = zwanzig_output_coverage, .limitations = zwanzig_limits, .verify_with = &.{"configured zwanzig --help"} },
+    .{ .tool = "zig_zwanzig/sarif", .analysis_kind = "optional_zwanzig_lint_sarif", .tier = .zwanzig_backed, .confidence = .high, .classification = .release_gating_candidate, .source_coverage = zwanzig_output_coverage, .limitations = zwanzig_limits, .verify_with = &.{"configured zwanzig --help"} },
+    .{ .tool = "zig_zwanzig_rules", .analysis_kind = "optional_zwanzig_rule_catalog", .tier = .zwanzig_backed, .confidence = .medium, .classification = .advisory, .source_coverage = zwanzig_output_coverage, .limitations = zwanzig_limits, .verify_with = &.{"configured zwanzig --help"} },
     .{ .tool = "zig_analysis_graphs", .analysis_kind = "optional_zwanzig_analysis_graph", .tier = .zwanzig_backed, .confidence = .high, .classification = .advisory, .source_coverage = zwanzig_output_coverage, .limitations = zwanzig_limits, .verify_with = &.{"configured zwanzig graph mode"} },
 };
 
@@ -335,6 +349,17 @@ comptime {
     }
 }
 
+test "variant contract keys resolve to their tool id" {
+    try std.testing.expectEqualStrings("zig_zlint", toolIdOf("zig_zlint"));
+    try std.testing.expectEqualStrings("zig_zlint", toolIdOf("zig_zlint/sarif"));
+    // Every variant key names a selector value after a non-empty tool id.
+    for (contracts) |contract| {
+        const tool_id = toolIdOf(contract.tool);
+        try std.testing.expect(tool_id.len > 0);
+        if (tool_id.len < contract.tool.len) try std.testing.expect(contract.tool.len > tool_id.len + 1);
+    }
+}
+
 test "putMetadata skips metadata instead of panicking on a registration gap" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -381,14 +406,14 @@ test "every dispatched static-analysis tool name resolves to a contract" {
         "zig_semantic_decl",           "zig_semantic_callers",
         "zig_static_fusion",           "zig_code_index_export",
         "zig_scip_export",             "zig_zlint",
-        "zig_zlint_sarif",             "zig_zlint_rules",
+        "zig_zlint/sarif",             "zig_zlint_rules",
         "zig_zlint_fix",               "zig_lint_compare",
         "zig_lint_profile",            "zig_lint_gate",
         "zig_lint_fix_plan",           "zig_lint_baseline",
         "zig_lint_suppressions",       "zig_lint_trend",
         "zig_impact_semantic",         "zig_test_select_semantic",
-        "zig_lint",                    "zig_lint_sarif",
-        "zig_lint_rules",              "zig_analysis_graphs",
+        "zig_zwanzig",                 "zig_zwanzig/sarif",
+        "zig_zwanzig_rules",           "zig_analysis_graphs",
     };
     for (dispatched_tool_names) |tool_name| {
         try std.testing.expect(forTool(tool_name) != null);

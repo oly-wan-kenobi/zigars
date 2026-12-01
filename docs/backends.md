@@ -140,7 +140,7 @@ bash .github/scripts/backend-conformance.sh
 The script builds `zig-out/bin/zigars` when needed, starts zigars over stdio with
 real ZLS, ZLint, zwanzig, zflame, and diff-folded paths, runs `zigars_doctor`
 with backend probes, exercises `zig_document_symbols`, `zig_zlint_rules`,
-`zig_zlint_fix` preview, `zig_lint_rules`, `zig_flamegraph`, and
+`zig_zlint_fix` preview, `zig_zwanzig_rules`, `zig_flamegraph`, and
 `zig_flamegraph_diff`, and verifies the generated SVG artifacts. Configure
 non-default paths with `ZIGARS_ZLS_PATH`,
 `ZIGARS_ZLINT_PATH`, `ZIGARS_ZWANZIG_PATH`, `ZIGARS_ZFLAME_PATH`, and
@@ -370,8 +370,8 @@ version/configuration mismatch rather than a missing executable.
 
 ## ZLint
 
-ZLint-compatible executables power `zig_zlint`, `zig_zlint_sarif`,
-`zig_zlint_rules`, `zig_zlint_fix`, and the ZLint-confirmed evidence path used
+ZLint-compatible executables power `zig_zlint`, `zig_zlint_rules`,
+`zig_zlint_fix`, and the ZLint-confirmed evidence path used
 by `zig_semantic_refs` and `zig_semantic_callers`. Configure the executable with
 `--zlint-path`. The diagnostics tools run this command shape:
 
@@ -382,7 +382,8 @@ zlint --format json [--config <path>] [--rules <rules>] <path> [extra args]
 `zig_zlint` accepts backend JSON shaped as a `findings`, `diagnostics`, or
 `results` array and normalizes each entry into rule, severity, message,
 workspace path, line, column, comparison key, and fingerprint fields.
-`zig_zlint_sarif` converts the normalized findings to SARIF 2.1.0.
+With `format: "sarif"`, `zig_zlint` converts the normalized findings to SARIF
+2.1.0.
 `zig_semantic_refs` and `zig_semantic_callers` use this command shape for
 backend-confirmed symbol references when available:
 
@@ -415,8 +416,8 @@ compare normalized ZLint findings with normalized zwanzig findings, and use
 
 ## zwanzig
 
-[zwanzig](https://github.com/forketyfork/zwanzig) powers `zig_lint`,
-`zig_lint_sarif`, `zig_lint_rules`, and `zig_analysis_graphs`. Inputs and graph
+[zwanzig](https://github.com/forketyfork/zwanzig) powers `zig_zwanzig`,
+`zig_zwanzig_rules`, and `zig_analysis_graphs`. Inputs and graph
 outputs are resolved under the workspace.
 
 Source setup:
@@ -438,10 +439,12 @@ Project-local configuration:
 zigars --workspace /path/to/project --zwanzig-path /path/to/zwanzig/zig-out/bin/zwanzig
 ```
 
-Use `zig_lint_rules` after configuring the path. It runs the backend help output
-through zigars and is the fastest end-to-end check. For SARIF, call
-`zig_lint_sarif` and upload the returned SARIF in CI if your platform supports
-SARIF ingestion.
+Use `zig_zwanzig_rules` after configuring the path. It runs the backend help
+output through zigars and is the fastest end-to-end check. For SARIF, call
+`zig_zwanzig` with `format: "sarif"` and upload the returned SARIF in CI if your
+platform supports SARIF ingestion. The `zig_lint_*` tools (`zig_lint_compare`,
+`zig_lint_gate`, `zig_lint_baseline`, and the rest) are backend-agnostic: they
+consume normalized findings from either `zig_zlint` or `zig_zwanzig`.
 
 `zig_analysis_graphs` is mode-based. Use one of `cfg`, `exploded_graph`,
 `annotated_cfg`, or `path_trace`; zigars maps that to zwanzig's corresponding

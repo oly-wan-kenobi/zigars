@@ -337,7 +337,7 @@ pub fn runZwanzigLint(allocator: std.mem.Allocator, context: app_context.StaticA
 /// no dedicated rules dump). Returns an allocator-owned result object.
 pub fn runZwanzigRules(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, timeout_ms: ?u64) LintError!std.json.Value {
     const command_runner = try requireCommandRunner(context);
-    return runZwanzigCommand(allocator, context, command_runner, &.{ context.tool_paths.zwanzig, "--help" }, "zwanzig rules/help", "zig_lint_rules", timeout_ms);
+    return runZwanzigCommand(allocator, context, command_runner, &.{ context.tool_paths.zwanzig, "--help" }, "zwanzig rules/help", "zig_zwanzig_rules", timeout_ms);
 }
 
 /// Shared zwanzig command runner: executes `argv`, normalizes the outcome into a
@@ -1044,7 +1044,7 @@ test "lint backends report failures malformed output and zwanzig command metadat
     }, error.FileNotFound);
     const rules = try runZwanzigRules(allocator, context, 0);
     try std.testing.expectEqualStrings("command_error", rules.object.get("kind").?.string);
-    try std.testing.expectEqualStrings("zig_lint_rules", rules.object.get("tool").?.string);
+    try std.testing.expectEqualStrings("zig_zwanzig_rules", rules.object.get("tool").?.string);
 
     try store.expectResolve(.{ .path = "zwanzig.json", .provenance = "static_analysis.zwanzig_config" }, "/workspace/zwanzig.json");
     try store.expectResolve(.{ .path = "src", .provenance = "static_analysis.zwanzig_path" }, "/workspace/src");
@@ -1061,7 +1061,7 @@ test "lint backends report failures malformed output and zwanzig command metadat
         .stderr_truncated = true,
     });
     const zwanzig = try runZwanzigLint(allocator, context, .{
-        .tool_name = "zig_zwanzig_lint",
+        .tool_name = "zig_zwanzig",
         .format = .json,
         .path = "src",
         .config = "zwanzig.json",

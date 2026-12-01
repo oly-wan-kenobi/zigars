@@ -700,7 +700,7 @@ fn lintPolicyValue(allocator: std.mem.Allocator) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "formatter", .{ .string = "zig_format_check" });
     try obj.put(allocator, "optional_backend", .{ .string = "zlint or zwanzig" });
-    try obj.put(allocator, "lint_tools", try stringArrayValue(allocator, &.{ "zig_zlint", "zig_zlint_fix", "zig_lint", "zig_lint_compare", "zig_lint_gate" }));
+    try obj.put(allocator, "lint_tools", try stringArrayValue(allocator, &.{ "zig_zlint", "zig_zlint_fix", "zig_zwanzig", "zig_lint_compare", "zig_lint_gate" }));
     try obj.put(allocator, "required", .{ .bool = false });
     return .{ .object = obj };
 }

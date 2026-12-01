@@ -83,7 +83,7 @@ pub fn runStaticAnalysisAssertions(
     try assertToolPaths(allocator, io, port, 114, "zig_unsafe_operations_audit", "{\"path\":\"src/app/usecases/static_analysis/developer_pain.zig\",\"limit\":20}", expected, "unsafe_operations_audit_paths", scenarios);
     try assertToolPaths(allocator, io, port, 115, "zig_abi_layout_diff", "{\"path\":\"src/app/usecases/static_analysis/developer_pain.zig\",\"limit\":20}", expected, "abi_layout_diff_paths", scenarios);
     try assertToolPaths(allocator, io, port, 90, "zig_zlint", "{\"path\":\"src\"}", expected, "zlint_unavailable_paths", scenarios);
-    try assertToolPaths(allocator, io, port, 91, "zig_zlint_sarif", "{\"path\":\"src\"}", expected, "zlint_sarif_unavailable_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 91, "zig_zlint", "{\"path\":\"src\",\"format\":\"sarif\"}", expected, "zlint_sarif_unavailable_paths", scenarios);
     try assertToolPaths(allocator, io, port, 92, "zig_zlint_rules", "{}", expected, "zlint_rules_unavailable_paths", scenarios);
     try assertToolPaths(allocator, io, port, 93, "zig_zlint_fix", "{\"path\":\"src\",\"apply\":false}", expected, "zlint_fix_preview_paths", scenarios);
     try assertToolPaths(allocator, io, port, 94, "zig_lint_compare", "{\"zlint_findings\":\"[]\",\"zwanzig_findings\":\"[]\"}", expected, "lint_compare_paths", scenarios);

@@ -77,7 +77,7 @@ test "static analysis product tools expose capability tiers" {
     }
     try std.testing.expectEqual(StaticAnalysisTier.parser_backed, staticAnalysisTierFor(.zig_ast_decl_summary).?);
     try std.testing.expectEqual(StaticAnalysisTier.zlint_backed, staticAnalysisTierFor(.zig_zlint).?);
-    try std.testing.expectEqual(StaticAnalysisTier.zwanzig_backed, staticAnalysisTierFor(.zig_lint).?);
+    try std.testing.expectEqual(StaticAnalysisTier.zwanzig_backed, staticAnalysisTierFor(.zig_zwanzig).?);
 }
 test "risk metadata distinguishes read-only annotations from code execution" {
     // Spot-checks representative tools from each risk level so that mis-classified

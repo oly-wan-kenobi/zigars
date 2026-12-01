@@ -26,6 +26,10 @@ pub const retired_tools = [_]Migration{
     .{ .old = "zig_pkg_info", .replacement = null, .note = "Removed: zigars never queries package registries. Preview a known dependency URL with zig_deps_add (no apply)." },
     .{ .old = "zig_pkg_versions", .replacement = null, .note = "Removed: zigars never queries package registries. Preview a known dependency URL with zig_deps_add (no apply)." },
     .{ .old = "zig_pkg_readme", .replacement = null, .note = "Removed: zigars never queries package registries or fetches READMEs." },
+    .{ .old = "zig_zlint_sarif", .replacement = "zig_zlint", .replacement_args = "{\"format\":\"sarif\"}", .note = "Merged: zig_zlint returns SARIF 2.1.0 with format=sarif; the result kind is zig_zlint." },
+    .{ .old = "zig_lint", .replacement = "zig_zwanzig", .replacement_args = "{\"format\":\"json\"}", .note = "Renamed: the zwanzig runner is zig_zwanzig so zig_lint_* stays the backend-agnostic lint family." },
+    .{ .old = "zig_lint_sarif", .replacement = "zig_zwanzig", .replacement_args = "{\"format\":\"sarif\"}", .note = "Merged: zig_zwanzig runs zwanzig --format sarif with format=sarif." },
+    .{ .old = "zig_lint_rules", .replacement = "zig_zwanzig_rules", .note = "Renamed: zwanzig rule listing is zig_zwanzig_rules." },
 };
 
 /// Returns the migration record for a retired tool id, or null when `name`

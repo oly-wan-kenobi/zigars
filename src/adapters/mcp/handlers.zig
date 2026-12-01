@@ -436,7 +436,6 @@ const migrated_static_analysis = struct {
     pub const zigCodeIndexExport = mcp_tools.static_analysis.zigCodeIndexExport;
     pub const zigScipExport = mcp_tools.static_analysis.zigScipExport;
     pub const zigZlint = mcp_tools.static_analysis.zigZlint;
-    pub const zigZlintSarif = mcp_tools.static_analysis.zigZlintSarif;
     pub const zigZlintRules = mcp_tools.static_analysis.zigZlintRules;
     pub const zigZlintFix = mcp_tools.static_analysis.zigZlintFix;
     pub const zigLintCompare = mcp_tools.static_analysis.zigLintCompare;

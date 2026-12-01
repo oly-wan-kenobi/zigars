@@ -116,7 +116,7 @@ pub const zlint_verify = [_][]const u8{
     "zlint --format json src",
     "zlint --print-ast src/main.zig",
     "zig_zlint",
-    "zig_zlint_sarif",
+    "zig_zlint format=sarif",
     "zig_zlint_fix apply=false",
 };
 /// Manual verification commands for zflame rendering.
@@ -282,14 +282,7 @@ pub const capabilities = [_]CapabilityContract{
     .{
         .tool = "zig_zlint",
         .backend = .zlint,
-        .argv_shape = "zlint --format json [--config <path>] [--rules <rules>] <workspace-path> [args...]",
-        .input_behavior = .reads_workspace_input,
-        .output_behavior = .none,
-    },
-    .{
-        .tool = "zig_zlint_sarif",
-        .backend = .zlint,
-        .argv_shape = "zlint --format json [--config <path>] [--rules <rules>] <workspace-path> [args...]; zigars converts normalized findings to SARIF",
+        .argv_shape = "zlint --format json [--config <path>] [--rules <rules>] <workspace-path> [args...]; with format=sarif zigars converts the normalized findings to SARIF",
         .input_behavior = .reads_workspace_input,
         .output_behavior = .none,
     },
@@ -308,21 +301,14 @@ pub const capabilities = [_]CapabilityContract{
         .output_behavior = .writes_workspace_source,
     },
     .{
-        .tool = "zig_lint",
+        .tool = "zig_zwanzig",
         .backend = .zwanzig,
-        .argv_shape = "zwanzig --format json [--config <path>] [--do <rules>] [--skip <rules>] <workspace-path> [args...]",
+        .argv_shape = "zwanzig --format <json|sarif> [--config <path>] [--do <rules>] [--skip <rules>] <workspace-path> [args...]",
         .input_behavior = .reads_workspace_input,
         .output_behavior = .none,
     },
     .{
-        .tool = "zig_lint_sarif",
-        .backend = .zwanzig,
-        .argv_shape = "zwanzig --format sarif [--config <path>] [--do <rules>] [--skip <rules>] <workspace-path> [args...]",
-        .input_behavior = .reads_workspace_input,
-        .output_behavior = .none,
-    },
-    .{
-        .tool = "zig_lint_rules",
+        .tool = "zig_zwanzig_rules",
         .backend = .zwanzig,
         .argv_shape = "zwanzig --help",
         .input_behavior = .none,

@@ -40,7 +40,7 @@ pub fn checkStaticAnalysisDocs(allocator: Allocator, io: Io) !bool {
         "## Static Analysis Capability Tiers",
         "zig_ast_decl_summary",
         "parser_backed",
-        "zig_lint",
+        "zig_zwanzig",
         "zwanzig_backed",
     })) and ok;
     return ok;

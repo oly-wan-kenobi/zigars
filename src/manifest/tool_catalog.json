@@ -52,7 +52,7 @@
     {"intent": "find symbol information", "prefer": "zig_hover, zig_definition, zig_references, zig_document_symbols", "keywords": ["zls", "lsp", "symbol", "definition", "references"]},
     {"intent": "search Zig docs", "prefer": "zig_builtin_doc, zig_std_search, zig_std_item, zig_lang_ref_search", "keywords": ["docs", "stdlib", "builtin", "langref", "language reference", "source provenance"]},
     {"intent": "query parser-backed Zig symbols", "prefer": "zig_semantic_query, zig_semantic_decl, zig_semantic_refs, zig_semantic_callers", "keywords": ["semantic index", "semantic query", "declaration", "references", "callers", "zlint ast"]},
-    {"intent": "lint Zig code", "prefer": "zig_zlint, zig_zlint_fix, zig_lint, zig_lint_compare", "keywords": ["zlint", "zwanzig", "lint", "linter", "lint compare", "lint gate", "sarif", "fix lint"]},
+    {"intent": "lint Zig code", "prefer": "zig_zlint, zig_zlint_fix, zig_zwanzig, zig_lint_compare", "keywords": ["zlint", "zwanzig", "lint", "linter", "lint compare", "lint gate", "sarif", "fix lint"]},
     {"intent": "plan profiling capture", "prefer": "zig_profile_plan", "keywords": ["profile plan", "external capture", "perf", "xctrace", "sample", "dtrace", "vtune"]},
     {"intent": "make a flamegraph", "prefer": "zig_flamegraph", "keywords": ["zflame", "profile", "perf", "flamegraph"]},
     {"intent": "normalize coverage evidence", "prefer": "zig_coverage", "keywords": ["coverage", "lcov", "coverage budget", "coverage baseline"]},

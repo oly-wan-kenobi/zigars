@@ -43,7 +43,7 @@ test "registry arguments include risk metadata" {
     const ast_decls = static_contracts.get("zig_ast_decl_summary").?.object;
     try std.testing.expectEqualStrings("parser_backed", ast_decls.get("capability_tier").?.string);
     try std.testing.expectEqualStrings("high", ast_decls.get("confidence").?.string);
-    const lint = static_contracts.get("zig_lint").?.object;
+    const lint = static_contracts.get("zig_zwanzig").?.object;
     try std.testing.expectEqualStrings("zwanzig_backed", lint.get("capability_tier").?.string);
 }
 test "manifest-generated catalog group membership covers registry exactly once" {

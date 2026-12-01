@@ -23,3 +23,7 @@ validates its selector argument and rejects unknown values with an
 | `zig_pkg_info` `{name, url, query, provider, offline}` | none (removed) | Same as `zig_pkg_search`. |
 | `zig_pkg_versions` `{name, url, query, provider, offline}` | none (removed) | Same as `zig_pkg_search`; the only "version" it returned was the `?ref=` or `#fragment` of the URL you passed. |
 | `zig_pkg_readme` `{name, url, query, provider, offline}` | none (removed) | It never fetched a README (`readme` was always empty or null). |
+| `zig_zlint_sarif` `{path, config, rules, args, timeout_ms}` | `zig_zlint` `{"format":"sarif", path, config, rules, args, timeout_ms}` | Result `kind` is now `zig_zlint`, with `format: "sarif"` and the same `sarif` object. |
+| `zig_lint` `{path, rules_do, rules_skip, config, args, timeout_ms}` | `zig_zwanzig` `{path, rules_do, rules_skip, config, args, timeout_ms}` (`format` defaults to `json`) | Renamed so `zig_lint_*` (`zig_lint_compare`, `zig_lint_gate`, `zig_lint_baseline`, ...) stays the backend-agnostic family. The result `tool` field is now `zig_zwanzig`. |
+| `zig_lint_sarif` `{path, rules_do, rules_skip, config, args, timeout_ms}` | `zig_zwanzig` `{"format":"sarif", path, rules_do, rules_skip, config, args, timeout_ms}` | Runs `zwanzig --format sarif` as before. |
+| `zig_lint_rules` `{timeout_ms}` | `zig_zwanzig_rules` `{timeout_ms}` | Renamed only. |

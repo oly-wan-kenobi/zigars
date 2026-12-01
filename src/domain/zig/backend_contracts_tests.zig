@@ -25,7 +25,7 @@ test "optional backend identities expose stable path flags and probes" {
 }
 
 test "capability contracts cover optional backend handlers" {
-    const expected = [_][]const u8{ "zig_lint", "zig_lint_sarif", "zig_lint_rules", "zig_analysis_graphs", "zig_flamegraph", "zig_flamegraph_diff" };
+    const expected = [_][]const u8{ "zig_zlint", "zig_zwanzig", "zig_zwanzig_rules", "zig_analysis_graphs", "zig_flamegraph", "zig_flamegraph_diff" };
     for (expected) |tool_name| {
         const contract = backend_contracts.capabilityFor(tool_name) orelse return error.MissingContract;
         try std.testing.expect(contract.argv_shape.len > 0);

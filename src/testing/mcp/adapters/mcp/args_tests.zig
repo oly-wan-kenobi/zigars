@@ -151,9 +151,8 @@ fn unknownArgRejected(tool_name: []const u8, field: []const u8, value: std.json.
 test "advertised timeout_ms is honored on backend-spawning static tools" {
     // M1: these handlers read timeout_ms; it must be reachable through the schema.
     const tools = [_][]const u8{
-        "zig_lint",
-        "zig_lint_sarif",
-        "zig_lint_rules",
+        "zig_zwanzig",
+        "zig_zwanzig_rules",
         "zig_analysis_graphs",
         "zig_semantic_refs",
         "zig_semantic_callers",

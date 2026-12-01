@@ -106,18 +106,19 @@ pub fn run(client: anytype, workspace: []const u8) !void {
     try client.expectPathString(annotations, "artifact_kind", "ci_annotations");
     try client.expectPathString(annotations, "parser_confidence", "high");
 
-    const lint = try client.callTool("zig_lint", "{\"path\":\"src\",\"config\":\"src/main.zig\",\"rules_do\":\"fake-rule\",\"rules_skip\":\"style\",\"args\":\"--verbose\"}");
+    const lint = try client.callTool("zig_zwanzig", "{\"path\":\"src\",\"config\":\"src/main.zig\",\"rules_do\":\"fake-rule\",\"rules_skip\":\"style\",\"args\":\"--verbose\"}");
     defer client.allocator.free(lint);
     try client.expectPathJson(lint, "ok", .{ .bool = true });
     try client.expectPathString(lint, "capability_tier", "zwanzig_backed");
     if (std.mem.indexOf(u8, lint, "diagnostics") == null) return error.AssertionFailed;
 
-    const sarif = try client.callTool("zig_lint_sarif", "{\"path\":\"src\",\"rules_do\":\"fake-rule\"}");
+    const sarif = try client.callTool("zig_zwanzig", "{\"path\":\"src\",\"format\":\"sarif\",\"rules_do\":\"fake-rule\"}");
     defer client.allocator.free(sarif);
     try client.expectPathJson(sarif, "ok", .{ .bool = true });
+    try client.expectPathString(sarif, "format", "sarif");
     if (std.mem.indexOf(u8, sarif, "fake-zwanzig") == null or std.mem.indexOf(u8, sarif, "--format") == null) return error.AssertionFailed;
 
-    const rules = try client.callTool("zig_lint_rules", "{}");
+    const rules = try client.callTool("zig_zwanzig_rules", "{}");
     defer client.allocator.free(rules);
     if (std.mem.indexOf(u8, rules, "--dump-cfg") == null) return error.AssertionFailed;
 
@@ -126,9 +127,10 @@ pub fn run(client: anytype, workspace: []const u8) !void {
     try client.expectPathString(zlint, "capability_tier", "zlint_backed");
     try client.expectPathString(zlint, "findings.0.rule", "fake.zlint.rule");
 
-    const zlint_sarif = try client.callTool("zig_zlint_sarif", "{\"path\":\"src\"}");
+    const zlint_sarif = try client.callTool("zig_zlint", "{\"path\":\"src\",\"format\":\"sarif\"}");
     defer client.allocator.free(zlint_sarif);
     try client.expectPathString(zlint_sarif, "sarif.version", "2.1.0");
+    try client.expectPathString(zlint_sarif, "analysis_kind", "optional_zlint_sarif_export");
 
     const zlint_rules = try client.callTool("zig_zlint_rules", "{}");
     defer client.allocator.free(zlint_rules);

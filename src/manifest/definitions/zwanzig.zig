@@ -1,6 +1,7 @@
 //! Tool definitions for the `zwanzig` group: optional zwanzig backend for
-//! Zig static analysis with JSON and SARIF output, rule discovery, and DOT
-//! graph dump. All tools require the zwanzig binary; missing backends produce
+//! Zig static analysis with JSON or SARIF output (`format`), rule discovery,
+//! and DOT graph dump. Backend-agnostic lint workflow tools (`zig_lint_*`)
+//! live in static_evidence.zig. All tools require the zwanzig binary; missing backends produce
 //! explicit not-found errors. Graph dump writes DOT files to an explicit
 //! workspace output directory — never modifies source files.
 const types = @import("../types.zig");
@@ -11,20 +12,13 @@ const tool = types.tool;
 const fieldHint = types.fieldHint;
 const backend_contracts = @import("../../domain/zig/backend_contracts.zig");
 
-/// Run zwanzig as optional Zig static-analysis backend with JSON output by default.
-pub const zig_lint = tool(.{
-    .description = "Run zwanzig as optional Zig static-analysis backend with JSON output by default.",
-    .input_schema = schema(&.{ .{ "path", "string", false }, .{ "rules_do", "string", false }, .{ "rules_skip", "string", false }, .{ "config", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }),
-    .read_only = true,
-    .group = .zwanzig,
-    .risk = .{ .executes_backend = true },
-    .plan = .{ .dynamic_command = "Backend-backed workflow whose exact argv depends on runtime arguments, workspace state, or configured helper paths." },
-    .static_analysis_tier = .zwanzig_backed,
-});
-/// Run optional zwanzig-backed static analysis with SARIF output.
-pub const zig_lint_sarif = tool(.{
-    .description = "Run optional zwanzig-backed static analysis with SARIF output.",
-    .input_schema = schema(&.{ .{ "path", "string", false }, .{ "rules_do", "string", false }, .{ "rules_skip", "string", false }, .{ "config", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }),
+/// Output-format selector shared with `zig_zlint`: the former `*_sarif` twins
+/// fold into one tool per backend.
+const lint_format_hint = fieldHint("format", .{ .description = "Output format: \"json\" (default) runs zwanzig --format json; \"sarif\" runs zwanzig --format sarif.", .default_string = "json", .enum_values = &.{ "json", "sarif" } });
+/// Run the optional zwanzig static-analysis backend; `format` selects JSON or SARIF output.
+pub const zig_zwanzig = tool(.{
+    .description = "Run the optional zwanzig static-analysis backend on a workspace path. format=json (default) returns zwanzig JSON output; format=sarif returns zwanzig SARIF output.",
+    .input_schema = schemaWithHints(&.{ .{ "path", "string", false }, .{ "format", "string", false }, .{ "rules_do", "string", false }, .{ "rules_skip", "string", false }, .{ "config", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{lint_format_hint}),
     .read_only = true,
     .group = .zwanzig,
     .risk = .{ .executes_backend = true },
@@ -32,7 +26,7 @@ pub const zig_lint_sarif = tool(.{
     .static_analysis_tier = .zwanzig_backed,
 });
 /// List optional zwanzig-backed lint/static-analysis rules when the backend is installed.
-pub const zig_lint_rules = tool(.{
+pub const zig_zwanzig_rules = tool(.{
     .description = "List optional zwanzig-backed lint/static-analysis rules when the backend is installed.",
     .input_schema = schema(&.{.{ "timeout_ms", "integer", false }}),
     .read_only = true,

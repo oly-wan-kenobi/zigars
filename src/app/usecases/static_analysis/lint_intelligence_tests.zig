@@ -132,13 +132,13 @@ test "zlint diagnostics success can render SARIF from normalized findings" {
         .workspace_store = store_fake.port(),
         .workspace_scanner = scanner_fake.port(),
     }, .{
-        .tool_name = "zig_zlint_sarif",
+        .tool_name = "zig_zlint",
         .path = "src/main.zig",
         .timeout_ms = 999,
         .sarif = true,
     });
 
-    try std.testing.expectEqualStrings("zig_zlint_sarif", value.object.get("kind").?.string);
+    try std.testing.expectEqualStrings("zig_zlint", value.object.get("kind").?.string);
     const run = value.object.get("sarif").?.object.get("runs").?.array.items[0].object;
     const result = run.get("results").?.array.items[0].object;
     try std.testing.expectEqualStrings("no-empty-catch", result.get("ruleId").?.string);
@@ -177,7 +177,7 @@ test "zwanzig lint use case resolves inputs and executes through command port" {
         .workspace_store = store_fake.port(),
         .workspace_scanner = scanner_fake.port(),
     }, .{
-        .tool_name = "zig_lint",
+        .tool_name = "zig_zwanzig",
         .format = .json,
         .path = "src",
         .config = "zwanzig.toml",
@@ -188,7 +188,7 @@ test "zwanzig lint use case resolves inputs and executes through command port" {
     });
 
     try std.testing.expectEqualStrings("zwanzig", value.object.get("backend").?.string);
-    try std.testing.expectEqualStrings("zig_lint", value.object.get("tool").?.string);
+    try std.testing.expectEqualStrings("zig_zwanzig", value.object.get("tool").?.string);
     try std.testing.expect(value.object.get("ok").?.bool);
     const argv = value.object.get("argv").?.array.items;
     try std.testing.expectEqualStrings("--do", argv[5].string);

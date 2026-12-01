@@ -524,22 +524,15 @@ pub fn zigPublicApiDiff(
     return staticStructuredValue(allocator, scratch, "zig_public_api_diff", value);
 }
 
-/// Handles MCP `zig_zlint` requests by delegating to app logic and shaping owned results/errors.
+/// Handles MCP `zig_zlint` requests: normalized ZLint findings by default, or
+/// the same findings converted to SARIF 2.1.0 with `format=sarif`.
 pub fn zigZlint(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
     args: ?std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return zlintDiagnosticsResult(allocator, context, args, "zig_zlint", false);
-}
-
-/// Handles MCP `zig_zlint_sarif` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigZlintSarif(
-    allocator: std.mem.Allocator,
-    context: app_context.StaticAnalysisContext,
-    args: ?std.json.Value,
-) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return zlintDiagnosticsResult(allocator, context, args, "zig_zlint_sarif", true);
+    const format = lintFormat(args) orelse return invalidLintFormat(allocator, "zig_zlint", args);
+    return zlintDiagnosticsResult(allocator, context, args, format);
 }
 
 /// Handles MCP `zig_zlint_rules` requests by delegating to app logic and shaping owned results/errors.
@@ -702,26 +695,19 @@ pub fn zigLintTrend(
     return structuredLintValue(allocator, scratch, "zig_lint_trend", value);
 }
 
-/// Handles MCP `zig_lint` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigLint(
+/// Handles MCP `zig_zwanzig` requests: runs zwanzig with `--format json`
+/// (default) or `--format sarif` as selected by the `format` argument.
+pub fn zigZwanzig(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
     args: ?std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return zwanzigLintResult(allocator, context, args, .json, "zig_lint");
+    const format = lintFormat(args) orelse return invalidLintFormat(allocator, "zig_zwanzig", args);
+    return zwanzigLintResult(allocator, context, args, format);
 }
 
-/// Handles MCP `zig_lint_sarif` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigLintSarif(
-    allocator: std.mem.Allocator,
-    context: app_context.StaticAnalysisContext,
-    args: ?std.json.Value,
-) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return zwanzigLintResult(allocator, context, args, .sarif, "zig_lint_sarif");
-}
-
-/// Handles MCP `zig_lint_rules` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigLintRules(
+/// Handles MCP `zig_zwanzig_rules` requests by delegating to app logic and shaping owned results/errors.
+pub fn zigZwanzigRules(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
     args: ?std.json.Value,
@@ -730,8 +716,39 @@ pub fn zigLintRules(
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const value = lint_intelligence.runZwanzigRules(scratch, context, timeoutMs(context, args)) catch |err| return lintToolError(allocator, context, "zig_lint_rules", ".", "run_zwanzig_rules", "run_backend", err);
-    return structuredZwanzigValue(allocator, scratch, "zig_lint_rules", value);
+    const value = lint_intelligence.runZwanzigRules(scratch, context, timeoutMs(context, args)) catch |err| return lintToolError(allocator, context, "zig_zwanzig_rules", ".", "run_zwanzig_rules", "run_backend", err);
+    return structuredZwanzigValue(allocator, scratch, "zig_zwanzig_rules", "zig_zwanzig_rules", value);
+}
+
+/// Output format of the backend lint tools (`zig_zlint`, `zig_zwanzig`).
+const LintFormat = backend_contracts.ZwanzigLintFormat;
+
+/// Parses the lint `format` selector; json when absent, null when unknown.
+fn lintFormat(args: ?std.json.Value) ?LintFormat {
+    const raw = argString(args, "format") orelse return .json;
+    return std.meta.stringToEnum(LintFormat, raw);
+}
+
+/// Structured invalid-argument error for an unknown lint `format`.
+fn invalidLintFormat(allocator: std.mem.Allocator, comptime tool_name: []const u8, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
+    return mcp_errors.invalidArgument(allocator, tool_name, "format", "one of json, sarif", argString(args, "format") orelse "", "Set format to json (default) or sarif, or omit it.");
+}
+
+/// Evidence-contract key for a lint result: the tool id for JSON output,
+/// `<tool id>/sarif` for SARIF output.
+fn lintContractKey(comptime tool_name: []const u8, format: LintFormat) []const u8 {
+    return switch (format) {
+        .json => tool_name,
+        .sarif => tool_name ++ "/sarif",
+    };
+}
+
+/// Records the selected `format` on an object result that does not set one.
+fn putLintFormat(scratch: std.mem.Allocator, value: *std.json.Value, format: LintFormat) mcp.tools.ToolError!void {
+    switch (value.*) {
+        .object => |*obj| if (obj.get("format") == null) try obj.put(scratch, "format", .{ .string = format.name() }),
+        else => {},
+    }
 }
 
 /// Handles MCP `zig_analysis_graphs` requests by delegating to app logic and shaping owned results/errors.
@@ -1282,12 +1299,24 @@ fn structuredLintValue(
     tool_name: []const u8,
     value: std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
+    return structuredLintValueWithContract(allocator, scratch, tool_name, tool_name, value);
+}
+
+/// Wraps a lint result, stamping the `contract_key` evidence contract when the
+/// result is the tool's own payload (its `kind` is `tool_name`).
+fn structuredLintValueWithContract(
+    allocator: std.mem.Allocator,
+    scratch: std.mem.Allocator,
+    tool_name: []const u8,
+    contract_key: []const u8,
+    value: std.json.Value,
+) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var mutable = value;
     switch (mutable) {
         .object => |*obj| {
             if (objectString(obj.*, "kind")) |kind| {
-                if (std.mem.eql(u8, kind, tool_name)) try putMetadata(scratch, obj, tool_name);
+                if (std.mem.eql(u8, kind, tool_name)) try putMetadata(scratch, obj, contract_key);
             }
         },
         else => {},
@@ -1295,11 +1324,13 @@ fn structuredLintValue(
     return mcp_result.structured(allocator, mutable);
 }
 
-/// Returns an allocator-owned JSON value for structured zwanzig.
+/// Returns an allocator-owned JSON value for structured zwanzig, stamping the
+/// `contract_key` evidence contract.
 fn structuredZwanzigValue(
     allocator: std.mem.Allocator,
     scratch: std.mem.Allocator,
     tool_name: []const u8,
+    contract_key: []const u8,
     value: std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
@@ -1309,7 +1340,7 @@ fn structuredZwanzigValue(
             if (obj.get("tool") == null) try obj.put(scratch, "tool", .{ .string = tool_name });
             if (obj.get("backend") == null) try obj.put(scratch, "backend", .{ .string = "zwanzig" });
             if (obj.get("optional_backend") == null) try obj.put(scratch, "optional_backend", .{ .bool = true });
-            try putMetadata(scratch, obj, tool_name);
+            try putMetadata(scratch, obj, contract_key);
         },
         else => {},
     }
@@ -1335,15 +1366,15 @@ fn structuredGraphValue(
     return mcp_result.structured(allocator, mutable);
 }
 
-/// Returns the MCP tool result for ZLint diagnostics.
+/// Returns the MCP tool result for ZLint diagnostics in the selected format.
 fn zlintDiagnosticsResult(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
     args: ?std.json.Value,
-    tool_name: []const u8,
-    sarif: bool,
+    format: LintFormat,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
+    const tool_name = "zig_zlint";
     const raw_extra_args = argString(args, "args") orelse "";
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -1351,27 +1382,28 @@ fn zlintDiagnosticsResult(
     const extra = splitArgs(scratch, raw_extra_args) catch |err| return splitToolArgsError(allocator, tool_name, "args", raw_extra_args, err);
     const path = argString(args, "path") orelse ".";
     const config = argString(args, "config");
-    const value = lint_intelligence.runZlintDiagnostics(scratch, context, .{
+    var value = lint_intelligence.runZlintDiagnostics(scratch, context, .{
         .tool_name = tool_name,
         .path = path,
         .config = config,
         .rules = argString(args, "rules"),
         .extra = extra,
         .timeout_ms = timeoutMs(context, args),
-        .sarif = sarif,
+        .sarif = format == .sarif,
     }) catch |err| return lintToolError(allocator, context, tool_name, config orelse path, "run_zlint_diagnostics", "run_backend", err);
-    return structuredLintValue(allocator, scratch, tool_name, value);
+    try putLintFormat(scratch, &value, format);
+    return structuredLintValueWithContract(allocator, scratch, tool_name, lintContractKey(tool_name, format), value);
 }
 
-/// Returns the MCP tool result for zwanzig lint.
+/// Returns the MCP tool result for zwanzig lint in the selected format.
 fn zwanzigLintResult(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
     args: ?std.json.Value,
-    format: backend_contracts.ZwanzigLintFormat,
-    tool_name: []const u8,
+    format: LintFormat,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
+    const tool_name = "zig_zwanzig";
     const raw_extra_args = argString(args, "args") orelse "";
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -1379,7 +1411,7 @@ fn zwanzigLintResult(
     const extra = splitArgs(scratch, raw_extra_args) catch |err| return splitToolArgsError(allocator, tool_name, "args", raw_extra_args, err);
     const path = argString(args, "path") orelse ".";
     const config = argString(args, "config");
-    const value = lint_intelligence.runZwanzigLint(scratch, context, .{
+    var value = lint_intelligence.runZwanzigLint(scratch, context, .{
         .tool_name = tool_name,
         .format = format,
         .path = path,
@@ -1389,7 +1421,8 @@ fn zwanzigLintResult(
         .extra = extra,
         .timeout_ms = timeoutMs(context, args),
     }) catch |err| return lintToolError(allocator, context, tool_name, config orelse path, "run_zwanzig_lint", "run_backend", err);
-    return structuredZwanzigValue(allocator, scratch, tool_name, value);
+    try putLintFormat(scratch, &value, format);
+    return structuredZwanzigValue(allocator, scratch, tool_name, lintContractKey(tool_name, format), value);
 }
 
 /// Maps semantic tool error failures to structured MCP errors.
@@ -1847,9 +1880,17 @@ test "static lint adapters exercise argument parsing metadata and backend errors
         .timeout_ms = 12,
         .provenance = "static_analysis.zlint",
     }, .{ .stdout = "[{\"rule\":\"style\",\"severity\":\"warning\",\"path\":\"src/main.zig\",\"line\":1,\"message\":\"warn\"}]" });
-    const zlint = try zigZlintSarif(allocator, context, try testArgs(arena.allocator(), "{\"path\":\"src\",\"rules\":\"style\",\"args\":\"--trace\",\"timeout_ms\":12}"));
+    const zlint = try zigZlint(allocator, context, try testArgs(arena.allocator(), "{\"path\":\"src\",\"format\":\"sarif\",\"rules\":\"style\",\"args\":\"--trace\",\"timeout_ms\":12}"));
     defer mcp_result.deinitToolResult(allocator, zlint);
-    try expectResultObjectKind(zlint, "zig_zlint_sarif");
+    try expectResultObjectKind(zlint, "zig_zlint");
+    try std.testing.expectEqualStrings("sarif", zlint.structuredContent.?.object.get("format").?.string);
+    try std.testing.expect(zlint.structuredContent.?.object.get("sarif") != null);
+    try std.testing.expectEqualStrings("optional_zlint_sarif_export", zlint.structuredContent.?.object.get("analysis_kind").?.string);
+
+    const bad_format = try zigZlint(allocator, context, try testArgs(arena.allocator(), "{\"format\":\"xml\"}"));
+    defer mcp_result.deinitToolResult(allocator, bad_format);
+    try std.testing.expect(bad_format.is_error);
+    try std.testing.expectEqualStrings("format", bad_format.structuredContent.?.object.get("field").?.string);
 
     try commands.expectRun(.{
         .argv = &.{ "zlint-test", "--help" },
@@ -1919,10 +1960,23 @@ test "static lint adapters exercise argument parsing metadata and backend errors
         .timeout_ms = 42,
         .provenance = "static_analysis.zwanzig",
     }, .{ .stdout = "ok\n" });
-    const lint = try zigLint(allocator, context, try testArgs(arena.allocator(), "{\"path\":\"src\",\"rules_do\":\"safety\",\"args\":\"--trace\"}"));
+    const lint = try zigZwanzig(allocator, context, try testArgs(arena.allocator(), "{\"path\":\"src\",\"rules_do\":\"safety\",\"args\":\"--trace\"}"));
     defer mcp_result.deinitToolResult(allocator, lint);
     try expectResultObjectKind(lint, "command");
-    try std.testing.expectEqualStrings("zig_lint", lint.structuredContent.?.object.get("tool").?.string);
+    try std.testing.expectEqualStrings("zig_zwanzig", lint.structuredContent.?.object.get("tool").?.string);
+    try std.testing.expectEqualStrings("json", lint.structuredContent.?.object.get("format").?.string);
+
+    try store.expectResolve(.{ .path = "src", .provenance = "static_analysis.zwanzig_path" }, "/workspace/src");
+    try commands.expectRun(.{
+        .argv = &.{ "zwanzig-test", "--format", "sarif", "/workspace/src" },
+        .cwd = "/workspace",
+        .timeout_ms = 42,
+        .provenance = "static_analysis.zwanzig",
+    }, .{ .stdout = "{\"version\":\"2.1.0\"}\n" });
+    const lint_sarif = try zigZwanzig(allocator, context, try testArgs(arena.allocator(), "{\"path\":\"src\",\"format\":\"sarif\"}"));
+    defer mcp_result.deinitToolResult(allocator, lint_sarif);
+    try std.testing.expectEqualStrings("sarif", lint_sarif.structuredContent.?.object.get("format").?.string);
+    try std.testing.expectEqualStrings("optional_zwanzig_lint_sarif", lint_sarif.structuredContent.?.object.get("analysis_kind").?.string);
 
     try commands.expectRunError(.{
         .argv = &.{ "zwanzig-test", "--help" },
@@ -1930,10 +1984,10 @@ test "static lint adapters exercise argument parsing metadata and backend errors
         .timeout_ms = 42,
         .provenance = "static_analysis.zwanzig",
     }, error.RequestTimeout);
-    const lint_rules = try zigLintRules(allocator, context, null);
+    const lint_rules = try zigZwanzigRules(allocator, context, null);
     defer mcp_result.deinitToolResult(allocator, lint_rules);
     try expectResultObjectKind(lint_rules, "command_error");
-    try std.testing.expectEqualStrings("zig_lint_rules", lint_rules.structuredContent.?.object.get("tool").?.string);
+    try std.testing.expectEqualStrings("zig_zwanzig_rules", lint_rules.structuredContent.?.object.get("tool").?.string);
 
     const split_error = try zigZlintFix(allocator, context, try testArgs(arena.allocator(), "{\"args\":\"\\\"unterminated\"}"));
     defer mcp_result.deinitToolResult(allocator, split_error);
@@ -1973,7 +2027,7 @@ test "static adapter private error classifiers cover public categories" {
     const allocator = arena.allocator();
     const non_object = try structuredLintValue(std.testing.allocator, allocator, "zig_lint_profile", .{ .string = "plain" });
     defer mcp_result.deinitToolResult(std.testing.allocator, non_object);
-    const zwanzig = try structuredZwanzigValue(std.testing.allocator, allocator, "zig_lint_rules", .{ .object = std.json.ObjectMap.empty });
+    const zwanzig = try structuredZwanzigValue(std.testing.allocator, allocator, "zig_zwanzig_rules", "zig_zwanzig_rules", .{ .object = std.json.ObjectMap.empty });
     defer mcp_result.deinitToolResult(std.testing.allocator, zwanzig);
     const graph = try structuredGraphValue(std.testing.allocator, allocator, .{ .object = std.json.ObjectMap.empty });
     defer mcp_result.deinitToolResult(std.testing.allocator, graph);
@@ -2013,14 +2067,14 @@ test "static adapter error result helpers cover tool path lint semantic and expo
     defer mcp_result.deinitToolResult(backing_allocator, semantic_error);
     try std.testing.expectEqualStrings("invalid_semantic_cache", semantic_error.structuredContent.?.object.get("code").?.string);
 
-    try std.testing.expectError(error.OutOfMemory, lintToolError(allocator, context, "zig_lint", ".", "op", "phase", error.OutOfMemory));
-    const lint_path = try lintToolError(backing_allocator, context, "zig_lint", "../out", "op", "phase", error.PathOutsideWorkspace);
+    try std.testing.expectError(error.OutOfMemory, lintToolError(allocator, context, "zig_zwanzig", ".", "op", "phase", error.OutOfMemory));
+    const lint_path = try lintToolError(backing_allocator, context, "zig_zwanzig", "../out", "op", "phase", error.PathOutsideWorkspace);
     defer mcp_result.deinitToolResult(backing_allocator, lint_path);
     try std.testing.expectEqualStrings("workspace_path_error", lint_path.structuredContent.?.object.get("kind").?.string);
-    const lint_invalid = try lintToolError(backing_allocator, context, "zig_lint", "src", "op", "phase", error.InvalidRequest);
+    const lint_invalid = try lintToolError(backing_allocator, context, "zig_zwanzig", "src", "op", "phase", error.InvalidRequest);
     defer mcp_result.deinitToolResult(backing_allocator, lint_invalid);
     try std.testing.expectEqualStrings("argument_error", lint_invalid.structuredContent.?.object.get("kind").?.string);
-    const lint_generic = try lintToolError(backing_allocator, context, "zig_lint", "src", "op", "phase", error.StreamTooLong);
+    const lint_generic = try lintToolError(backing_allocator, context, "zig_zwanzig", "src", "op", "phase", error.StreamTooLong);
     defer mcp_result.deinitToolResult(backing_allocator, lint_generic);
     try std.testing.expectEqualStrings("output_limit", lint_generic.structuredContent.?.object.get("code").?.string);
 
@@ -2240,7 +2294,7 @@ test "static adapter public error branches preserve structured failures" {
     try std.testing.expectEqualStrings("argument_error", zlint_fix_error.structuredContent.?.object.get("kind").?.string);
 
     try store.expectResolveError(.{ .path = "src", .provenance = "static_analysis.zwanzig_path" }, error.FileNotFound);
-    const zwanzig_error = try zigLint(backing_allocator, context, try testArgs(allocator, "{\"path\":\"src\"}"));
+    const zwanzig_error = try zigZwanzig(backing_allocator, context, try testArgs(allocator, "{\"path\":\"src\"}"));
     defer mcp_result.deinitToolResult(backing_allocator, zwanzig_error);
     try std.testing.expectEqualStrings("file_not_found", zwanzig_error.structuredContent.?.object.get("code").?.string);
 

@@ -282,7 +282,6 @@ pub fn handlerFor(id: manifest.ToolId) HandlerRef {
         .zig_code_index_export => .{ .module = .static_analysis, .name = "zigCodeIndexExport" },
         .zig_scip_export => .{ .module = .static_analysis, .name = "zigScipExport" },
         .zig_zlint => .{ .module = .static_analysis, .name = "zigZlint" },
-        .zig_zlint_sarif => .{ .module = .static_analysis, .name = "zigZlintSarif" },
         .zig_zlint_rules => .{ .module = .static_analysis, .name = "zigZlintRules" },
         .zig_zlint_fix => .{ .module = .static_analysis, .name = "zigZlintFix" },
         .zig_lint_compare => .{ .module = .static_analysis, .name = "zigLintCompare" },
@@ -335,9 +334,8 @@ pub fn handlerFor(id: manifest.ToolId) HandlerRef {
         .zig_signature_help => .{ .module = .edit_zls, .name = "zigSignatureHelp" },
         .zig_document_symbols => .{ .module = .edit_zls, .name = "zigDocumentSymbols" },
         .zig_workspace_symbols => .{ .module = .edit_zls, .name = "zigWorkspaceSymbols" },
-        .zig_lint => .{ .module = .zwanzig, .name = "zigLint" },
-        .zig_lint_sarif => .{ .module = .zwanzig, .name = "zigLintSarif" },
-        .zig_lint_rules => .{ .module = .zwanzig, .name = "zigLintRules" },
+        .zig_zwanzig => .{ .module = .zwanzig, .name = "zigZwanzig" },
+        .zig_zwanzig_rules => .{ .module = .zwanzig, .name = "zigZwanzigRules" },
         .zig_analysis_graphs => .{ .module = .zwanzig, .name = "zigAnalysisGraphs" },
     };
 }

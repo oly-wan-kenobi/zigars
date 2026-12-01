@@ -632,7 +632,7 @@ source scans with explicit limits.
 ZLint-backed tools are optional and separate from zwanzig. `zig_zlint` runs a
 configured ZLint-compatible executable and normalizes diagnostics into findings
 with rule, severity, location, fingerprint, and summary fields.
-`zig_zlint_sarif` converts those normalized findings to SARIF 2.1.0, and
+`format: "sarif"` converts those normalized findings to SARIF 2.1.0, and
 `zig_zlint_rules` normalizes rule metadata when the installed binary exposes a
 rule-catalog flag; otherwise it reports a capability fallback. `zig_zlint_fix`
 previews the exact ZLint `--fix` argv and runs it only with `apply=true`.
