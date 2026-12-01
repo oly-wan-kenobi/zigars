@@ -94,8 +94,12 @@ The primary boundary is the configured workspace:
 - File operands that zigars passes to `zig` are always the resolved absolute
   workspace path, never the caller's raw string, so a `file` such as
   `-femit-bin=/x` cannot be parsed as a flag. `zig_zon_dep_sync` accepts only
-  `https://`, `http://`, `git+https://`, and `file://` URLs, so a `url` that
-  starts with `-` or names a bare host path is refused.
+  `https://`, `http://`, and `git+https://` URLs, so a `url` that starts with
+  `-`, names a bare host path, or uses `file://` is refused. The check covers
+  the URL declared in build.zig.zon as well as a `url` override. `zig fetch`
+  reads a `file://` path from anywhere on the host and extracts it into the
+  workspace, which would bypass the workspace read sandbox; a local package
+  belongs in build.zig.zon as a `.path` dependency.
 - `zig_zon_dep_sync` runs `zig fetch` only with `apply=true`, because the fetch
   makes a network request and writes the global package cache. A preview runs
   nothing and returns the planned argv in `planned_fetch_command`.

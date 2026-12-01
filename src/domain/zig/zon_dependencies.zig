@@ -276,9 +276,11 @@ pub fn upgradeDependency(allocator: std.mem.Allocator, model: Model, name: []con
 
 /// URI schemes that zigars passes to `zig fetch`, compared case-insensitively
 /// as Zig itself does. `git+http` is left out so git fetches use TLS.
-/// Schemeless local paths are left out because `zig fetch <path>` reads any
-/// host path; a local package must be named with an explicit `file://` URL.
-pub const fetch_url_schemes = [_][]const u8{ "https", "http", "git+https", "file" };
+/// Local sources are left out: `zig fetch` reads a schemeless path or a
+/// `file://` URL from anywhere on the host (Zig ignores the URL host) and
+/// extracts it into the workspace, which would bypass the workspace read
+/// sandbox. A local package belongs in build.zig.zon as a `.path` dependency.
+pub const fetch_url_schemes = [_][]const u8{ "https", "http", "git+https" };
 
 /// Why a URL was refused before it reached `zig fetch`.
 pub const FetchUrlRejection = enum {
@@ -290,6 +292,8 @@ pub const FetchUrlRejection = enum {
     control_character,
     /// The URL has no `<scheme>://` prefix.
     missing_scheme,
+    /// The URL uses the `file` scheme, which names a host path.
+    local_file,
     /// The scheme is not one of `fetch_url_schemes`.
     unsupported_scheme,
 
@@ -304,11 +308,90 @@ pub const FetchUrlRejection = enum {
             .empty => "The dependency URL is empty.",
             .flag_like => "The URL starts with '-', so zig fetch would parse it as a flag; zigars does not forward zig fetch flags.",
             .control_character => "The URL contains whitespace or a control character.",
-            .missing_scheme => "The URL has no scheme; use an https://, http://, git+https://, or file:// URL.",
-            .unsupported_scheme => "The URL scheme is not supported; use https://, http://, git+https://, or file://.",
+            .missing_scheme => "The URL has no scheme; use an https://, http://, or git+https:// URL. A local package belongs in build.zig.zon as a .path dependency.",
+            .local_file => "file:// URLs are refused: zig fetch would read a host path outside the workspace sandbox and extract it into the workspace. Declare a local package as a .path dependency instead.",
+            .unsupported_scheme => "The URL scheme is not supported; use https://, http://, or git+https://.",
         };
     }
 };
+
+/// Length of the base64url digest that ends a Zig package hash
+/// (`<name>-<version>-<digest>`), as printed by Zig 0.14 and later.
+const package_hash_digest_len = 44;
+/// Length of a pre-0.14 multihash (`1220` followed by 64 hex digits).
+const multihash_package_hash_len = 68;
+/// Upper bound on any accepted package hash token.
+const package_hash_max_len = 256;
+
+/// Returns the package hash reported by `zig fetch`, borrowed from `stdout`
+/// or `stderr`, or null when neither stream holds one.
+///
+/// Zig 0.14 and later print only the bare hash on stdout, for example
+/// `foo-1.0.0-AmyDTowAAABb720_VYJS_nSk2fHn88pC2O6US1roYeFT`, or
+/// `N-V-__8AAAo...` for a package without a name and version. Older releases
+/// printed a bare `1220...` multihash. The bare form is taken only from the
+/// first non-empty stdout line. The labelled `hash: <value>` and
+/// `.hash = "<value>"` forms are still accepted from either stream.
+pub fn fetchedHashFromOutput(stdout: []const u8, stderr: []const u8) ?[]const u8 {
+    if (bareFetchedHash(stdout)) |hash| return hash;
+    return labelledFetchedHash(stdout) orelse labelledFetchedHash(stderr);
+}
+
+/// True when `token` has the shape of a Zig package hash: either
+/// `<name>-<version>-<44-char base64url digest>` or a pre-0.14 `1220` multihash.
+pub fn isPackageHash(token: []const u8) bool {
+    if (token.len == 0 or token.len > package_hash_max_len) return false;
+    for (token) |byte| {
+        const ok = std.ascii.isAlphanumeric(byte) or byte == '_' or byte == '-' or byte == '.' or byte == '+';
+        if (!ok) return false;
+    }
+    if (token.len == multihash_package_hash_len and std.mem.startsWith(u8, token, "1220")) {
+        for (token) |byte| if (!std.ascii.isHex(byte)) return false;
+        return true;
+    }
+    if (token.len <= package_hash_digest_len + 1) return false;
+    const separator = token.len - package_hash_digest_len - 1;
+    if (token[separator] != '-') return false;
+    // The `<name>-<version>` prefix (`N-V` for unnamed packages) needs both parts.
+    const prefix = token[0..separator];
+    const dash = std.mem.indexOfScalar(u8, prefix, '-') orelse return false;
+    if (dash == 0 or dash == prefix.len - 1) return false;
+    for (token[separator + 1 ..]) |byte| {
+        if (!(std.ascii.isAlphanumeric(byte) or byte == '_' or byte == '-')) return false;
+    }
+    return true;
+}
+
+/// Returns the first non-empty line of `text` when it is a bare package hash.
+fn bareFetchedHash(text: []const u8) ?[]const u8 {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, " \t\r");
+        if (trimmed.len == 0) continue;
+        return if (isPackageHash(trimmed)) trimmed else null;
+    }
+    return null;
+}
+
+/// Returns the value of the first `hash: <value>` or `.hash = "<value>"` line.
+fn labelledFetchedHash(text: []const u8) ?[]const u8 {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, " \t\r");
+        if (std.mem.startsWith(u8, trimmed, "hash:")) {
+            const value = std.mem.trim(u8, trimmed["hash:".len..], " \t");
+            if (isPackageHash(value)) return value;
+            continue;
+        }
+        if (std.mem.startsWith(u8, trimmed, ".hash = \"")) {
+            const start = ".hash = \"".len;
+            const end = std.mem.indexOfScalarPos(u8, trimmed, start, '"') orelse continue;
+            const value = trimmed[start..end];
+            if (isPackageHash(value)) return value;
+        }
+    }
+    return null;
+}
 
 /// Checks a URL before zigars passes it to `zig fetch` as a positional
 /// operand. Returns null when the URL is acceptable.
@@ -317,6 +400,11 @@ pub fn checkFetchUrl(url: []const u8) ?FetchUrlRejection {
     if (url[0] == '-') return .flag_like;
     for (url) |byte| {
         if (byte <= ' ' or byte == 0x7f) return .control_character;
+    }
+    // A URI scheme ends at the first ':', so `file:/etc/passwd` is a file URL
+    // even without `//`; name it as such instead of "missing scheme".
+    if (std.mem.indexOfScalar(u8, url, ':')) |colon| {
+        if (std.ascii.eqlIgnoreCase(url[0..colon], "file")) return .local_file;
     }
     const separator = std.mem.indexOf(u8, url, "://") orelse return .missing_scheme;
     const scheme = url[0..separator];

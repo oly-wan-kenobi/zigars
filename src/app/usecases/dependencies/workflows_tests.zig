@@ -101,7 +101,77 @@ test "zig_zon_dep_sync apply runs the exact zig fetch argv" {
     // A failed fetch is reported with its evidence and changes nothing.
     try std.testing.expectEqual(false, obj.get("ok").?.bool);
     try std.testing.expectEqual(false, obj.get("applied").?.bool);
+    // apply=true was already passed, so the failure does not ask for it again.
+    try std.testing.expectEqual(false, obj.get("requires_apply").?.bool);
     try std.testing.expectEqualStrings("fetch", obj.get("fetch_command").?.object.get("argv").?.array.items[1].string);
+    try std.testing.expectEqual(@as(usize, 0), fixture.workspace.writeCalls().len);
+    try fixture.runner.verify();
+    try fixture.workspace.verify();
+}
+
+test "zig_zon_dep_sync apply takes the bare hash that zig fetch prints" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const new_hash = "alpha-1.0.0-AmyDTowAAABb720_VYJS_nSk2fHn88pC2O6US1roYeFT";
+    try fixture.workspace.expectRead(.{ .path = "build.zig.zon", .max_bytes = 2 * 1024 * 1024, .provenance = "zig_zon_dep_sync" }, manifest);
+    try fixture.runner.expectRun(.{
+        .argv = &.{ "zig", "fetch", "https://example.invalid/alpha.tar.gz" },
+        .cwd = "/workspace",
+        .timeout_ms = 30_000,
+        .max_stdout_bytes = 1024 * 1024,
+        .max_stderr_bytes = 1024 * 1024,
+        .provenance = "arch110-workflow-command",
+    }, .{ .exit_code = 0, .stdout = new_hash ++ "\n" });
+    // The pinned preimage does not match, so the patch session blocks the
+    // write; the parsed hash and the planned diff are still reported.
+    try fixture.workspace.expectRead(.{ .path = "build.zig.zon", .max_bytes = 10 * 1024 * 1024, .provenance = "patch_session_snapshot" }, manifest);
+
+    var args_tree = try std.json.parseFromSlice(std.json.Value, std.testing.allocator,
+        \\{"dependency":"alpha","apply":true,"expected_preimage_sha256":"0000000000000000000000000000000000000000000000000000000000000000"}
+    , .{});
+    defer args_tree.deinit();
+
+    var app = workflows.App.init(fixture.context(), std.testing.allocator);
+    const result = try workflows.zigZonDepSync(&app, std.testing.allocator, args_tree.value);
+    defer deinitResult(std.testing.allocator, result);
+    const obj = result.value.object;
+    try std.testing.expect(obj.get("ok") == null or obj.get("ok").?.bool);
+    try std.testing.expectEqualStrings(new_hash, obj.get("fetched_hash").?.string);
+    const diff = obj.get("unified_diff").?.string;
+    try std.testing.expect(std.mem.indexOf(u8, diff, "-            .hash = \"oldhash\",") != null);
+    try std.testing.expect(std.mem.indexOf(u8, diff, "+            .hash = \"" ++ new_hash ++ "\",") != null);
+    try std.testing.expectEqual(false, obj.get("applied").?.bool);
+    try std.testing.expectEqual(false, obj.get("requires_apply").?.bool);
+    try std.testing.expectEqual(@as(usize, 0), fixture.workspace.writeCalls().len);
+    try fixture.runner.verify();
+    try fixture.workspace.verify();
+}
+
+test "zig_zon_dep_sync reports a successful fetch with unrecognized output without writing" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.workspace.expectRead(.{ .path = "build.zig.zon", .max_bytes = 2 * 1024 * 1024, .provenance = "zig_zon_dep_sync" }, manifest);
+    try fixture.runner.expectRun(.{
+        .argv = &.{ "zig", "fetch", "https://example.invalid/alpha.tar.gz" },
+        .cwd = "/workspace",
+        .timeout_ms = 30_000,
+        .max_stdout_bytes = 1024 * 1024,
+        .max_stderr_bytes = 1024 * 1024,
+        .provenance = "arch110-workflow-command",
+    }, .{ .exit_code = 0, .stdout = "fetched something\n" });
+
+    var args_tree = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"dependency\":\"alpha\",\"apply\":true}", .{});
+    defer args_tree.deinit();
+
+    var app = workflows.App.init(fixture.context(), std.testing.allocator);
+    const result = try workflows.zigZonDepSync(&app, std.testing.allocator, args_tree.value);
+    defer deinitResult(std.testing.allocator, result);
+    const obj = result.value.object;
+    try std.testing.expectEqual(false, obj.get("ok").?.bool);
+    try std.testing.expect(obj.get("fetched_hash").? == .null);
+    try std.testing.expectEqual(false, obj.get("applied").?.bool);
+    try std.testing.expectEqual(false, obj.get("requires_apply").?.bool);
+    try std.testing.expect(std.mem.indexOf(u8, obj.get("resolution").?.string, "exited 0") != null);
     try std.testing.expectEqual(@as(usize, 0), fixture.workspace.writeCalls().len);
     try fixture.runner.verify();
     try fixture.workspace.verify();
@@ -126,7 +196,17 @@ test "zig_zon_dep_sync refuses a url override that zig fetch would parse as a fl
 }
 
 test "zig_zon_dep_sync refuses url schemes zig fetch should not be given" {
-    const rejected = [_][]const u8{ "/etc/passwd", "vendor/pkg", "git+http://example.invalid/repo", "ftp://example.invalid/pkg.tar.gz" };
+    const rejected = [_][]const u8{
+        "/etc/passwd",
+        "vendor/pkg",
+        "git+http://example.invalid/repo",
+        "ftp://example.invalid/pkg.tar.gz",
+        // zig fetch reads a file:// path anywhere on the host and extracts it
+        // into the workspace, so even apply=true must not reach it.
+        "file:///etc/passwd",
+        "file:///tmp/outside/secret.tar.gz",
+        "file://localhost/workspace/vendor/pkg.tar.gz",
+    };
     for (rejected) |url| {
         var fixture = try Fixture.init();
         defer fixture.deinit();
@@ -146,6 +226,37 @@ test "zig_zon_dep_sync refuses url schemes zig fetch should not be given" {
         try fixture.runner.verify();
         try fixture.workspace.verify();
     }
+}
+
+test "zig_zon_dep_sync refuses a file url declared in build.zig.zon" {
+    const local_manifest =
+        \\.{
+        \\    .name = .fixture,
+        \\    .version = "0.1.0",
+        \\    .dependencies = .{
+        \\        .alpha = .{
+        \\            .url = "file:///tmp/outside/secret.tar.gz",
+        \\            .hash = "oldhash",
+        \\        },
+        \\    },
+        \\}
+        \\
+    ;
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.workspace.expectRead(.{ .path = "build.zig.zon", .max_bytes = 2 * 1024 * 1024, .provenance = "zig_zon_dep_sync" }, local_manifest);
+
+    var args_tree = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"dependency\":\"alpha\",\"apply\":true}", .{});
+    defer args_tree.deinit();
+
+    var app = workflows.App.init(fixture.context(), std.testing.allocator);
+    const result = try workflows.zigZonDepSync(&app, std.testing.allocator, args_tree.value);
+    defer deinitResult(std.testing.allocator, result);
+    try std.testing.expect(result.is_error);
+    try std.testing.expectEqualStrings("url", result.value.object.get("field").?.string);
+    // Nothing was spawned and nothing was written.
+    try fixture.runner.verify();
+    try fixture.workspace.verify();
 }
 
 test "zig_pkg_search returns structured unavailable provider state" {

@@ -286,6 +286,11 @@ test "zig_zon_dep_sync success payload conforms with a stubbed zig fetch" {
     try std.testing.expectEqual(@as(usize, 1), stub.calls);
     try std.testing.expectEqualStrings("zig_zon_dep_sync", result.structuredContent.?.object.get("kind").?.string);
     try std.testing.expectEqual(true, result.structuredContent.?.object.get("applied").?.bool);
+    // The bare hash zig fetch printed now replaces the old one on disk.
+    const zon_after = try fixture.tmp.dir.readFileAlloc(std.testing.io, "ws/build.zig.zon", allocator, .limited(1 << 20));
+    defer allocator.free(zon_after);
+    try std.testing.expect(std.mem.indexOf(u8, zon_after, ".hash = \"remote-1.1.0-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\",") != null);
+    try std.testing.expect(std.mem.indexOf(u8, zon_after, "remote-1.0.0-AAAA") == null);
     try expectCaseOutcome(manifest.entryFor(.zig_zon_dep_sync).meta, .{ .id = .zig_zon_dep_sync, .args = "stubbed" }, result);
 }
 
@@ -393,11 +398,12 @@ const FetchStub = struct {
         return .{ .ptr = self, .vtable = &.{ .run = run } };
     }
 
-    /// Returns a borrowed hash line; nothing is owned by the caller.
+    /// Returns the bare hash line `zig fetch` prints on Zig 0.16; nothing is
+    /// owned by the caller.
     fn run(ptr: *anyopaque, _: std.mem.Allocator, _: ports.CommandRequest) ports.PortError!ports.CommandResult {
         const self: *FetchStub = @ptrCast(@alignCast(ptr));
         self.calls += 1;
-        return .{ .stdout = "hash: remote-1.1.0-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n" };
+        return .{ .stdout = "remote-1.1.0-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n" };
     }
 };
 

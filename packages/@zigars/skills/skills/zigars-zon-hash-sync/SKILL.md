@@ -22,8 +22,10 @@ steward.
 3. Call `zig_zon_dep_sync` with `apply: false` and the `dependency` name (plus
    `url` to override the declared one). The preview runs nothing: read
    `current_manifest_entry`, `url`, and `planned_fetch_command`, the exact
-   `zig fetch` argv that apply would run. Only `https://`, `http://`,
-   `git+https://`, and `file://` URLs are accepted.
+   `zig fetch` argv that apply would run. Only `https://`, `http://`, and
+   `git+https://` URLs are accepted; `file://` URLs and bare paths are refused
+   because `zig fetch` would read them from outside the workspace. Use a
+   `.path` dependency for a local package.
 4. Cross-check the URL against the intended source before applying; apply
    makes a network request to it and writes the global package cache.
 5. Apply with `apply: true` (and `expected_preimage_sha256` to pin the manifest

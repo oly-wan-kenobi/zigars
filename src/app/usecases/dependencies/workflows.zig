@@ -73,14 +73,15 @@ pub fn zigZonDepSync(a: *App, allocator: std.mem.Allocator, args: ?std.json.Valu
     const url = if (support.argString(args, "url")) |override| override else if (entry.url) |field| field.value else return dependencyFailure(allocator, "zig_zon_dep_sync", "missing_url", "The selected dependency does not have a URL and cannot be synced with zig fetch.", dependency);
 
     // `zig fetch` takes the URL as a positional operand. A value starting with
-    // `-` would be parsed as a flag, and a schemeless value is read as a host
-    // path, so both are refused (with any other unsupported scheme) before
-    // anything is spawned.
+    // `-` would be parsed as a flag, and a schemeless value or a file:// URL is
+    // read from anywhere on the host and extracted into the workspace, so all
+    // of them are refused (with any other unsupported scheme) before anything
+    // is spawned. This applies to the manifest's own URL as well as an override.
     if (zon.checkFetchUrl(url)) |rejection| return support.invalidArgumentResult(
         allocator,
         "zig_zon_dep_sync",
         "url",
-        "https://, http://, git+https://, or file:// URL that does not start with '-'",
+        "https://, http://, or git+https:// URL that does not start with '-'",
         url,
         rejection.message(),
     );
@@ -94,7 +95,9 @@ pub fn zigZonDepSync(a: *App, allocator: std.mem.Allocator, args: ?std.json.Valu
     const command_result = support.runCommand(allocator, a, &argv, timeout_ms) catch |err| return dependencyError(allocator, "zig_zon_dep_sync", "zig_fetch", err);
     defer command_result.deinit(allocator);
 
-    const fetched_hash = extractFetchedHash(command_result.stdout) orelse extractFetchedHash(command_result.stderr);
+    // Zig 0.14+ prints only the bare package hash on stdout; the parser also
+    // accepts the older labelled forms. Anything else yields no hash.
+    const fetched_hash = zon.fetchedHashFromOutput(command_result.stdout, command_result.stderr);
     // Only rewrite the hash when fetch both succeeded and yielded a hash; a
     // failed or hash-less fetch returns a no-mutation failure result instead of
     // writing an unverified value into build.zig.zon.
@@ -395,26 +398,6 @@ fn expectedPreimages(allocator: std.mem.Allocator, args: ?std.json.Value, file: 
     return out;
 }
 
-/// Scans `zig fetch` output for the package hash, accepting both the bare
-/// `hash: <value>` stdout form and a `.hash = "<value>"` manifest-style line.
-/// Returns a borrowed slice into `text`, or null when no hash line is present.
-fn extractFetchedHash(text: []const u8) ?[]const u8 {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |line| {
-        const trimmed = std.mem.trim(u8, line, " \t\r\n");
-        if (std.mem.startsWith(u8, trimmed, "hash:")) {
-            return std.mem.trim(u8, trimmed["hash:".len..], " \t\r\n");
-        }
-        if (std.mem.startsWith(u8, trimmed, ".hash = \"")) {
-            const start = ".hash = \"".len;
-            const end = std.mem.indexOfScalarPos(u8, trimmed, start, '"') orelse continue;
-            return trimmed[start..end];
-        }
-    }
-    return null;
-}
-
 /// Returns the zig_zon_dep_sync preview. A preview runs nothing: it reports
 /// the exact `zig fetch` argv that apply=true would run, says that apply makes
 /// a network request, and leaves build.zig.zon unchanged. The new hash, and
@@ -489,9 +472,15 @@ fn syncCommandFailure(
     if (fetched_hash) |hash| try obj.put(scratch, "fetched_hash", .{ .string = hash }) else try obj.put(scratch, "fetched_hash", .null);
     try obj.put(scratch, "fetch_command", try commandEvidenceValue(scratch, a.context.workspace.root, argv, timeout_ms, command_result));
     try obj.put(scratch, "applied", .{ .bool = false });
-    try obj.put(scratch, "requires_apply", .{ .bool = true });
+    // apply=true was already passed; repeating it cannot help until the fetch
+    // itself succeeds, so the result does not ask for apply again.
+    try obj.put(scratch, "requires_apply", .{ .bool = false });
     try support.putElicitationUnavailable(scratch, &obj, dependency_elicitation_reason);
-    try obj.put(scratch, "resolution", .{ .string = "Run the exact fetch command manually or retry after confirming the URL and network access; no source was changed." });
+    const resolution = if (command_result.succeeded())
+        "zig fetch exited 0 but its output held no package hash zigars recognizes; no source was changed. Check fetch_command.stdout and set the hash in build.zig.zon by hand if it is correct."
+    else
+        "Run the exact fetch command manually or retry after confirming the URL and network access; no source was changed.";
+    try obj.put(scratch, "resolution", .{ .string = resolution });
     return support.structured(allocator, .{ .object = obj });
 }
 
