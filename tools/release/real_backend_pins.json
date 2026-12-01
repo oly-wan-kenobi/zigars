@@ -5,7 +5,118 @@
   "cache_root": ".zigars-cache/real-backends",
   "bin_dir": ".zigars-cache/real-backends/bin",
   "required_zig_version": "0.16.0",
+  "required_zig_version_scope": "Zig used for the zflame and diff-folded source builds only; the ZLS and zwanzig entries are prebuilt release assets and need no Zig to install. zigars itself builds with Zig 0.17.1.",
   "backends": [
+    {
+      "name": "zls-0.17.0",
+      "claim_name": "zls",
+      "kind": "github_release_asset",
+      "role": "current",
+      "repository_url": "https://github.com/zigtools/zls",
+      "release_url": "https://github.com/zigtools/zls/releases/tag/0.17.0",
+      "version": "0.17.0",
+      "tag": "0.17.0",
+      "commit": "542462c4ddf045493fa9ca028ee6bc3f38b2754a",
+      "zig_compatibility": "Zig 0.17.x (ZLS 0.17.0 requires Zig >= 0.17.0)",
+      "notes": "Default release-validation ZLS; setup also copies it to .zigars-cache/real-backends/bin/zls (ZIGARS_ZLS_PATH).",
+      "expected_output_binary_path": ".zigars-cache/real-backends/bin/zls-0.17.0",
+      "probe": {
+        "version": ["{binary}", "--version"]
+      },
+      "platform_support": [
+        {
+          "platform": "linux-x86_64",
+          "setup_supported": true,
+          "archive_url": "https://github.com/zigtools/zls/releases/download/0.17.0/zls-x86_64-linux.tar.xz",
+          "archive_sha256": "dfa4514e1868803fdf2ae56832c88b9d400094d70ea6bb136b57bcc91af10258",
+          "binary_in_archive": "zls"
+        },
+        {
+          "platform": "linux-aarch64",
+          "setup_supported": true,
+          "archive_url": "https://github.com/zigtools/zls/releases/download/0.17.0/zls-aarch64-linux.tar.xz",
+          "archive_sha256": "0d314f3cab30da770328e1b8c84ab89bb308e56dbc26a85ac82429ff02b44873",
+          "binary_in_archive": "zls"
+        },
+        {
+          "platform": "macos-x86_64",
+          "setup_supported": true,
+          "archive_url": "https://github.com/zigtools/zls/releases/download/0.17.0/zls-x86_64-macos.tar.xz",
+          "archive_sha256": "0801481ebf0027620db6729968c069401c7b80f376d35f9f91f480d72c393523",
+          "binary_in_archive": "zls"
+        },
+        {
+          "platform": "macos-aarch64",
+          "setup_supported": true,
+          "archive_url": "https://github.com/zigtools/zls/releases/download/0.17.0/zls-aarch64-macos.tar.xz",
+          "archive_sha256": "2e451358b4f7e2d4b1fccb65db177dbb321c5a98e95f67e09aa72d6ecfb39d20",
+          "binary_in_archive": "zls"
+        },
+        {
+          "platform": "windows-x86_64",
+          "setup_supported": false,
+          "archive_url": "https://github.com/zigtools/zls/releases/download/0.17.0/zls-x86_64-windows.zip",
+          "archive_sha256": "b0e557b13032322f530a818ea4eb899a51a2e738808397a8cf3868fd56b73972",
+          "binary_in_archive": "zls.exe"
+        }
+      ],
+      "patches": []
+    },
+    {
+      "name": "zls-0.16.1",
+      "claim_name": "zls",
+      "kind": "github_release_asset",
+      "role": "support_window",
+      "repository_url": "https://github.com/zigtools/zls",
+      "release_url": "https://github.com/zigtools/zls/releases/tag/0.16.1",
+      "version": "0.16.1",
+      "tag": "0.16.1",
+      "commit": "5c1823267369bb358bdad8c5b9a3249e131ab494",
+      "zig_compatibility": "Zig 0.16.x",
+      "notes": "Support-window ZLS for Zig 0.16 projects (ZIGARS_ZLS_SUPPORT_WINDOW_PATH); the ZLS Conformance support-window lane drives it from a Zig 0.17.1-built zigars.",
+      "expected_output_binary_path": ".zigars-cache/real-backends/bin/zls-0.16.1",
+      "probe": {
+        "version": ["{binary}", "--version"]
+      },
+      "platform_support": [
+        {
+          "platform": "linux-x86_64",
+          "setup_supported": true,
+          "archive_url": "https://github.com/zigtools/zls/releases/download/0.16.1/zls-x86_64-linux.tar.xz",
+          "archive_sha256": "7f3f993d61134b7db0d2f26f5e4a9e20d20c96521bae11d667ff78bbca97e357",
+          "binary_in_archive": "zls"
+        },
+        {
+          "platform": "linux-aarch64",
+          "setup_supported": true,
+          "archive_url": "https://github.com/zigtools/zls/releases/download/0.16.1/zls-aarch64-linux.tar.xz",
+          "archive_sha256": "6d2f2de1dd4c62b6f8ab2272aebdf701032a4789204a050f099543cfd152057a",
+          "binary_in_archive": "zls"
+        },
+        {
+          "platform": "macos-x86_64",
+          "setup_supported": true,
+          "archive_url": "https://github.com/zigtools/zls/releases/download/0.16.1/zls-x86_64-macos.tar.xz",
+          "archive_sha256": "996bd864095208728096ec5b879fffb7ec5c125df70793cfb151e2838cac8abb",
+          "binary_in_archive": "zls"
+        },
+        {
+          "platform": "macos-aarch64",
+          "setup_supported": true,
+          "archive_url": "https://github.com/zigtools/zls/releases/download/0.16.1/zls-aarch64-macos.tar.xz",
+          "archive_sha256": "777df2d16f5ca9d9d77ee2f10db47e90b474039f008bf735c0066cc70c498d91",
+          "binary_in_archive": "zls"
+        },
+        {
+          "platform": "windows-x86_64",
+          "setup_supported": false,
+          "archive_url": "https://github.com/zigtools/zls/releases/download/0.16.1/zls-x86_64-windows.zip",
+          "archive_sha256": "97fdd44fee0b63cece4e966795617a46f0b7a0ee41df69656a9d1204fabba6b9",
+          "binary_in_archive": "zls.exe"
+        }
+      ],
+      "patches": []
+    },
     {
       "name": "zwanzig",
       "claim_name": "zwanzig",

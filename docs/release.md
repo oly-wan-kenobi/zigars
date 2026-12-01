@@ -228,8 +228,10 @@ provide CPU architecture selectors.
    `release-readiness.json` records the intended `source_commit`,
    `source_tree_clean: true`, matching subreport commits, backend pin evidence
    when used, and a passed scenario matrix for every claimed backend. If only
-   ZLS is being refreshed, run the manual `ZLS Conformance` workflow and cite
-   that artifact.
+   ZLS is being refreshed, cite the `ZLS Conformance` workflow run for the
+   tagged commit (it runs on every push and can be dispatched manually): its
+   `current` lane covers Zig 0.17.1 with ZLS 0.17.0 and its `support-window`
+   lane covers a Zig 0.16.0 project with ZLS 0.16.1.
 8. Smoke-test MCPB installation in Claude Desktop on macOS, Windows, and Linux
    where those platforms will be claimed. If a platform cannot be tested before
    publication, state that explicitly in the release notes.
@@ -270,14 +272,17 @@ so the workflow skips that step there and the release notes must not claim
 provenance attestations. GitHub Actions are pinned to commit SHAs in the
 workflow; update the adjacent tag comments when bumping an action.
 
-The manual `Release Readiness`, `Backend Conformance`, and `ZLS Conformance`
-workflows expose an optional `setup_command` `workflow_dispatch` input that is
-interpolated directly into a `run:` step (arbitrary command execution by
-design). This is an accepted risk: those workflows are manual-dispatch only,
-runnable only by write-access actors, and execute under a `contents: read`
-token. The decision is to keep the input as-is (documented with an inline
-comment at each `Optional … setup` step). Do not connect this input to an
-untrusted trigger such as `pull_request`.
+The manual `Release Readiness` and `Backend Conformance` workflows expose an
+optional `setup_command` `workflow_dispatch` input that is interpolated directly
+into a `run:` step (arbitrary command execution by design). This is an accepted
+risk: those workflows are manual-dispatch only, runnable only by write-access
+actors, and execute under a `contents: read` token. The decision is to keep the
+input as-is (documented with an inline comment at each `Optional … setup`
+step). Do not connect this input to an untrusted trigger such as
+`pull_request`. The `ZLS Conformance` workflow has no `setup_command` input: it
+provisions only the repo-pinned, checksum-verified ZLS releases, which is why
+it can also run on `push` and `pull_request` under the same `contents: read`
+token.
 
 A workflow-published version is public only after the tag workflow finishes and
 the GitHub release contains all expected archives, `zigars-checksums.txt`, and

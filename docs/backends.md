@@ -10,10 +10,12 @@ not a generic MCP failure.
 
 ## Compatibility Rules
 
-- Use a Zig toolchain that matches this repository's supported Zig version. The
-  build and CI gates currently use Zig `0.17.1`.
-- Keep ZLS on the same Zig release line as `zig`. A mismatched ZLS can start but
-  fail later on syntax, builtin, or standard-library changes.
+- zigars builds with Zig `0.17.1` (build.zig.zon declares
+  `minimum_zig_version = "0.17.0"`), and the build and CI gates use it. At
+  runtime it drives projects on Zig `0.16.x` and `0.17.x`; see
+  [Zig and ZLS release lines](#zig-and-zls-release-lines).
+- Keep ZLS on the same Zig release line as the project `zig`. A mismatched ZLS
+  can start but fail later on syntax, builtin, or standard-library changes.
 - Treat ZLint, zwanzig, zflame, diff-folded, Samply, Tracy, LLDB, heaptrack,
   Valgrind, AFL++, LLVM binary tools, QEMU, flash tools, and platform profilers
   as workspace-local tooling dependencies. Pin them in the project's package
@@ -26,6 +28,26 @@ not a generic MCP failure.
   `afl_path`, `objdump_path`, `dwarfdump_path`, `symbolizer_path`,
   `qemu_path`, `zvm_path`, and `flash_tool`) can only repeat the configured
   choice. See [Per-call backends](#per-call-backends).
+
+## Zig And ZLS Release Lines
+
+ZLS tracks Zig by major.minor release: ZLS `0.17.x` pairs with Zig `0.17.x`
+and ZLS `0.16.x` with Zig `0.16.x` (ZLS `0.17.0` refuses Zig older than
+`0.17.0`). zigars is built with Zig `0.17.1`, but the Zig it drives is whatever
+`--zig-path` names, so one zigars binary serves both release lines:
+
+| Project Zig | ZLS | Validated in zigars CI |
+|---|---|---|
+| `0.17.x` | `0.17.x` | Zig `0.17.1` with ZLS `0.17.0` (`current` lane) |
+| `0.16.x` | `0.16.x` | Zig `0.16.0` with ZLS `0.16.1` (`support-window` lane) |
+
+zigars sends an absolute `--zig-path` to ZLS as `initializationOptions`
+`zig_exe_path`, so ZLS resolves the standard library and build runner with the
+project toolchain instead of the first `zig` on its `PATH`. A bare `zig` is left
+to ZLS's own `PATH` lookup. `zig_zls_match_check` reports `status`, the expected
+ZLS line, and the validated ZLS release for the configured Zig under `pairing`;
+`zig_toolchain_resolve` adds an issue and `zls_pairing_status: "mismatch"` when
+the active ZLS is on another release line.
 
 ## Version Pinning And Optional CI
 
@@ -51,34 +73,47 @@ There are two supported ways to provide optional backend paths:
   in this repository to provision the optional release-validation backends under
   `.zigars-cache/real-backends/bin`. The pins live in
   `tools/release/real_backend_pins.json` and are intended for citable zigars release
-  evidence, not for normal CI.
+  evidence; the default `CI` workflow does not use them, while the `ZLS
+  Conformance` workflow uses the pinned ZLS releases on every push and pull
+  request.
 
-The repo-pinned setup currently provisions zwanzig `v0.11.0` from release
-assets and builds zflame plus diff-folded from zflame `v0.0.2` commit
+The repo-pinned setup downloads ZLS `0.17.0` (tag `0.17.0`, commit
+`542462c4ddf045493fa9ca028ee6bc3f38b2754a`) and ZLS `0.16.1` (tag `0.16.1`,
+commit `5c1823267369bb358bdad8c5b9a3249e131ab494`) GitHub release assets and
+verifies each archive's SHA-256 before installing `bin/zls-0.17.0`,
+`bin/zls-0.16.1`, and `bin/zls` (a copy of ZLS `0.17.0`). It also provisions
+zwanzig `v0.11.0` from release assets and builds zflame plus diff-folded from
+zflame `v0.0.2` commit
 `4bb890d891390519bf3eec0ce1d08b8175a175ab`. The zflame source build applies
 `tools/release/backend-patches/zflame-pin-zbench-archive.patch`, which replaces a
 moving zBench `main` archive URL with the `v0.13.0` tag archive that matches
 the upstream-declared Zig package hash. The setup script verifies the zflame
 commit and patch checksum before building, and fails if the patch no longer
-applies. The Bash setup path currently supports macOS arm64 and Linux x86_64;
-the manifest records other upstream assets when they exist.
+applies. The Bash setup path supports Linux x86_64/arm64 and macOS x86_64/arm64
+for ZLS and macOS arm64 plus Linux x86_64 for zwanzig and the zflame suite; the
+manifest records other upstream assets when they exist.
 
-Run the pinned optional backend setup with Zig `0.16.0` available. The pinned
-zflame sources have not moved to Zig 0.17, so point `ZIGARS_BACKEND_ZIG_PATH`
-at a Zig `0.16.0` binary when `zig` on `PATH` is the newer toolchain zigars
-builds with (the script falls back to `ZIGARS_ZIG_PATH`, then `zig`):
+The zflame source build needs Zig `0.16.0`: the pinned zflame sources have not
+moved to Zig 0.17, so point `ZIGARS_BACKEND_ZIG_PATH` at a Zig `0.16.0` binary
+when `zig` on `PATH` is the Zig `0.17.1` toolchain zigars builds with (the
+script falls back to `ZIGARS_ZIG_PATH`, then `zig`). `--zls-only` provisions
+just the two pinned ZLS releases and needs no Zig:
 
 ```sh
 ZIGARS_BACKEND_ZIG_PATH=/path/to/zig-0.16.0/zig bash .github/scripts/setup-real-backends.sh
 . .zigars-cache/real-backends/env.sh
+
+bash .github/scripts/setup-real-backends.sh --zls-only
 ```
 
 The script writes `env.sh`, `checksums.sha256`, and a copy of
 `real_backend_pins.json` under `.zigars-cache/real-backends/`. `env.sh` exports
-`ZIGARS_ZWANZIG_PATH`, `ZIGARS_ZFLAME_PATH`, and `ZIGARS_DIFF_FOLDED_PATH` for the
-manual release-readiness flow. Zig, ZLS, and ZLint remain explicit toolchain
-inputs: set `ZIGARS_ZIG_PATH`, `ZIGARS_ZLS_PATH`, and `ZIGARS_ZLINT_PATH` to the
-binaries being validated when the release intends to claim them. Normal CI must
+`ZIGARS_ZLS_PATH` (ZLS `0.17.0`) and `ZIGARS_ZLS_SUPPORT_WINDOW_PATH` (ZLS
+`0.16.1`), plus `ZIGARS_ZWANZIG_PATH`, `ZIGARS_ZFLAME_PATH`, and
+`ZIGARS_DIFF_FOLDED_PATH` without `--zls-only`, for the manual
+release-readiness flow. Zig and ZLint remain explicit toolchain inputs: set
+`ZIGARS_ZIG_PATH` and `ZIGARS_ZLINT_PATH` to the binaries being validated when
+the release intends to claim them. Normal CI must
 remain optional-backend-free unless a workflow intentionally opts into this
 setup.
 
@@ -115,10 +150,29 @@ non-default paths with `ZIGARS_ZLS_PATH`,
 the `zigars-backend-conformance` artifact. Set `ZIGARS_CONFORMANCE_REPORT_DIR` to
 choose a different output directory.
 
-Run the manual `ZLS Conformance` workflow when only the ZLS-backed tool surface
-needs a fresh release artifact. It starts zigars with a real ZLS binary and
-exercises document open, document symbols, hover, diagnostics, formatting,
-rename preview, and workspace symbols against a disposable Zig workspace.
+The `ZLS Conformance` workflow runs on every push to `main`, every pull
+request, and manual dispatch, and is the artifact to cite when only the
+ZLS-backed tool surface needs fresh release evidence. It provisions the pinned
+ZLS releases with `setup-real-backends.sh --zls-only`, builds zigars with Zig
+`0.17.1`, and runs two lanes: `current` (project Zig `0.17.1`, ZLS `0.17.0`)
+and `support-window` (project Zig `0.16.0` through `ZIGARS_ZIG_PATH`, ZLS
+`0.16.1`). Each lane starts zigars with the real ZLS binary and exercises
+document open, document symbols, hover, diagnostics, formatting, rename
+preview, workspace symbols, and `zig_zls_match_check` against a disposable Zig
+workspace. The script refuses a ZLS that is not on the project Zig's release
+line (override with `ZIGARS_ALLOW_UNPAIRED_ZLS=1`), checks
+`ZIGARS_EXPECTED_ZIG_VERSION` and `ZIGARS_EXPECTED_ZLS_VERSION` when set, and
+records the lane, versions, and the `zig` that built zigars under `toolchain`
+in `report.json`. Run one lane locally with:
+
+```sh
+bash .github/scripts/setup-real-backends.sh --zls-only
+ZIGARS_ZLS_PATH=.zigars-cache/real-backends/bin/zls-0.17.0 \
+  bash .github/scripts/real-zls-conformance.sh
+ZIGARS_ZIG_PATH=/path/to/zig-0.16.0/zig \
+ZIGARS_ZLS_PATH=.zigars-cache/real-backends/bin/zls-0.16.1 \
+  bash .github/scripts/real-zls-conformance.sh
+```
 
 ## Packaged Setup Catalog
 
@@ -275,8 +329,12 @@ Common setup paths:
 
 - Homebrew: `brew install zls` installs a `zls` binary and tracks the Zig
   dependency for the formula.
-- mise: install Zig and ZLS separately, for example `mise use -g zig@0.16.0`
-  and `mise use -g zls@0.16.0` when both are available in the mise registry.
+- mise: install Zig and ZLS separately, for example `mise use -g zig@0.17.1`
+  and `mise use -g zls@0.17.0` (or `zig@0.16.0` with `zls@0.16.1` for a Zig
+  0.16 project) when both are available in the mise registry.
+- Pinned release assets: `bash .github/scripts/setup-real-backends.sh
+  --zls-only` downloads the checksum-verified ZLS `0.17.0` and `0.16.1`
+  releases that zigars CI uses.
 - Source or release archive: follow the ZLS repository's release/build
   instructions, then point zigars at the resulting `zls` executable.
 

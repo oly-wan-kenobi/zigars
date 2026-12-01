@@ -1,29 +1,55 @@
 name: ZLS Conformance
 
+# Real-ZLS conformance against the repo-pinned ZLS releases in
+# tools/release/real_backend_pins.json, provisioned by
+# .github/scripts/setup-real-backends.sh --zls-only (download + SHA-256 check).
+# Every lane builds zigars with Zig 0.17.1. The support-window lane then drives
+# a Zig 0.16.0 project toolchain with ZLS 0.16.1, because projects on Zig 0.16
+# remain supported. ZLS tracks Zig by major.minor, so each lane pairs a ZLS
+# release with the project Zig on the same line.
+
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
-    inputs:
-      setup_command:
-        description: "Optional shell command that installs or activates a real ZLS binary."
-        required: false
-        default: ""
-      zls_path:
-        description: "Path or command name for zls."
-        required: false
-        default: "zls"
 
 permissions:
   contents: read
 
 jobs:
   zls-conformance:
-    name: Real ZLS release gate
+    name: Real ZLS ${{ matrix.zls }} with Zig ${{ matrix.project_zig }} (${{ matrix.lane }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: current
+            project_zig: 0.17.1
+            zls: 0.17.0
+          - lane: support-window
+            project_zig: 0.16.0
+            zls: 0.16.1
 
     steps:
       - name: Checkout
         # actions/checkout@v4
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+
+      - name: Setup project Zig ${{ matrix.project_zig }}
+        # The support-window project toolchain. zigars itself is built with
+        # the Zig 0.17.1 toolchain set up next, which is first on PATH after it.
+        if: ${{ matrix.project_zig != '0.17.1' }}
+        # mlugg/setup-zig@v2
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: ${{ matrix.project_zig }}
+          use-cache: false
+
+      - name: Record project Zig path
+        if: ${{ matrix.project_zig != '0.17.1' }}
+        run: printf 'ZIGARS_ZIG_PATH=%s\n' "$(command -v zig)" >>"$GITHUB_ENV"
 
       - name: Setup Zig
         # mlugg/setup-zig@v2
@@ -31,19 +57,16 @@ jobs:
         with:
           version: 0.17.1
 
-      - name: Optional ZLS setup
-        # Accepted risk: this interpolates a manual workflow_dispatch input into
-        # run:, i.e. arbitrary command execution by design. Bounded — manual
-        # dispatch only, restricted to write-access actors, under a
-        # contents: read token. Left as-is intentionally; do not wire untrusted
-        # (e.g. pull_request) triggers into this input.
-        if: ${{ inputs.setup_command != '' }}
-        run: ${{ inputs.setup_command }}
+      - name: Provision pinned ZLS releases
+        run: bash .github/scripts/setup-real-backends.sh --zls-only
 
       - name: Run real ZLS conformance
         env:
-          ZIGARS_ZLS_CONFORMANCE_REPORT_DIR: zls-conformance
-          ZIGARS_ZLS_PATH: ${{ inputs.zls_path }}
+          ZIGARS_ZLS_CONFORMANCE_REPORT_DIR: zls-conformance-${{ matrix.lane }}
+          ZIGARS_ZLS_CONFORMANCE_LANE: ${{ matrix.lane }}
+          ZIGARS_ZLS_PATH: .zigars-cache/real-backends/bin/zls-${{ matrix.zls }}
+          ZIGARS_EXPECTED_ZIG_VERSION: ${{ matrix.project_zig }}
+          ZIGARS_EXPECTED_ZLS_VERSION: ${{ matrix.zls }}
         run: bash .github/scripts/real-zls-conformance.sh
 
       - name: Upload ZLS conformance evidence
@@ -51,5 +74,5 @@ jobs:
         # actions/upload-artifact@v4
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: zigars-zls-conformance
-          path: zls-conformance
+          name: zigars-zls-conformance-${{ matrix.lane }}
+          path: zls-conformance-${{ matrix.lane }}
