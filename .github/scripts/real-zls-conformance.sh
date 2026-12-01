@@ -281,12 +281,16 @@ requests = [
 ]
 
 stdin = "\n".join(json.dumps(item, separators=(",", ":")) for item in requests) + "\n"
+# The scenarios call tools outside the default `core` profile
+# (zig_zls_match_check), so register every tool.
 argv = [
     os.environ["ZIGARS_BINARY"],
     "--workspace",
     str(workspace),
     "--transport",
     "stdio",
+    "--profile",
+    "full",
     "--zig-path",
     os.environ["ZIGARS_ZIG_PATH"],
     "--zls-path",

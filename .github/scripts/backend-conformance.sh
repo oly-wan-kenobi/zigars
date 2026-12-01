@@ -668,12 +668,16 @@ add_tool_scenario(
 
 stdin = "\n".join(json.dumps(item, separators=(",", ":")) for item in requests) + "\n"
 expected_ids = {item["id"] for item in requests if "id" in item}
+# The lint, zwanzig, and flamegraph tools are outside the default `core`
+# profile, so register every tool.
 argv = [
     os.environ["ZIGARS_BINARY"],
     "--workspace",
     str(workspace),
     "--transport",
     "stdio",
+    "--profile",
+    "full",
     "--zig-path",
     os.environ["ZIGARS_ZIG_PATH"],
     "--zls-path",
