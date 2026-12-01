@@ -116,6 +116,7 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
         .io = runtime.io,
         .workspace_root = runtime.workspace.root,
         .zls_path = runtime.config.zls_path,
+        .zig_path = runtime.config.zig_path,
         .zls_timeout_ms = runtime.config.zls_timeout_ms,
         .logger = runtime.logger,
         .observability = &runtime.observability,

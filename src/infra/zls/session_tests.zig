@@ -250,3 +250,12 @@ test "restart stops respawning after the consecutive-failure budget is exhausted
     try testing.expectError(error.ZlsRestartLimitReached, restart(&state, slots, config));
     try testing.expectEqualStrings("restart limit reached", state.status);
 }
+
+test "zlsZigExePath forwards only absolute configured Zig paths to ZLS" {
+    const absolute = if (@import("builtin").os.tag == .windows) "C:\\zig\\0.16.0\\zig.exe" else "/opt/zig/0.16.0/zig";
+    try testing.expectEqualStrings(absolute, session.zlsZigExePath(absolute).?);
+    try testing.expect(session.zlsZigExePath(null) == null);
+    try testing.expect(session.zlsZigExePath("") == null);
+    try testing.expect(session.zlsZigExePath("zig") == null);
+    try testing.expect(session.zlsZigExePath("tools/zig/zig") == null);
+}

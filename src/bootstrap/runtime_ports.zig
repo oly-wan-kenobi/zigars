@@ -106,6 +106,7 @@ pub const RuntimePorts = struct {
                     .io = app.io,
                     .workspace_root = app.workspace.root,
                     .zls_path = app.config.zls_path,
+                    .zig_path = app.config.zig_path,
                     .zls_timeout_ms = app.config.zls_timeout_ms,
                     .logger = app.logger,
                     .observability = &app.observability,

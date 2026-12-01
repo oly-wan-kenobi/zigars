@@ -50,6 +50,11 @@ pub const Config = struct {
     io: Io,
     workspace_root: []const u8,
     zls_path: []const u8,
+    /// The configured Zig executable. When absolute it is sent to ZLS as
+    /// `initializationOptions.zig_exe_path`, so ZLS uses the project
+    /// toolchain instead of the first `zig` on PATH (which matters when a
+    /// zigars binary drives a project on another Zig release line).
+    zig_path: ?[]const u8 = null,
     zls_timeout_ms: i64,
     logger: logging.Logger = .disabled(),
     observability: ?*observability.State = null,
@@ -99,6 +104,15 @@ pub fn clear(state: *State) void {
     state.documents = null;
 }
 
+/// Returns the Zig executable to hand ZLS as `zig_exe_path`: the configured
+/// path when it is absolute, else null. ZLS rejects relative `zig_exe_path`
+/// values, and a bare `zig` resolves through the same PATH either way.
+pub fn zlsZigExePath(zig_path: ?[]const u8) ?[]const u8 {
+    const path = zig_path orelse return null;
+    if (path.len == 0 or !fs.path.isAbsolute(path)) return null;
+    return path;
+}
+
 /// Starts a fresh ZLS session: spawns the process, connects the LSP client, and
 /// creates or replays document state. On error, slots are restored to null.
 /// If a DocumentState already exists in its slot, reopenAll is called after connect
@@ -130,7 +144,9 @@ pub fn start(state: *State, slots: Slots, config: Config) !void {
 
     const workspace_uri = try uri_util.pathToUri(config.allocator, config.workspace_root);
     defer config.allocator.free(workspace_uri);
-    const response = try required_slots.client.*.?.initialize(config.allocator, workspace_uri);
+    const response = try required_slots.client.*.?.initializeWithOptions(config.allocator, workspace_uri, .{
+        .zig_exe_path = zlsZigExePath(config.zig_path),
+    });
     defer config.allocator.free(response);
     // Dupe into a local first so a dupe OOM cannot leave initialize_response
     // pointing at already-freed memory (state.deinit would then double-free it).

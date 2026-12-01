@@ -284,3 +284,25 @@ test "LspClient fake ZLS hover and diagnostics roundtrip" {
     try client.shutdown();
     fake_thread.join();
 }
+
+test "initialize request omits initializationOptions unless a zig_exe_path is set" {
+    const alloc = std.testing.allocator;
+    const plain = try client_mod.buildInitializeMessage(alloc, 7, "file:///tmp/quote\"slash\\root", .{});
+    defer alloc.free(plain);
+    const parsed_plain = try std.json.parseFromSlice(std.json.Value, alloc, plain, .{});
+    defer parsed_plain.deinit();
+    const plain_params = parsed_plain.value.object.get("params").?.object;
+    try std.testing.expectEqual(@as(i64, 7), parsed_plain.value.object.get("id").?.integer);
+    try std.testing.expectEqualStrings("initialize", parsed_plain.value.object.get("method").?.string);
+    try std.testing.expectEqualStrings("file:///tmp/quote\"slash\\root", plain_params.get("rootUri").?.string);
+    try std.testing.expect(plain_params.get("capabilities").?.object.get("textDocument") != null);
+    try std.testing.expect(plain_params.get("initializationOptions") == null);
+
+    const with_zig = try client_mod.buildInitializeMessage(alloc, 8, "file:///workspace", .{ .zig_exe_path = "C:\\zig 0.16\\\"zig\".exe\n" });
+    defer alloc.free(with_zig);
+    const parsed_zig = try std.json.parseFromSlice(std.json.Value, alloc, with_zig, .{});
+    defer parsed_zig.deinit();
+    const options = parsed_zig.value.object.get("params").?.object.get("initializationOptions").?.object;
+    try std.testing.expectEqualStrings("C:\\zig 0.16\\\"zig\".exe\n", options.get("zig_exe_path").?.string);
+    try std.testing.expectEqual(@as(usize, 1), options.count());
+}
