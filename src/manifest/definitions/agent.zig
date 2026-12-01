@@ -20,13 +20,20 @@ pub const zigars_context_pack = tool(.{
     .group = .agent_workflows,
     .plan = .{ .pure_analysis = "Agent-orientation snapshot; reads workspace files and manifest metadata without executing tools." },
 });
-/// Route a Zig development goal to the next deterministic zigars tool calls.
+/// Route a Zig development goal to zigars tools: keyword-routed next steps
+/// (mode=route), ranked manifest capability matches (mode=match), or an
+/// ordered tool sequence with stop conditions (mode=sequence).
 pub const zigars_next_action = tool(.{
-    .description = "Route a Zig development goal to the next deterministic zigars tool calls.",
-    .input_schema = schema(&.{ .{ "goal", "string", true }, .{ "changed_files", "string", false }, .{ "last_error", "string", false } }),
+    .description = "Route a Zig development goal (task, error, or diff text) to zigars tools without executing them. mode=route (default) returns the next deterministic tool steps from goal keywords, changed_files, and last_error; mode=match ranks registered tools by manifest descriptions, groups, keywords, risk, and confidence (limit); mode=sequence returns an ordered tool sequence with execution-risk markers and a stop condition.",
+    .input_schema = schemaWithHints(&.{ .{ "mode", "string", false }, .{ "goal", "string", true }, .{ "changed_files", "string", false }, .{ "last_error", "string", false }, .{ "limit", "integer", false } }, &.{
+        fieldHint("mode", .{ .description = "Routing: \"route\" (default) next tool steps; \"match\" ranked tool matches; \"sequence\" ordered tool sequence with stop condition.", .default_string = "route", .enum_values = &.{ "route", "match", "sequence" } }),
+        fieldHint("goal", .{ .description = "Task, failure, or diff text to route." }),
+        fieldHint("last_error", .{ .description = "mode=route: last error text; it steers routing toward compile-error tools." }),
+        fieldHint("limit", .{ .description = "mode=match: maximum ranked matches.", .default_int = 8 }),
+    }),
     .read_only = true,
     .group = .agent_workflows,
-    .plan = .{ .pure_analysis = "Goal router; returns deterministic next tool suggestions without executing tools." },
+    .plan = .{ .pure_analysis = "Goal router over manifest metadata; returns deterministic tool suggestions without executing tools." },
 });
 /// Return compact client-specific instructions for using zigars efficiently.
 pub const zigars_agent_guide = tool(.{

@@ -31,7 +31,7 @@
     {"intent": "summarize validation history", "prefer": "zigars_validation_history", "keywords": ["validation history", "flake history", "failure history", "recurring failures"]},
     {"intent": "prepare an agent handoff", "prefer": "zigars_session_snapshot", "keywords": ["handoff", "session snapshot", "resume work", "agent state"]},
     {"intent": "read project memory", "prefer": "zigars_project_memory, zigars_decision_record", "keywords": ["project memory", "decision record", "project notes", "apply gate"]},
-    {"intent": "match goals to zigars tools", "prefer": "zigars_capability_match, zigars_tool_sequence_plan", "keywords": ["capability match", "tool sequence", "tool routing", "workflow plan"]},
+    {"intent": "match goals to zigars tools", "prefer": "zigars_next_action", "keywords": ["capability match", "tool sequence", "tool routing", "workflow plan"]},
     {"intent": "check formatting without writing", "prefer": "zig_format_check", "keywords": ["fmt check", "zig fmt --check", "style check"]},
     {"intent": "understand compiler errors", "prefer": "zig_explain_errors", "keywords": ["compiler errors", "fix build", "diagnostics"]},
     {"intent": "group compiler errors by file", "prefer": "zig_compile_error_index", "keywords": ["compile error index", "diagnostics", "file errors"]},

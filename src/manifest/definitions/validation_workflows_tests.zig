@@ -11,8 +11,6 @@ const zigars_validation_history = subject.zigars_validation_history;
 const zigars_session_snapshot = subject.zigars_session_snapshot;
 const zigars_decision_record = subject.zigars_decision_record;
 const zigars_project_memory = subject.zigars_project_memory;
-const zigars_capability_match = subject.zigars_capability_match;
-const zigars_tool_sequence_plan = subject.zigars_tool_sequence_plan;
 
 test "validation workflow definitions expose validation metadata" {
     try @import("std").testing.expect(zigars_validation_plan.description.len > 0);

@@ -298,8 +298,6 @@ pub fn handlerFor(id: manifest.ToolId) HandlerRef {
         .zigars_session_snapshot => .{ .module = .validation_workflows, .name = "zigarsSessionSnapshot" },
         .zigars_decision_record => .{ .module = .validation_workflows, .name = "zigarsDecisionRecord" },
         .zigars_project_memory => .{ .module = .validation_workflows, .name = "zigarsProjectMemory" },
-        .zigars_capability_match => .{ .module = .validation_workflows, .name = "zigarsCapabilityMatch" },
-        .zigars_tool_sequence_plan => .{ .module = .validation_workflows, .name = "zigarsToolSequencePlan" },
         .zig_document_open => .{ .module = .edit_zls, .name = "zigDocumentOpen" },
         .zig_document_change => .{ .module = .edit_zls, .name = "zigDocumentChange" },
         .zig_document_close => .{ .module = .edit_zls, .name = "zigDocumentClose" },

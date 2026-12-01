@@ -30,8 +30,8 @@ pub fn run(allocator: std.mem.Allocator, io: Io, port: u16, expected: JsonValue,
     try assertToolPaths(allocator, io, port, 113, "zigars_decision_record", "{\"title\":\"Use apply gates\",\"decision\":\"Writes require apply=true\",\"apply\":false}", expected, "decision_record_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 114, "zigars_project_memory", "{\"include_builtins\":false,\"content\":\"{\\\"category\\\":\\\"architecture\\\",\\\"title\\\":\\\"Apply gates\\\",\\\"decision\\\":\\\"Writes need apply=true\\\"}\\n\",\"query\":\"apply\"}", expected, "project_notes_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 115, "zigars_project_memory", "{\"content\":\"{\\\"category\\\":\\\"architecture\\\",\\\"title\\\":\\\"Apply gates\\\",\\\"decision\\\":\\\"Writes need apply=true\\\"}\\n\",\"query\":\"apply\"}", expected, "project_memory_paths", scenario_count);
-    try assertToolPaths(allocator, io, port, 116, "zigars_capability_match", "{\"goal\":\"plan validation for changed tests\",\"limit\":3}", expected, "capability_match_paths", scenario_count);
-    try assertToolPaths(allocator, io, port, 117, "zigars_tool_sequence_plan", "{\"goal\":\"fix failing tests\",\"changed_files\":\"src/main.zig\"}", expected, "tool_sequence_plan_paths", scenario_count);
+    try assertToolPaths(allocator, io, port, 116, "zigars_next_action", "{\"mode\":\"match\",\"goal\":\"plan validation for changed tests\",\"limit\":3}", expected, "capability_match_paths", scenario_count);
+    try assertToolPaths(allocator, io, port, 117, "zigars_next_action", "{\"mode\":\"sequence\",\"goal\":\"fix failing tests\",\"changed_files\":\"src/main.zig\"}", expected, "tool_sequence_plan_paths", scenario_count);
 }
 
 /// Invokes `tool_name` via HTTP JSON-RPC and asserts every JSON path in the

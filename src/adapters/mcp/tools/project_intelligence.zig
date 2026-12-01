@@ -31,9 +31,20 @@ pub fn zigarsContextPack(allocator: std.mem.Allocator, context: app_context.Proj
 }
 
 /// Handles MCP `zigars_next_action` requests by delegating to app logic and shaping owned results/errors.
+/// mode=route (default) routes goal keywords to the next tool steps,
+/// mode=match ranks manifest tools for the goal, and mode=sequence returns an
+/// ordered tool sequence with a stop condition.
 pub fn zigarsNextAction(allocator: std.mem.Allocator, _: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    const goal = argString(args, "goal") orelse return mcp_errors.missingArgument(allocator, "zigars_next_action", "goal", "short task or failure description");
-    return structured(allocator, "zigars_next_action", "plan_next_action", pi.nextActionPlanValue(allocator, goal, argString(args, "changed_files"), argString(args, "last_error")));
+    const goal = argString(args, "goal") orelse return mcp_errors.missingArgument(allocator, "zigars_next_action", "goal", "short task, failure, or diff description");
+    const mode = argString(args, "mode") orelse "route";
+    if (std.mem.eql(u8, mode, "route")) return structured(allocator, "zigars_next_action", "plan_next_action", pi.nextActionPlanValue(allocator, goal, argString(args, "changed_files"), argString(args, "last_error")));
+    if (std.mem.eql(u8, mode, "match")) {
+        const entries = capabilityEntries(allocator) catch return error.OutOfMemory;
+        defer allocator.free(entries);
+        return structured(allocator, "zigars_next_action", "capability_match", pi.capabilityMatchValue(allocator, goal, @intCast(@max(1, argInt(args, "limit", 8))), entries));
+    }
+    if (std.mem.eql(u8, mode, "sequence")) return structured(allocator, "zigars_next_action", "sequence_plan", pi.toolSequencePlanValue(allocator, goal, argString(args, "changed_files")));
+    return mcp_errors.invalidArgument(allocator, "zigars_next_action", "mode", "one of route, match, sequence", mode, "Set mode to route (next tool steps), match (ranked tool matches), or sequence (ordered tool sequence), or omit it.");
 }
 
 /// Handles MCP `zigars_agent_guide` requests by delegating to app logic and shaping owned results/errors.
@@ -280,20 +291,6 @@ fn projectMemoryTool(allocator: std.mem.Allocator, context: app_context.ProjectI
         .include_builtins = include_builtins,
         .tool_name = tool_name,
     }));
-}
-
-/// Handles MCP `zigars_capability_match` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsCapabilityMatch(allocator: std.mem.Allocator, _: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    const goal = argString(args, "goal") orelse argString(args, "error") orelse argString(args, "diff") orelse return mcp_errors.missingArgument(allocator, "zigars_capability_match", "goal", "goal, error, or diff text");
-    const entries = capabilityEntries(allocator) catch return error.OutOfMemory;
-    defer allocator.free(entries);
-    return structured(allocator, "zigars_capability_match", "capability_match", pi.capabilityMatchValue(allocator, goal, @intCast(@max(1, argInt(args, "limit", 8))), entries));
-}
-
-/// Handles MCP `zigars_tool_sequence_plan` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsToolSequencePlan(allocator: std.mem.Allocator, _: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    const goal = argString(args, "goal") orelse argString(args, "error") orelse argString(args, "diff") orelse return mcp_errors.missingArgument(allocator, "zigars_tool_sequence_plan", "goal", "goal, error, or diff text");
-    return structured(allocator, "zigars_tool_sequence_plan", "sequence_plan", pi.toolSequencePlanValue(allocator, goal, argString(args, "changed_files")));
 }
 
 /// Parsed validation-plan arguments plus owned changed-path storage.

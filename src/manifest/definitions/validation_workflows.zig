@@ -121,21 +121,3 @@ pub const zigars_project_memory = tool(.{
     .group = .agent_workflows,
     .plan = .{ .pure_analysis = workflow_state },
 });
-
-/// Match a goal, error, or diff to zigars tools using manifest capabilities, confidence, risk, and alternatives.
-pub const zigars_capability_match = tool(.{
-    .description = "Match a goal, error, or diff to zigars tools using manifest capabilities, confidence, risk, and alternatives.",
-    .input_schema = schema(&.{ .{ "goal", "string", false }, .{ "error", "string", false }, .{ "diff", "string", false }, .{ "limit", "integer", false } }),
-    .read_only = true,
-    .group = .agent_workflows,
-    .plan = .{ .pure_analysis = "Reads the typed zigars manifest and returns ranked tool matches without executing tools." },
-});
-
-/// Plan a deterministic sequence of zigars tools for a goal, error, diff, or changed files, with stop conditions and execution-risk markers.
-pub const zigars_tool_sequence_plan = tool(.{
-    .description = "Plan a deterministic sequence of zigars tools for a goal, error, diff, or changed files, with stop conditions and execution-risk markers.",
-    .input_schema = schema(&.{ .{ "goal", "string", false }, .{ "error", "string", false }, .{ "diff", "string", false }, .{ "changed_files", "string", false } }),
-    .read_only = true,
-    .group = .agent_workflows,
-    .plan = .{ .pure_analysis = "Reads goal text and manifest workflow policy to recommend a tool sequence without executing tools." },
-});

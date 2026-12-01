@@ -143,9 +143,10 @@ those structured notes with query/category filters and, unless
 `include_builtins: false`, adds the built-in zigars policies that matter to
 agents, including generated-path and apply-gate rules.
 
-Use `zigars_capability_match` to rank zigars tools for a goal, error, or diff.
-Use `zigars_tool_sequence_plan` when a client needs an ordered tool sequence with
-execution-risk markers and stop conditions before calling tools.
+Use `zigars_next_action` with `mode: "match"` to rank zigars tools for a goal,
+error, or diff, and with `mode: "sequence"` when a client needs an ordered tool
+sequence with execution-risk markers and a stop condition before calling
+tools. The default `mode: "route"` returns the next few tool steps.
 
 ## Edit Safety
 
@@ -214,7 +215,7 @@ evidence reproducible.
 - Retained test evidence: `zigars_prompt_pack -> zig_test_select ->
   zigars_job_start -> zigars_job_result -> tasks/result`.
 - Handoff after an interrupted run: `zigars_session_snapshot` (with
-  `handoff: true`) `-> zigars_tool_sequence_plan`.
+  `handoff: true`) `-> zigars_next_action` (with `mode: "sequence"`).
 - Reproducible setup: `zigars_setup_guidance -> zigars_project_profile_v2 ->
   zigars_env_pack -> zig_zls_match_check -> zigars_backend_conformance`.
 - Profiling workflow routing: `zigars_next_action -> zig_profile_plan ->

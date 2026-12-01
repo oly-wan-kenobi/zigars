@@ -427,7 +427,8 @@ test "project intelligence covers command, path, and validation projection edge 
     const handoff_sequence = (try project_intelligence.toolSequencePlanValue(allocator, "resume handoff", null)).object;
     try std.testing.expectEqualStrings("zigars_session_snapshot", handoff_sequence.get("sequence").?.array.items[0].object.get("tool").?.string);
     const default_sequence = (try project_intelligence.toolSequencePlanValue(allocator, "orient workspace", null)).object;
-    try std.testing.expectEqualStrings("zigars_capability_match", default_sequence.get("sequence").?.array.items[0].object.get("tool").?.string);
+    try std.testing.expectEqualStrings("zigars_next_action", default_sequence.get("sequence").?.array.items[0].object.get("tool").?.string);
+    try std.testing.expectEqualStrings("sequence", default_sequence.get("mode").?.string);
 }
 
 test "project intelligence renders validation plans, runs, and history records" {

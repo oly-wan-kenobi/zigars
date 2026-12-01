@@ -87,13 +87,15 @@ pub fn run(client: anytype) !void {
     try client.expectPathString(memory, "kind", "zigars_project_memory");
     try client.expectPathJson(memory, "note_count", .{ .integer = 1 });
 
-    const capability_match = try client.callTool("zigars_capability_match", "{\"goal\":\"plan validation for changed tests\",\"limit\":3}");
+    const capability_match = try client.callTool("zigars_next_action", "{\"mode\":\"match\",\"goal\":\"plan validation for changed tests\",\"limit\":3}");
     defer client.allocator.free(capability_match);
-    try client.expectPathString(capability_match, "kind", "zigars_capability_match");
+    try client.expectPathString(capability_match, "kind", "zigars_next_action");
+    try client.expectPathString(capability_match, "mode", "match");
 
-    const sequence_plan = try client.callTool("zigars_tool_sequence_plan", "{\"goal\":\"fix failing tests\",\"changed_files\":\"src/main.zig\"}");
+    const sequence_plan = try client.callTool("zigars_next_action", "{\"mode\":\"sequence\",\"goal\":\"fix failing tests\",\"changed_files\":\"src/main.zig\"}");
     defer client.allocator.free(sequence_plan);
-    try client.expectPathString(sequence_plan, "kind", "zigars_tool_sequence_plan");
+    try client.expectPathString(sequence_plan, "kind", "zigars_next_action");
+    try client.expectPathString(sequence_plan, "mode", "sequence");
 }
 
 test "stdio validation workflow fixture exposes run entrypoint" {

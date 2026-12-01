@@ -807,7 +807,7 @@ pub fn handoffPackValue(
     _ = snapshot.object.orderedRemove("handoff");
     var steps = std.json.Array.init(allocator);
     try steps.append(try toolStepValue(allocator, "zigars_validation_history", "read recent validation state before rerunning expensive checks"));
-    try steps.append(try toolStepValue(allocator, "zigars_capability_match", "route the next goal to a focused tool sequence"));
+    try steps.append(try toolStepValue(allocator, "zigars_next_action", "route the next goal to a focused tool sequence (mode=sequence)"));
     try steps.append(try toolStepValue(allocator, "zigars_validation_plan", "recompute checks after any additional edits"));
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
@@ -909,7 +909,8 @@ pub fn capabilityMatchValue(
     while (matches.items.len > limit) _ = matches.pop();
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zigars_capability_match" });
+    try obj.put(allocator, "kind", .{ .string = "zigars_next_action" });
+    try obj.put(allocator, "mode", .{ .string = "match" });
     try obj.put(allocator, "goal", try ownedString(allocator, goal));
     try obj.put(allocator, "matches", .{ .array = matches });
     try obj.put(allocator, "confidence", .{ .string = if (matches.items.len > 0) "medium" else "low" });
@@ -934,13 +935,14 @@ pub fn toolSequencePlanValue(allocator: std.mem.Allocator, goal: []const u8, cha
     } else if (std.mem.indexOf(u8, lower, "handoff") != null or std.mem.indexOf(u8, lower, "resume") != null) {
         try steps.append(try sequenceStepValue(allocator, "zigars_session_snapshot", "Capture current workspace and validation state and package recommended next steps (handoff=true).", false));
     } else {
-        try steps.append(try sequenceStepValue(allocator, "zigars_capability_match", "Find the strongest zigars tools for the goal.", false));
+        try steps.append(try sequenceStepValue(allocator, "zigars_next_action", "Find the strongest zigars tools for the goal (mode=match).", false));
         try steps.append(try sequenceStepValue(allocator, "zigars_validation_plan", "Plan checks before handing work back.", false));
         try steps.append(try sequenceStepValue(allocator, "zigars_validation_run", "Run selected checks when ready.", true));
     }
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zigars_tool_sequence_plan" });
+    try obj.put(allocator, "kind", .{ .string = "zigars_next_action" });
+    try obj.put(allocator, "mode", .{ .string = "sequence" });
     try obj.put(allocator, "goal", try ownedString(allocator, goal));
     try obj.put(allocator, "changed_files", if (changed_files) |files| try ownedString(allocator, files) else .null);
     try obj.put(allocator, "sequence", .{ .array = steps });
@@ -1170,6 +1172,7 @@ pub fn nextActionPlanValue(allocator: std.mem.Allocator, goal: []const u8, chang
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = "zigars_next_action" });
+    try obj.put(allocator, "mode", .{ .string = "route" });
     try obj.put(allocator, "goal", try ownedString(allocator, goal));
     try obj.put(allocator, "changed_files", if (changed_files) |files| try ownedString(allocator, files) else .null);
     try obj.put(allocator, "last_error", if (last_error) |err| try ownedString(allocator, err) else .null);

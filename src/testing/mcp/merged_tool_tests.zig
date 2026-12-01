@@ -208,6 +208,24 @@ const cases = [_]Case{
         .{ "include_builtins", "false" },
         .{ "notes.0.title", "Gates" },
     } },
+    .{ .id = .zigars_next_action, .args = "{\"goal\":\"fix failing test\"}", .checks = &.{
+        .{ "kind", "zigars_next_action" },
+        .{ "mode", "route" },
+        .{ "recommended_steps.0.tool", "zig_test_failure_triage" },
+    } },
+    .{ .id = .zigars_next_action, .args = "{\"mode\":\"match\",\"goal\":\"format zig code\",\"limit\":2}", .checks = &.{
+        .{ "kind", "zigars_next_action" },
+        .{ "mode", "match" },
+        .{ "goal", "format zig code" },
+    } },
+    .{ .id = .zigars_next_action, .args = "{\"mode\":\"sequence\",\"goal\":\"resume handoff\"}", .checks = &.{
+        .{ "kind", "zigars_next_action" },
+        .{ "mode", "sequence" },
+        .{ "sequence.0.tool", "zigars_session_snapshot" },
+    } },
+    .{ .id = .zigars_next_action, .args = "{\"mode\":\"guess\",\"goal\":\"x\"}", .expect_error = true, .checks = &.{
+        .{ "field", "mode" },
+    } },
     // The fixture's zig path does not exist, so the job fails to spawn; the
     // result still reports the job, the selector echo, and the events page.
     .{ .id = .zigars_job_start, .args = "{\"command\":\"fmt-check\",\"file\":\"src/root.zig\",\"include_events\":true}", .checks = &.{
@@ -277,6 +295,7 @@ test "merged tool selector arguments are advertised enums" {
         .{ .zig_test_select, "mode", null },
         .{ .zigars_impact, "mode", "semantic" },
         .{ .zigars_validation_history, "view", "runs" },
+        .{ .zigars_next_action, "mode", "route" },
     };
     for (selectors) |selector| {
         const meta = manifest.entryFor(selector[0]).meta;

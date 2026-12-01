@@ -417,10 +417,12 @@ previews or appends structured decision records only with `apply=true`;
 `include_builtins: false`, exposes built-in zigars policies such as
 generated-path and apply-gate rules.
 
-`zigars_capability_match` ranks registered zigars tools for a goal, error, or
-diff using manifest descriptions, keywords, risk, and confidence metadata.
-`zigars_tool_sequence_plan` returns an ordered tool sequence with execution-risk
-markers and stop conditions. Both are read-only routing aids.
+`zigars_next_action` routes a goal, error, or diff to zigars tools:
+`mode: "route"` (default) returns the next tool steps, `mode: "match"` ranks
+registered tools using manifest descriptions, keywords, risk, and confidence
+metadata, and `mode: "sequence"` returns an ordered tool sequence with
+execution-risk markers and a stop condition. All modes are read-only routing
+aids.
 
 ## Transactional Editing And Refactors
 

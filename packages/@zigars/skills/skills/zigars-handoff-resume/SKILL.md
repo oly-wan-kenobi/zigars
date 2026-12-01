@@ -24,9 +24,9 @@ workspace.
 3. Bundle the handoff with `zigars_session_snapshot` and `handoff: true` so a
    new client can read workspace facts and recommended next steps without
    re-running discovery.
-4. Plan the resume sequence with `zigars_tool_sequence_plan` for the current
-   goal; this returns an ordered tool list with execution-risk markers and a
-   stop condition.
+4. Plan the resume sequence with `zigars_next_action` and `mode: "sequence"`
+   for the current goal; this returns an ordered tool list with
+   execution-risk markers and a stop condition.
 5. For decisions worth preserving, preview and apply `zigars_decision_record`
    (`apply: true` required) so the workspace-local journal captures why the
    choice was made.
