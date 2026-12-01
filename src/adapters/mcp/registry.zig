@@ -91,18 +91,21 @@ fn mcpHandler(
                 .resolution = "Restart zigars; the MCP server registered this tool without attaching runtime state.",
             })));
             const started_ns = std.Io.Clock.now(.real, io).nanoseconds;
-            if (try mcp_args.validateToolArgs(allocator, spec, args)) |validation_error| {
-                record_call(runtime, spec.name, elapsedMs(io, started_ns), validation_error.is_error, server.currentCorrelation());
-                return validation_error;
-            }
-            // Array arguments that still accept their legacy string form reach
-            // the handler as that string, so one handler parses both shapes.
+            // Validation, then array arguments that still accept their legacy
+            // string form reach the handler as that string, so one handler
+            // parses both shapes. `zigars_tool_call` runs the same pipeline.
             // `allocator` is the per-call arena (see `normalizeListArgs`).
-            const normalized_args = mcp_args.normalizeListArgs(allocator, spec, args) catch |err| {
+            const prepared = mcp_args.prepareToolArgs(allocator, spec, args) catch |err| {
                 record_call(runtime, spec.name, elapsedMs(io, started_ns), true, server.currentCorrelation());
                 return err;
             };
-            const call_args = normalized_args orelse args;
+            const call_args = switch (prepared) {
+                .rejected => |validation_error| {
+                    record_call(runtime, spec.name, elapsedMs(io, started_ns), validation_error.is_error, server.currentCorrelation());
+                    return validation_error;
+                },
+                .ready => |ready| ready,
+            };
             // Expose this call's protocol client and cancellation token on the
             // runtime for the handler's duration, then clear them. The defers
             // MUST sit at function scope (not inside the comptime `if` blocks):

@@ -170,6 +170,15 @@ fn expectDefaultProfile(client: anytype) !void {
     defer client.allocator.free(cycles);
     try client.expectPathString(cycles, "kind", "zig_import_cycles");
 
+    // Array arguments reach the real handler as a direct call delivers them:
+    // both unsafe paths are checked and flagged, not silently dropped.
+    const guard = try client.callTool("zigars_tool_call", "{\"name\":\"zigars_patch_guard\",\"arguments\":{\"files\":[\"../../etc/passwd\",\"zig-out/bin/x\"]}}");
+    defer client.allocator.free(guard);
+    try client.expectPathJson(guard, "safe", .{ .bool = false });
+    try client.expectPathString(guard, "violations.0", "../../etc/passwd");
+    try client.expectPathString(guard, "violations.1", "zig-out/bin/x");
+    try client.expectPathString(guard, "checked.1.reason", "generated_or_vendored_path");
+
     // Its arguments get the dispatched tool's own validation.
     const invalid = try client.callTool("zigars_tool_call", "{\"name\":\"zig_import_cycles\",\"arguments\":{\"bogus\":true}}");
     defer client.allocator.free(invalid);

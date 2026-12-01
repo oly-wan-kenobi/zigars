@@ -121,6 +121,30 @@ fn validateArrayItems(
     return null;
 }
 
+/// Outcome of `prepareToolArgs`.
+pub const PreparedArgs = union(enum) {
+    /// The arguments failed manifest validation: an error-flagged result
+    /// naming the tool, to return without running the handler.
+    rejected: mcp.tools.ToolResult,
+    /// The arguments to hand the handler, list fields already in the legacy
+    /// string form it parses (null when the call sent no arguments).
+    ready: ?std.json.Value,
+};
+
+/// The one argument pipeline every handler dispatch runs: manifest
+/// validation, then `normalizeListArgs`. The registry wrapper (a direct
+/// tools/call) and `zigars_tool_call` (a meta-dispatched call) both use it,
+/// so a tool sees the same argument shapes whichever way it was called.
+/// Handlers read list fields with their string accessor, so a path that
+/// skipped normalization would silently drop every array argument.
+///
+/// `allocator` must be the per-call arena: see `normalizeListArgs`.
+pub fn prepareToolArgs(allocator: std.mem.Allocator, spec: manifest.ToolMeta, args: ?std.json.Value) mcp.tools.ToolError!PreparedArgs {
+    if (try validateToolArgs(allocator, spec, args)) |validation_error| return .{ .rejected = validation_error };
+    const normalized = try normalizeListArgs(allocator, spec, args);
+    return .{ .ready = normalized orelse args };
+}
+
 /// Rewrites array arguments of fields that declare a `list_encoding` into the
 /// legacy string form their handlers parse: JSON text for `.json_text`, and
 /// newline-joined elements for `.separated_text` (elements must be strings;

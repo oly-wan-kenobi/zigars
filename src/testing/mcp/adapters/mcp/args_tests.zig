@@ -366,6 +366,43 @@ test "list normalization turns arrays into the legacy string each handler parses
     try std.testing.expect(obj.get("files").? == .array);
 }
 
+test "argument preparation validates, then normalizes list arguments" {
+    // The shared pipeline the registry wrapper and zigars_tool_call both run.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const spec = listFixtureSpec();
+
+    var files = std.json.Array.init(allocator);
+    try files.append(.{ .string = "src/a.zig" });
+    try files.append(.{ .string = "src/b.zig" });
+    var obj = std.json.ObjectMap.empty;
+    try obj.put(allocator, "files", .{ .array = files });
+    switch (try args.prepareToolArgs(allocator, spec, .{ .object = obj })) {
+        .rejected => return error.TestUnexpectedResult,
+        .ready => |ready| try std.testing.expectEqualStrings("src/a.zig\nsrc/b.zig", ready.?.object.get("files").?.string),
+    }
+
+    // Absent arguments stay absent.
+    switch (try args.prepareToolArgs(allocator, spec, null)) {
+        .rejected => return error.TestUnexpectedResult,
+        .ready => |ready| try std.testing.expect(ready == null),
+    }
+
+    // Invalid arguments are rejected before any rewrite.
+    var bad_files = std.json.Array.init(allocator);
+    try bad_files.append(.{ .integer = 7 });
+    var bad = std.json.ObjectMap.empty;
+    try bad.put(allocator, "files", .{ .array = bad_files });
+    switch (try args.prepareToolArgs(allocator, spec, .{ .object = bad })) {
+        .rejected => |result| {
+            try std.testing.expect(result.is_error);
+            try std.testing.expectEqualStrings("invalid_type", result.structuredContent.?.object.get("code").?.string);
+        },
+        .ready => return error.TestUnexpectedResult,
+    }
+}
+
 test "handler-required arguments are declared required" {
     // Each handler refuses to run without these, so the schema must say so.
     const cases = [_]struct { []const u8, []const u8 }{

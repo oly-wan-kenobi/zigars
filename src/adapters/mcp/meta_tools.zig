@@ -57,11 +57,16 @@ pub fn callHandler(comptime RuntimePtr: type, comptime Resolver: type) registry.
             const name = argString(args, "name") orelse return mcp_errors.missingArgument(allocator, call_tool_name, "name", "string");
             const entry = manifest.findEntry(name) orelse return unknownTool(allocator, name);
             const handler = table[@backingInt(entry.id)] orelse return refuse(allocator, entry, activeProfile(runtime));
-            const inner_args = innerArguments(args);
-            // The same manifest validation a direct tools/call runs; its
-            // envelope names the requested tool, not the meta-call.
-            if (try mcp_args.validateToolArgs(allocator, entry.meta, inner_args)) |validation_error| return validation_error;
-            return handler(runtime, allocator, inner_args);
+            // The same argument pipeline a direct tools/call runs: manifest
+            // validation (its envelope names the requested tool, not the
+            // meta-call), then array arguments rewritten into the legacy
+            // string form the handler parses. `allocator` is the per-call
+            // arena the registry wrapper received.
+            const call_args = switch (try mcp_args.prepareToolArgs(allocator, entry.meta, innerArguments(args))) {
+                .rejected => |validation_error| return validation_error,
+                .ready => |ready| ready,
+            };
+            return handler(runtime, allocator, call_args);
         }
     }.call;
 }

@@ -181,6 +181,48 @@ test "tool call passes absent arguments as null" {
     try std.testing.expect(structuredObject(result).get("arguments").? == .null);
 }
 
+test "tool call hands array arguments to the handler in their legacy string form" {
+    // The registry wrapper rewrites array fields that declare a list encoding
+    // into the string their handlers read; the meta-call must hand the
+    // dispatched handler the same shape, or the handler sees no files at all.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    var runtime = Runtime{ .config = .{ .profile = .core } };
+    try std.testing.expect(manifest.callableViaToolCall(.zigars_patch_guard));
+    const guard = try call_tool(&runtime, scratch, try jsonArgs(scratch, "{\"name\":\"zigars_patch_guard\",\"arguments\":{\"files\":[\"../../etc/passwd\",\"zig-out/bin/x\"],\"patch\":\"\"}}"));
+    try std.testing.expect(!guard.is_error);
+    try std.testing.expectEqualStrings("zigars_patch_guard", runtime.dispatched.?);
+    const guard_args = structuredObject(guard).get("arguments").?.object;
+    try std.testing.expectEqualStrings("../../etc/passwd\nzig-out/bin/x", guard_args.get("files").?.string);
+    // Fields without a list encoding pass through untouched.
+    try std.testing.expectEqualStrings("", guard_args.get("patch").?.string);
+
+    // A json_text list field reaches the handler as JSON text.
+    runtime.dispatched = null;
+    try std.testing.expect(manifest.callableViaToolCall(.zigars_patch_session_preview));
+    const preview = try call_tool(&runtime, scratch, try jsonArgs(scratch, "{\"name\":\"zigars_patch_session_preview\",\"arguments\":{\"edits\":[{\"file\":\"src/main.zig\",\"content\":\"x\"}]}}"));
+    try std.testing.expect(!preview.is_error);
+    try std.testing.expectEqualStrings("zigars_patch_session_preview", runtime.dispatched.?);
+    const edits_text = structuredObject(preview).get("arguments").?.object.get("edits").?.string;
+    const edits = try jsonArgs(scratch, edits_text);
+    try std.testing.expectEqualStrings("src/main.zig", edits.array.items[0].object.get("file").?.string);
+
+    // The legacy string form is still accepted and passed through as sent.
+    runtime.dispatched = null;
+    const legacy = try call_tool(&runtime, scratch, try jsonArgs(scratch, "{\"name\":\"zigars_patch_guard\",\"arguments\":{\"files\":\"src/main.zig\"}}"));
+    try std.testing.expect(!legacy.is_error);
+    try std.testing.expectEqualStrings("src/main.zig", structuredObject(legacy).get("arguments").?.object.get("files").?.string);
+
+    // An array element of the wrong type is rejected before dispatch, with
+    // the dispatched tool named in the envelope.
+    runtime.dispatched = null;
+    const bad = try call_tool(&runtime, scratch, try jsonArgs(scratch, "{\"name\":\"zigars_patch_guard\",\"arguments\":{\"files\":[1]}}"));
+    try std.testing.expect(bad.is_error);
+    try std.testing.expect(runtime.dispatched == null);
+    try std.testing.expectEqualStrings("zigars_patch_guard", structuredObject(bad).get("tool").?.string);
+}
+
 test "tool call validates the dispatched tool's arguments before running it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
