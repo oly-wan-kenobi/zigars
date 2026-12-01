@@ -36,8 +36,8 @@ enforce them, and the product boundaries that should stay visible.
 
 7. Tool names, schemas, grouping, discovery keywords, risk flags, planning
    metadata, and static-analysis tiers are generated from the typed manifest.
-8. `tools/list`, `zigars_schema`, `zigars_tool_index`, and
-   `zigars://tools/schema` expose the public contract. Compatibility-sensitive
+8. `tools/list`, `zigars_capabilities`, and `zigars://tools/schema` expose the
+   public contract. Compatibility-sensitive
    changes should be called out in the changelog before a tag.
 9. Release notes must include a clean-tree validation evidence block before a
    public tag. This prevents maturity docs from claiming readiness without the

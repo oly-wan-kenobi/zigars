@@ -100,7 +100,7 @@ pub fn argument(
         .phase = "validate_argument",
         .code = code,
         .category = "argument",
-        .resolution = "Inspect the tools/list inputSchema or zigars_schema catalog, then retry with the registered argument names and JSON types.",
+        .resolution = "Inspect the tools/list inputSchema or the zigars_capabilities arguments view, then retry with the registered argument names and JSON types.",
         .details = &.{
             .{ .key = "field", .value = if (field) |name| .{ .string = name } else .null },
             .{ .key = "expected", .value = .{ .string = expected } },

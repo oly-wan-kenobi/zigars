@@ -77,7 +77,7 @@ pure-Zig release helpers.
 ## MCP Smoke Tests
 
 `zig build smoke` starts zigars over HTTP and checks `initialize`,
-`tools/list`, `zigars_schema`, `zigars_doctor`, and representative tool calls
+`tools/list`, `zigars_capabilities`, `zigars_doctor`, and representative tool calls
 against `tests/fixtures/http-smoke.expect.json`. The smoke opens an MCP session
 with `initialize` and sends its `Mcp-Session-Id` on every later request. The
 fixture's `transport_cases` matrix pins the Streamable HTTP contract over raw

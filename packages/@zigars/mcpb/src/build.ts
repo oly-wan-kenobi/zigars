@@ -304,7 +304,7 @@ const toolProfiles = ["core", "full"] as const;
  * that against the generated tool index.
  */
 const manifestTools: ManifestTool[] = [
-  { name: "zigars_schema", description: "Describe zigars tool groups, risk metadata, backend setup, and discovery hints." },
+  { name: "zigars_capabilities", description: "Describe zigars tool groups, discovery keywords, and, on request, argument schemas, risk, planning, and backend setup metadata." },
   { name: "zigars_workspace_info", description: "Report the configured workspace, cache directory, toolchain paths, and server settings." },
   { name: "zigars_doctor", description: "Check Zig, ZLS, optional backend, workspace, transport, and timeout health." },
   { name: "zig_build", description: "Run an explicit Zig build command in the configured workspace." },

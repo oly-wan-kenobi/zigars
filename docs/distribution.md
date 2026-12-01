@@ -239,7 +239,7 @@ Every public client profile should include the same validation sequence:
 
 ```text
 tools/list
-zigars_schema
+zigars_capabilities
 zigars_workspace_info
 zigars_doctor {"probe_backends":false}
 zigars_smoke_plan

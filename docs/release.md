@@ -61,7 +61,7 @@ The default GitHub Actions PR/main workflow then runs
 `zig build dist release-asset-smoke` in the same Zig job, so archive shape,
 checksums, and native archive runtime behavior are verified before a tag workflow
 can publish anything. The HTTP JSON-RPC smoke test covers `initialize`,
-`tools/list`, `zigars_schema`, and `zigars_doctor` using
+`tools/list`, `zigars_capabilities`, and `zigars_doctor` using
 `tests/fixtures/http-smoke.expect.json`, including parser/preview coverage for
 coverage maps, benchmark comparison, Samply profile import/summary, Tracy
 planning/probe/capture preview, and performance evidence bundles. The stdio

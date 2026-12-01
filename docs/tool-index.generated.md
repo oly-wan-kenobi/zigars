@@ -10,7 +10,7 @@ Deterministic Zig development MCP server. No AI generation. Source writes requir
 
 ### discovery
 
-Tools: `zigars_capabilities`, `zigars_tool_index`, `zigars_schema`, `zigars_backend_catalog`, `zigars_doctor`, `zigars_workspace_info`, `zigars_metrics`, `zigars_http_status`, `zig_tool_plan`, `zig_toolchain_resolve`
+Tools: `zigars_capabilities`, `zigars_backend_catalog`, `zigars_doctor`, `zigars_workspace_info`, `zigars_metrics`, `zigars_http_status`, `zig_tool_plan`, `zig_toolchain_resolve`
 
 Keywords: `capabilities`, `tool index`, `schema`, `doctor`, `health`, `workspace`, `backend setup`, `backend catalog`, `optional backends`, `context pack`, `agent guide`, `next action`, `toolchain`, `version manager`, `mise`, `asdf`, `zvm`, `zigup`, `fmt`, `formatter`, `formatting`, `zig fmt`
 
@@ -401,6 +401,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_backend_install_plan`: optional `backend: string`, `manager: string`
 - `zigars_backend_verify`: optional `backend: string`, `timeout_ms: integer`
 - `zigars_cancel_status`: optional `job_id: string`
+- `zigars_capabilities`: optional `view: string`
 - `zigars_clean_tree_gate`: optional `timeout_ms: integer`
 - `zigars_client_config_generate`: optional `client: string`, `transport: string`, `kind: string`, `output: string`, `server_path: string`, `apply: boolean`
 - `zigars_client_guide`: optional `client: string`, `task: string`
@@ -710,12 +711,10 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_risk_audit`: `pure_analysis` read-only analysis
 - `zigars_roots_sync`: `apply_gated_mutation` preview/apply mutation
 - `zigars_run_events`: `pure_analysis` read-only analysis
-- `zigars_schema`: `pure_analysis` read-only analysis
 - `zigars_session_snapshot`: `pure_analysis` read-only analysis
 - `zigars_session_view`: `pure_analysis` read-only analysis
 - `zigars_setup_guidance`: `pure_analysis` read-only analysis
 - `zigars_smoke_plan`: `pure_analysis` read-only analysis
-- `zigars_tool_index`: `pure_analysis` read-only analysis
 - `zigars_tool_index_check`: `pure_analysis` read-only analysis
 - `zigars_tool_latency`: `pure_analysis` read-only analysis
 - `zigars_trust_report`: `dynamic_command` runtime-dependent backend plan
@@ -785,4 +784,4 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_zwanzig`: tier `zwanzig_backed`, confidence `high`, class `release_gating_candidate`, kind `optional_zwanzig_lint_json`; cross-check `configured zwanzig --help`
 - `zig_zwanzig_rules`: tier `zwanzig_backed`, confidence `medium`, class `advisory`, kind `optional_zwanzig_rule_catalog`; cross-check `configured zwanzig --help`
 
-tools/list publishes each registered inputSchema with properties, required fields, defaults, enums, and zigars path hints; pilot tools also publish shared outputSchema envelopes. zigars_schema and zigars://tools/schema remain available as compact catalog views with grouping, risk, planning, and discovery keywords.
+tools/list publishes each registered inputSchema with properties, required fields, defaults, enums, and zigars path hints; pilot tools also publish shared outputSchema envelopes. zigars_capabilities (views index, arguments, planning, contracts, full) and zigars://tools/schema remain available as catalog views with grouping, risk, planning, and discovery keywords.

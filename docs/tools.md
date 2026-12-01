@@ -1,7 +1,11 @@
 # Zigars Tools
 
-`zigars_capabilities`, `zigars_tool_index`, and `zigars_schema` expose the same
-catalog. Tool grouping, discovery keywords, argument schemas, risk metadata,
+`zigars_capabilities` exposes the tool catalog in views: `index` (default:
+groups, common intents, keywords, safety notes, and the tool count),
+`arguments` (per-tool argument schemas and risk), `planning` (per-tool
+planning contracts), `contracts` (static-analysis evidence contracts), and
+`full` (all of them plus backend setup). Tool grouping, discovery keywords,
+argument schemas, risk metadata,
 planning metadata, and handler references are generated from
 the typed manifest under `src/manifest/`; the public MCP tool/resource
 response adds static safety notes and common intents from
@@ -9,9 +13,9 @@ response adds static safety notes and common intents from
 
 Standard MCP discovery is the first-class path: `tools/list` publishes each
 registered `inputSchema` with `properties`, `required` fields, defaults, enums,
-and zigars path hints. `zigars_schema` and the `zigars://tools/schema` resource
-remain compact catalog views for grouping, risk, planning, and discovery
-keywords.
+and zigars path hints. `zigars_capabilities` and the `zigars://tools/schema`
+resource (the full catalog) remain catalog views for grouping, risk, planning,
+and discovery keywords.
 
 ## Evidence Labels
 
@@ -46,8 +50,8 @@ Public feature claims use this vocabulary:
 
 ## Public Contract Compatibility
 
-Treat `tools/list`, `zigars_schema`, `zigars_tool_index`, and
-`zigars://tools/schema` as client-visible API. Tool names, argument fields,
+Treat `tools/list`, `zigars_capabilities`, and `zigars://tools/schema` as
+client-visible API. Tool names, argument fields,
 required sets, enum values, defaults, risk flags, discovery keywords, backend
 setup entries, and capability tiers are compatibility-sensitive. Additive fields
 are usually safe; removals, renames, risk changes, or stronger/weaker precision

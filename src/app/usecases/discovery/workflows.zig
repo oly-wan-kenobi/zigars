@@ -68,6 +68,64 @@ pub fn catalogText(allocator: std.mem.Allocator, context: app_context.Context) !
     return try allocator.dupe(u8, rendered.text);
 }
 
+/// Catalog projections served by `zigars_capabilities`.
+pub const CatalogView = enum {
+    /// Groups, common intents, keywords, safety notes, and counts.
+    index,
+    /// Per-tool argument schemas and risk metadata.
+    arguments,
+    /// Per-tool planning contracts.
+    planning,
+    /// Static-analysis evidence contracts.
+    contracts,
+    /// Every catalog section, including backend setup metadata.
+    full,
+};
+
+/// Catalog sections left out of the index view because they are per-tool maps
+/// (or backend setup data) that the narrower views serve on request.
+const catalog_detail_sections = [_][]const u8{ "registry_tool_arguments", "registry_tool_planning", "registry_static_analysis_contracts", "backend_setup" };
+
+/// Sections every non-index view keeps so a client can still tell which
+/// catalog and version it is reading.
+const catalog_identity_sections = [_][]const u8{ "name", "version", "schema_version", "registered_tool_count" };
+
+/// Projects the enriched tool catalog onto one view and tags it with
+/// `kind: zigars_capabilities` and `view`. The returned top-level map is owned
+/// by `allocator`; its values borrow from `catalog`, which must outlive it.
+/// A non-object catalog is returned unchanged.
+pub fn catalogViewValue(allocator: std.mem.Allocator, catalog: std.json.Value, view: CatalogView) !std.json.Value {
+    if (catalog != .object) return catalog;
+    var obj = std.json.ObjectMap.empty;
+    errdefer obj.deinit(allocator);
+    try obj.put(allocator, "kind", .{ .string = "zigars_capabilities" });
+    try obj.put(allocator, "view", .{ .string = @tagName(view) });
+    var it = catalog.object.iterator();
+    while (it.next()) |entry| {
+        const key = entry.key_ptr.*;
+        if (std.mem.eql(u8, key, "kind") or std.mem.eql(u8, key, "view")) continue;
+        if (catalogViewKeeps(view, key)) try obj.put(allocator, key, entry.value_ptr.*);
+    }
+    return .{ .object = obj };
+}
+
+/// Returns whether a catalog section belongs in `view`.
+fn catalogViewKeeps(view: CatalogView, key: []const u8) bool {
+    for (catalog_identity_sections) |section| {
+        if (std.mem.eql(u8, key, section)) return true;
+    }
+    return switch (view) {
+        .full => true,
+        .index => for (catalog_detail_sections) |section| {
+            if (std.mem.eql(u8, key, section)) break false;
+        } else true,
+        .arguments => std.mem.eql(u8, key, "registry_tool_arguments") or std.mem.eql(u8, key, "tool_argument_scope") or
+            std.mem.eql(u8, key, "tools_list_schema_note") or std.mem.eql(u8, key, "registry_tool_schema_source"),
+        .planning => std.mem.eql(u8, key, "registry_tool_planning"),
+        .contracts => std.mem.eql(u8, key, "registry_static_analysis_contracts"),
+    };
+}
+
 /// Serializes backend catalog fields into an allocator-owned JSON value; allocation failures propagate.
 pub fn backendCatalogValue(allocator: std.mem.Allocator, context: app_context.Context, include_configured_paths: bool) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.

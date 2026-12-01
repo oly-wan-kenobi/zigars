@@ -345,6 +345,7 @@ test "merged tool selector arguments are advertised enums" {
         .{ .zig_lang_ref_search, "mode", "search" },
         .{ .zig_panic_trace_analyze, "mode", "panic" },
         .{ .zigars_setup_guidance, "topic", "setup" },
+        .{ .zigars_capabilities, "view", "index" },
     };
     for (selectors) |selector| {
         const meta = manifest.entryFor(selector[0]).meta;

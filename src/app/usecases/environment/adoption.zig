@@ -332,7 +332,7 @@ fn smokeScenariosValue(allocator: std.mem.Allocator, backend: []const u8, transp
     var array = std.json.Array.init(allocator);
     try array.append(try scenarioValue(allocator, "initialize", "Start the zigars MCP server and complete initialize/initialized.", transport, "server_identity"));
     try array.append(try scenarioValue(allocator, "tools_list", "Call tools/list and confirm the adoption tools and existing public tools are advertised.", transport, "manifest_contract"));
-    try array.append(try scenarioValue(allocator, "schema", "Call zigars_schema for zigars_client_config_generate and zigars_conformance_report.", transport, "schema_contract"));
+    try array.append(try scenarioValue(allocator, "schema", "Call zigars_capabilities with view=arguments for zigars_client_config_generate and zigars_conformance_report.", transport, "schema_contract"));
     try array.append(try scenarioValue(allocator, "workspace", "Call zigars_workspace_info and verify workspace roots remain bounded.", transport, "workspace_roots"));
     try array.append(try scenarioValue(allocator, "doctor", "Call zigars_doctor with probe_backends=false before optional backend probes.", transport, "environment_status"));
     try array.append(try scenarioValue(allocator, "client_config_preview", "Call zigars_client_config_generate with apply=false and verify no file changes.", transport, "apply_gate"));
@@ -539,7 +539,7 @@ fn conformanceBasisValue(allocator: std.mem.Allocator, a: *App, backend: []const
 /// Serializes public claims fields into an allocator-owned JSON value; allocation failures propagate.
 fn publicClaimsValue(allocator: std.mem.Allocator, backend: []const u8, has_evidence: bool) !std.json.Value {
     var array = std.json.Array.init(allocator);
-    try array.append(try claimMappingValue(allocator, "MCP tool contract is shipped", "tool manifest and zigars_schema", true, "high"));
+    try array.append(try claimMappingValue(allocator, "MCP tool contract is shipped", "tool manifest and zigars_capabilities", true, "high"));
     try array.append(try claimMappingValue(allocator, "Generated client config is preview/apply gated", "zigars_client_config_generate artifact identity and preimage", true, "high"));
     try array.append(try claimMappingValue(allocator, "Optional backend support is observed", if (has_evidence) "supplied conformance report" else "missing conformance report", has_evidence and !std.mem.eql(u8, backend, "all"), if (has_evidence) "medium" else "low"));
     return .{ .array = array };

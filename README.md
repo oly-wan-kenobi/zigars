@@ -266,7 +266,8 @@ Known limitations:
 Optional backend setup, verification commands, and failure triage are documented
 in [docs/backends.md](docs/backends.md). Cataloged backend setup for Zig, ZLS,
 ZLint, zwanzig, zflame, and diff-folded is available at runtime through
-`zigars_backend_catalog` and in `zigars_schema` under `backend_setup`; profiler
+`zigars_backend_catalog` and in `zigars_capabilities` `view: "full"` under
+`backend_setup`; profiler
 and runtime diagnostic backend paths are supplied per tool call.
 Release candidates that claim real optional-backend coverage should also run the
 manual `Release Readiness` workflow with the exact backend versions, clean-tree
@@ -551,8 +552,8 @@ orientation aids, external-backend-backed tools report the backend executable
 and probe metadata, and curated fallback means bundled partial data. Real
 optional-backend support is claimed only from a release evidence artifact.
 
-- Discovery/meta: `zigars_capabilities`, `zigars_tool_index`,
-  `zigars_schema`, `zigars_backend_catalog`, `zigars_doctor`,
+- Discovery/meta: `zigars_capabilities`, `zigars_backend_catalog`,
+  `zigars_doctor`,
   `zigars_workspace_info`, `zigars_metrics`, `zigars_http_status`,
   `zig_tool_plan`, `zig_toolchain_resolve`
 - Agent workflows: `zigars_context_pack`, `zigars_next_action`,
@@ -671,9 +672,11 @@ optional-backend support is claimed only from a release evidence artifact.
   unobserved optional-backend support.
 
 Standard MCP `tools/list` publishes each registered argument schema with
-properties, required fields, defaults, enums, and path hints. `zigars_schema`
-complements that with compact grouping, risk, planning, discovery keywords, and
-backend setup metadata.
+properties, required fields, defaults, enums, and path hints.
+`zigars_capabilities` complements that with a compact index of groups,
+intents, and discovery keywords (`view: "index"`, the default) and, on
+request, risk (`view: "arguments"`), planning (`view: "planning"`), and backend
+setup metadata (`view: "full"`).
 
 The server imports the vendored `mcp` module (a trimmed copy of `mcp.zig` 0.0.5
 under `src/adapters/mcp/protocol/`) for protocol types, JSON-RPC helpers,
@@ -709,7 +712,8 @@ The short version is: start with `zigars_context_pack`, ask
   agents can route changes to source inputs or regeneration commands.
 - Build, test, coverage, benchmark, profiling, and runtime diagnostic commands
   run with the workspace as cwd.
-- `zigars_schema` includes finer-grained tool risk metadata for source writes,
+- `zigars_capabilities` with `view: "arguments"` includes finer-grained tool
+  risk metadata for source writes,
   artifact writes, LSP state mutation, backend execution, project-code
   execution, and user-command execution.
 - MCP `readOnlyHint` is a client UI hint; zigars risk fields are the source of

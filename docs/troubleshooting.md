@@ -2,8 +2,8 @@
 
 ## Formatter Tool Not Found
 
-Call `zigars_capabilities`, `zigars_tool_index`, or `zigars_schema`, then search for
-`fmt`, `formatter`, `formatting`, or `zig fmt`. The formatter tools are
+Call `zigars_capabilities` (its default `view: "index"` lists groups, intents,
+and keywords), then search for `fmt`, `formatter`, `formatting`, or `zig fmt`. The formatter tools are
 `zig_format` and `zig_format_check`.
 
 ## Server Refuses To Serve The Workspace
@@ -145,8 +145,9 @@ an `argument_error` structured result with:
 - `expected` and `actual`: compact JSON type names
 
 Inspect the `tools/list` `inputSchema` for required fields, enums, defaults, and
-path hints. Call `zigars_schema` when you need the compact catalog view with
-grouping, risk, planning, backend setup, or discovery keywords before retrying.
+path hints. Call `zigars_capabilities` when you need grouping or discovery
+keywords (`view: "index"`), argument risk (`view: "arguments"`), planning
+(`view: "planning"`), or backend setup (`view: "full"`) before retrying.
 
 ## Stale Package Or Cache State
 

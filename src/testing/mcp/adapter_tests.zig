@@ -1,6 +1,6 @@
 //! Integration fixture covering the MCP adapter contract surface:
 //! argument validation, schema shape, catalog/registry consistency,
-//! discovery tool outputs (zigars_schema, zig_tool_plan,
+//! discovery tool outputs (zigars_capabilities, zig_tool_plan,
 //! zigars_toolchain_resolve), structured error fields, and static analysis
 //! helpers used across tool handlers.
 
@@ -39,7 +39,7 @@ const compilerInsightsValue = usecase_support.compilerInsightsValue;
 const statusLinePath = usecase_support.statusLinePath;
 const mcp_discovery = zigars.adapters.mcp.discovery;
 const discovery_workflows = zigars.app.usecases.discovery.workflows;
-const zigarsSchema = mcp_discovery.zigarsSchema;
+const zigarsCapabilities = mcp_discovery.zigarsCapabilities;
 const zigToolPlan = mcp_discovery.zigToolPlan;
 const zigToolchainResolve = mcp_discovery.zigToolchainResolve;
 const ZigVersionHintStatus = discovery_workflows.ZigVersionHintStatus;
@@ -100,7 +100,7 @@ test "capabilities index exposes formatting discovery keywords" {
 
     try std.testing.expect(std.mem.indexOf(u8, body, "\"zig_format\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, body, "\"zig_format_check\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, body, "\"zigars_schema\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, body, "\"zigars_capabilities\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, body, "\"zigars_doctor\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, body, "\"fmt\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, body, "\"formatter\"") != null);
@@ -167,12 +167,15 @@ test "registry catalog arguments can be derived from tool registry" {
     try std.testing.expect(validate_patch.get("risk").?.object.get("writes_artifacts").?.bool);
 }
 
-test "zigars_schema exposes registry-derived risk metadata" {
+test "zigars_capabilities arguments view exposes registry-derived risk metadata" {
     const allocator = std.testing.allocator;
     var app = try testAppForCommandPlanning(allocator);
     defer app.workspace.deinit();
     var runtime_ports = zigars.bootstrap.runtime_ports.RuntimePorts.init(&app, .{});
-    const result = try zigarsSchema(allocator, runtime_ports.context(), null);
+    var view_args = std.json.ObjectMap.empty;
+    defer view_args.deinit(allocator);
+    try view_args.put(allocator, "view", .{ .string = "arguments" });
+    const result = try zigarsCapabilities(allocator, runtime_ports.context(), .{ .object = view_args });
     const body = result.content[0].text.text;
     defer json_result.deinitToolResult(allocator, result);
 

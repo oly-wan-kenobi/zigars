@@ -10,26 +10,13 @@ const schemaWithHints = types.schemaWithHints;
 const tool = types.tool;
 const fieldHint = types.fieldHint;
 
-/// Return a compact zigars tool/capability index with search keywords, including fmt, formatter, formatting, and zig fmt.
+/// Return the zigars tool catalog: the compact searchable index by default,
+/// or the argument, planning, evidence-contract, or full catalog view.
 pub const zigars_capabilities = tool(.{
-    .description = "Return a compact zigars tool/capability index with search keywords, including fmt, formatter, formatting, and zig fmt.",
-    .input_schema = schema(&.{}),
-    .read_only = true,
-    .group = .discovery,
-    .plan = .{ .pure_analysis = "Manifest/catalog lookup; does not execute backends or mutate workspace state." },
-});
-/// Return a compact searchable zigars tool index with aliases for fmt, formatter, formatting, zig fmt, docs, ZLS, lint, and profiling.
-pub const zigars_tool_index = tool(.{
-    .description = "Return a compact searchable zigars tool index with aliases for fmt, formatter, formatting, zig fmt, docs, ZLS, lint, and profiling.",
-    .input_schema = schema(&.{}),
-    .read_only = true,
-    .group = .discovery,
-    .plan = .{ .pure_analysis = "Manifest/catalog lookup; does not execute backends or mutate workspace state." },
-});
-/// Return zigars' compact tool catalog and schema-discovery hints.
-pub const zigars_schema = tool(.{
-    .description = "Return zigars' compact tool catalog and schema-discovery hints.",
-    .input_schema = schema(&.{}),
+    .description = "Return the zigars tool catalog. view=index (default) is the compact searchable index: groups with their tools and keywords, common intents with preferred tools and search aliases (fmt, formatter, docs, ZLS, lint, profiling), safety notes, and the registered tool count. view=arguments adds every tool's argument schema and risk metadata, view=planning every tool's planning contract, view=contracts the static-analysis evidence contracts, and view=full returns all of them plus backend setup metadata.",
+    .input_schema = schemaWithHints(&.{.{ "view", "string", false }}, &.{
+        fieldHint("view", .{ .description = "Catalog view: \"index\" (default) groups, intents, and keywords; \"arguments\" tool argument schemas and risk; \"planning\" tool planning contracts; \"contracts\" static-analysis evidence contracts; \"full\" everything, including backend setup.", .default_string = "index", .enum_values = &.{ "index", "arguments", "planning", "contracts", "full" } }),
+    }),
     .read_only = true,
     .group = .discovery,
     .plan = .{ .pure_analysis = "Manifest/catalog lookup; does not execute backends or mutate workspace state." },

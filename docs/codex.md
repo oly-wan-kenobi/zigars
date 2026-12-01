@@ -47,7 +47,8 @@ When working on Zig code, prefer the zigars MCP tools for Zig version/env,
 build, check, test, formatting, ZLS diagnostics, symbols, references, docs,
 static analysis, and profiling before falling back to direct shell commands.
 Source writes require apply=true. Use standard tools/list schemas for arguments;
-query zigars_schema when you need grouping, risk, planning, or discovery keywords.
+query zigars_capabilities when you need grouping or discovery keywords
+(view=index), risk (view=arguments), or planning (view=planning).
 ```
 
 ## First Calls

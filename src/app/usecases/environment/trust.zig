@@ -103,7 +103,7 @@ pub fn trustManifestValueFromRuntimeContext(allocator: std.mem.Allocator, contex
 pub fn zigarsCommandProvenance(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     const tool = argString(args, "tool");
     const value = commandProvenanceValue(allocator, a, tool) catch |err| switch (err) {
-        error.UnknownTool => return invalidArgumentResult(allocator, "zigars_command_provenance", "tool", "registered zigars tool name", tool orelse "", "Call zigars_tool_index or zigars_schema to choose a registered tool name."),
+        error.UnknownTool => return invalidArgumentResult(allocator, "zigars_command_provenance", "tool", "registered zigars tool name", tool orelse "", "Call zigars_capabilities to choose a registered tool name."),
         else => return err,
     };
     return structured(allocator, value);

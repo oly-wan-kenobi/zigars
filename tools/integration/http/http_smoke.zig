@@ -88,7 +88,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     try expectEscapedStringIdRoundTrip(allocator, io, port, &scenarios);
     try http_transport_smoke.run(allocator, io, port, expected.value, &scenarios);
 
-    try http_tool_contract_smoke.assertToolPaths(allocator, io, port, 3, "zigars_schema", "{}", expected.value, "schema_paths", &scenarios);
+    try http_tool_contract_smoke.assertToolPaths(allocator, io, port, 3, "zigars_capabilities", "{\"view\":\"full\"}", expected.value, "schema_paths", &scenarios);
     try http_tool_contract_smoke.assertToolPaths(allocator, io, port, 4, "zigars_doctor", "{\"probe_backends\":false}", expected.value, "doctor_paths", &scenarios);
     try http_tool_contract_smoke.assertToolPaths(allocator, io, port, 41, "zigars_backend_catalog", "{}", expected.value, "backend_catalog_paths", &scenarios);
     {

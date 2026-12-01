@@ -41,8 +41,8 @@ When working on Zig code, prefer zigars MCP tools for Zig version/env, build,
 check, test, formatting, ZLS diagnostics, symbols, references, docs, static
 analysis, and profiling before falling back to direct shell commands. Source
 writes require apply=true. Use tools/list schemas for arguments; query
-zigars_schema when you need grouping, risk, planning, backend setup, or discovery
-keywords.
+zigars_capabilities when you need grouping or discovery keywords (view=index),
+risk (view=arguments), planning (view=planning), or backend setup (view=full).
 ```
 
 After connection, useful first calls are:
@@ -217,7 +217,7 @@ or a small MCP bridge for that client rather than parsing zigars server stdout.
 ## Client Validation
 
 Before recommending a client profile publicly, capture a short smoke transcript
-for that client: startup, `tools/list`, `zigars_schema`, `zigars_workspace_info`,
+for that client: startup, `tools/list`, `zigars_capabilities`, `zigars_workspace_info`,
 one read-only Zig command, one docs/static-analysis call, and one preview-first
 source-write tool without `apply=true`. The transcript should show the command
 path, workspace path, and whether the client preserved structured MCP result

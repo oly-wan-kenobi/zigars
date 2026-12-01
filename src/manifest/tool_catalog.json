@@ -73,5 +73,5 @@
     {"intent": "diagnose zigars setup", "prefer": "zigars_doctor", "keywords": ["doctor", "health", "backend", "permission denied", "workspace"]}
   ],
   "tool_argument_scope": "Compact high-signal argument and planning hints are generated from the typed manifest under src/manifest/ at build and runtime.",
-  "tools_list_schema_note": "tools/list publishes each registered inputSchema with properties, required fields, defaults, enums, and zigars path hints; pilot tools also publish shared outputSchema envelopes. zigars_schema and zigars://tools/schema remain available as compact catalog views with grouping, risk, planning, and discovery keywords."
+  "tools_list_schema_note": "tools/list publishes each registered inputSchema with properties, required fields, defaults, enums, and zigars path hints; pilot tools also publish shared outputSchema envelopes. zigars_capabilities (views index, arguments, planning, contracts, full) and zigars://tools/schema remain available as catalog views with grouping, risk, planning, and discovery keywords."
 }

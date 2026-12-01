@@ -317,7 +317,7 @@ pub fn agentGuideV2Value(allocator: std.mem.Allocator, client: []const u8, task:
     try obj.put(allocator, "client", .{ .string = client });
     try obj.put(allocator, "task", .{ .string = task });
     try obj.put(allocator, "principles", try stringArrayValue(allocator, &.{
-        "discover with zigars_capabilities, zigars_tool_index, and zigars_workspace_map before choosing tools",
+        "discover with zigars_capabilities and zigars_workspace_map before choosing tools",
         "use profile, backend, and toolchain setup tools before claiming an environment is ready",
         "prefer zigars_job_start (include_events=true for the run events) for bounded build and test evidence",
         "use zigars_resource_query and MCP resources for symbols, imports, diagnostics, jobs, events, and roots",

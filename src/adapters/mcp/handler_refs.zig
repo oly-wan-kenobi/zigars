@@ -91,8 +91,6 @@ pub fn handlerFor(id: manifest.ToolId) HandlerRef {
         .zig_flash_plan => .{ .module = .diagnostics, .name = "zigFlashPlan" },
         .zigars_capabilities => .{ .module = .discovery, .name = "zigarsCapabilities" },
         // Alias: the tool-index id reuses the capabilities handler intentionally.
-        .zigars_tool_index => .{ .module = .discovery, .name = "zigarsCapabilities" },
-        .zigars_schema => .{ .module = .discovery, .name = "zigarsSchema" },
         .zigars_backend_catalog => .{ .module = .discovery, .name = "zigarsBackendCatalog" },
         .zigars_doctor => .{ .module = .discovery, .name = "zigarsDoctor" },
         .zigars_workspace_info => .{ .module = .discovery, .name = "workspaceInfo" },

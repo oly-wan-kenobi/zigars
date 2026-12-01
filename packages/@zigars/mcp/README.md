@@ -59,7 +59,7 @@ After the server starts, these calls are useful first checks:
 ```text
 zigars_workspace_info
 zigars_doctor {"probe_backends":false}
-zigars_schema
+zigars_capabilities
 zigars_setup_guidance
 zigars_smoke_plan
 ```
@@ -80,7 +80,7 @@ changes in Zig workspaces. Source writes require explicit `apply=true`.
 | Optional lint backends | `zig_zlint`, `zig_zwanzig`, `zig_lint_gate`, `zig_lint_fix_plan` | ZLint and zwanzig are optional. Missing backends return structured errors. |
 | Profiling and performance | `zig_profile_plan`, `zig_flamegraph`, `zig_coverage_run`, `zig_bench_run`, `zig_perf_budget_check` | Command-running tools are apply-gated and preserve backend provenance. |
 | Runtime diagnostics | `zig_debug_plan`, `zig_lldb_backtrace`, `zig_valgrind_memcheck`, `zig_fuzz_plan`, `zig_binary_size` | Uses explicit local backend paths when needed. |
-| Release and adoption | `zigars_schema`, `zigars_doctor`, `zigars_client_config_generate`, `zigars_release_claim_check`, `zigars_smoke_plan` | Helps clients discover capabilities and package setup evidence. |
+| Release and adoption | `zigars_capabilities`, `zigars_doctor`, `zigars_client_config_generate`, `zigars_release_claim_check`, `zigars_smoke_plan` | Helps clients discover capabilities and package setup evidence. |
 
 Protocol features are additive. Clients that understand `outputSchema`,
 `resource_link`, MCP elicitation, or MCP sampling get richer integration.
@@ -94,7 +94,7 @@ sampling is unavailable.
 
 | Group | Representative tools |
 |---|---|
-| Discovery and health | `zigars_capabilities`, `zigars_tool_index`, `zigars_schema`, `zigars_backend_catalog`, `zigars_doctor`, `zigars_workspace_info` |
+| Discovery and health | `zigars_capabilities`, `zigars_backend_catalog`, `zigars_doctor`, `zigars_workspace_info` |
 | Agent workflow | `zigars_context_pack`, `zigars_next_action`, `zigars_agent_guide_v2`, `zigars_client_guide`, `zigars_validate_patch`, `zigars_validation_plan` |
 | Core Zig | `zig_version`, `zig_env`, `zig_targets`, `zig_build`, `zig_test`, `zig_check`, `zig_translate_c` |
 | Formatting and transactional edits | `zig_format`, `zig_format_check`, `zig_patch_preview`, `zigars_patch_session_preview`, `zigars_patch_session_apply` |
@@ -112,7 +112,7 @@ sampling is unavailable.
 | Public adoption | `zigars_client_config_generate`, `zigars_adoption_pack`, `zigars_smoke_plan`, `zigars_conformance_report` |
 
 The full tool list and schemas are available from MCP `tools/list` and
-`zigars_schema`.
+`zigars_capabilities` (`view: "arguments"` for argument schemas).
 
 </details>
 

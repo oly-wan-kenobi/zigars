@@ -14,16 +14,13 @@ const argString = args_mod.argString;
 const argBool = args_mod.argBool;
 const argInt = args_mod.argInt;
 
-/// Handles MCP `zigars_capabilities` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsCapabilities(allocator: std.mem.Allocator, context: app_context.Context, _: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return catalogStructured(allocator, "zigars_capabilities", discovery.catalogText(allocator, context) catch return error.OutOfMemory);
-}
-
-/// Handles MCP `zigars_schema` requests. Returns the same catalog payload as
-/// `zigars_capabilities`; the two tool ids are kept distinct for discovery
-/// while sharing one source of truth.
-pub fn zigarsSchema(allocator: std.mem.Allocator, context: app_context.Context, _: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return catalogStructured(allocator, "zigars_schema", discovery.catalogText(allocator, context) catch return error.OutOfMemory);
+/// Handles MCP `zigars_capabilities` requests: renders the tool catalog and
+/// returns the requested view (index by default) of it.
+pub fn zigarsCapabilities(allocator: std.mem.Allocator, context: app_context.Context, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
+    const view_name = argString(args, "view") orelse "index";
+    const view = std.meta.stringToEnum(discovery.CatalogView, view_name) orelse
+        return mcp_errors.invalidArgument(allocator, "zigars_capabilities", "view", "one of index, arguments, planning, contracts, full", view_name, "Set view to index (groups, intents, keywords), arguments, planning, contracts, or full, or omit it.");
+    return catalogStructured(allocator, "zigars_capabilities", view, discovery.catalogText(allocator, context) catch return error.OutOfMemory);
 }
 
 /// Handles MCP `zigars_backend_catalog` requests by delegating to app logic and shaping owned results/errors.
@@ -71,8 +68,9 @@ fn structured(allocator: std.mem.Allocator, value: std.json.Value) mcp.tools.Too
     return mcp_result.structured(allocator, value);
 }
 
-/// Parses catalog JSON and returns both structuredContent and a text fallback.
-fn catalogStructured(allocator: std.mem.Allocator, tool_name: []const u8, bytes: []u8) mcp.tools.ToolError!mcp.tools.ToolResult {
+/// Parses catalog JSON, projects the requested view, and returns both
+/// structuredContent and a text fallback.
+fn catalogStructured(allocator: std.mem.Allocator, tool_name: []const u8, view: discovery.CatalogView, bytes: []u8) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
     defer allocator.free(bytes);
     const parsed = std.json.parseFromSlice(std.json.Value, allocator, bytes, .{}) catch |err| {
@@ -87,7 +85,10 @@ fn catalogStructured(allocator: std.mem.Allocator, tool_name: []const u8, bytes:
         }, err);
     };
     defer parsed.deinit();
-    return structured(allocator, parsed.value);
+    var projected = discovery.catalogViewValue(allocator, parsed.value, view) catch return error.OutOfMemory;
+    // The projection borrows the parsed values; only its top-level map is owned.
+    defer if (projected == .object) projected.object.deinit(allocator);
+    return structured(allocator, projected);
 }
 
 /// Parse permissive JSON args and clamp timeout at the adapter boundary so
@@ -108,7 +109,7 @@ fn planError(allocator: std.mem.Allocator, tool_name: []const u8, args: ?std.jso
     // Preserve a single error-shaping path so callers receive consistent metadata.
     return switch (err) {
         error.MissingTool => mcp_errors.missingArgument(allocator, tool_name, "tool", "registered tool name"),
-        error.UnknownTool => mcp_errors.invalidArgument(allocator, tool_name, "tool", "registered tool name", argString(args, "tool") orelse "", "Call zigars_capabilities or zigars_schema to inspect the registered tool names, then retry with one of those names."),
+        error.UnknownTool => mcp_errors.invalidArgument(allocator, tool_name, "tool", "registered tool name", argString(args, "tool") orelse "", "Call zigars_capabilities (its index view lists every registered tool by group), then retry with one of those names."),
         error.MissingFile => missingPlanningArgument(allocator, tool_name, "file"),
         error.MissingPath => missingPlanningArgument(allocator, tool_name, "path"),
         error.InvalidExtraArgs => mcp_errors.invalidArgument(allocator, tool_name, "args", "shell-style argument string", argString(args, "args") orelse "", "Quote arguments the same way you would in a shell command, or omit the field when no extra arguments are needed."),

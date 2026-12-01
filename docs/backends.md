@@ -181,7 +181,8 @@ zigars ships a structured backend setup catalog in the server binary. Call
 returns every backend's path flag, default command, current configured path,
 probe argv, compatibility rule, related zigars tools, and install strategy.
 
-The same catalog is embedded in `zigars_schema` under `backend_setup`, so release
+The same catalog is embedded in `zigars_capabilities` (`view: "full"`) under
+`backend_setup`, so release
 archives include a machine-readable setup contract instead of only prose setup
 notes. Use it to generate project docs, dev-shell checks, or CI bootstrap output
 without scraping this document.

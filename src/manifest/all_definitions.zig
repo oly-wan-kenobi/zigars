@@ -27,8 +27,6 @@ const transactional_editing = @import("definitions/transactional_editing.zig");
 /// diagnostics, adoption) are appended separately in that file.
 pub const definitions = struct {
     pub const zigars_capabilities = discovery.zigars_capabilities;
-    pub const zigars_tool_index = discovery.zigars_tool_index;
-    pub const zigars_schema = discovery.zigars_schema;
     pub const zigars_backend_catalog = discovery.zigars_backend_catalog;
     pub const zigars_doctor = discovery.zigars_doctor;
     pub const zigars_workspace_info = discovery.zigars_workspace_info;

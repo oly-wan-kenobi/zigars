@@ -1,4 +1,4 @@
-{"name":"zigars_schema","arguments":{}}
+{"name":"zigars_capabilities","arguments":{}}
 {"name":"zigars_doctor","arguments":{"probe_backends":true,"timeout_ms":1000}}
 {"name":"zig_format","arguments":{"file":"src/main.zig","apply":false}}
 {"name":"zig_check","arguments":{"file":"src/main.zig"}}

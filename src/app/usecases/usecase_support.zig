@@ -542,7 +542,7 @@ fn argumentValue(allocator: std.mem.Allocator, tool_name: []const u8, code: []co
     try obj.put(allocator, "code", .{ .string = code });
     try obj.put(allocator, "category", .{ .string = "argument" });
     try obj.put(allocator, "retryable", .{ .bool = false });
-    try obj.put(allocator, "resolution", .{ .string = "Inspect the tools/list inputSchema or zigars_schema catalog, then retry with the registered argument names and JSON types." });
+    try obj.put(allocator, "resolution", .{ .string = "Inspect the tools/list inputSchema or the zigars_capabilities arguments view, then retry with the registered argument names and JSON types." });
     try obj.put(allocator, "field", .{ .string = field });
     try obj.put(allocator, "expected", .{ .string = expected });
     try obj.put(allocator, "actual", .{ .string = actual });
