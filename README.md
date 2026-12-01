@@ -221,8 +221,10 @@ The current package version is `0.2.0`; see [CHANGELOG.md](CHANGELOG.md).
 
 Known limitations:
 
-- `mcp.zig` is consumed as a pinned URL dependency without local patches.
-  `zig-pkg/` is a local cache/artifact directory and is ignored.
+- The MCP protocol types and stdio transport come from a trimmed copy of
+  `mcp.zig` 0.0.5 vendored under `src/adapters/mcp/protocol/` (MIT; see
+  [NOTICE.md](NOTICE.md)). zigars has no Zig package dependencies, and
+  `zig-pkg/` is a local cache/artifact directory that is ignored.
 - ZLS, ZLint, zwanzig, zflame, and diff-folded are optional runtime backends. Tools
   that need a missing backend return an explicit error, and public real-backend
   claims come from generated conformance evidence.
@@ -662,12 +664,12 @@ properties, required fields, defaults, enums, and path hints. `zigars_schema`
 complements that with compact grouping, risk, planning, discovery keywords, and
 backend setup metadata.
 
-The server imports the pinned upstream `mcp.zig` package directly for protocol
-types, JSON-RPC helpers, content/resource/prompt types, and transport
-primitives. zigars' first-party MCP adapter owns request routing and releases
-owned `tools/call`, `resources/read`, and `prompts/get` results after JSON-RPC
-responses are serialized, so no patched upstream MCP server is part of the
-build.
+The server imports the vendored `mcp` module (a trimmed copy of `mcp.zig` 0.0.5
+under `src/adapters/mcp/protocol/`) for protocol types, JSON-RPC helpers,
+content/resource/prompt types, and transport primitives. zigars' first-party MCP
+adapter owns request routing and releases owned `tools/call`, `resources/read`,
+and `prompts/get` results after JSON-RPC responses are serialized, so no
+upstream MCP server code is part of the build.
 
 The generated index in [docs/tool-index.generated.md](docs/tool-index.generated.md)
 is built from `src/manifest/tool_catalog.json` plus the typed registry metadata and

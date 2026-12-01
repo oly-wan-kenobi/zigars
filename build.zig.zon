@@ -3,12 +3,7 @@
     .version = "0.2.0",
     .fingerprint = 0xb4b8cf67d3e6c8a6, // Changing this has security and trust implications.
     .minimum_zig_version = "0.16.0",
-    .dependencies = .{
-        .mcp = .{
-            .url = "https://github.com/muhammad-fiaz/mcp.zig/archive/refs/tags/0.0.5.tar.gz",
-            .hash = "mcp-0.0.5-cIUFgwGFBACgcv5OVy2tp7Vlc47GFpUQdaErzZDRz40C",
-        },
-    },
+    .dependencies = .{},
     .paths = .{
         "build.zig",
         "build.zig.zon",

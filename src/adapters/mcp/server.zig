@@ -1,5 +1,6 @@
 //! First-party MCP server adapter for zigars.
-//! Owns routing and zigars result lifetimes over the pinned upstream MCP dependency.
+//! Owns routing and zigars result lifetimes over the vendored MCP protocol module
+//! (`mcp`, src/adapters/mcp/protocol/), which supplies types and transports only.
 
 const std = @import("std");
 const mcp = @import("mcp");

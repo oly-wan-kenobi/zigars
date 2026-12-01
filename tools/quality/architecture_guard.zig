@@ -1057,7 +1057,8 @@ fn normalizeImport(allocator: Allocator, source_path: []const u8, raw_import: []
         // module that points into `src/` is subject to the same layering walls
         // as a relative import (HIGH-1). `std`/`builtin` and modules wired to
         // targets outside `src/` resolve to themselves (the layer predicates
-        // then treat them as non-src, e.g. `mcp` stays `mcp`).
+        // then treat them as non-src). The vendored `mcp` module is wired into
+        // `src/` and resolves to src/adapters/mcp/protocol/root.zig.
         if (module_map.lookup(raw_import)) |resolution| switch (resolution) {
             .src_path => |path| return allocator.dupe(u8, path),
             .external => return allocator.dupe(u8, raw_import),
@@ -1454,7 +1455,10 @@ fn isAppPortsImport(path: []const u8) bool {
     return std.mem.eql(u8, path, "src/app/ports.zig");
 }
 
-/// Reports whether an import is the external MCP package.
+/// Reports whether an import is the bare `mcp` module name. With build.zig
+/// wiring available, `mcp` resolves to the vendored protocol module under
+/// `src/adapters/mcp/protocol/` and the `src/adapters/` walls apply instead;
+/// this covers the unresolved name (e.g. when build.zig cannot be parsed).
 fn isMcpImport(path: []const u8) bool {
     return std.mem.eql(u8, path, "mcp");
 }
@@ -1790,6 +1794,52 @@ test "S5 ModuleMap parses build.zig addImport wiring into name->path" {
         .src_path => |p| try std.testing.expectEqualStrings("src/root.zig", p),
         .external => return error.TestUnexpectedResult,
     }
+}
+
+test "vendored mcp module resolves into the MCP adapter and keeps the MCP import walls" {
+    // Mirrors build.zig: `mcp` is the vendored protocol module under
+    // src/adapters/mcp/protocol/, not a package dependency.
+    const build_src =
+        \\pub fn build(b: *std.Build) void {
+        \\    const mcp_mod = b.createModule(.{
+        \\        .root_source_file = b.path("src/adapters/mcp/protocol/root.zig"),
+        \\        .target = target,
+        \\        .optimize = optimize,
+        \\    });
+        \\    const zigars_mod = addZigarsModule(b, "zigars", target, optimize, mcp_mod, build_options);
+        \\    tools_mod.addImport("mcp", mcp_mod);
+        \\}
+        \\fn addZigarsModule(b: *std.Build, mcp_mod: *std.Build.Module) *std.Build.Module {
+        \\    zigars_mod.addImport("mcp", mcp_mod);
+        \\}
+    ;
+    var map = try ModuleMap.parse(std.testing.allocator, build_src);
+    defer map.deinit();
+    switch (map.lookup("mcp").?) {
+        .src_path => |p| try std.testing.expectEqualStrings("src/adapters/mcp/protocol/root.zig", p),
+        .external => return error.TestUnexpectedResult,
+    }
+
+    const importer_src =
+        \\const std = @import("std");
+        \\const mcp = @import("mcp");
+    ;
+    // MCP adapter code may use the protocol module.
+    try std.testing.expect(try runGuardOnBytes("src/adapters/mcp/server.zig", importer_src, &map));
+    // Every other production layer stays walled off from it.
+    try std.testing.expect(!try runGuardOnBytes("src/infra/observability/state.zig", importer_src, &map));
+    try std.testing.expect(!try runGuardOnBytes("src/domain/evidence.zig", importer_src, &map));
+    try std.testing.expect(!try runGuardOnBytes("src/app/usecases/core/command_output.zig", importer_src, &map));
+    try std.testing.expect(!try runGuardOnBytes("src/manifest/types.zig", importer_src, &map));
+    try std.testing.expect(!try runGuardOnBytes("src/adapters/cli/root.zig", importer_src, &map));
+
+    // The vendored files themselves are MCP-adapter code importing only std
+    // and their siblings.
+    const vendored_src =
+        \\const std = @import("std");
+        \\const types = @import("types.zig");
+    ;
+    try std.testing.expect(try runGuardOnBytes("src/adapters/mcp/protocol/jsonrpc.zig", vendored_src, &map));
 }
 
 test "S5 HIGH-1 build.zig-aliased named module import is caught" {

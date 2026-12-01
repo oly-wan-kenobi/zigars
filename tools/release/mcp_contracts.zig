@@ -1,5 +1,6 @@
 //! Release gate: MCP adapter and public-surface contracts.
-//! Three groups of checks are provided: no-patch (first-party adapter only),
+//! Three groups of checks are provided: no-patch (first-party adapter over the
+//! vendored, unpatched MCP protocol module with no package dependency),
 //! advertised-capability (tasks, completions, pagination, resource subscriptions),
 //! and public-surface (tool schemas, resource URIs, prompt names, report shapes).
 const std = @import("std");
@@ -14,13 +15,20 @@ const Allocator = std.mem.Allocator;
 // all regressions, but they do prevent silent removal of load-bearing adapter
 // surface that would break published MCP clients.
 
-/// Verifies that zigars uses its first-party MCP adapter without patch shims.
+/// Verifies that zigars uses its first-party MCP adapter without patch shims:
+/// the `mcp` module is the vendored mcp.zig 0.0.5 subset under
+/// `src/adapters/mcp/protocol/` (license notice intact), not a package
+/// dependency, and server behavior stays in the first-party adapter.
 pub fn checkNoPatchContract(allocator: Allocator, io: Io) !bool {
     var ok = true;
     for ([_][]const u8{ "build.zig", "build.zig.zon" }) |path| {
-        ok = (try checkAbsent(allocator, io, "MCP no-patch contract", path, &.{ "third_party/mcp_zigars_patch", "mcp_upstream", "addMcpModule" })) and ok;
+        ok = (try checkAbsent(allocator, io, "MCP no-patch contract", path, &.{ "third_party/mcp_zigars_patch", "mcp_upstream", "addMcpModule", "mcp.zig/archive", "b.dependency(\"mcp\"" })) and ok;
     }
-    ok = (try checkPresent(allocator, io, "MCP no-patch contract", "src/adapters/mcp/server.zig", &.{ "First-party MCP server adapter", "pinned upstream MCP dependency", "ToolResultDeinit", "ResourceContentDeinit", "PromptMessagesDeinit", "deinit_result", "addResourceWithDeinit", "addPromptWithDeinit" })) and ok;
+    ok = (try checkPresent(allocator, io, "MCP no-patch contract", "build.zig", &.{"b.path(\"src/adapters/mcp/protocol/root.zig\")"})) and ok;
+    ok = (try checkPresent(allocator, io, "MCP no-patch contract", "src/adapters/mcp/server.zig", &.{ "First-party MCP server adapter", "vendored MCP protocol module", "ToolResultDeinit", "ResourceContentDeinit", "PromptMessagesDeinit", "deinit_result", "addResourceWithDeinit", "addPromptWithDeinit" })) and ok;
+    ok = (try checkPresent(allocator, io, "MCP vendored-protocol notice", "src/adapters/mcp/protocol/root.zig", &.{ "mcp.zig 0.0.5", "Copyright (c) 2025 Muhammad Fiaz" })) and ok;
+    ok = (try checkPresent(allocator, io, "MCP vendored-protocol notice", "src/adapters/mcp/protocol/LICENSE", &.{ "MIT License", "Copyright (c) 2025 Muhammad Fiaz", "Permission is hereby granted" })) and ok;
+    ok = (try checkPresent(allocator, io, "MCP vendored-protocol notice", "NOTICE.md", &.{ "src/adapters/mcp/protocol/", "mcp.zig", "0.0.5", "Copyright (c) 2025 Muhammad Fiaz", "Permission is hereby granted" })) and ok;
     return ok;
 }
 

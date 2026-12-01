@@ -30,8 +30,9 @@ public MCP contracts.
 
 It also checks [trust.md](trust.md) and [maturity.md](maturity.md) so release
 readiness cannot drift away from the documented product boundaries. The gate
-verifies that the build imports the pinned upstream `mcp` package directly
-instead of routing through a patched MCP server wrapper, and that the first-party
+verifies that the build wires `mcp` to the vendored protocol module under
+`src/adapters/mcp/protocol/` (with its MIT notice) instead of a URL dependency
+or a patched MCP server wrapper, and that the first-party
 adapter still exposes explicit `tools/call`, `resources/read`, and `prompts/get`
 post-serialization cleanup hooks.
 
@@ -94,7 +95,9 @@ archive when one matches the current host.
 `zig build public-contracts` and `zig build release-check`. The current public
 contract practice is:
 
-- no local patched MCP dependency in `build.zig` or `build.zig.zon`;
+- no MCP URL dependency or patched MCP module in `build.zig` or
+  `build.zig.zon`; `mcp` is the vendored module under
+  `src/adapters/mcp/protocol/` with its MIT notice intact;
 - first-party MCP server cleanup hooks for tool results, resources, and prompts;
 - advertised capabilities for completions, resource subscriptions, tasks, and
   pagination;
@@ -309,10 +312,11 @@ Release assets are named:
 
 ## Package Hygiene
 
-- `build.zig.zon` pins `mcp.zig` by archive URL and package hash; update both
-  intentionally when bumping the dependency. Do not add local patches under
-  `third_party` or route `mcp` through a wrapper module; if zigars needs
-  server-side behavior, keep it in the first-party adapter under `src/`.
+- `build.zig.zon` declares no package dependencies. The `mcp` module is a
+  trimmed copy of `mcp.zig` 0.0.5 vendored under `src/adapters/mcp/protocol/`;
+  keep its `LICENSE` and the `NOTICE.md` entry in sync with it. Do not add
+  patches under `third_party` or route `mcp` through a wrapper module; if zigars
+  needs server-side behavior, keep it in the first-party adapter under `src/`.
 - Dependency review can use `zig_dependency_update_plan`,
   `zig_dependency_fetch_check`, `zig_dependency_lock_audit`, `zig_sbom`,
   `zig_dependency_security_report`, `zig_dependency_provenance`,

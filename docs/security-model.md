@@ -198,9 +198,10 @@ reading, writing, or draining. Bodies are capped at 4 MiB (413). The listener
 sets `SO_REUSEADDR` but not `SO_REUSEPORT`, so a restart can rebind at once,
 while a second server on the same port still fails with `AddressInUse`.
 
-zigars uses the pinned upstream MCP package for protocol types, JSON-RPC helpers,
-and transport primitives, but the server adapter is first-party code under
-`src/adapters/mcp/server.zig`. There is no patched upstream MCP server in the build. That
+zigars uses the vendored `mcp` module (a trimmed copy of `mcp.zig` 0.0.5 under
+`src/adapters/mcp/protocol/`) for protocol types, JSON-RPC helpers, and
+transport primitives, but the server adapter is first-party code under
+`src/adapters/mcp/server.zig`. There is no upstream MCP server code in the build. That
 keeps the local security boundary auditable: zigars owns request routing,
 workspace/tool validation before handler execution, and post-serialization
 cleanup of owned tool, resource, and prompt results.

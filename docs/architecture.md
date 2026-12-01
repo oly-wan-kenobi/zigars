@@ -22,9 +22,15 @@ MCP adapter boundary:
 
 - `src/adapters/mcp/server.zig` is zigars' first-party MCP server adapter.
   zigars imports protocol types, JSON-RPC helpers, content/resource/prompt types,
-  and transport primitives from the pinned upstream `mcp.zig` dependency, but
-  zigars owns server-side request routing and the result-lifetime boundary for
+  and transport primitives from the vendored `mcp` module, but zigars owns
+  server-side request routing and the result-lifetime boundary for
   `tools/call`, `resources/read`, and `prompts/get`.
+- `src/adapters/mcp/protocol/` is the vendored `mcp` module: the subset of
+  `mcp.zig` 0.0.5 that zigars uses (MIT; see `NOTICE.md`). `build.zig` wires it
+  as the named module `mcp`, so adapter code keeps `@import("mcp")`; it is a
+  separate module, so no other `src/` file may import its files by relative
+  path. It holds types, the JSON-RPC serializer, and the stdio transport, and
+  never routes requests.
 - `src/adapters/mcp/registration.zig`, `registry.zig`, and `handlers.zig` wire
   MCP tools from the typed manifest through bootstrap-supplied runtime ports.
 - `src/adapters/mcp/tools/*.zig` groups MCP projections by workflow area.
@@ -32,7 +38,7 @@ MCP adapter boundary:
   modules and direct root implementation aliases must stay absent.
 - `src/adapters/mcp/handlers.zig` resolves manifest handler references to
   functions by handler module namespace. It does not map individual tools.
-- `src/adapters/mcp/registry.zig` adapts typed metadata to `mcp.zig` tools and
+- `src/adapters/mcp/registry.zig` adapts typed metadata to MCP tools and
   validates JSON arguments before handlers run. `src/adapters/mcp/schema.zig`
   owns the transport-specific projection from manifest schema metadata to MCP
   input schemas.
@@ -193,8 +199,9 @@ preview workflows from default mutations.
 
 ## MCP Adapter Boundary
 
-The build imports the pinned upstream `mcp` package directly. There is no local
-patched MCP dependency in the build graph. The first-party adapter in
+The build has no package dependencies. The `mcp` module is the vendored subset
+of `mcp.zig` 0.0.5 under `src/adapters/mcp/protocol/`; there is no patched MCP
+server in the build graph. The first-party adapter in
 `src/adapters/mcp/server.zig` keeps zigars' supported MCP surface explicit:
 `initialize`, `ping`, tools, resources, resource subscriptions, prompts,
 completion requests, tasks, logging level, stdio transport, and loopback HTTP
@@ -223,11 +230,11 @@ prompt handlers assemble transient `std.json` trees (and parse source files for
 them once the response is out and repeated reads stay leak-free. The registered
 deinit callbacks run against that same arena allocator, keeping each documented
 cleanup contract coherent. This preserves deterministic cleanup without
-carrying a patched upstream server.
+carrying a patched MCP server.
 
-The release gate scans `build.zig`, `build.zig.zon`, and the adapter contract so
-future dependency updates keep using upstream `mcp` APIs directly while
-retaining explicit zigars-owned cleanup hooks.
+The release gate scans `build.zig`, `build.zig.zon`, the vendored module's
+license notice, and the adapter contract so `mcp` stays the vendored module
+rather than a URL dependency, and zigars-owned cleanup hooks stay explicit.
 
 ## Request Concurrency
 
