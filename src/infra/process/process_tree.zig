@@ -62,6 +62,38 @@ pub const ProcessTree = struct {
         return self.child.wait(io);
     }
 
+    /// Returns the direct child's termination status once it has exited, or
+    /// null while it still runs. Never blocks. A non-null result reaps the
+    /// child and releases the tree handle exactly as `wait` does, so the tree
+    /// must not be waited on again (`terminate` stays a no-op afterwards).
+    pub fn pollExit(self: *ProcessTree, io: std.Io) !?std.process.Child.Term {
+        if (is_windows) {
+            const handle = self.child.id orelse return null;
+            if (win.WaitForSingleObject(handle, 0) != win.WAIT_OBJECT_0) return null;
+            // The process has exited, so this wait returns at once.
+            return try self.wait(io);
+        }
+        if (native_os == .wasi) return try self.wait(io);
+        const pid = self.child.id orelse return null;
+        var status: if (builtin.link_libc) c_int else u32 = undefined;
+        while (true) {
+            const rc = std.posix.system.waitpid(pid, &status, std.posix.W.NOHANG);
+            switch (std.posix.errno(rc)) {
+                .SUCCESS => {
+                    if (rc == 0) return null;
+                    releaseReaped(io, &self.child);
+                    return statusToTerm(@bitCast(status));
+                },
+                .INTR => continue,
+                // ECHILD: the child is no longer waitable; nothing to report.
+                else => {
+                    releaseReaped(io, &self.child);
+                    return .{ .unknown = 0 };
+                },
+            }
+        }
+    }
+
     /// Stops the whole process tree and reaps the direct child. Idempotent and
     /// uncancelable; afterwards the child's pipes are closed.
     pub fn terminate(self: *ProcessTree, io: std.Io) void {
@@ -129,6 +161,15 @@ fn reap(pid: std.posix.pid_t, comptime block: bool) bool {
     }
 }
 
+/// Decodes a waitpid status the way std does for `Child.wait`.
+fn statusToTerm(status: u32) std.process.Child.Term {
+    const W = std.posix.W;
+    if (W.IFEXITED(status)) return .{ .exited = W.EXITSTATUS(status) };
+    if (W.IFSIGNALED(status)) return .{ .signal = W.TERMSIG(status) };
+    if (W.IFSTOPPED(status)) return .{ .stopped = W.STOPSIG(status) };
+    return .{ .unknown = status };
+}
+
 /// Mirrors the bookkeeping std performs after reaping: closes the child's
 /// pipe ends and marks it as no longer running.
 fn releaseReaped(io: std.Io, child: *std.process.Child) void {
@@ -188,6 +229,8 @@ pub const Job = struct {
 const win = struct {
     const HANDLE = std.os.windows.HANDLE;
 
+    const WAIT_OBJECT_0: u32 = 0;
+
     const JobObjectExtendedLimitInformation: c_int = 9;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x00002000;
 
@@ -232,6 +275,7 @@ const win = struct {
     extern "kernel32" fn AssignProcessToJobObject(job: HANDLE, process: HANDLE) callconv(.winapi) c_int;
     extern "kernel32" fn TerminateJobObject(job: HANDLE, exit_code: c_uint) callconv(.winapi) c_int;
     extern "kernel32" fn CloseHandle(handle: HANDLE) callconv(.winapi) c_int;
+    extern "kernel32" fn WaitForSingleObject(handle: HANDLE, milliseconds: u32) callconv(.winapi) u32;
 
     /// Returns a new anonymous job with KILL_ON_JOB_CLOSE, or null on failure.
     fn createKillOnCloseJob() ?HANDLE {

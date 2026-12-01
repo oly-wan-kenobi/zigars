@@ -2,7 +2,8 @@
 //! argv spawning (no zigars-side shebang interpretation), output truncation,
 //! timeout enforcement, cooperative cancellation, and process-tree
 //! termination (grandchildren die with the command on timeout, cancellation,
-//! and output-limit truncation).
+//! and output-limit truncation, including after the command closed its
+//! output pipes).
 const std = @import("std");
 const builtin = @import("builtin");
 const command = @import("command.zig");
@@ -335,4 +336,87 @@ test "termination escalates to SIGKILL when the tree ignores SIGTERM" {
     try std.testing.expect(elapsed_ms >= command.termination_grace_ms);
     try std.testing.expect(elapsed_ms < command.termination_grace_ms + 3000);
     try expectProcessGone(try fixture.grandchildPid());
+}
+
+test "timeout still applies after the command closes stdout and stderr" {
+    // Regression: once both pipes reached EOF the runner used to block in
+    // wait() with no deadline, so a command that closed its output and kept
+    // running ignored the timeout and was reported as a success.
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+
+    const name = "command-eof-timeout";
+    const fixture = try TreeFixture.init(name);
+    defer fixture.deinit();
+    const script = "exec >/dev/null 2>&1; sleep 30 & echo $! > " ++ comptime TreeFixture.pidPath(name) ++ "; wait";
+    const started_ns = std.Io.Clock.now(.awake, std.testing.io).nanoseconds;
+    try std.testing.expectError(error.Timeout, runWithOutputLimit(
+        std.testing.allocator,
+        std.testing.io,
+        ".",
+        &.{ "/bin/sh", "-c", script },
+        300,
+        1024,
+        1024,
+    ));
+    // SIGTERM stops sh and sleep at once; well under the SIGKILL grace period.
+    try std.testing.expect(elapsedMsSince(started_ns) < command.termination_grace_ms);
+    try expectProcessGone(try fixture.grandchildPid());
+}
+
+test "cancellation still applies after the command closes stdout and stderr" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+
+    const name = "command-eof-cancel";
+    const fixture = try TreeFixture.init(name);
+    defer fixture.deinit();
+    const script = "exec >/dev/null 2>&1; sleep 30 & echo $! > " ++ comptime TreeFixture.pidPath(name) ++ "; wait";
+    const started_ns = std.Io.Clock.now(.awake, std.testing.io).nanoseconds;
+    var delayed = DelayedCancel{
+        .cancel_at_ns = started_ns + 300 * std.time.ns_per_ms,
+    };
+    try std.testing.expectError(error.Cancelled, runWithOutputLimitCancellable(
+        std.testing.allocator,
+        std.testing.io,
+        ".",
+        &.{ "/bin/sh", "-c", script },
+        10_000,
+        1024,
+        1024,
+        delayed.token(),
+    ));
+    try std.testing.expect(elapsedMsSince(started_ns) < command.termination_grace_ms);
+    try expectProcessGone(try fixture.grandchildPid());
+}
+
+test "a command that closes its pipes and then exits reports its exit status" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    // Exits right after closing its pipes.
+    var quick = try runWithOutputLimit(
+        std.testing.allocator,
+        std.testing.io,
+        ".",
+        &.{ "/bin/sh", "-c", "printf out; printf err >&2; exec >/dev/null 2>&1; exit 3" },
+        5_000,
+        1024,
+        1024,
+    );
+    defer quick.deinit(std.testing.allocator);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 3 }, quick.term);
+    try std.testing.expectEqualStrings("out", quick.stdout);
+    try std.testing.expectEqualStrings("err", quick.stderr);
+
+    // Keeps running for a while after EOF, but ends before the deadline.
+    var delayed = try runWithOutputLimit(
+        std.testing.allocator,
+        std.testing.io,
+        ".",
+        &.{ "/bin/sh", "-c", "exec >/dev/null 2>&1; sleep 0.3; exit 4" },
+        5_000,
+        1024,
+        1024,
+    );
+    defer delayed.deinit(std.testing.allocator);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 4 }, delayed.term);
+    try std.testing.expect(delayed.duration_ms >= 250);
 }

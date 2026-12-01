@@ -1,7 +1,8 @@
 //! Runs subprocesses with bounded output capture and timeout enforcement.
 //! Every command runs in its own process tree (see process_tree.zig): on
 //! timeout, cancellation, or output-limit truncation the whole tree is
-//! terminated, not just the direct child.
+//! terminated, not just the direct child. The timeout and cancellation stay
+//! in force until the direct child exits, even after it closed its output.
 const std = @import("std");
 const cancellation = @import("cancellation");
 const process_tree = @import("process_tree.zig");
@@ -16,6 +17,11 @@ pub const output_limit: usize = 1024 * 1024;
 /// cancellation roughly this often, instead of blocking until the child exits or
 /// the full command deadline elapses. Bounds worst-case cancellation latency.
 const cancellation_poll_interval_ms: i64 = 50;
+/// First and largest sleep between non-blocking exit checks once both pipes
+/// reached EOF. Starting small keeps the usual "pipes close, then the process
+/// exits" case fast; the cap bounds timeout and cancellation latency.
+const exit_poll_initial_ms: i64 = 1;
+const exit_poll_max_ms: i64 = 50;
 /// Stable label describing output-limit behavior in result contracts.
 pub const output_limit_mode = "truncate_on_limit";
 
@@ -174,8 +180,27 @@ pub fn runWithOutputLimitCancellableEnv(
 
     if (!stdout_truncated and !stderr_truncated) {
         try multi_reader.checkAnyError();
-        term = try tree.wait(io);
-        child_active = false;
+        // Both pipes reached EOF, but the child can close or redirect its
+        // stdout and stderr and keep running. A blocking wait here would
+        // ignore the deadline and the cancellation token, so poll for exit
+        // and keep enforcing both until the child is gone.
+        var poll_ms = exit_poll_initial_ms;
+        while (true) {
+            if (try tree.pollExit(io)) |exit_term| {
+                term = exit_term;
+                child_active = false;
+                break;
+            }
+            if (isCancelled(token)) {
+                tree.terminate(io);
+                child_active = false;
+                return error.Cancelled;
+            }
+            // The deferred terminate stops the tree on timeout.
+            const remaining_ms = deadline.remainingMs(io) orelse return error.Timeout;
+            try io.sleep(std.Io.Duration.fromMilliseconds(@min(poll_ms, remaining_ms)), .awake);
+            poll_ms = @min(poll_ms * 2, exit_poll_max_ms);
+        }
     }
 
     const stdout = try takeOwnedLimited(&multi_reader, allocator, 0, stdout_limit);
