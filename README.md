@@ -399,6 +399,8 @@ Options:
 --timeout-ms <n>
 --zls-timeout-ms <n>
 --inherit-env
+--backend-path <name>=<path>   (repeatable)
+--extra-zig-path <path>        (repeatable)
 ```
 
 Use `--transport stdio` for local agent clients. `--transport http` is available
@@ -418,6 +420,15 @@ variables. Other variables such as tokens, credentials, and proxy settings are
 dropped. Pass `--inherit-env` to give zigars-managed commands the full server
 environment; `zig_profile_run` always uses the allowlist. See
 [docs/security-model.md](docs/security-model.md).
+
+zigars runs only executables chosen at startup. `--backend-path <name>=<path>`
+configures an optional per-call backend such as `zvm`, `lldb`, `samply`, or
+`qemu-aarch64`; unconfigured backends run by name from `PATH`. Per-call
+arguments such as `zvm_path` or `lldb_path` must equal the configured path, or
+the call fails with an argument error. `--extra-zig-path` adds a Zig toolchain
+that `zig_matrix_check` may run. Forwarded `args` cannot carry Zig flags that
+redirect output, caches, the toolchain, build or test logic, or system roots
+outside the workspace. See [docs/backends.md](docs/backends.md).
 
 ## Agent Client Configuration
 

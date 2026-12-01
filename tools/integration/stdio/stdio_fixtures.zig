@@ -145,6 +145,10 @@ fn stdioServerArgv(
         fake_zflame,
         "--diff-folded-path",
         fake_diff,
+        // Per-call backends run only from server configuration; the ZVM
+        // fixtures assert that a different zvm_path is refused.
+        "--backend-path",
+        "zvm=/definitely/missing/zvm",
         "--timeout-ms",
         "10000",
     });
@@ -307,6 +311,11 @@ const StdioClient = struct {
         try self.expectToolSchemaPath(tools, "zig_build", "inputSchema.properties.timeout_ms.maximum", .{ .integer = 3_600_000 });
         try self.expectToolSchemaPath(tools, "zig_translate_c", "inputSchema.properties.timeout_ms.default", .{ .integer = 300_000 });
         try self.expectToolSchemaPath(tools, "zig_check", "inputSchema.properties.timeout_ms.maximum", .{ .integer = 3_600_000 });
+        // Tools that spawn a backend are never advertised as read-only, so
+        // clients do not auto-approve process execution.
+        try self.expectToolSchemaPath(tools, "zigars_zvm_probe", "annotations.readOnlyHint", .{ .bool = false });
+        try self.expectToolSchemaPath(tools, "zigars_zvm_probe", "annotations.idempotentHint", .{ .bool = true });
+        try self.expectToolSchemaPath(tools, "zig_ast_imports", "annotations.readOnlyHint", .{ .bool = true });
 
         const resources = try self.request("resources/list", null);
         defer self.allocator.free(resources);

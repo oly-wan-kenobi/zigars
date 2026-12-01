@@ -207,6 +207,33 @@ test "CI workflows render command runner errors as structured results" {
     try workspace_fake.verify();
 }
 
+test "CI matrix check runs every configured toolchain when zig_paths is omitted" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var command_fake = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer command_fake.deinit();
+    var workspace_fake = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace_fake.deinit();
+    for ([_][]const u8{ "zig", "zig-a", "zig-b", "zig-c" }) |zig_path| {
+        try command_fake.expectRun(.{
+            .argv = &.{ zig_path, "build", "test" },
+            .cwd = "/repo",
+            .timeout_ms = 1000,
+            .max_stdout_bytes = support.command_output_limit,
+            .max_stderr_bytes = support.command_output_limit,
+            .provenance = "arch110-workflow-command",
+        }, .{ .exit_code = 0, .stdout = "ok\n", .duration_ms = 1 });
+    }
+    var app = ci_evidence.App.init(releaseWorkflowTestContext(command_fake.port(), workspace_fake.port()), allocator);
+    const matrix = try ci_evidence.zigMatrixCheck(&app, allocator, null);
+    try std.testing.expect(matrix.value.object.get("ok").?.bool);
+    try std.testing.expectEqual(@as(i64, 4), matrix.value.object.get("passed").?.integer);
+    try command_fake.verify();
+    try workspace_fake.verify();
+}
+
 test "CI workflows reject workspace-escaping zig args before running" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -237,6 +264,14 @@ test "CI workflows reject workspace-escaping zig args before running" {
     try std.testing.expect(matrix.is_error);
     try std.testing.expectEqualStrings("--cache-dir=/tmp/cache", matrix.value.object.get("actual").?.string);
 
+    // Only configured toolchains run; an unconfigured zig path is refused before
+    // any toolchain starts, even when listed after configured ones.
+    const unconfigured_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"zig_paths\":\"zig-a /tmp/evil-zig\"}", .{});
+    const unconfigured = try ci_evidence.zigMatrixCheck(&app, allocator, unconfigured_args.value);
+    try std.testing.expect(unconfigured.is_error);
+    try std.testing.expectEqualStrings("zig_paths", unconfigured.value.object.get("field").?.string);
+    try std.testing.expectEqualStrings("/tmp/evil-zig", unconfigured.value.object.get("actual").?.string);
+
     try command_fake.verify();
     try workspace_fake.verify();
 }
@@ -246,7 +281,7 @@ fn releaseWorkflowTestContext(command_runner: ports.CommandRunner, workspace_sto
     // Route through a single workflow path so policy checks run in a consistent order.
     return .{
         .workspace = .{ .root = "/repo", .cache_root = "/repo/.zigars-cache", .transport = "test" },
-        .tool_paths = .{ .zig = "zig" },
+        .tool_paths = .{ .zig = "zig", .extra_zig = &.{ "zig-a", "zig-b", "zig-c" } },
         .timeouts = .{ .command_ms = 1000, .zls_ms = 1000 },
         .command_runner = command_runner,
         .workspace_store = workspace_store,

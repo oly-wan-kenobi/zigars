@@ -19,11 +19,13 @@ not a generic MCP failure.
   as workspace-local tooling dependencies. Pin them in the project's package
   manager, dev shell, or CI image when reproducibility matters.
 - Put backends on `PATH` or pass absolute paths with zigars' `--*-path` options.
-  For Samply and Tracy capture calls, pass `samply_path` or
-  `tracy_capture_path` in the tool arguments when the executable is not on
-  `PATH`. Runtime diagnostic calls use per-call paths such as `lldb_path`,
-  `heaptrack_path`, `valgrind_path`, `afl_path`, `objdump_path`,
-  `dwarfdump_path`, `symbolizer_path`, `qemu_path`, and `flash_tool`.
+  Per-call backends (Samply, Tracy, LLDB, heaptrack, Valgrind, AFL++, LLVM
+  binary tools, QEMU, flash tools, ZVM) are configured with
+  `--backend-path <name>=<path>`; their per-call arguments (`samply_path`,
+  `tracy_capture_path`, `lldb_path`, `heaptrack_path`, `valgrind_path`,
+  `afl_path`, `objdump_path`, `dwarfdump_path`, `symbolizer_path`,
+  `qemu_path`, `zvm_path`, and `flash_tool`) can only repeat the configured
+  choice. See [Per-call backends](#per-call-backends).
 
 ## Version Pinning And Optional CI
 
@@ -163,6 +165,52 @@ exec /path/to/repo/.tools/zwanzig "$@"
 ```
 
 Then pass that wrapper with `--zwanzig-path`.
+
+### Per-call backends
+
+Tools that run other optional executables (ZVM, Samply, Tracy, LLDB, heaptrack,
+Valgrind, AFL++, the LLVM binary tools, QEMU, and flash tools) take their
+executable from server configuration only. Configure one with the repeatable
+`--backend-path <name>=<path>` flag:
+
+```sh
+zigars \
+  --workspace /path/to/project \
+  --backend-path zvm=/opt/zvm/bin/zvm \
+  --backend-path lldb=/opt/llvm/bin/lldb \
+  --backend-path qemu-aarch64=/opt/qemu/bin/qemu-aarch64 \
+  --extra-zig-path /opt/zig-0.17/zig
+```
+
+| Name | Used by | Per-call argument |
+| --- | --- | --- |
+| `zvm` | `zigars_zvm_probe` (and the default in the ZVM plan tools) | `zvm_path` |
+| `samply` | `zig_samply_record` | `samply_path` |
+| `tracy-capture` | `zig_tracy_probe`, `zig_tracy_capture` | `tracy_capture_path` |
+| `lldb` | `zig_debug_plan`, `zig_lldb_backtrace`, `zig_core_inspect` | `lldb_path` |
+| `heaptrack` | `zig_heaptrack_run` | `heaptrack_path` |
+| `valgrind` | `zig_valgrind_memcheck`, `zig_callgrind_report` | `valgrind_path` |
+| `afl-fuzz` | `zig_afl_run` | `afl_path` |
+| `llvm-objdump` | `zig_objdump_summary` | `objdump_path` |
+| `llvm-dwarfdump` | `zig_dwarfdump_check` | `dwarfdump_path` |
+| `llvm-symbolizer` | `zig_symbolize` | `symbolizer_path` |
+| `qemu-aarch64`, `qemu-arm`, `qemu-riscv64`, `qemu-riscv32`, `qemu-x86_64`, `qemu-system` | `zig_qemu_test` (picked from `target`) | `qemu_path` |
+| `probe-rs`, `openocd`, `pyocd`, `picotool` | `zig_flash_plan` | `flash_tool` |
+
+A backend without a `--backend-path` entry runs under its name, resolved through
+the `PATH` zigars started with. The per-call arguments remain for compatibility,
+but a value is accepted only when it equals the configured path; any other value
+returns an `argument_error` that names the configured path and the
+`--backend-path` flag to change it, and nothing runs. `flash_tool` selects one of
+the four flash backends by name (or by its configured path). The ZVM install and
+switch plans run nothing, so their `zvm_path` only changes the returned plan text.
+
+`zig_matrix_check` runs only the toolchains configured at startup: `--zig-path`
+plus every repeatable `--extra-zig-path`. Its `zig_paths` argument selects a
+subset of those; other paths are refused.
+
+Unknown `--backend-path` names and values that are not `<name>=<path>` stop the
+server at startup.
 
 ## Verification
 
@@ -417,7 +465,8 @@ viewer applications.
 samply record -o <workspace-output> -- <command argv>
 ```
 
-Use `samply_path` when the executable is not named `samply`. Missing binaries,
+Configure `--backend-path samply=<path>` when the executable is not on `PATH`
+as `samply`; `samply_path` must equal that configured path. Missing binaries,
 failed probes, unsupported platforms, and profiler command failures are
 structured results with the attempted argv and resolution. `zig_samply_summary`
 parses supplied profile JSON without running Samply. `zig_samply_import` writes
@@ -432,7 +481,8 @@ command shape and runs it only with `apply=true`:
 tracy-capture -o <workspace-output> -a <address> -p <port> -s <seconds>
 ```
 
-Use `tracy_capture_path` when the executable is not named `tracy-capture`.
+Configure `--backend-path tracy-capture=<path>` when the executable is not on
+`PATH` as `tracy-capture`; `tracy_capture_path` must equal that configured path.
 `zig_tracy_plan` and `zig_tracy_hints` are source-scan/advisory tools; they do
 not modify source or prove instrumentation coverage. `zig_tracy_artifacts`
 registers existing trace files as workspace artifacts only when applied.
@@ -442,7 +492,11 @@ registers existing trace files as workspace artifacts only when applied.
 - `PermissionDenied`: run the backend directly, then verify executable bits and
   wrapper shebangs.
 - `FileNotFound`: compare `zigars_workspace_info` backend paths with
-  `command -v <tool>`.
+  `command -v <tool>`. For per-call backends, configure the path with
+  `--backend-path <name>=<path>`.
+- `argument_error` on a `*_path` argument: the value differs from the
+  server-configured executable. Omit the argument or restart zigars with
+  `--backend-path <name>=<path>`.
 - `RequestTimeout`: raise `--zls-timeout-ms` for ZLS operations or per-call
   `timeout_ms` for command-backed tools.
 - Backend starts by hand but fails through zigars: check whether your interactive

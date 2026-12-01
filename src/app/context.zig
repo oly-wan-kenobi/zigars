@@ -2,6 +2,7 @@
 //! host configuration, while optional ports gate side effects by capability.
 const std = @import("std");
 
+const backend_paths = @import("../domain/backend_paths.zig");
 const command_timeouts = @import("../domain/command_timeouts.zig");
 const ports = @import("ports.zig");
 
@@ -32,6 +33,11 @@ pub const ToolPaths = struct {
     zwanzig: []const u8 = "zwanzig",
     zflame: []const u8 = "zflame",
     diff_folded: []const u8 = "diff-folded",
+    /// Optional per-call backends configured with `--backend-path name=path`.
+    /// Per-call path arguments must equal these (src/domain/backend_paths.zig).
+    backends: []const backend_paths.Entry = &.{},
+    /// Extra Zig toolchains configured with `--extra-zig-path`.
+    extra_zig: []const []const u8 = &.{},
 };
 
 /// Default command and ZLS timeout policy in milliseconds. `command_ms` is

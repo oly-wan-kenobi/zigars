@@ -104,8 +104,8 @@ const profiler_schema = schemaWithHints(&.{
     .{ "seconds", "integer", false },
     .{ "limit", "integer", false },
 }, &.{
-    fieldHint("samply_path", .{ .description = "Optional samply executable path for this call only." }),
-    fieldHint("tracy_capture_path", .{ .description = "Optional tracy-capture executable path for this call only." }),
+    fieldHint("samply_path", .{ .description = "Optional; must equal the server-configured samply (`--backend-path samply=<path>`, default `samply` from PATH). Omit to use it." }),
+    fieldHint("tracy_capture_path", .{ .description = "Optional; must equal the server-configured tracy-capture (`--backend-path tracy-capture=<path>`, default `tracy-capture` from PATH). Omit to use it." }),
     fieldHint("probe_backend", .{ .description = "Run a backend availability probe for this call.", .default_bool = false }),
 });
 /// Input schema for recording a Samply capture.
@@ -116,7 +116,7 @@ const samply_record_schema = schemaWithHints(&.{
     .{ "timeout_ms", "integer", false },
     .{ "samply_path", "string", false },
 }, &.{
-    fieldHint("samply_path", .{ .description = "Optional samply executable path for this call only." }),
+    fieldHint("samply_path", .{ .description = "Optional; must equal the server-configured samply (`--backend-path samply=<path>`, default `samply` from PATH). Omit to use it." }),
 });
 /// Input schema for reading profiler evidence from content or workspace path.
 const profile_input_schema = schema(&.{
@@ -136,7 +136,7 @@ const tracy_probe_schema = schemaWithHints(&.{
     .{ "probe_backend", "boolean", false },
     .{ "timeout_ms", "integer", false },
 }, &.{
-    fieldHint("tracy_capture_path", .{ .description = "Optional tracy-capture executable path for this call only." }),
+    fieldHint("tracy_capture_path", .{ .description = "Optional; must equal the server-configured tracy-capture (`--backend-path tracy-capture=<path>`, default `tracy-capture` from PATH). Omit to use it." }),
     fieldHint("probe_backend", .{ .description = "Run a backend availability probe for this call.", .default_bool = false }),
 });
 /// Input schema for generating Tracy instrumentation hints.

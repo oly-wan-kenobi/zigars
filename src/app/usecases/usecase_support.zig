@@ -1,6 +1,7 @@
 //! Shared helpers for usecase execution: workspace access, command launching,
 //! and common JSON/argument utilities across tool handlers.
 const std = @import("std");
+const backend_paths = @import("../../domain/backend_paths.zig");
 const build_flags = @import("../../domain/zig/build_flags.zig");
 const command_timeouts = @import("../../domain/command_timeouts.zig");
 
@@ -393,6 +394,39 @@ pub fn zigArgumentRejectedResult(allocator: std.mem.Allocator, tool_name: []cons
     try value.object.put(allocator, "denied_flag", .{ .string = rejection.flag });
     try value.object.put(allocator, "policy_reason", .{ .string = rejection.reason.code() });
     try value.object.put(allocator, "zig_parse_mode", .{ .string = rejection.mode.text() });
+    return structuredError(allocator, value);
+}
+
+/// Returns the executable to run for optional backend `backend` (a name from
+/// src/domain/backend_paths.zig): the server-configured path, or null when the
+/// per-call `field` argument names anything else. Callers report null with
+/// `backendArgRejectedResult` and must not run anything.
+pub fn backendArg(app: anytype, args: ?std.json.Value, field: []const u8, backend: []const u8) ?[]const u8 {
+    return backend_paths.resolve(app.context.tool_paths.backends, backend, argString(args, field));
+}
+
+/// Returns the server-configured executable for optional backend `backend`.
+pub fn configuredBackendPath(app: anytype, backend: []const u8) []const u8 {
+    return backend_paths.configuredPath(app.context.tool_paths.backends, backend);
+}
+
+/// Builds the structured invalid-argument result for a per-call backend path
+/// that does not equal the server-configured one. The error names the
+/// configured path and the `--backend-path` flag that changes it.
+pub fn backendArgRejectedResult(app: anytype, allocator: std.mem.Allocator, tool_name: []const u8, args: ?std.json.Value, field: []const u8, backend: []const u8) !Result {
+    const configured = configuredBackendPath(app, backend);
+    const expected = try std.fmt.allocPrint(allocator, "the server-configured {s} executable ({s}), or omit {s}", .{ backend, configured, field });
+    defer allocator.free(expected);
+    const resolution = try std.fmt.allocPrint(allocator, "zigars runs only executables configured at server startup. Omit {s} to use the configured {s}, or restart zigars with {s} {s}=<path>.", .{ field, backend, backend_paths.flag, backend });
+    defer allocator.free(resolution);
+    const configure_with = try std.fmt.allocPrint(allocator, "{s} {s}=<path>", .{ backend_paths.flag, backend });
+    defer allocator.free(configure_with);
+    var value = try invalidArgumentValue(allocator, tool_name, field, expected, argString(args, field) orelse "", resolution);
+    // structuredError deep-copies; the temporary map only borrows its strings.
+    defer value.object.deinit(allocator);
+    try value.object.put(allocator, "backend", .{ .string = backend });
+    try value.object.put(allocator, "configured_path", .{ .string = configured });
+    try value.object.put(allocator, "configure_with", .{ .string = configure_with });
     return structuredError(allocator, value);
 }
 

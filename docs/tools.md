@@ -139,8 +139,12 @@ the current environment pack. `zig_zls_match_check` compares observed Zig and
 ZLS release prefixes when probes are enabled and reports `unknown` rather than
 claiming compatibility when version evidence is missing.
 
-ZVM tools are inert by default. `zigars_zvm_probe` runs bounded read-only ZVM
-commands, while `zigars_zvm_install_plan` and `zigars_zvm_switch_plan` return
+ZVM tools never install or switch Zig. `zigars_zvm_probe` runs the
+server-configured ZVM (`--backend-path zvm=<path>`, or `zvm` from `PATH`) for
+bounded `version`, `current`, `ls`, and `where` commands; a `zvm_path` that
+differs from the configured one is refused before anything runs. Because it
+executes a backend, it is not advertised with `readOnlyHint`.
+`zigars_zvm_install_plan` and `zigars_zvm_switch_plan` return
 exact argv plans with `plan_only=true`, `mutates_environment=false`, and
 `requires_user_execution=true`. They never install Zig or switch the developer
 environment.
@@ -244,7 +248,8 @@ and `zig_perf_evidence_pack` write workspace artifacts only when applied.
 `zig_profile_regression` plans follow-up profiling from comparison evidence; it
 does not start a profiler.
 
-Samply tools use per-call `samply_path` and never install profiler tools.
+Samply tools run the server-configured `samply` (`--backend-path samply=<path>`,
+or `samply` from `PATH`) and never install profiler tools.
 `zig_samply_record` previews or runs `samply record` with explicit unavailable
 and unsupported-platform states. `zig_samply_summary` summarizes supplied
 Samply/Firefox profile JSON, `zig_samply_import` previews or writes a normalized

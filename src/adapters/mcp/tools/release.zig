@@ -1150,7 +1150,7 @@ test "release workflow adapters and error helpers cover fallback branches" {
 
     const workflow_context = app_context.ReleaseWorkflowContext{
         .workspace = .{ .root = "/repo", .cache_root = "/repo/.zigars-cache", .transport = "test" },
-        .tool_paths = .{ .zig = "zig" },
+        .tool_paths = .{ .zig = "zig", .extra_zig = &.{"zig-nightly"} },
         .timeouts = .{ .command_ms = 1000, .zls_ms = 1000 },
         .command_runner = command_fake.port(),
         .workspace_store = workspace_fake.port(),

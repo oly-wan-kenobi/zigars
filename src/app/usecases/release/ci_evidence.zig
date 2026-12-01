@@ -1,6 +1,7 @@
 //! Release workflow adapter for collecting and projecting CI evidence into structured values.
 const std = @import("std");
 const app_context = @import("../../context.zig");
+const backend_paths = @import("../../../domain/backend_paths.zig");
 const build_flags = @import("../../../domain/zig/build_flags.zig");
 const support = @import("../usecase_support.zig");
 
@@ -40,8 +41,8 @@ const ci_annotations_limitations = "Parses common Zig compiler diagnostic lines 
 const junit_artifact_kind = "command_level_junit";
 const junit_basis = "Zig command exit status with stdout/stderr preserved; no per-test event stream is inferred.";
 const junit_limitations = "JUnit contains one command-level testcase because Zig output does not expose stable per-test records for every invocation.";
-const matrix_basis = "Each matrix entry is the direct process result for one provided Zig executable path.";
-const matrix_limitations = "Matrix checks execute only the supplied Zig paths and arguments; platform matrix discovery remains a CI concern.";
+const matrix_basis = "Each matrix entry is the direct process result for one configured Zig toolchain.";
+const matrix_limitations = "Matrix checks execute only the Zig toolchains configured at server startup (--zig-path and --extra-zig-path) that zig_paths selects; platform matrix discovery remains a CI concern.";
 
 /// Carries annotation parse summary data across use case and port boundaries.
 pub const AnnotationParseSummary = struct {
@@ -341,8 +342,29 @@ pub fn junitXmlForCommand(allocator: std.mem.Allocator, argv: []const []const u8
 /// Executes the zig matrix check workflow and returns an allocator-owned structured result.
 pub fn zigMatrixCheck(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const paths_text = argString(args, "zig_paths") orelse a.config.zig_path;
-    var paths = std.mem.tokenizeAny(u8, paths_text, ", \t\r\n");
+    // Only toolchains configured at startup run: --zig-path plus each
+    // --extra-zig-path. zig_paths may select among them; anything else is
+    // refused before any command starts. Omitted, every configured toolchain runs.
+    const extra_zig = a.context.tool_paths.extra_zig;
+    var toolchains: std.ArrayList([]const u8) = .empty;
+    defer toolchains.deinit(allocator);
+    if (argString(args, "zig_paths")) |paths_text| {
+        var requested = std.mem.tokenizeAny(u8, paths_text, ", \t\r\n");
+        while (requested.next()) |zig_path| {
+            if (!backend_paths.isConfiguredToolchain(a.config.zig_path, extra_zig, zig_path)) return support.invalidArgumentResult(
+                allocator,
+                "zig_matrix_check",
+                "zig_paths",
+                "Zig executables configured at server startup (--zig-path or --extra-zig-path)",
+                zig_path,
+                "zigars runs only Zig toolchains configured at server startup. Omit zig_paths to check every configured toolchain, or restart zigars with --extra-zig-path <path>.",
+            );
+            toolchains.append(allocator, zig_path) catch return error.OutOfMemory;
+        }
+    } else {
+        toolchains.append(allocator, a.config.zig_path) catch return error.OutOfMemory;
+        toolchains.appendSlice(allocator, extra_zig) catch return error.OutOfMemory;
+    }
     var results = std.json.Array.init(allocator);
     var ok = true;
     var passed: i64 = 0;
@@ -352,7 +374,7 @@ pub fn zigMatrixCheck(a: *App, allocator: std.mem.Allocator, args: ?std.json.Val
     const extra = splitToolArgs(allocator, raw_extra_args) catch |err| return splitToolArgsErrorResult(allocator, "zig_matrix_check", "args", raw_extra_args, err);
     defer freeArgList(allocator, extra);
     if (build_flags.check(.build, extra)) |rejection| return support.zigArgumentRejectedResult(allocator, "zig_matrix_check", rejection);
-    while (paths.next()) |zig_path| {
+    for (toolchains.items) |zig_path| {
         const argv = command.joinArgv(allocator, &.{ zig_path, "build", "test" }, extra) catch return error.OutOfMemory;
         defer allocator.free(argv);
         a.command_calls += 1;

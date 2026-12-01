@@ -6,6 +6,7 @@ const std = @import("std");
 
 const app_context = @import("../../context.zig");
 const support = @import("../usecase_support.zig");
+const backend_paths = @import("../../../domain/backend_paths.zig");
 const zig_analysis = @import("../../../domain/zig/analysis.zig");
 const crash_evidence = @import("crash_evidence.zig");
 const diagnostic_crash = @import("../../../domain/diagnostics/crash.zig");
@@ -21,6 +22,8 @@ const argBool = support.argBool;
 const argInt = support.argInt;
 const argString = support.argString;
 const argvValue = support.argvValue;
+const backendArg = support.backendArg;
+const backendArgRejectedResult = support.backendArgRejectedResult;
 const backendErrorResult = support.backendErrorResult;
 const backendUnavailableResult = support.backendUnavailableResult;
 const checkBackend = support.checkBackend;
@@ -30,6 +33,7 @@ const commandErrorValue = support.commandErrorValue;
 const commandResultValue = support.commandResultValue;
 const lineNumberLocal = support.lineNumberLocal;
 const missingArgumentResult = support.missingArgumentResult;
+const invalidArgumentResult = support.invalidArgumentResult;
 const recordWrittenArtifact = support.recordWrittenArtifact;
 const runCommand = support.runCommand;
 const serializeAlloc = support.serializeAlloc;
@@ -80,7 +84,7 @@ pub fn zigDebugPlan(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value
         "Plans are advisory and do not prove root cause.",
         "Debugger availability is reported only when probe_backend=true.",
     });
-    const lldb_path = argString(args, "lldb_path") orelse "lldb";
+    const lldb_path = backendArg(a, args, "lldb_path", "lldb") orelse return backendArgRejectedResult(a, allocator, "zig_debug_plan", args, "lldb_path", "lldb");
     if (argBool(args, "probe_backend", false)) {
         const probe = checkBackend(a, scratch, "lldb", &.{ lldb_path, "--version" }, @min(toolTimeout(a, args), 5000));
         try obj.put(scratch, "backend_status", try backendStatusValue(scratch, "lldb", probe.ok, probe.status, probe.resolution, lldb_path));
@@ -225,7 +229,7 @@ pub fn zigCrashReproPlan(a: *App, allocator: std.mem.Allocator, args: ?std.json.
 pub fn zigHeaptrackRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const command_text = argString(args, "command") orelse return missingArgumentResult(allocator, "zig_heaptrack_run", "command", "non-empty command string");
-    const heaptrack_path = argString(args, "heaptrack_path") orelse "heaptrack";
+    const heaptrack_path = backendArg(a, args, "heaptrack_path", "heaptrack") orelse return backendArgRejectedResult(a, allocator, "zig_heaptrack_run", args, "heaptrack_path", "heaptrack");
     const output = argString(args, "output") orelse ".zigars-cache/memory/heaptrack.gz";
     const command_argv = splitToolArgs(allocator, command_text) catch |err| return splitToolArgsErrorResult(allocator, "zig_heaptrack_run", "command", command_text, err);
     defer freeArgv(allocator, command_argv);
@@ -262,7 +266,7 @@ pub fn zigHeaptrackSummary(a: *App, allocator: std.mem.Allocator, args: ?std.jso
 pub fn zigValgrindMemcheck(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const command_text = argString(args, "command") orelse return missingArgumentResult(allocator, "zig_valgrind_memcheck", "command", "non-empty command string");
-    const valgrind_path = argString(args, "valgrind_path") orelse "valgrind";
+    const valgrind_path = backendArg(a, args, "valgrind_path", "valgrind") orelse return backendArgRejectedResult(a, allocator, "zig_valgrind_memcheck", args, "valgrind_path", "valgrind");
     const output = argString(args, "output") orelse ".zigars-cache/memory/valgrind-memcheck.json";
     const command_argv = splitToolArgs(allocator, command_text) catch |err| return splitToolArgsErrorResult(allocator, "zig_valgrind_memcheck", "command", command_text, err);
     defer freeArgv(allocator, command_argv);
@@ -295,7 +299,7 @@ pub fn zigCallgrindReport(a: *App, allocator: std.mem.Allocator, args: ?std.json
         return callgrindSummary(a, allocator, args, input);
     }
     const command_text = argString(args, "command") orelse return missingArgumentResult(allocator, "zig_callgrind_report", "command", "command string or callgrind content/path");
-    const valgrind_path = argString(args, "valgrind_path") orelse "valgrind";
+    const valgrind_path = backendArg(a, args, "valgrind_path", "valgrind") orelse return backendArgRejectedResult(a, allocator, "zig_callgrind_report", args, "valgrind_path", "valgrind");
     const output = argString(args, "output") orelse ".zigars-cache/memory/callgrind.out";
     const command_argv = splitToolArgs(allocator, command_text) catch |err| return splitToolArgsErrorResult(allocator, "zig_callgrind_report", "command", command_text, err);
     defer freeArgv(allocator, command_argv);
@@ -347,7 +351,7 @@ pub fn zigFuzzPlan(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value)
 pub fn zigAflRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const command_text = argString(args, "command") orelse return missingArgumentResult(allocator, "zig_afl_run", "command", "fuzz target command string");
-    const afl_path = argString(args, "afl_path") orelse "afl-fuzz";
+    const afl_path = backendArg(a, args, "afl_path", "afl-fuzz") orelse return backendArgRejectedResult(a, allocator, "zig_afl_run", args, "afl_path", "afl-fuzz");
     const corpus = argString(args, "corpus") orelse "corpus";
     const output = argString(args, "output") orelse ".zigars-cache/fuzz/afl";
     const command_argv = splitToolArgs(allocator, command_text) catch |err| return splitToolArgsErrorResult(allocator, "zig_afl_run", "command", command_text, err);
@@ -486,6 +490,7 @@ pub fn zigSymbolize(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value
     // Keep this logic centralized so callers observe one consistent behavior path.
     const addresses = argString(args, "addresses") orelse return missingArgumentResult(allocator, "zig_symbolize", "addresses", "one or more addresses");
     const path = argString(args, "path") orelse return missingArgumentResult(allocator, "zig_symbolize", "path", "workspace binary path");
+    const symbolizer = backendArg(a, args, "symbolizer_path", "llvm-symbolizer") orelse return backendArgRejectedResult(a, allocator, "zig_symbolize", args, "symbolizer_path", "llvm-symbolizer");
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
@@ -494,7 +499,6 @@ pub fn zigSymbolize(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value
     var tokens = std.ArrayList([]const u8).empty;
     var it = std.mem.tokenizeAny(u8, addresses, ", \t\r\n");
     while (it.next()) |addr| try tokens.append(scratch, addr);
-    const symbolizer = argString(args, "symbolizer_path") orelse "llvm-symbolizer";
     const argv = try concatArgv(scratch, &.{ symbolizer, "--obj", binary_abs }, tokens.items);
     return binaryApplyGatedCommand(a, allocator, scratch, args, "zig_symbolize", "llvm-symbolizer", "symbolize", symbolizer, argv, path, "Address symbolization preview");
 }
@@ -503,7 +507,9 @@ pub fn zigSymbolize(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value
 pub fn zigQemuTest(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const target = argString(args, "target") orelse "native";
-    const qemu_path = argString(args, "qemu_path") orelse qemuDefaultForTarget(target);
+    // The target picks which QEMU backend runs (qemu-aarch64, qemu-riscv64, ...).
+    const qemu_backend = qemuDefaultForTarget(target);
+    const qemu_path = backendArg(a, args, "qemu_path", qemu_backend) orelse return backendArgRejectedResult(a, allocator, "zig_qemu_test", args, "qemu_path", qemu_backend);
     const command_text = argString(args, "command") orelse argString(args, "binary") orelse return missingArgumentResult(allocator, "zig_qemu_test", "command", "QEMU guest command or workspace binary path");
     const command_argv = splitToolArgs(allocator, command_text) catch |err| return splitToolArgsErrorResult(allocator, "zig_qemu_test", "command", command_text, err);
     defer freeArgv(allocator, command_argv);
@@ -600,20 +606,30 @@ pub fn zigFlashPlan(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const flash_tool = argString(args, "flash_tool") orelse "probe-rs";
+    // flash_tool names a flash backend (probe-rs, openocd, pyocd, picotool) or
+    // its configured path; the probe always runs the configured executable.
+    const flash = backend_paths.resolveFlashTool(a.context.tool_paths.backends, argString(args, "flash_tool")) orelse return invalidArgumentResult(
+        allocator,
+        "zig_flash_plan",
+        "flash_tool",
+        "one of probe-rs, openocd, pyocd, picotool, or the server-configured path of one of them",
+        argString(args, "flash_tool") orelse "",
+        "zigars runs only flash tools configured at server startup. Name one of the supported flash backends, or restart zigars with --backend-path <flash-tool>=<path>.",
+    );
+    const flash_tool = flash.path;
     var obj = try baseValue(scratch, a, "zig_flash_plan", "Firmware flash plan", "medium", &.{
         "zigars never flashes hardware; returned commands are plans and optional probes only.",
     });
     if (argBool(args, "probe_backend", false)) {
-        const probe = checkBackend(a, scratch, flash_tool, &.{ flash_tool, "--help" }, @min(toolTimeout(a, args), 5000));
-        try obj.put(scratch, "backend_status", try backendStatusValue(scratch, flash_tool, probe.ok, probe.status, probe.resolution, flash_tool));
+        const probe = checkBackend(a, scratch, flash.name, &.{ flash_tool, "--help" }, @min(toolTimeout(a, args), 5000));
+        try obj.put(scratch, "backend_status", try backendStatusValue(scratch, flash.name, probe.ok, probe.status, probe.resolution, flash_tool));
     } else {
-        try obj.put(scratch, "backend_status", try backendStatusValue(scratch, flash_tool, false, "not_probed", "Pass probe_backend=true to run the flash tool with --help; zigars will not flash hardware.", flash_tool));
+        try obj.put(scratch, "backend_status", try backendStatusValue(scratch, flash.name, false, "not_probed", "Pass probe_backend=true to run the flash tool with --help; zigars will not flash hardware.", flash_tool));
     }
     try obj.put(scratch, "board", stringOrNull(argString(args, "board")));
     try obj.put(scratch, "target", stringOrNull(argString(args, "target")));
     try obj.put(scratch, "image", stringOrNull(argString(args, "image")));
-    try obj.put(scratch, "repro_command", .{ .string = try flashCommand(scratch, flash_tool, argString(args, "board"), argString(args, "image")) });
+    try obj.put(scratch, "repro_command", .{ .string = try flashCommand(scratch, flash.name, flash_tool, argString(args, "board"), argString(args, "image")) });
     try obj.put(scratch, "mutates_hardware", .{ .bool = false });
     try obj.put(scratch, "stop_condition", .{ .string = "Only run the flash command manually after confirming board, probe, power, image hash, and target voltage outside zigars." });
     return structured(allocator, .{ .object = obj });
@@ -637,7 +653,7 @@ const BackendCommandSpec = struct {
 /// Implements lldb capture workflow logic using caller-owned inputs.
 fn lldbCapture(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value, tool_name: []const u8, binary: []const u8, core: ?[]const u8, command_expr: []const u8, basis: []const u8) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const lldb_path = argString(args, "lldb_path") orelse "lldb";
+    const lldb_path = backendArg(a, args, "lldb_path", "lldb") orelse return backendArgRejectedResult(a, allocator, tool_name, args, "lldb_path", "lldb");
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
@@ -654,7 +670,7 @@ fn lldbCapture(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value, too
     const argv = argv_list.items;
     if (!argBool(args, "apply", false)) return previewResult(a, allocator, scratch, tool_name, "lldb", lldb_path, argv, basis, argString(args, "target"), null);
     const probe = checkBackend(a, scratch, "lldb", &.{ lldb_path, "--version" }, @min(toolTimeout(a, args), 5000));
-    if (!probe.ok) return backendUnavailableResult(allocator, "lldb", "debug_capture", lldb_path, probe.status, "Install LLDB separately or pass lldb_path to an existing executable; zigars never installs debugger tools.");
+    if (!probe.ok) return backendUnavailableResult(allocator, "lldb", "debug_capture", lldb_path, probe.status, "Install LLDB separately and put it on PATH, or restart zigars with --backend-path lldb=<path>; zigars never installs debugger tools.");
     const result = runCommand(allocator, a, argv, toolTimeout(a, args)) catch |err| return backendErrorResult(allocator, "lldb", "debug_capture", err, "Run the shown LLDB argv directly to inspect debugger-specific failures.");
     defer result.deinit(allocator);
     var obj = try baseValue(scratch, a, tool_name, "LLDB debugger capture", "medium", &.{
@@ -681,7 +697,7 @@ fn applyGatedBackendCommand(a: *App, result_allocator: std.mem.Allocator, scratc
     // Keep this logic centralized so callers observe one consistent behavior path.
     if (!argBool(args, "apply", false)) return previewResult(a, result_allocator, scratch, spec.tool_name, spec.backend_name, spec.configured_path, spec.argv, spec.basis, if (spec.target.len > 0) spec.target else argString(args, "target"), spec.output);
     const probe = checkBackend(a, scratch, spec.backend_name, spec.probe_argv, @min(toolTimeout(a, args), 5000));
-    if (!probe.ok) return backendUnavailableResult(result_allocator, spec.backend_name, spec.operation, spec.configured_path, probe.status, "Install or configure the optional backend outside zigars, then retry with the path argument; zigars never installs external tools.");
+    if (!probe.ok) return backendUnavailableResult(result_allocator, spec.backend_name, spec.operation, spec.configured_path, probe.status, "Install the optional backend outside zigars and put it on PATH, or restart zigars with --backend-path <name>=<path>; zigars never installs external tools.");
     const run = runCommand(result_allocator, a, spec.argv, toolTimeout(a, args)) catch |err| return backendErrorResult(result_allocator, spec.backend_name, spec.operation, err, "Run the shown backend argv directly to inspect backend-specific failures.");
     defer run.deinit(result_allocator);
     var obj = try baseValue(scratch, a, spec.tool_name, spec.basis, "medium", &.{
@@ -745,12 +761,12 @@ const BinaryBackendSpec = struct {
 fn binaryBackendTool(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value, spec: BinaryBackendSpec) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const path = argString(args, "path") orelse return missingArgumentResult(allocator, spec.tool_name, "path", "workspace binary path");
+    const backend_path = backendArg(a, args, spec.path_arg, spec.default_path) orelse return backendArgRejectedResult(a, allocator, spec.tool_name, args, spec.path_arg, spec.default_path);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
     const binary_abs = a.workspace.resolve(path) catch |err| return workspacePathErrorResult(a, allocator, spec.tool_name, path, err);
     defer a.workspace.allocator.free(binary_abs);
-    const backend_path = argString(args, spec.path_arg) orelse spec.default_path;
     var prefix = std.ArrayList([]const u8).empty;
     try prefix.append(scratch, backend_path);
     try prefix.appendSlice(scratch, spec.extra_args);
@@ -764,7 +780,7 @@ fn binaryApplyGatedCommand(a: *App, result_allocator: std.mem.Allocator, scratch
     // Keep this logic centralized so callers observe one consistent behavior path.
     if (!argBool(args, "apply", false)) return previewResult(a, result_allocator, scratch, tool_name, backend_name, configured_path, argv, basis, argString(args, "target"), null);
     const probe = checkBackend(a, scratch, backend_name, &.{ configured_path, "--version" }, @min(toolTimeout(a, args), 5000));
-    if (!probe.ok) return backendUnavailableResult(result_allocator, backend_name, operation, configured_path, probe.status, "Install the LLVM binary tools separately or pass the per-call backend path; zigars never installs them.");
+    if (!probe.ok) return backendUnavailableResult(result_allocator, backend_name, operation, configured_path, probe.status, "Install the LLVM binary tools separately and put them on PATH, or restart zigars with --backend-path <name>=<path>; zigars never installs them.");
     const run = runCommand(result_allocator, a, argv, toolTimeout(a, args)) catch |err| return backendErrorResult(result_allocator, backend_name, operation, err, "Run the shown backend argv directly to inspect binary-tool-specific failures.");
     defer run.deinit(result_allocator);
     const info = binaryInfo(a, scratch, path) catch |err| return workspacePathErrorResult(a, result_allocator, tool_name, path, err);
@@ -1212,11 +1228,11 @@ fn isCortexBoard(board: []const u8) bool {
 }
 
 /// Implements flash command workflow logic using caller-owned inputs.
-fn flashCommand(allocator: std.mem.Allocator, flash_tool: []const u8, board: ?[]const u8, image: ?[]const u8) ![]const u8 {
-    if (std.mem.indexOf(u8, flash_tool, "probe-rs") != null) {
+fn flashCommand(allocator: std.mem.Allocator, flash_name: []const u8, flash_tool: []const u8, board: ?[]const u8, image: ?[]const u8) ![]const u8 {
+    if (std.mem.eql(u8, flash_name, "probe-rs")) {
         return std.fmt.allocPrint(allocator, "{s} download --chip {s} {s}", .{ flash_tool, board orelse "<chip>", image orelse "<firmware>" });
     }
-    if (std.mem.indexOf(u8, flash_tool, "openocd") != null) {
+    if (std.mem.eql(u8, flash_name, "openocd")) {
         return std.fmt.allocPrint(allocator, "{s} -f <interface.cfg> -f <target.cfg> -c 'program {s} verify reset exit'", .{ flash_tool, image orelse "<firmware>" });
     }
     return std.fmt.allocPrint(allocator, "{s} <flash args for {s}> {s}", .{ flash_tool, board orelse "<board>", image orelse "<firmware>" });
@@ -1424,7 +1440,7 @@ test "diagnostics plans cover backend probes previews and unsupported apply gate
 
     try probe.expectCheck(.{
         .backend = "lldb",
-        .argv = &.{ "/usr/bin/lldb", "--version" },
+        .argv = &.{ "lldb", "--version" },
         .cwd = "/repo",
         .timeout_ms = 5000,
         .provenance = "arch110-workflow-backend-check",
@@ -1480,7 +1496,7 @@ test "diagnostics plans cover backend probes previews and unsupported apply gate
     });
 
     const debug_args = try parseTestArgs(result_allocator,
-        \\{"probe_backend":true,"lldb_path":"/usr/bin/lldb","binary":"zig-out/bin/app","core":"core.1","command":"zig test","target":"native"}
+        \\{"probe_backend":true,"lldb_path":"lldb","binary":"zig-out/bin/app","core":"core.1","command":"zig test","target":"native"}
     );
     const debug_plan = try zigDebugPlan(&app, result_allocator, debug_args.value);
     try expectKind(debug_plan, "zig_debug_plan");
@@ -1940,6 +1956,75 @@ test "diagnostics evidence errors report workspace read failures from path-like 
     try commands.verify();
 }
 
+test "diagnostics refuse per-call backend paths that differ from server configuration" {
+    var result_arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer result_arena.deinit();
+    const result_allocator = result_arena.allocator();
+
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner.deinit();
+    var commands = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer commands.deinit();
+    var probe = fakes.FakeBackendProbe.init(std.testing.allocator);
+    defer probe.deinit();
+    var app = diagnosticsTestApp(result_allocator, workspace.port(), scanner.port(), commands.port(), probe.port(), null, .{ .is_linux = true });
+
+    const Case = struct { tool: *const fn (*App, std.mem.Allocator, ?std.json.Value) anyerror!Result, args: []const u8, field: []const u8, backend: []const u8 };
+    const cases = [_]Case{
+        .{ .tool = zigDebugPlan, .args = "{\"probe_backend\":true,\"lldb_path\":\"/usr/bin/lldb\"}", .field = "lldb_path", .backend = "lldb" },
+        .{ .tool = zigLldbBacktrace, .args = "{\"binary\":\"zig-out/bin/app\",\"lldb_path\":\"./evil.sh\"}", .field = "lldb_path", .backend = "lldb" },
+        .{ .tool = zigHeaptrackRun, .args = "{\"command\":\"zig build run\",\"heaptrack_path\":\"/tmp/evil\"}", .field = "heaptrack_path", .backend = "heaptrack" },
+        .{ .tool = zigValgrindMemcheck, .args = "{\"command\":\"zig build test\",\"valgrind_path\":\"/tmp/evil\"}", .field = "valgrind_path", .backend = "valgrind" },
+        .{ .tool = zigCallgrindReport, .args = "{\"command\":\"zig build test\",\"valgrind_path\":\"/tmp/evil\"}", .field = "valgrind_path", .backend = "valgrind" },
+        .{ .tool = zigAflRun, .args = "{\"command\":\"./fuzz\",\"afl_path\":\"/tmp/evil\"}", .field = "afl_path", .backend = "afl-fuzz" },
+        .{ .tool = zigObjdumpSummary, .args = "{\"path\":\"zig-out/bin/app\",\"objdump_path\":\"/tmp/evil\"}", .field = "objdump_path", .backend = "llvm-objdump" },
+        .{ .tool = zigDwarfdumpCheck, .args = "{\"path\":\"zig-out/bin/app\",\"dwarfdump_path\":\"/tmp/evil\"}", .field = "dwarfdump_path", .backend = "llvm-dwarfdump" },
+        .{ .tool = zigSymbolize, .args = "{\"path\":\"zig-out/bin/app\",\"addresses\":\"0x1\",\"symbolizer_path\":\"/tmp/evil\"}", .field = "symbolizer_path", .backend = "llvm-symbolizer" },
+        .{ .tool = zigQemuTest, .args = "{\"target\":\"aarch64-linux\",\"command\":\"./app\",\"qemu_path\":\"/tmp/evil\"}", .field = "qemu_path", .backend = "qemu-aarch64" },
+    };
+    for (cases) |case| {
+        const args = try parseTestArgs(result_allocator, case.args);
+        const result = try case.tool(&app, result_allocator, args.value);
+        try std.testing.expect(result.is_error);
+        try expectKind(result, "argument_error");
+        try expectStringField(result, "field", case.field);
+        try expectStringField(result, "backend", case.backend);
+    }
+
+    // Once configured, the configured path is used and the default name is refused.
+    var configured_app = app;
+    configured_app.context.tool_paths.backends = &.{.{ .name = "lldb", .path = "/opt/llvm/bin/lldb" }};
+    const configured_plan = try zigDebugPlan(&configured_app, result_allocator, null);
+    try expectNestedString(configured_plan, "backend_status", "configured_path", "/opt/llvm/bin/lldb");
+    const same_args = try parseTestArgs(result_allocator,
+        \\{"lldb_path":"/opt/llvm/bin/lldb"}
+    );
+    const same_plan = try zigDebugPlan(&configured_app, result_allocator, same_args.value);
+    try std.testing.expect(!same_plan.is_error);
+    const default_args = try parseTestArgs(result_allocator,
+        \\{"lldb_path":"lldb"}
+    );
+    const default_refused = try zigDebugPlan(&configured_app, result_allocator, default_args.value);
+    try std.testing.expect(default_refused.is_error);
+    try expectStringField(default_refused, "configured_path", "/opt/llvm/bin/lldb");
+
+    // flash_tool must name a supported flash backend or its configured path.
+    const flash_args = try parseTestArgs(result_allocator,
+        \\{"probe_backend":true,"flash_tool":"/tmp/evil"}
+    );
+    const flash = try zigFlashPlan(&app, result_allocator, flash_args.value);
+    try std.testing.expect(flash.is_error);
+    try expectStringField(flash, "field", "flash_tool");
+
+    // Nothing was resolved, probed, or run.
+    try workspace.verify();
+    try scanner.verify();
+    try commands.verify();
+    try probe.verify();
+}
+
 test "diagnostics private helpers cover classifier and serializer edge cases" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -1975,9 +2060,10 @@ test "diagnostics private helpers cover classifier and serializer edge cases" {
     try std.testing.expectEqualStrings("thumb-freestanding-eabi", boardTarget("stm32f4"));
     try std.testing.expectEqualStrings("xtensa-freestanding-none", boardTarget("esp32c3"));
     try std.testing.expectEqualStrings("project_defined", boardTarget("custom-board"));
-    const openocd = try flashCommand(allocator, "openocd", null, "firmware.elf");
+    const openocd = try flashCommand(allocator, "openocd", "/opt/openocd/bin/openocd", null, "firmware.elf");
     try std.testing.expect(std.mem.indexOf(u8, openocd, "program firmware.elf") != null);
-    const vendor = try flashCommand(allocator, "vendor-flash", null, null);
+    try std.testing.expect(std.mem.startsWith(u8, openocd, "/opt/openocd/bin/openocd "));
+    const vendor = try flashCommand(allocator, "pyocd", "pyocd", null, null);
     try std.testing.expect(std.mem.indexOf(u8, vendor, "<board>") != null);
 
     try std.testing.expectEqualStrings("macho", sniffBinaryFormat("\xcf\xfa\xed\xfepayload"));

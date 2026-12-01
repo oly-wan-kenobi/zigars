@@ -176,9 +176,30 @@ pub fn riskValue(allocator: std.mem.Allocator, spec: ToolMeta) !std.json.Value {
     return .{ .object = obj };
 }
 
-/// Computes the external mutability hint from both declared read_only and risk capabilities.
+/// Computes the external `readOnlyHint` from declared read_only and risk
+/// capabilities. MCP clients may auto-approve read-only tools, so any tool that
+/// spawns a process (a backend such as zig, ZLS, ZVM, or a profiler, project
+/// code, or a caller command) is never advertised as read-only, even when it
+/// changes nothing on disk.
 pub fn readOnlyHintFor(spec: ToolMeta) bool {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    const risk_value = riskFor(spec.id);
+    return withoutSideEffects(spec) and !risk_value.executes_backend;
+}
+
+/// Returns whether the tool can be treated as idempotent by planners.
+///
+/// Policy: idempotent iff the tool declares read_only and has no write,
+/// LSP-state, project-code, or caller-command effects. Running a configured
+/// backend (`executes_backend`) alone does not break idempotency: repeating a
+/// version probe or a read-only backend query has no additional effect, so
+/// such tools report `readOnlyHint=false` but `idempotentHint=true`.
+pub fn idempotentHintFor(spec: ToolMeta) bool {
+    return withoutSideEffects(spec);
+}
+
+/// True when the tool declares read_only and carries none of the
+/// side-effecting risk flags (backend execution is judged by the callers).
+fn withoutSideEffects(spec: ToolMeta) bool {
     const risk_value = riskFor(spec.id);
     return spec.read_only and
         !risk_value.writes_source and
@@ -186,19 +207,6 @@ pub fn readOnlyHintFor(spec: ToolMeta) bool {
         !risk_value.mutates_lsp_state and
         !risk_value.executes_project_code and
         !risk_value.executes_user_command;
-}
-
-/// Returns whether the tool can be treated as idempotent by planners.
-///
-/// Policy: idempotent iff externally read-only. `readOnlyHintFor` already
-/// requires all five capability flags (`writes_source`, `writes_artifacts`,
-/// `mutates_lsp_state`, `executes_project_code`, `executes_user_command`) to be
-/// clear, so re-ANDing them here never changed the result. The redundancy is
-/// collapsed; the emitted `idempotentHint` value is unchanged for every tool. If
-/// a read-only-but-non-idempotent operation ever needs to be expressed, this is
-/// the single place to relax the equivalence.
-pub fn idempotentHintFor(spec: ToolMeta) bool {
-    return readOnlyHintFor(spec);
 }
 
 /// Returns whether the tool has destructive-risk markers.

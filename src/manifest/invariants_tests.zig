@@ -36,7 +36,7 @@ test "manifest side-effect metadata stays aligned with planning policy" {
             try std.testing.expect(!manifest.readOnlyHintFor(entry.meta));
             try std.testing.expect(!manifest.idempotentHintFor(entry.meta));
         }
-        if (risk.writes_artifacts or risk.executes_project_code or risk.executes_user_command or risk.mutates_lsp_state) {
+        if (risk.writes_artifacts or risk.executes_project_code or risk.executes_user_command or risk.mutates_lsp_state or risk.executes_backend) {
             try std.testing.expect(!manifest.readOnlyHintFor(entry.meta));
         }
         if (!risk.writes_require_apply or !risk.preview_by_default) {

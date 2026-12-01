@@ -75,6 +75,8 @@ pub fn fromRuntime(runtime: *runtime_mod.App, port_bindings: app_context.PortSet
             .zwanzig = runtime.config.zwanzig_path,
             .zflame = runtime.config.zflame_path,
             .diff_folded = runtime.config.diff_folded_path,
+            .backends = runtime.config.backend_paths,
+            .extra_zig = runtime.config.extra_zig_paths,
         },
         .timeouts = .{
             .command_ms = runtime.config.timeout_ms,

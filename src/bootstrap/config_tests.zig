@@ -55,6 +55,52 @@ test "parse defaults to allowlisted child environments and accepts --inherit-env
     try std.testing.expectError(ParseError.UnknownArgument, parse(arena.allocator(), std.testing.io, &.{ "zigars", "--inherit-env=true" }));
     try std.testing.expect(std.mem.indexOf(u8, usage(), "--inherit-env") != null);
 }
+test "parse collects repeatable backend paths and extra zig toolchains" {
+    var cfg = try parse(std.testing.allocator, std.testing.io, &.{
+        "zigars",
+        "--backend-path",
+        "zvm=/opt/zvm/bin/zvm",
+        "--extra-zig-path",
+        "/opt/zig-0.17/zig",
+        "--backend-path",
+        "lldb=/opt/llvm/bin/lldb",
+        "--extra-zig-path",
+        "/opt/zig-nightly/zig",
+    });
+    defer cfg.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 2), cfg.backend_paths.len);
+    try std.testing.expectEqualStrings("zvm", cfg.backend_paths[0].name);
+    try std.testing.expectEqualStrings("/opt/zvm/bin/zvm", cfg.backend_paths[0].path);
+    try std.testing.expectEqualStrings("lldb", cfg.backend_paths[1].name);
+    try std.testing.expectEqual(@as(usize, 2), cfg.extra_zig_paths.len);
+    try std.testing.expectEqualStrings("/opt/zig-nightly/zig", cfg.extra_zig_paths[1]);
+
+    var defaults = try parse(std.testing.allocator, std.testing.io, &.{"zigars"});
+    defer defaults.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 0), defaults.backend_paths.len);
+    try std.testing.expectEqual(@as(usize, 0), defaults.extra_zig_paths.len);
+    try std.testing.expect(std.mem.indexOf(u8, usage(), "--backend-path <name>=<path>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, usage(), "--extra-zig-path") != null);
+}
+test "parse rejects malformed or unknown backend paths without leaking" {
+    try std.testing.expectError(ParseError.InvalidBackendPath, parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--backend-path", "zvm" }));
+    try std.testing.expectError(ParseError.InvalidBackendPath, parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--backend-path", "zvm=" }));
+    try std.testing.expectError(ParseError.UnknownBackend, parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--backend-path", "sh=/bin/sh" }));
+    try std.testing.expectError(ParseError.MissingValue, parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--backend-path" }));
+    try std.testing.expectError(ParseError.EmptyFlagValue, parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--extra-zig-path", "" }));
+    // A later failure frees the entries collected before it.
+    try std.testing.expectError(ParseError.UnknownArgument, parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--backend-path", "zvm=/opt/zvm", "--extra-zig-path", "/opt/zig", "--bogus" }));
+}
+test "parse with backend paths cleans partial allocations on failure" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, parseBackendPathsWithAllocator, .{});
+}
+
+/// Parses repeatable backend flags with the given allocator, then frees the config.
+fn parseBackendPathsWithAllocator(allocator: std.mem.Allocator) !void {
+    var cfg = try parse(allocator, std.testing.io, &.{ "zigars", "--backend-path", "zvm=/opt/zvm", "--backend-path", "lldb=/opt/lldb", "--extra-zig-path", "/opt/zig" });
+    defer cfg.deinit(allocator);
+}
+
 test "parse result can be deinitialized with general allocator" {
     var cfg = try parse(std.testing.allocator, std.testing.io, &.{
         "zigars",

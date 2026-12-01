@@ -85,8 +85,12 @@ with preserved stdout/stderr.
 
 ## Matrix Checks
 
-`zig_matrix_check` runs `zig build test` once for each provided Zig executable
-path. The top-level result includes `ok`, `entry_count`, `passed`, `failed`,
+`zig_matrix_check` runs `zig build test` once for each Zig toolchain configured
+at server startup: `--zig-path` plus every repeatable `--extra-zig-path`. Without
+`zig_paths` it runs all of them; `zig_paths` selects a subset, and any path that
+is not configured is refused with an `argument_error` before any toolchain runs.
+`args` follows the forwarded zig argument policy in
+[security-model.md](security-model.md). The top-level result includes `ok`, `entry_count`, `passed`, `failed`,
 `parsing_basis`, `limitations`, `raw_output_available`, and `results`.
 
 Each matrix entry exposes direct fields so CI consumers do not need to walk a
@@ -95,6 +99,9 @@ nested command object first: `ok`, `zig`, `command`, `argv`,
 entries with `error`, `error_kind`, and a structured failure summary.
 
 Example:
+
+With zigars started as
+`zigars --workspace . --zig-path zig --extra-zig-path /opt/zig-nightly/zig`:
 
 ```json
 {

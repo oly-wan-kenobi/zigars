@@ -61,6 +61,24 @@ The primary boundary is the configured workspace:
   workspace path, never the caller's raw string, so a `file` such as
   `-femit-bin=/x` cannot be parsed as a flag. `zig_zon_dep_sync` refuses a
   `url` that starts with `-`.
+- zigars runs only executables chosen when the server starts. Zig, ZLS, ZLint,
+  zwanzig, zflame, and diff-folded come from their path flags; every other
+  backend a tool runs per call (ZVM, Samply, Tracy, LLDB, heaptrack, Valgrind,
+  AFL++, llvm-objdump, llvm-dwarfdump, llvm-symbolizer, QEMU, and the flash
+  tools) comes from the repeatable `--backend-path <name>=<path>` flag, or runs
+  by name from the startup `PATH` when unset. Per-call path arguments such as
+  `zvm_path`, `lldb_path`, or `qemu_path` are accepted only when they equal the
+  configured path; anything else returns an `argument_error` naming the
+  configured path and the flag that changes it, and nothing runs.
+  `zig_matrix_check` runs only `--zig-path` and the repeatable
+  `--extra-zig-path` toolchains, and `zig_flash_plan`'s `flash_tool` must name
+  `probe-rs`, `openocd`, `pyocd`, or `picotool` (or a configured path of one).
+  Unknown backend names stop the server at startup. See
+  [backends.md](backends.md#per-call-backends).
+- Tools that run any backend (`executes_backend` in their risk metadata) are
+  never advertised with the MCP `readOnlyHint`, even when they change nothing,
+  so clients do not auto-approve process execution. Such tools can still report
+  `idempotentHint`.
 - argv is handed to the operating system verbatim. zigars never reads a
   script's `#!` line to choose an interpreter, so a configured backend or tool
   path must be a file the OS itself will execute (on POSIX: it must have an
@@ -106,7 +124,8 @@ Command-backed tools run with the user's privileges. Running `zig build`,
 
 Optional backends such as ZLS, ZLint, zwanzig, zflame, Samply, Tracy, and
 platform profilers are local processes. Configure their paths explicitly when
-using zigars in sensitive workspaces. ZLint automatic fixes are delegated to the
+using zigars in sensitive workspaces; a tool call cannot substitute another
+executable. ZLint automatic fixes are delegated to the
 configured binary and still require zigars' `apply=true` source-write gate.
 
 HTTP transport is local-only by default. `--transport http` must bind a loopback
@@ -131,6 +150,6 @@ cleanup of owned tool, resource, and prompt results.
 | Generated/vendor paths | Policy tools classify generated, cache, artifact, and vendored paths and route them to source or regeneration steps. | Maintainers still own generator behavior, dependency policy, and review of regenerated diffs. |
 | Command execution | Commands use argv vectors without shell expansion, bounded output/timeouts, and an allowlisted environment; timeouts, cancellation, and output limits terminate the whole process tree. Forwarded zig `args` cannot redirect output, caches, toolchain, build/test logic, or system roots outside the workspace. | `zig build`, profilers, and user-provided commands still execute local project code. |
 | MCP transport | stdio is local-process only; HTTP binds only loopback hosts. | Do not place the unauthenticated HTTP endpoint behind a remote proxy. |
-| Optional backends | Backend absence and unsupported capabilities are structured results. | Pin and validate backend versions when release or CI decisions depend on them. |
+| Optional backends | Backend executables come only from startup flags or the startup `PATH`; per-call paths must match them. Backend absence and unsupported capabilities are structured results. | Pin and validate backend versions when release or CI decisions depend on them, and keep untrusted directories off the server's `PATH`. |
 
 See [security-audit.md](security-audit.md) for the release-review checklist.

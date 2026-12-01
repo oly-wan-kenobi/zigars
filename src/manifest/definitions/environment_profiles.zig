@@ -123,19 +123,25 @@ pub const zigars_env_export = tool(.{
 });
 
 /// Probe ZVM availability, active Zig version, installed versions, and version-manager location without installing or switching.
+/// Runs the server-configured ZVM executable four times, so it executes a
+/// backend and is not advertised to clients as read-only.
 pub const zigars_zvm_probe = tool(.{
-    .description = "Probe ZVM availability, active Zig version, installed versions, and version-manager location without installing or switching.",
-    .input_schema = schema(&.{ .{ "zvm_path", "string", false }, .{ "timeout_ms", "integer", false } }),
+    .description = "Run the server-configured ZVM (version, current, ls, where) to report availability, the active Zig version, installed versions, and the ZVM location. Does not install or switch.",
+    .input_schema = schemaWithHints(&.{ .{ "zvm_path", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
+        fieldHint("zvm_path", .{ .description = "Optional; must equal the server-configured ZVM (`--backend-path zvm=<path>`, default `zvm` from PATH). Omit to use it." }),
+    }),
     .read_only = true,
     .group = .environment_profiles,
     .risk = .{ .executes_backend = true },
-    .plan = .{ .dynamic_command = "Runs bounded ZVM read-only commands such as version/current/list when the executable is available." },
+    .plan = .{ .dynamic_command = "Runs the server-configured ZVM four times (version, current, ls, where) with a bounded timeout; a zvm_path that differs from the configured executable is refused before anything runs." },
 });
 
 /// Return exact ZVM commands to install the requested Zig version without executing them.
 pub const zigars_zvm_install_plan = tool(.{
     .description = "Return exact ZVM commands to install the requested Zig version without executing them.",
-    .input_schema = schema(&.{ .{ "version", "string", true }, .{ "zvm_path", "string", false } }),
+    .input_schema = schemaWithHints(&.{ .{ "version", "string", true }, .{ "zvm_path", "string", false } }, &.{
+        fieldHint("zvm_path", .{ .description = "ZVM path written into the returned plan; nothing runs. Defaults to the server-configured ZVM." }),
+    }),
     .read_only = true,
     .group = .environment_profiles,
     .plan = .{ .pure_analysis = "Command plan only; does not install Zig or mutate the developer environment." },
@@ -144,7 +150,9 @@ pub const zigars_zvm_install_plan = tool(.{
 /// Return exact ZVM commands to select the requested Zig version without executing them.
 pub const zigars_zvm_switch_plan = tool(.{
     .description = "Return exact ZVM commands to select the requested Zig version without executing them.",
-    .input_schema = schema(&.{ .{ "version", "string", true }, .{ "zvm_path", "string", false } }),
+    .input_schema = schemaWithHints(&.{ .{ "version", "string", true }, .{ "zvm_path", "string", false } }, &.{
+        fieldHint("zvm_path", .{ .description = "ZVM path written into the returned plan; nothing runs. Defaults to the server-configured ZVM." }),
+    }),
     .read_only = true,
     .group = .environment_profiles,
     .plan = .{ .pure_analysis = "Command plan only; does not switch Zig or mutate the developer environment." },
