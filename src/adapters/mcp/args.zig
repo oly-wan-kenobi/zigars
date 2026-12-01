@@ -56,13 +56,14 @@ pub fn findSchemaField(input_schema: tooling.SchemaSpec, name: []const u8) ?tool
     return null;
 }
 
-/// Returns whether a JSON value satisfies the schema primitive type name.
-/// Unrecognized type names (e.g. "array", "object") match permissively so the
-/// manifest can declare richer types than this validator enforces by hand.
+/// Returns whether a JSON value satisfies the schema type name. Unrecognized
+/// type names (e.g. "array") match permissively so the manifest can declare
+/// richer types than this validator enforces by hand.
 fn schemaTypeMatches(expected: []const u8, value: std.json.Value) bool {
     if (std.mem.eql(u8, expected, "string")) return value == .string;
     if (std.mem.eql(u8, expected, "boolean")) return value == .bool;
     if (std.mem.eql(u8, expected, "integer")) return value == .integer;
+    if (std.mem.eql(u8, expected, "object")) return value == .object;
     return true;
 }
 
@@ -165,5 +166,8 @@ test "schema type matching accepts primitive types and unknown schema names" {
     try std.testing.expect(schemaTypeMatches("string", .{ .string = "text" }));
     try std.testing.expect(schemaTypeMatches("boolean", .{ .bool = true }));
     try std.testing.expect(schemaTypeMatches("integer", .{ .integer = 1 }));
+    try std.testing.expect(schemaTypeMatches("object", .{ .object = .empty }));
+    try std.testing.expect(!schemaTypeMatches("object", .{ .string = "{}" }));
+    try std.testing.expect(!schemaTypeMatches("object", .null));
     try std.testing.expect(schemaTypeMatches("custom", .null));
 }

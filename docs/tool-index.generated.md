@@ -6,13 +6,26 @@ Schema version: `1`
 
 Deterministic Zig development MCP server. No AI generation. Source writes require apply=true.
 
+## Profiles
+
+`--profile` selects the registered tool surface at startup; each profile
+contains the previous one, and the list stays fixed for the life of the
+process. Every profile registers `zigars_tool_search`, which searches all
+tools below, and `zigars_tool_call`, which runs the read-only ones.
+
+- `core` (default): 89 tools; groups `discovery`, `agent_workflows`, `core_zig`, `formatting_and_edits`, `zls`, `docs`
+- `standard`: 172 tools; adds `static_analysis`, `ci_artifacts`, `zwanzig`, `trust_safety`, `api_lifecycle`
+- `full`: 306 tools; adds `profiling`, `artifact_registry`, `observability`, `result_contracts`, `release_drift`, `environment_profiles`, `runtime_ux`, `release_intelligence`, `dependency_security`, `performance_workflows`, `runtime_diagnostics`, `public_rollout`
+
 ## Groups
 
 ### discovery
 
-Tools: `zigars_capabilities`, `zigars_tool_index`, `zigars_schema`, `zigars_backend_catalog`, `zigars_doctor`, `zigars_workspace_info`, `zigars_metrics`, `zigars_http_status`, `zig_command_plan`, `zig_tool_plan`, `zig_toolchain_resolve`
+Tools: `zigars_capabilities`, `zigars_tool_index`, `zigars_schema`, `zigars_backend_catalog`, `zigars_doctor`, `zigars_workspace_info`, `zigars_metrics`, `zigars_http_status`, `zig_command_plan`, `zig_tool_plan`, `zig_toolchain_resolve`, `zigars_tool_search`, `zigars_tool_call`
 
 Keywords: `capabilities`, `tool index`, `schema`, `doctor`, `health`, `workspace`, `backend setup`, `backend catalog`, `optional backends`, `context pack`, `agent guide`, `next action`, `toolchain`, `version manager`, `mise`, `asdf`, `zvm`, `zigup`, `fmt`, `formatter`, `formatting`, `zig fmt`
+
+Profile: `core`
 
 ### agent_workflows
 
@@ -20,11 +33,15 @@ Tools: `zigars_context_pack`, `zigars_next_action`, `zigars_agent_guide`, `zigar
 
 Keywords: `agent`, `agent client`, `mcp client`, `codex`, `claude`, `gemini`, `hermes`, `context pack`, `next action`, `validate patch`, `patch session`, `transactional editing`, `validation plan`, `validation run`, `build events`, `test events`, `validation history`, `flake history`, `failure history`, `handoff`, `project memory`, `capability match`, `tool sequence`, `failure fusion`, `impact analysis`, `project profile`, `patch guard`, `done check`, `readiness`
 
+Profile: `core`
+
 ### core_zig
 
 Tools: `zig_version`, `zig_env`, `zig_targets`, `zig_build`, `zig_test`, `zig_check`, `zig_compile_error_index`, `zig_explain_errors`, `zig_translate_c`
 
 Keywords: `zig`, `build`, `test`, `check`, `ast-check`, `compiler diagnostics`, `compile error index`, `translate-c`
+
+Profile: `core`
 
 ### formatting_and_edits
 
@@ -32,11 +49,15 @@ Tools: `zig_format`, `zig_format_check`, `zig_patch_preview`, `zig_rename`, `zig
 
 Keywords: `fmt`, `formatter`, `formatting`, `zig fmt`, `patch preview`, `patch session`, `transactional edit`, `rollback`, `unified diff`, `rename`, `refactor`, `move declaration`, `extract declaration`, `imports`, `code action`, `apply=true`, `zlint fix`
 
+Profile: `core`
+
 ### zls
 
 Tools: `zig_document_open`, `zig_document_change`, `zig_document_close`, `zig_document_status`, `zig_diagnostics`, `zig_diagnostics_all`, `zig_diagnostics_workspace`, `zig_hover`, `zig_definition`, `zig_references`, `zig_completion`, `zig_signature_help`, `zig_document_symbols`, `zig_workspace_symbols`
 
 Keywords: `zls`, `lsp`, `diagnostics`, `hover`, `definition`, `references`, `completion`, `symbols`, `unsaved document`
+
+Profile: `core`
 
 ### docs
 
@@ -44,11 +65,15 @@ Tools: `zig_builtin_list`, `zig_builtin_doc`, `zig_std_search`, `zig_std_item`, 
 
 Keywords: `docs`, `stdlib`, `builtin`, `langref`, `language reference`, `autodoc`, `snippet`, `readme examples`
 
+Profile: `core`
+
 ### static_analysis
 
 Tools: `zig_import_graph`, `zig_import_cycles`, `zig_ast_imports`, `zig_decl_summary`, `zig_ast_decl_summary`, `zig_allocations`, `zig_error_sets`, `zig_public_api`, `zig_dead_decl_candidates`, `zig_build_graph`, `zig_build_targets`, `zig_build_options`, `zig_file_owner`, `zig_import_resolve`, `zig_test_discover`, `zig_ast_tests`, `zig_test_name_resolve`, `zig_test_fixture_inventory`, `zig_safety_site_catalog`, `zig_test_for_symbol`, `zig_module_surface`, `zig_symbol_dossier`, `zig_change_risk_audit`, `zig_insertion_sites`, `zig_io_migration_scan`, `zig_leak_triage`, `zig_comptime_diagnose`, `zig_memory_layout`, `zig_unsafe_operations_audit`, `zig_abi_layout_diff`, `zig_changed_files_plan`, `zig_dependency_inspect`, `zig_target_matrix_plan`, `zig_test_failure_triage`, `zig_workspace_symbol_cache`, `zig_package_cache_doctor`, `zig_test_map`, `zig_test_select`, `zig_public_api_diff`, `zig_semantic_index_build`, `zig_semantic_index_status`, `zig_semantic_index_refresh`, `zig_semantic_query`, `zig_semantic_refs`, `zig_semantic_decl`, `zig_semantic_callers`, `zig_static_fusion`, `zig_code_index_export`, `zig_scip_export`, `zig_zlint`, `zig_zlint_sarif`, `zig_zlint_rules`, `zig_zlint_fix`, `zig_lint_compare`, `zig_lint_profile`, `zig_lint_gate`, `zig_lint_fix_plan`, `zig_lint_baseline`, `zig_lint_suppressions`, `zig_lint_trend`, `zig_impact_semantic`, `zig_test_select_semantic`
 
 Keywords: `heuristic`, `parser backed`, `compiler backed`, `capability tier`, `confidence`, `evidence source`, `semantic index`, `semantic query`, `references`, `callers`, `code index`, `scip`, `imports`, `import cycles`, `declarations`, `module surface`, `symbol dossier`, `insertion sites`, `risk audit`, `safety sites`, `fixture inventory`, `io migration`, `std.io`, `std.Io`, `leak triage`, `gpa leak`, `comptime diagnose`, `memory layout`, `target layout`, `abi layout`, `unsafe operations`, `allocation`, `error set`, `public api`, `api diff`, `breaking change`, `build graph`, `build options`, `test discovery`, `test name resolve`, `test map`, `test select`, `test for symbol`, `changed files`, `dependency inspector`, `target matrix`, `test failure triage`, `symbol cache`, `package cache doctor`, `zlint`, `zlint fix`, `lint compare`, `lint gate`, `lint baseline`, `suppressions`, `trend`
+
+Profile: `standard`
 
 ### ci_artifacts
 
@@ -56,11 +81,15 @@ Tools: `zig_ci_annotations`, `zig_junit`, `zig_matrix_check`, `zig_ci_ingest`, `
 
 Keywords: `ci`, `annotations`, `junit`, `matrix`, `multiple zig versions`, `test report`
 
+Profile: `standard`
+
 ### zwanzig
 
 Tools: `zig_lint`, `zig_lint_sarif`, `zig_lint_rules`, `zig_analysis_graphs`
 
 Keywords: `zwanzig`, `lint`, `linter`, `static analysis`, `sarif`, `rules`, `dot graph`
+
+Profile: `standard`
 
 ### profiling
 
@@ -68,11 +97,15 @@ Tools: `zig_profile_plan`, `zig_profile_run`, `zig_flamegraph`, `zig_flamegraph_
 
 Keywords: `profile`, `profiling`, `profile plan`, `external capture`, `perf`, `dtrace`, `sample`, `xctrace`, `vtune`, `zflame`, `flamegraph`, `diff flamegraph`
 
+Profile: `full`
+
 ### artifact_registry
 
 Tools: `zigars_artifact_index`, `zigars_artifact_read`, `zigars_session_view`, `zigars_artifact_prune`
 
 Keywords: `artifact`, `registry`, `provenance`, `sha256`, `evidence`, `generated files`, `profile`, `coverage`, `release artifact`, `session`, `jsonl`, `workflow session`
+
+Profile: `full`
 
 ### observability
 
@@ -80,11 +113,15 @@ Tools: `zigars_metrics_v2`, `zigars_backend_health_history`, `zigars_zls_timelin
 
 Keywords: `metrics`, `observability`, `latency`, `backend health`, `zls timeline`, `tool errors`, `runtime counters`
 
+Profile: `full`
+
 ### trust_safety
 
 Tools: `zigars_trust_report`, `zigars_command_provenance`, `zigars_risk_audit`, `zigars_clean_tree_gate`, `zig_generated_file_trace`, `zigars_edit_policy_check`, `zigars_generated_route`
 
 Keywords: `trust`, `safety`, `risk`, `clean tree`, `command provenance`, `apply gate`, `path policy`, `generated files`, `vendor`, `regeneration route`, `backend identity`
+
+Profile: `standard`
 
 ### result_contracts
 
@@ -92,11 +129,15 @@ Tools: `zigars_result_shape`, `zigars_output_budget_plan`
 
 Keywords: `result shape`, `compact`, `standard`, `deep`, `output budget`, `omitted sections`, `token budget`
 
+Profile: `full`
+
 ### release_drift
 
 Tools: `zigars_docs_drift_check`, `zigars_release_claim_check`, `zigars_tool_index_check`
 
 Keywords: `docs drift`, `release claims`, `tool index`, `generated docs`, `public claims`, `release-check`
+
+Profile: `full`
 
 ### environment_profiles
 
@@ -104,11 +145,15 @@ Tools: `zigars_setup_guidance`, `zigars_profile_guidance`, `zigars_backend_guida
 
 Keywords: `profile v2`, `project profile`, `bootstrap`, `environment pack`, `toolchain pin`, `zvm`, `zls compatibility`, `dev environment`, `backend conformance`, `setup guidance`, `elicitation compatibility`
 
+Profile: `full`
+
 ### runtime_ux
 
 Tools: `zigars_job_start`, `zigars_job_status`, `zigars_job_result`, `zigars_job_cancel`, `zigars_cancel_status`, `zigars_run_stream`, `zigars_run_events`, `zigars_resource_query`, `zigars_resource_subscribe`, `zigars_resource_unsubscribe`, `zigars_roots_sync`, `zigars_workspace_map`, `zigars_workspace_select`, `zigars_agent_guide_v2`, `zigars_client_guide`, `zigars_prompt_pack`
 
 Keywords: `job`, `task`, `run stream`, `events`, `cancellation`, `resource query`, `subscription`, `completion`, `roots`, `workspace map`, `prompt pack`, `client guide`
+
+Profile: `full`
 
 ### release_intelligence
 
@@ -116,11 +161,15 @@ Tools: `zig_release_plan`, `zig_semver_suggest`, `zig_release_notes_draft`, `zig
 
 Keywords: `release`, `semver`, `release notes`, `evidence pack`, `release readiness`, `changelog`, `ci evidence`, `docs evidence`
 
+Profile: `full`
+
 ### api_lifecycle
 
 Tools: `zig_api_baseline_init`, `zig_api_check`, `zig_api_diff_baseline`, `zig_api_docs_diff`
 
 Keywords: `api lifecycle`, `api baseline`, `api check`, `api docs diff`, `breaking change`, `public api review`
+
+Profile: `standard`
 
 ### dependency_security
 
@@ -128,11 +177,15 @@ Tools: `zig_dependency_update_plan`, `zig_dependency_fetch_check`, `zig_dependen
 
 Keywords: `dependency update`, `dependency fetch`, `lock audit`, `sbom`, `cyclonedx`, `security scan`, `osv`, `zat`, `license`, `dependency submission`, `provenance`, `build.zig.zon mutation`, `zig fetch hash`, `dependency add`, `dependency remove`, `dependency upgrade`, `dependency migration`, `package search`, `zigistry`, `direct url`, `registry provider`
 
+Profile: `full`
+
 ### performance_workflows
 
 Tools: `zig_coverage_run`, `zig_coverage`, `zig_coverage_merge`, `zig_coverage_baseline`, `zig_bench_discover`, `zig_bench_run`, `zig_bench_baseline`, `zig_benchmark_history`, `zig_bench_compare`, `zig_bench_regression_gate`, `zig_perf_budget_check`, `zig_profile_regression`, `zig_samply_record`, `zig_samply_summary`, `zig_samply_import`, `zig_samply_artifact`, `zig_profile_open`, `zig_tracy_plan`, `zig_tracy_probe`, `zig_tracy_capture`, `zig_tracy_artifacts`, `zig_tracy_hints`, `zig_perf_evidence_pack`
 
 Keywords: `coverage`, `coverage baseline`, `coverage budget`, `benchmark`, `bench baseline`, `performance budget`, `profile regression`, `samply`, `tracy`, `profile artifact`, `performance evidence`
+
+Profile: `full`
 
 ### runtime_diagnostics
 
@@ -140,15 +193,20 @@ Tools: `zig_debug_plan`, `zig_lldb_backtrace`, `zig_core_inspect`, `zig_debug_fr
 
 Keywords: `debug`, `lldb`, `core dump`, `sanitizer`, `panic trace`, `crash repro`, `heaptrack`, `valgrind`, `callgrind`, `fuzz`, `afl`, `libfuzzer`, `binary size`, `objdump`, `dwarf`, `symbolize`, `qemu`, `cross target`, `embedded`, `microzig`, `board`, `flash`
 
+Profile: `full`
+
 ### public_rollout
 
 Tools: `zigars_adoption_pack`, `zigars_client_config_generate`, `zigars_smoke_plan`, `zigars_conformance_report`
 
 Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`, `smoke plan`, `conformance report`, `public claims`, `evidence basis`, `rollout`
 
+Profile: `full`
+
 ## Common Intents
 
 - format a Zig file: prefer `zig_format`
+- find or run a tool the active profile does not register: prefer `zigars_tool_search, zigars_tool_call`
 - orient an agent in a Zig repo: prefer `zigars_context_pack`
 - choose the next Zig workflow step: prefer `zigars_next_action`
 - validate an agent patch: prefer `zigars_validate_patch`
@@ -486,7 +544,9 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_session_view`: required `kind: string`, `id: string`
 - `zigars_setup_guidance`: optional `topic: string`, `mode: string`
 - `zigars_smoke_plan`: optional `client: string`, `transport: string`, `backend: string`, `platform: string`, `timeout_ms: integer`
+- `zigars_tool_call`: required `name: string`; optional `arguments: object`
 - `zigars_tool_index_check`: optional `mode: string`
+- `zigars_tool_search`: optional `query: string`, `group: string`, `limit: integer`
 - `zigars_tool_sequence_plan`: optional `goal: string`, `error: string`, `diff: string`, `changed_files: string`
 - `zigars_trust_report`: optional `include_clean_tree: boolean`, `timeout_ms: integer`
 - `zigars_validate_patch`: optional `mode: string`, `changed_files: string`, `stop_on_failure: boolean`, `timeout_ms: integer`
@@ -788,9 +848,11 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_session_view`: `pure_analysis` read-only analysis
 - `zigars_setup_guidance`: `pure_analysis` read-only analysis
 - `zigars_smoke_plan`: `pure_analysis` read-only analysis
+- `zigars_tool_call`: `pure_analysis` read-only analysis
 - `zigars_tool_index`: `pure_analysis` read-only analysis
 - `zigars_tool_index_check`: `pure_analysis` read-only analysis
 - `zigars_tool_latency`: `pure_analysis` read-only analysis
+- `zigars_tool_search`: `pure_analysis` read-only analysis
 - `zigars_tool_sequence_plan`: `pure_analysis` read-only analysis
 - `zigars_trust_report`: `dynamic_command` runtime-dependent backend plan
 - `zigars_validate_patch`: `dynamic_command` runtime-dependent backend plan
@@ -874,4 +936,4 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_zlint_rules`: tier `zlint_backed`, confidence `medium`, class `advisory`, kind `optional_zlint_rule_catalog`; cross-check `configured ZLint --help`
 - `zig_zlint_sarif`: tier `zlint_backed`, confidence `high`, class `release_gating_candidate`, kind `optional_zlint_sarif_export`; cross-check `configured ZLint --help`
 
-tools/list publishes each registered inputSchema with properties, required fields, defaults, enums, and zigars path hints; pilot tools also publish shared outputSchema envelopes. zigars_schema and zigars://tools/schema remain available as compact catalog views with grouping, risk, planning, and discovery keywords.
+tools/list publishes each registered inputSchema with properties, required fields, defaults, enums, and zigars path hints; pilot tools also publish shared outputSchema envelopes. The --profile startup flag (core by default, standard, or full) fixes which tools are registered; this catalog lists every tool in every profile. zigars_tool_search returns any tool's inputSchema and annotations with the smallest profile that registers it, and zigars_tool_call runs the read-only ones. zigars_schema and zigars://tools/schema remain available as compact catalog views with grouping, risk, planning, and discovery keywords.

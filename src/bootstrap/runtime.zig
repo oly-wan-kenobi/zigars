@@ -137,7 +137,7 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
         .version = version,
         .title = "Zigars",
         .description = "Comprehensive deterministic MCP server for Zig application development.",
-        .instructions = "Use zigars tools for Zig docs, build/test/check, formatting, static analysis, linting, profiling, and flamegraph workflows. Source writes require apply=true.",
+        .instructions = config_mod.serverInstructions(runtime.config.profile),
         .trustManifestUri = trust_usecase.trust_manifest_uri,
     });
     defer server.deinit();

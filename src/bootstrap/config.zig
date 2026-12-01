@@ -35,9 +35,10 @@ pub const Config = struct {
     /// default to the larger of this and their own default (300000 ms).
     timeout_ms: i64 = command_timeouts.default_timeout_ms,
     zls_timeout_ms: i64 = 30_000,
-    /// Tool-surface profile; `full` (default) registers every tool, `core`
-    /// registers a curated subset. Plain enum — no allocation, untouched by deinit.
-    profile: ToolProfile = .full,
+    /// Tool-surface profile; `core` (default) registers the everyday subset,
+    /// `standard` adds source analysis and review, `full` registers every tool.
+    /// Plain enum — no allocation, untouched by deinit.
+    profile: ToolProfile = profiles.default_profile,
     /// When true (`--inherit-env`), zigars-managed commands inherit the full
     /// server environment instead of the allowlist in src/domain/process_env.zig.
     /// Agent-chosen commands (zig_profile_run) stay on the allowlist regardless.
@@ -73,6 +74,17 @@ pub const Config = struct {
     }
 };
 
+/// MCP `initialize` instructions for the registered profile. Each names what
+/// the profile registers and, below `full`, how to reach the rest: the
+/// meta-tools in every profile, or a restart with a larger `--profile`.
+pub fn serverInstructions(profile: ToolProfile) []const u8 {
+    return switch (profile) {
+        .core => "Use zigars tools for Zig builds, tests, and checks, formatting and edits, ZLS code intelligence, docs, and agent workflows. This server registers the core tool profile: zigars_tool_search finds every zigars tool, including static analysis, linting, profiling, dependency, and release tools, and zigars_tool_call runs the read-only ones; restart zigars with --profile standard or --profile full to register the rest. Source writes require apply=true.",
+        .standard => "Use zigars tools for Zig builds, tests, and checks, formatting and edits, ZLS code intelligence, docs, agent workflows, static analysis, linting, API review, CI reports, and trust checks. This server registers the standard tool profile: zigars_tool_search finds every zigars tool, including profiling, dependency, and release tools, and zigars_tool_call runs the read-only ones; restart zigars with --profile full to register the rest. Source writes require apply=true.",
+        .full => "Use zigars tools for Zig docs, build/test/check, formatting, static analysis, linting, profiling, and flamegraph workflows. This server registers every zigars tool (--profile full); zigars_tool_search searches them by keyword. Source writes require apply=true.",
+    };
+}
+
 /// User-facing startup errors that map to process exits rather than tool results.
 pub const ParseError = error{
     HelpRequested,
@@ -107,7 +119,7 @@ pub fn parseErrorHint(err: anyerror) ?[]const u8 {
     return switch (err) {
         error.UnexpandedPlaceholder => "a flag value is an unsubstituted launcher placeholder such as ${user_config.zig_path}; set that option in the client's extension settings (or drop the flag) so it receives a real value",
         error.EmptyFlagValue => "a flag that takes a path or name was given an empty value; drop the flag to use its default",
-        error.InvalidProfile => "--profile accepts full or core",
+        error.InvalidProfile => "--profile accepts core (the default), standard, or full",
         else => null,
     };
 }
@@ -346,12 +358,16 @@ pub fn usage() []const u8 {
     \\        [--transport stdio|http] [--host 127.0.0.1|localhost|::1] [--port 8080]
     \\        [--cache-dir <path>] [--timeout-ms <n>] [--zls-timeout-ms <n>]
     \\        [--audit-log <workspace-path>] [--audit-log-mode metadata|redacted|full]
-    \\        [--profile full|core] [--inherit-env] [--allow-broad-workspace]
+    \\        [--profile core|standard|full] [--inherit-env] [--allow-broad-workspace]
     \\        [--backend-path <name>=<path>]... [--extra-zig-path <path>]...
     \\  zigars cli workspace-info --workspace <path> --json
     \\  zigars cli doctor --workspace <path> --probe-backends=false --json
     \\
     \\stdio is the safest default for Codex. http is local-only and must bind loopback.
+    \\--profile picks the registered tools: core (default) is the everyday build, test,
+    \\format, ZLS, docs, and agent workflow loop; standard adds static analysis, lint,
+    \\API, CI-report, and trust tools; full registers every tool. In any profile
+    \\zigars_tool_search finds every tool and zigars_tool_call runs read-only ones.
     \\--timeout-ms (default 30000) is the default command timeout; long-running tools
     \\(build, test, translate-c, validation runs, dependency fetches, tools that run
     \\project code) default to 300000 or --timeout-ms when larger. A per-call

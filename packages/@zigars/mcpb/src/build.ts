@@ -295,8 +295,8 @@ async function stageBinary(target: TargetConfig, assetsDir: string, serverDir: s
   await fs.chmod(output, archive.exe.endsWith(".exe") ? 0o644 : 0o755);
 }
 
-/** Tool profiles `zigars --profile` accepts; `core` is the bundle default. */
-const toolProfiles = ["core", "full"] as const;
+/** Tool profiles `zigars --profile` accepts; `core` is the bundle and server default. */
+const toolProfiles = ["core", "standard", "full"] as const;
 
 /**
  * Tools the bundle lists for Claude Desktop's extension page. Every entry must
@@ -373,7 +373,7 @@ function manifestFor(target: TargetConfig, version: string): Manifest {
       profile: {
         type: "string",
         title: "Tool profile",
-        description: `Which zigars tools to register: \`core\` (default) for the everyday build, test, format, ZLS, docs, and agent workflow tools; \`full\` for every tool, including static analysis, profiling, release, and dependency tools. Allowed values: ${toolProfiles.join(", ")}.`,
+        description: `Which zigars tools to register: \`core\` (default) for the everyday build, test, format, ZLS, docs, and agent workflow tools; \`standard\` adds static analysis, linting, API review, CI-report, and trust tools; \`full\` registers every tool, including profiling, release, and dependency tools. Every profile can find any tool with zigars_tool_search and run read-only ones with zigars_tool_call. Allowed values: ${toolProfiles.join(", ")}.`,
         required: false,
         default: "core",
       },

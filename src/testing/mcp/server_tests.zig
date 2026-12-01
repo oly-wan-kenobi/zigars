@@ -172,6 +172,9 @@ test "Server add tool" {
     try server.addTool(tool);
     try std.testing.expect(server.tools.contains("test_tool"));
     try std.testing.expect(server.capabilities.tools != null);
+    // The tool list is fixed per process, so the capability never promises
+    // notifications/tools/list_changed.
+    try std.testing.expect(!server.capabilities.tools.?.listChanged);
 }
 
 test "registered tool validation errors include correlation metadata" {
@@ -470,6 +473,7 @@ test "Server routes JSON-RPC methods and serializes registered surfaces" {
     try std.testing.expect(std.mem.indexOf(u8, sent, "Server not initialized") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"serverInfo\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"tools\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sent, "\"tools\":{\"listChanged\":false}") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"outputSchema\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"structuredContent\":true") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"_meta\":{\"dev.zigars/correlation\"") != null);

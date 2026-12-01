@@ -15,6 +15,7 @@ pub const process_env = @import("process_env.zig");
 pub const backend_paths = @import("backend_paths.zig");
 pub const command_timeouts = @import("command_timeouts.zig");
 pub const shell_words = @import("shell_words.zig");
+pub const tool_search = @import("tool_search.zig");
 pub const cancellation = @import("cancellation");
 
 test {
@@ -33,6 +34,7 @@ test {
     _ = backend_paths;
     _ = command_timeouts;
     _ = shell_words;
+    _ = tool_search;
     _ = cancellation;
     _ = @import("evidence_tests.zig");
     _ = @import("trust_tests.zig");
@@ -42,4 +44,5 @@ test {
     _ = @import("workspace_paths_tests.zig");
     _ = @import("workspace_scope_tests.zig");
     _ = @import("shell_words_tests.zig");
+    _ = @import("tool_search_tests.zig");
 }

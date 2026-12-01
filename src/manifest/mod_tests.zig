@@ -54,9 +54,53 @@ test "tool schemas use validator-supported JSON field types" {
         for (spec.input_schema.fields) |field| {
             try std.testing.expect(std.mem.eql(u8, field[1], "string") or
                 std.mem.eql(u8, field[1], "boolean") or
-                std.mem.eql(u8, field[1], "integer"));
+                std.mem.eql(u8, field[1], "integer") or
+                std.mem.eql(u8, field[1], "object"));
         }
     }
+}
+test "only zigars_tool_call declares an object-typed argument" {
+    for (specs) |spec| {
+        for (spec.input_schema.fields) |field| {
+            if (!std.mem.eql(u8, field[1], "object")) continue;
+            try std.testing.expectEqualStrings("zigars_tool_call", spec.name);
+            try std.testing.expectEqualStrings("arguments", field[0]);
+        }
+    }
+}
+test "tool call dispatches exactly the read-only-hint tools except itself" {
+    var callable: usize = 0;
+    for (entries) |entry| {
+        const expected = readOnlyHintFor(entry.meta) and entry.id != .zigars_tool_call;
+        try std.testing.expectEqual(expected, subject.callableViaToolCall(entry.id));
+        if (!subject.callableViaToolCall(entry.id)) continue;
+        callable += 1;
+        // A dispatchable tool never spawns a process or changes state.
+        const risk = entry.risk;
+        try std.testing.expect(!risk.executes_project_code and !risk.executes_user_command and !risk.executes_backend);
+        try std.testing.expect(!risk.writes_source and !risk.writes_artifacts and !risk.mutates_lsp_state);
+        try std.testing.expect(idempotentHintFor(entry.meta) and !destructiveHintFor(entry.meta));
+    }
+    try std.testing.expect(callable > 0);
+    try std.testing.expect(subject.callableViaToolCall(.zigars_tool_search));
+    try std.testing.expect(subject.callableViaToolCall(.zig_builtin_list));
+    try std.testing.expect(!subject.callableViaToolCall(.zigars_tool_call));
+    try std.testing.expect(!subject.callableViaToolCall(.zig_build));
+    try std.testing.expect(!subject.callableViaToolCall(.zig_format));
+    try std.testing.expect(!subject.callableViaToolCall(.zig_profile_run));
+    try std.testing.expect(!subject.callableViaToolCall(.zigars_doctor));
+}
+test "meta-tools are registered in every profile and advertised as read-only" {
+    inline for (.{ ToolId.zigars_tool_search, ToolId.zigars_tool_call }) |id| {
+        try std.testing.expectEqual(subject.ToolProfile.core, subject.minimalProfileFor(id));
+        for (std.enums.values(subject.ToolProfile)) |profile| try std.testing.expect(subject.idInProfile(id, profile));
+        const meta = entryFor(id).meta;
+        try std.testing.expect(readOnlyHintFor(meta));
+        try std.testing.expect(idempotentHintFor(meta));
+        try std.testing.expect(!destructiveHintFor(meta));
+    }
+    try std.testing.expectEqual(subject.ToolProfile.standard, subject.minimalProfileFor(.zig_import_graph));
+    try std.testing.expectEqual(subject.ToolProfile.full, subject.minimalProfileFor(.zig_flamegraph));
 }
 test "tool planning policies expose exact command plans only for exact commands" {
     for (entries) |entry| {

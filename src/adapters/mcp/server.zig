@@ -314,10 +314,13 @@ pub const Server = struct {
         other.log_level = level;
     }
 
-    /// Add a tool to the server
+    /// Add a tool to the server. Tools are registered once at startup and the
+    /// list never changes afterwards (the `--profile` is fixed per process and
+    /// nothing emits `notifications/tools/list_changed`), so the capability
+    /// advertises `listChanged: false`.
     pub fn addTool(self: *Self, tool: Tool) !void {
         try self.tools.put(self.allocator, tool.name, tool);
-        self.capabilities.tools = .{ .listChanged = true };
+        self.capabilities.tools = .{ .listChanged = false };
     }
 
     /// Add a resource to the server

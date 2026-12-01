@@ -46,16 +46,23 @@ pub fn addTool(
         .cancellable = manifest.riskFor(spec.id).executes_user_command or
             manifest.riskFor(spec.id).executes_project_code or
             manifest.riskFor(spec.id).executes_backend,
-        .annotations = .{
-            .readOnlyHint = manifest.readOnlyHintFor(spec),
-            .idempotentHint = manifest.idempotentHintFor(spec),
-            .destructiveHint = manifest.destructiveHintFor(spec),
-            .openWorldHint = false,
-        },
+        .annotations = annotationsFor(spec),
         .handler = mcpHandler(RuntimePtr, spec, handler, record_call),
         .deinit_result = json_result.deinitToolResult,
         .user_data = runtime,
     });
+}
+
+/// MCP tool annotations derived from manifest risk metadata. Shared by
+/// registration (tools/list) and `zigars_tool_search`, so a searched tool
+/// advertises exactly the hints it would carry when registered.
+pub fn annotationsFor(spec: manifest.ToolMeta) mcp.tools.ToolAnnotations {
+    return .{
+        .readOnlyHint = manifest.readOnlyHintFor(spec),
+        .idempotentHint = manifest.idempotentHintFor(spec),
+        .destructiveHint = manifest.destructiveHintFor(spec),
+        .openWorldHint = false,
+    };
 }
 
 /// Wraps adapter handlers with runtime lookup, arg validation, and call recording.

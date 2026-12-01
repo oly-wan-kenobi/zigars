@@ -13,6 +13,7 @@
   },
   "common_intents": [
     {"intent": "format a Zig file", "prefer": "zig_format", "keywords": ["fmt", "formatter", "formatting", "zig fmt"]},
+    {"intent": "find or run a tool the active profile does not register", "prefer": "zigars_tool_search, zigars_tool_call", "keywords": ["profile", "tool search", "find tool", "core profile", "standard profile", "full profile", "meta tool"]},
     {"intent": "orient an agent in a Zig repo", "prefer": "zigars_context_pack", "keywords": ["context pack", "repo summary", "codex", "claude", "gemini", "hermes", "agent"]},
     {"intent": "choose the next Zig workflow step", "prefer": "zigars_next_action", "keywords": ["next action", "workflow", "what next", "plan"]},
     {"intent": "validate an agent patch", "prefer": "zigars_validate_patch", "keywords": ["validate patch", "done check", "readiness", "final gate"]},
@@ -74,5 +75,5 @@
     {"intent": "diagnose zigars setup", "prefer": "zigars_doctor", "keywords": ["doctor", "health", "backend", "permission denied", "workspace"]}
   ],
   "tool_argument_scope": "Compact high-signal argument and planning hints are generated from the typed manifest under src/manifest/ at build and runtime.",
-  "tools_list_schema_note": "tools/list publishes each registered inputSchema with properties, required fields, defaults, enums, and zigars path hints; pilot tools also publish shared outputSchema envelopes. zigars_schema and zigars://tools/schema remain available as compact catalog views with grouping, risk, planning, and discovery keywords."
+  "tools_list_schema_note": "tools/list publishes each registered inputSchema with properties, required fields, defaults, enums, and zigars path hints; pilot tools also publish shared outputSchema envelopes. The --profile startup flag (core by default, standard, or full) fixes which tools are registered; this catalog lists every tool in every profile. zigars_tool_search returns any tool's inputSchema and annotations with the smallest profile that registers it, and zigars_tool_call runs the read-only ones. zigars_schema and zigars://tools/schema remain available as compact catalog views with grouping, risk, planning, and discovery keywords."
 }

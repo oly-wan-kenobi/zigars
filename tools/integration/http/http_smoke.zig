@@ -143,6 +143,9 @@ fn httpServerArgv(allocator: std.mem.Allocator, options: HttpSmokeOptions, port_
         options.workspace,
         "--transport",
         "http",
+        // The smoke exercises every tool family, so register them all.
+        "--profile",
+        "full",
         "--host",
         "127.0.0.1",
         "--port",

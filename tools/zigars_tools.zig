@@ -35,6 +35,7 @@ const smoke_support = @import("integration/smoke_support.zig");
 const stdio_adoption_fixtures = @import("integration/stdio/stdio_adoption_fixtures.zig");
 const stdio_environment_fixtures = @import("integration/stdio/stdio_environment_fixtures.zig");
 const stdio_fixtures = @import("integration/stdio/stdio_fixtures.zig");
+const stdio_profile_fixtures = @import("integration/stdio/stdio_profile_fixtures.zig");
 const stdio_protocol_fixtures = @import("integration/stdio/stdio_protocol_fixtures.zig");
 const stdio_runtime_ux_fixtures = @import("integration/stdio/stdio_runtime_ux_fixtures.zig");
 const stdio_transactional_editing_fixtures = @import("integration/stdio/stdio_transactional_editing_fixtures.zig");
@@ -79,6 +80,7 @@ test {
     _ = stdio_adoption_fixtures;
     _ = stdio_environment_fixtures;
     _ = stdio_fixtures;
+    _ = stdio_profile_fixtures;
     _ = stdio_protocol_fixtures;
     _ = stdio_runtime_ux_fixtures;
     _ = stdio_transactional_editing_fixtures;

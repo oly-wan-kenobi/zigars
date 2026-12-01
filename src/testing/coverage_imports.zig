@@ -22,6 +22,7 @@ test {
     _ = @import("../manifest/definitions/docs.zig");
     _ = @import("../manifest/definitions/environment_profiles.zig");
     _ = @import("../manifest/definitions/formatting.zig");
+    _ = @import("../manifest/definitions/meta.zig");
     _ = @import("../manifest/definitions/foundation.zig");
     _ = @import("../manifest/definitions/performance.zig");
     _ = @import("../manifest/definitions/phase6.zig");
