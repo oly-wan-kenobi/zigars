@@ -223,7 +223,15 @@ document-sync log lines from any thread become `notifications/message` once the
 handshake completes, filtered by `logging/setLevel`. `Server.forwardLog` builds
 the frame in a stack buffer and writes it under the send mutex only while
 forwarding is on; the message loop turns forwarding off under the same mutex
-before its allocators go away. Resource subscriptions
+before its allocators go away. A 2026-07-28 request has no session level:
+`Server.logRoute` sends a line logged on the thread handling a modern request
+to that request only, and only when it carried
+`_meta["io.modelcontextprotocol/logLevel"]`, the line meets that level, and
+the response is not yet written (`ActiveRequest.responded`). Such a thread
+never feeds the legacy session, so a modern request without the key gets no
+`notifications/message` at all; lines from other threads (ZLS readers, legacy
+requests) still go to the legacy session only. `server/discover` reports
+`logging` where these messages can be delivered. Resource subscriptions
 (`src/adapters/mcp/server/resource_subscriptions.zig`) cover the resources
 bootstrap marks subscribable (`zigars://jobs`, `zigars://run/events`,
 `zigars://metrics`). A subscription stores a digest of the resource content;

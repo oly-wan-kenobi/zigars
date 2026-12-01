@@ -1647,23 +1647,66 @@ pub const Server = struct {
         return @backingInt(level) >= @backingInt(@atomicLoad(protocol.LogLevel, &self.log_level, .monotonic));
     }
 
+    /// Where `forwardLog` sends a log line.
+    pub const LogRoute = enum {
+        /// Nowhere.
+        drop,
+        /// To the legacy session, filtered by `logging/setLevel`.
+        session,
+        /// To the 2026-07-28 request running on the calling thread, which
+        /// asked for it with `_meta["io.modelcontextprotocol/logLevel"]`.
+        request,
+    };
+
+    /// Where a log line at `level` goes right now (see `forwardLog`). A thread
+    /// handling a 2026-07-28 request never feeds the legacy session: its lines
+    /// reach only that request, and only when it carries a log level the line
+    /// meets, its response is not yet out, and the transport carries
+    /// notifications. Any other thread (a legacy request, a ZLS reader, the
+    /// dispatcher between requests) feeds the legacy session as before.
+    pub fn logRoute(self: *const Self, level: protocol.LogLevel) LogRoute {
+        if (self.ownActiveRequest()) |active| {
+            if (active.request_era.era == .modern) {
+                const threshold = active.request_era.log_level orelse return .drop;
+                if (active.responded or !self.loggingAdvertised()) return .drop;
+                return if (@backingInt(level) >= @backingInt(threshold)) .request else .drop;
+            }
+        }
+        return if (self.log_forwarding.load(.acquire) and self.logLevelEnabled(level)) .session else .drop;
+    }
+
     /// Whether `forwardLog` would send a line at `level` right now.
     pub fn wantsLog(self: *const Self, level: protocol.LogLevel) bool {
-        return self.log_forwarding.load(.acquire) and self.logLevelEnabled(level);
+        return self.logRoute(level) != .drop;
+    }
+
+    /// The request the calling thread is handling, or null. A tool worker
+    /// reads its own slot; any other thread reads the server-wide slot only
+    /// when it installed the request itself (see `currentCorrelation`), so a
+    /// ZLS reader thread never reads the dispatcher's request.
+    fn ownActiveRequest(self: *const Self) ?ActiveRequest {
+        if (dispatch_mod.currentWorker(self)) |worker| return worker.active_request;
+        if (tls_correlation_owner != @as(*const anyopaque, self)) return null;
+        return self.active_request;
     }
 
     /// Sends one runtime log line (ZLS session, document sync, startup
     /// warnings) to the client as `notifications/message` with `logger` set to
-    /// `zigars/<component>`. Callable from any thread; a no-op unless the
-    /// handshake completed on a notification stream and the line passes the
-    /// client's level. Builds the frame in a stack buffer, so it never touches
-    /// the request allocators, and writes it under the send mutex only while
-    /// forwarding is still on. Its audit record carries a request correlation
-    /// only when the calling thread is the one handling that request (see
+    /// `zigars/<component>`. Callable from any thread. Where it goes follows
+    /// `logRoute`: the legacy session once the handshake completed on a
+    /// notification stream and the line passes `logging/setLevel`, or the
+    /// 2026-07-28 request running on this thread when it set a log level the
+    /// line meets (request-scoped, before that request's response). A modern
+    /// request without `io.modelcontextprotocol/logLevel` never gets one.
+    /// Builds the frame in a stack buffer, so it never touches the request
+    /// allocators, and writes it under the send mutex only while the message
+    /// loop still runs. Its audit record carries a request correlation only
+    /// when the calling thread is the one handling that request (see
     /// `currentCorrelation`); a line from a ZLS reader thread has none.
     /// Per-request protocol tracing (`log`) is never forwarded.
     pub fn forwardLog(self: *Self, io: std.Io, level: protocol.LogLevel, component: []const u8, message: []const u8) void {
-        if (!self.wantsLog(level)) return;
+        const route = self.logRoute(level);
+        if (route == .drop) return;
         var buffer: [16 * 1024]u8 = undefined;
         var fixed = std.heap.FixedBufferAllocator.init(&buffer);
         const allocator = fixed.allocator();
@@ -1678,7 +1721,7 @@ pub const Server = struct {
         self.appendAudit(allocator, self.auditEventForOutboundMessage(notification, json));
         self.dispatch.send_mutex.lockUncancelable(io);
         defer self.dispatch.send_mutex.unlock(io);
-        if (!self.log_forwarding.load(.acquire)) return;
+        if (route == .session and !self.log_forwarding.load(.acquire)) return;
         const t = self.transport orelse return;
         t.send(io, self.log_send_allocator orelse return, json) catch {};
     }
@@ -1712,6 +1755,8 @@ pub const Server = struct {
             // Flag a worker's own response before it can reach the client, so a
             // cancel the client sends after seeing it is classified as late.
             if (dispatch_mod.currentWorker(self)) |worker| dispatch_mod.noteResponse(worker, message);
+            // Request-scoped log lines stop once the request is answered.
+            self.noteActiveResponse(message);
             // The dispatcher and a tool worker both write; one frame at a time.
             self.dispatch.send_mutex.lockUncancelable(io);
             defer self.dispatch.send_mutex.unlock(io);
@@ -1719,6 +1764,20 @@ pub const Server = struct {
                 self.logError(io, "Failed to send response");
                 return;
             };
+        }
+    }
+
+    /// Marks the request running on this thread answered when `message` is
+    /// its response or error.
+    fn noteActiveResponse(self: *Self, message: jsonrpc.Message) void {
+        const id = switch (message) {
+            .response => |response| correlation.RequestId.from(response.id),
+            .error_response => |err| correlation.RequestId.fromOptional(err.id),
+            else => return,
+        };
+        const slot = self.activeRequestSlot();
+        if (slot.*) |*active| {
+            if (id.eql(active.request_id)) active.responded = true;
         }
     }
 

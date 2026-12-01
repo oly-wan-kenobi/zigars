@@ -395,3 +395,109 @@ test "log lines forwarded off the request thread carry no request correlation" {
     // Outside any request, the dispatcher thread sees none either.
     try std.testing.expect(server.currentCorrelation() == null);
 }
+
+const modern_meta =
+    \\"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}
+;
+
+/// A modern `tools/call` of `log_lines`, with `log_level_member` (empty, or
+/// `,"io.modelcontextprotocol/logLevel":"<level>"`) added to its `_meta`.
+fn modernLogCall(comptime id: []const u8, comptime log_level_member: []const u8) []const u8 {
+    return "{\"jsonrpc\":\"2.0\",\"id\":" ++ id ++ ",\"method\":\"tools/call\",\"params\":{\"name\":\"log_lines\",\"arguments\":{}," ++ modern_meta ++ log_level_member ++ "}}}";
+}
+
+/// Index of the first sent frame containing `needle`.
+fn indexOfSent(transport: *ScriptTransport, needle: []const u8) ?usize {
+    for (transport.sent.items, 0..) |frame, index| {
+        if (std.mem.indexOf(u8, frame, needle) != null) return index;
+    }
+    return null;
+}
+
+test "a modern request gets log lines only at the log level it sets, before its response" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var server = try notificationServer(allocator);
+    defer server.deinit();
+    const messages = [_][]const u8{
+        modernLogCall("1", ""),
+        modernLogCall("2", ",\"io.modelcontextprotocol/logLevel\":\"warning\""),
+        modernLogCall("3", ",\"io.modelcontextprotocol/logLevel\":\"debug\""),
+        modernLogCall("4", ",\"io.modelcontextprotocol/logLevel\":\"emergency\""),
+    };
+    var transport: ScriptTransport = .{ .messages = messages[0..] };
+    defer transport.deinit(allocator);
+    try server.runWithTransport(std.testing.io, allocator, transport.transport());
+
+    // No level, no messages; warning gets the warning; debug gets both;
+    // emergency gets neither. Three in all, never through the session.
+    try std.testing.expectEqual(@as(usize, 3), countSent(&transport, "\"method\":\"notifications/message\""));
+    try std.testing.expectEqual(@as(usize, 2), countSent(&transport, "\"data\":\"zls restarted\""));
+    try std.testing.expectEqual(@as(usize, 1), countSent(&transport, "\"data\":\"zls stderr line\""));
+    // Each line precedes the response of the request that asked for it.
+    const first_reply = indexOfSent(&transport, "\"id\":1,").?;
+    const second_reply = indexOfSent(&transport, "\"id\":2,").?;
+    const third_reply = indexOfSent(&transport, "\"id\":3,").?;
+    for (transport.sent.items, 0..) |frame, index| {
+        if (std.mem.indexOf(u8, frame, "notifications/message") == null) continue;
+        try std.testing.expect(index > first_reply);
+        try std.testing.expect(index < third_reply);
+        if (std.mem.indexOf(u8, frame, "zls stderr line") != null) try std.testing.expect(index > second_reply);
+        // Request-scoped lines carry no subscription id: they are not on a stream.
+        try std.testing.expect(std.mem.indexOf(u8, frame, "subscriptionId") == null);
+    }
+}
+
+test "modern requests and the legacy session never receive each other's log lines" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var server = try notificationServer(allocator);
+    defer server.deinit();
+    const messages = [_][]const u8{
+        initialize_frame,
+        initialized_frame,
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"logging/setLevel\",\"params\":{\"level\":\"debug\"}}",
+        // The session wants debug, but this modern request set no level.
+        modernLogCall("3", ""),
+        // This one wants only emergencies: the session's level does not apply.
+        modernLogCall("4", ",\"io.modelcontextprotocol/logLevel\":\"emergency\""),
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"log_lines\"}}",
+    };
+    var transport: ScriptTransport = .{ .messages = messages[0..] };
+    defer transport.deinit(allocator);
+    try server.runWithTransport(std.testing.io, allocator, transport.transport());
+
+    // Only the legacy call's two lines went out, after the modern calls.
+    try std.testing.expectEqual(@as(usize, 2), countSent(&transport, "\"method\":\"notifications/message\""));
+    const modern_reply = indexOfSent(&transport, "\"id\":4,").?;
+    try std.testing.expect(indexOfSent(&transport, "notifications/message").? > modern_reply);
+}
+
+test "server/discover advertises logging only where request-scoped messages are delivered" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var server = try notificationServer(allocator);
+    defer server.deinit();
+    var transport: ScriptTransport = .{ .messages = &.{} };
+    defer transport.deinit(allocator);
+    server.transport = transport.transport();
+    const discover = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{" ++ modern_meta ++ "}}}";
+    try server.handleMessage(std.testing.io, allocator, discover);
+    const stdio = try responseFor(allocator, &transport, 1);
+    defer stdio.deinit();
+    try std.testing.expect(stdio.value.object.get("result").?.object.get("capabilities").?.object.get("logging") != null);
+
+    server.transport_name = "http";
+    for (transport.sent.items) |frame| allocator.free(frame);
+    transport.sent.clearRetainingCapacity();
+    try server.handleMessage(std.testing.io, allocator, discover);
+    const http = try responseFor(allocator, &transport, 1);
+    defer http.deinit();
+    try std.testing.expect(http.value.object.get("result").?.object.get("capabilities").?.object.get("logging") == null);
+}

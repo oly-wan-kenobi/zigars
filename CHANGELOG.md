@@ -212,6 +212,12 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   never acknowledged because the lists cannot change. A stream blocks no
   other request; `notifications/cancelled` closes it without a response, and
   shutdown answers every open stream with the graceful-closure result.
+- Log messages for 2026-07-28 requests are per request: a request with
+  `_meta["io.modelcontextprotocol/logLevel"]` receives the runtime log lines
+  produced while it is handled, at or above that level and before its
+  response; a request without it never receives `notifications/message`, and
+  a modern request never feeds the 2025-era session's `logging/setLevel`
+  stream. `server/discover` advertises `logging` where these are delivered.
 - 2026-07-28 results carry `resultType: "complete"` and
   `_meta["io.modelcontextprotocol/serverInfo"]`; `tools/list` drops
   `execution`; `tools/list`, `prompts/list`, and `resources/templates/list`

@@ -91,8 +91,8 @@ pub const RequestContext = struct {
     client_capabilities: types.ClientCapabilities = .{},
     /// Borrowed from the request params; valid while the request is handled.
     client_info: ?ClientInfo = null,
-    /// Validated and recorded only: zigars emits no request-scoped
-    /// `notifications/message`, so no modern request receives log messages.
+    /// Minimum level of the request-scoped `notifications/message` this
+    /// request receives (`Server.logRoute`); null: it receives none.
     log_level: ?types.LoggingLevel = null,
 };
 

@@ -192,8 +192,8 @@ test "server/discover answers a modern request without initialize" {
     try std.testing.expect(caps.get("prompts") != null);
     try std.testing.expect(caps.get("completions") != null);
     try std.testing.expectEqual(@as(usize, 0), caps.get("extensions").?.object.count());
-    // No request-scoped log messages and no tasks extension.
-    try std.testing.expect(caps.get("logging") == null);
+    // Request-scoped log messages reach this transport; no tasks extension.
+    try std.testing.expect(caps.get("logging") != null);
     try std.testing.expect(caps.get("tasks") == null);
 
     try std.testing.expectEqualStrings("Use the era tools.", obj.get("instructions").?.string);

@@ -43,6 +43,9 @@ pub const ActiveRequest = struct {
     state: *cancellation.State,
     /// Protocol era and per-request client declarations (modern requests).
     request_era: era.RequestContext = .{},
+    /// The response (or error) for `request_id` has been written; set by the
+    /// thread handling it. Ends request-scoped log lines.
+    responded: bool = false,
 };
 
 /// Dispatcher scheduling state embedded in `Server`. Fields documented as

@@ -110,7 +110,8 @@ fn expectModernEra(client: anytype) !void {
         try expectPath(client, root, "result.capabilities.tools.listChanged", .{ .bool = false });
         // subscriptions/listen streams carry resource updates on stdio.
         try expectPath(client, root, "result.capabilities.resources.subscribe", .{ .bool = true });
-        try expectAbsent(root, "result.capabilities.logging");
+        // Request-scoped log messages (opt-in through _meta logLevel).
+        if (valueAt(root, "result.capabilities.logging") == null) return error.AssertionFailed;
         try expectAbsent(root, "result.capabilities.tasks");
         if (valueAt(root, "result.capabilities.extensions") == null) return error.AssertionFailed;
         const trust = resultMeta(root, "dev.zigars/trustManifest") orelse return error.AssertionFailed;

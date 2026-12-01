@@ -15,10 +15,11 @@ const types = mcp.types;
 /// Advertises every supported version, modern first, and the capabilities a
 /// modern request gets: tools, resources (with `subscribe` when
 /// `subscriptions/listen` can deliver resource updates on this transport),
-/// prompts, completions, and an empty `extensions` map. `logging` is omitted
-/// because zigars sends no request-scoped log messages, and the
-/// `io.modelcontextprotocol/tasks` extension because long-running work stays
-/// the `zigars_job_*` tools. `sendResponse` adds `resultType` and serverInfo.
+/// prompts, completions, `logging` where request-scoped log messages can be
+/// delivered (a request opts in with `io.modelcontextprotocol/logLevel`), and
+/// an empty `extensions` map: the `io.modelcontextprotocol/tasks` extension is
+/// not offered because long-running work stays the `zigars_job_*` tools.
+/// `sendResponse` adds `resultType` and serverInfo.
 pub fn handleDiscover(server: anytype, io: std.Io, allocator: std.mem.Allocator, request: jsonrpc.Request) !void {
     var response_arena = std.heap.ArenaAllocator.init(allocator);
     defer response_arena.deinit();
@@ -28,7 +29,10 @@ pub fn handleDiscover(server: anytype, io: std.Io, allocator: std.mem.Allocator,
     var versions: std.json.Array = .init(response_allocator);
     for (era.supported_versions) |version| try versions.append(.{ .string = version });
     try result.put(response_allocator, "supportedVersions", .{ .array = versions });
-    try result.put(response_allocator, "capabilities", try capabilitiesValue(response_allocator, server.capabilities, .{ .resource_subscriptions = server.resourceSubscriptionsAdvertised() }));
+    try result.put(response_allocator, "capabilities", try capabilitiesValue(response_allocator, server.capabilities, .{
+        .resource_subscriptions = server.resourceSubscriptionsAdvertised(),
+        .logging = server.loggingAdvertised(),
+    }));
     if (server.config.instructions) |inst| {
         try result.put(response_allocator, "instructions", .{ .string = inst });
     }
@@ -43,6 +47,8 @@ pub fn handleDiscover(server: anytype, io: std.Io, allocator: std.mem.Allocator,
 pub const Delivery = struct {
     /// `subscriptions/listen` honors `resourceSubscriptions`.
     resource_subscriptions: bool = false,
+    /// Request-scoped `notifications/message` can reach the client.
+    logging: bool = false,
 };
 
 /// The `ServerCapabilities` a modern request is served with (see
@@ -67,6 +73,9 @@ pub fn capabilitiesValue(allocator: std.mem.Allocator, capabilities: types.Serve
     }
     if (capabilities.completions != null) {
         try caps.put(allocator, "completions", .{ .object = .empty });
+    }
+    if (delivery.logging) {
+        try caps.put(allocator, "logging", .{ .object = .empty });
     }
     try caps.put(allocator, "extensions", .{ .object = .empty });
     return .{ .object = caps };

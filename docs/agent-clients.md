@@ -136,7 +136,19 @@ Send `notifications/cancelled` with the listen id to close it (no response
 follows); when the server exits it answers each open stream with
 `{"resultType":"complete","_meta":{"io.modelcontextprotocol/subscriptionId":
 <id>}}`. Up to 16 streams may be open; a malformed filter is -32602, and a
-reused open id, a string id over 128 bytes, or a 17th stream is -32600. An unknown version, or a handshake-era
+reused open id, a string id over 128 bytes, or a 17th stream is -32600.
+
+Log messages are per request in 2026-07-28. A request that carries
+`_meta["io.modelcontextprotocol/logLevel"]` receives, as
+`notifications/message` with a `zigars/<component>` logger, the runtime log
+lines zigars writes while handling it on that request's own thread (ZLS
+session restarts and document-sync failures), at or above that level and
+before its response. Lines from background threads, such as ZLS's own
+stderr, belong to no request and go only to a 2025-era session. A request
+without the key never receives one, whatever level a 2025-era session on the
+same process set. Logging is
+deprecated in 2026-07-28 and zigars always writes its diagnostics to stderr,
+so this is a convenience, not the place to look for errors. An unknown version, or a handshake-era
 version sent in `_meta`, gets `UnsupportedProtocolVersionError` (-32022)
 listing every supported version; a missing or malformed required `_meta` field
 gets -32602. A 2026-07-28 request never receives a server-to-client request,
