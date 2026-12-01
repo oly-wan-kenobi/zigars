@@ -42,7 +42,9 @@ pub const zig_build = tool(.{
     .input_schema = schema(&.{ .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }),
     .read_only = true,
     .group = .core_zig,
-    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true },
+    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true, .open_world = true },
+    // Runs project or caller code whose effects zigars cannot bound.
+    .idempotent = false,
     .plan = .{ .exact_command = .{ .argv = &.{"build"} } },
 });
 /// Run Zig tests.
@@ -51,7 +53,9 @@ pub const zig_test = tool(.{
     .input_schema = schema(&.{ .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }),
     .read_only = true,
     .group = .core_zig,
-    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true },
+    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true, .open_world = true },
+    // Runs project or caller code whose effects zigars cannot bound.
+    .idempotent = false,
     .plan = .{ .exact_command = .{ .optional_file = .{ .file_args = &.{"test"}, .fallback_args = &.{ "build", "test" } } } },
 });
 /// Run `zig ast-check` on a workspace Zig file.
@@ -71,7 +75,9 @@ pub const zig_compile_error_index = tool(.{
     }),
     .read_only = true,
     .group = .core_zig,
-    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true },
+    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true, .open_world = true },
+    // Runs project or caller code whose effects zigars cannot bound.
+    .idempotent = false,
     .plan = .{ .dynamic_command = "Backend-backed workflow whose exact argv depends on runtime arguments, workspace state, or configured helper paths." },
 });
 /// Run a focused Zig command and return parsed compiler findings plus deterministic next actions.
@@ -82,7 +88,9 @@ pub const zig_explain_errors = tool(.{
     }),
     .read_only = true,
     .group = .core_zig,
-    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true },
+    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true, .open_world = true },
+    // Runs project or caller code whose effects zigars cannot bound.
+    .idempotent = false,
     .plan = .{ .dynamic_command = "Backend-backed workflow whose exact argv depends on runtime arguments, workspace state, or configured helper paths." },
 });
 /// Run `zig translate-c` on a workspace C header/source file.

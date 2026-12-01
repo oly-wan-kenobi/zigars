@@ -26,7 +26,9 @@ pub const zig_junit = tool(.{
     .input_schema = schema(&.{ .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }),
     .read_only = true,
     .group = .ci_artifacts,
-    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true },
+    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true, .open_world = true },
+    // Runs project or caller code whose effects zigars cannot bound.
+    .idempotent = false,
     .plan = .{ .dynamic_command = "Backend-backed workflow whose exact argv depends on runtime arguments, workspace state, or configured helper paths." },
 });
 /// Run build/test checks across configured Zig binaries with direct per-entry status fields.
@@ -37,6 +39,8 @@ pub const zig_matrix_check = tool(.{
     }),
     .read_only = false,
     .group = .ci_artifacts,
-    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_user_command = true, .executes_backend = true },
+    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_user_command = true, .executes_backend = true, .open_world = true },
+    // Runs project or caller code whose effects zigars cannot bound.
+    .idempotent = false,
     .plan = .{ .dynamic_command = "Backend-backed workflow whose exact argv depends on runtime arguments, workspace state, or configured helper paths." },
 });

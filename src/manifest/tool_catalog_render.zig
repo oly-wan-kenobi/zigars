@@ -5,6 +5,7 @@ const std = @import("std");
 
 const analysis_contract = @import("../domain/zig/static_analysis_contracts.zig");
 const aggregate = @import("aggregate.zig");
+const annotations = @import("annotations.zig");
 const backend_catalog = @import("../domain/zig/backend_catalog.zig");
 const groups_mod = @import("groups.zig");
 const types = @import("types.zig");
@@ -372,7 +373,10 @@ fn riskValue(allocator: std.mem.Allocator, spec: ToolMeta) !std.json.Value {
     var obj_owned = true;
     defer if (obj_owned) obj.deinit(allocator);
     try obj.put(allocator, "level", .{ .string = riskLevel(risk_value) });
-    try obj.put(allocator, "mcp_read_only_hint", .{ .bool = readOnlyHintFor(spec) });
+    try obj.put(allocator, "mcp_read_only_hint", .{ .bool = annotations.readOnlyHintFor(spec) });
+    try obj.put(allocator, "mcp_destructive_hint", .{ .bool = annotations.destructiveHintFor(spec) });
+    try obj.put(allocator, "mcp_idempotent_hint", .{ .bool = annotations.idempotentHintFor(spec) });
+    try obj.put(allocator, "mcp_open_world_hint", .{ .bool = annotations.openWorldHintFor(spec) });
     try obj.put(allocator, "writes_source", .{ .bool = risk_value.writes_source });
     try obj.put(allocator, "writes_artifacts", .{ .bool = risk_value.writes_artifacts });
     try obj.put(allocator, "writes_require_apply", .{ .bool = risk_value.writes_require_apply });
@@ -382,20 +386,10 @@ fn riskValue(allocator: std.mem.Allocator, spec: ToolMeta) !std.json.Value {
     try obj.put(allocator, "executes_user_command", .{ .bool = risk_value.executes_user_command });
     try obj.put(allocator, "executes_backend", .{ .bool = risk_value.executes_backend });
     try obj.put(allocator, "overwrites_files", .{ .bool = risk_value.overwrites_files });
+    try obj.put(allocator, "open_world", .{ .bool = risk_value.open_world });
+    try obj.put(allocator, "mutates_session_state", .{ .bool = risk_value.mutates_session_state });
     obj_owned = false;
     return .{ .object = obj };
-}
-
-/// Returns whether manifest risk metadata allows a read-only hint.
-fn readOnlyHintFor(spec: ToolMeta) bool {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const risk_value = riskFor(spec.id);
-    return spec.read_only and
-        !risk_value.writes_source and
-        !risk_value.writes_artifacts and
-        !risk_value.mutates_lsp_state and
-        !risk_value.executes_project_code and
-        !risk_value.executes_user_command;
 }
 
 /// Builds JSON schema fields filtered by required or optional status.

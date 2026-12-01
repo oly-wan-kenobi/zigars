@@ -127,7 +127,24 @@ The primary boundary is the configured workspace:
 - Tools that run any backend (`executes_backend` in their risk metadata) are
   never advertised with the MCP `readOnlyHint`, even when they change nothing,
   so clients do not auto-approve process execution. Such tools can still report
-  `idempotentHint`.
+  `idempotentHint`. ZLS read requests (`zig_hover`, `zig_definition`,
+  `zig_references`, `zig_completion`, `zig_signature_help`,
+  `zig_document_symbols`, `zig_workspace_symbols`, `zig_diagnostics`, and the
+  preview-only `zig_rename`, `zig_code_actions`, and `zig_code_action_preview`)
+  are the exception: they query the long-lived ZLS session zigars manages, and
+  their document sync only refreshes that session's memory, so they are
+  advertised as read-only and non-destructive.
+- `openWorldHint` comes from the `open_world` risk flag, which every tool that
+  runs project code or a caller command must set (the build script or command
+  can reach the network), and which `zig_zon_dep_sync` sets for its
+  apply-gated `zig fetch`. Session-state tools (`zigars_resource_subscribe`,
+  `zigars_resource_unsubscribe`, `zigars_job_cancel`, `zigars_roots_sync`,
+  `zigars_workspace_select`) carry `mutates_session_state`: they are not
+  read-only, but they are not destructive either. `idempotentHint` is declared
+  per tool for every tool with a side effect: an apply-gated formatter or an
+  artifact export is idempotent, while `zigars_job_start`,
+  `zigars_decision_record`, `zigars_resource_subscribe`, `zig_extract_decl`,
+  and tools that run project or caller code are not.
 - Parser-backed tools run the configured `zig` for two read-only commands only:
   `zig version` (cached per zig path, PATH, and executable identity) and, when
   the project's Zig release differs from zigars' parser release,

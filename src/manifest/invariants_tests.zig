@@ -67,13 +67,18 @@ test "manifest side-effect metadata stays aligned with planning policy" {
             try std.testing.expect(risk.writes_require_apply);
             try std.testing.expect(risk.preview_by_default);
             try std.testing.expect(!manifest.readOnlyHintFor(entry.meta));
-            try std.testing.expect(!manifest.idempotentHintFor(entry.meta));
+            // Idempotency is a per-tool declaration (types.ToolDefinition.idempotent):
+            // a formatter is idempotent, an extract-by-line-range is not.
         }
-        if (risk.writes_artifacts or risk.executes_project_code or risk.executes_user_command or risk.mutates_lsp_state or risk.executes_backend) {
+        // A ZLS read request's document sync only refreshes zigars' in-memory
+        // ZLS session (annotations.readOnlyHintFor); every other LSP-state
+        // change, write, or process spawn rules out readOnlyHint.
+        const zls_read = types.isZlsReadRequest(entry.plan);
+        if (risk.writes_artifacts or risk.executes_project_code or risk.executes_user_command or (risk.mutates_lsp_state and !zls_read) or (risk.executes_backend and !zls_read)) {
             try std.testing.expect(!manifest.readOnlyHintFor(entry.meta));
         }
         if (!risk.writes_require_apply or !risk.preview_by_default) {
-            if (risk.writes_source or risk.writes_artifacts or risk.executes_project_code or risk.executes_user_command or risk.mutates_lsp_state) {
+            if (risk.writes_source or risk.writes_artifacts or risk.executes_project_code or risk.executes_user_command or (risk.mutates_lsp_state and !zls_read)) {
                 try std.testing.expect(manifest.destructiveHintFor(entry.meta));
             }
         }
@@ -199,6 +204,7 @@ test "tool group keyword metadata covers each group once" {
 
 const manifest = @import("mod.zig");
 const tooling = @import("tooling.zig");
+const types = @import("types.zig");
 
 /// Returns the first schema field with the given name, or null when absent.
 /// Used to probe optional schema slots (e.g. `apply`, `args`, `output`)

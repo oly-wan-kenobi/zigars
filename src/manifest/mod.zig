@@ -167,6 +167,9 @@ pub fn riskValue(allocator: std.mem.Allocator, spec: ToolMeta) !std.json.Value {
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "level", .{ .string = riskLevel(risk_value) });
     try obj.put(allocator, "mcp_read_only_hint", .{ .bool = readOnlyHintFor(spec) });
+    try obj.put(allocator, "mcp_destructive_hint", .{ .bool = destructiveHintFor(spec) });
+    try obj.put(allocator, "mcp_idempotent_hint", .{ .bool = idempotentHintFor(spec) });
+    try obj.put(allocator, "mcp_open_world_hint", .{ .bool = openWorldHintFor(spec) });
     try obj.put(allocator, "writes_source", .{ .bool = risk_value.writes_source });
     try obj.put(allocator, "writes_artifacts", .{ .bool = risk_value.writes_artifacts });
     try obj.put(allocator, "writes_require_apply", .{ .bool = risk_value.writes_require_apply });
@@ -176,56 +179,21 @@ pub fn riskValue(allocator: std.mem.Allocator, spec: ToolMeta) !std.json.Value {
     try obj.put(allocator, "executes_user_command", .{ .bool = risk_value.executes_user_command });
     try obj.put(allocator, "executes_backend", .{ .bool = risk_value.executes_backend });
     try obj.put(allocator, "overwrites_files", .{ .bool = risk_value.overwrites_files });
+    try obj.put(allocator, "open_world", .{ .bool = risk_value.open_world });
+    try obj.put(allocator, "mutates_session_state", .{ .bool = risk_value.mutates_session_state });
     return .{ .object = obj };
 }
 
-/// Computes the external `readOnlyHint` from declared read_only and risk
-/// capabilities. MCP clients may auto-approve read-only tools, so any tool that
-/// spawns a process (a backend such as zig, ZLS, ZVM, or a profiler, project
-/// code, or a caller command) is never advertised as read-only, even when it
-/// changes nothing on disk.
-pub fn readOnlyHintFor(spec: ToolMeta) bool {
-    const risk_value = riskFor(spec.id);
-    return withoutSideEffects(spec) and !risk_value.executes_backend;
-}
-
-/// Returns whether the tool can be treated as idempotent by planners.
-///
-/// Policy: idempotent iff the tool declares read_only and has no write,
-/// LSP-state, project-code, or caller-command effects. Running a configured
-/// backend (`executes_backend`) alone does not break idempotency: repeating a
-/// version probe or a read-only backend query has no additional effect, so
-/// such tools report `readOnlyHint=false` but `idempotentHint=true`.
-pub fn idempotentHintFor(spec: ToolMeta) bool {
-    return withoutSideEffects(spec);
-}
-
-/// True when the tool declares read_only and carries none of the
-/// side-effecting risk flags (backend execution is judged by the callers).
-fn withoutSideEffects(spec: ToolMeta) bool {
-    const risk_value = riskFor(spec.id);
-    return spec.read_only and
-        !risk_value.writes_source and
-        !risk_value.writes_artifacts and
-        !risk_value.mutates_lsp_state and
-        !risk_value.executes_project_code and
-        !risk_value.executes_user_command;
-}
-
-/// Returns whether the tool has destructive-risk markers.
-///
-/// Capability dominates the default-preview convenience: a tool that writes
-/// source, replaces files at a caller-chosen path, or executes project/user
-/// code is destructive even when it is apply-gated, because the apply gate is
-/// a runtime guard, not a reason to tell an agent the operation is only
-/// additive. Only after capability has been ruled out does the apply-preview
-/// default suppress the destructive hint.
-pub fn destructiveHintFor(spec: ToolMeta) bool {
-    const risk_value = riskFor(spec.id);
-    if (risk_value.writes_source or risk_value.overwrites_files or risk_value.executes_project_code or risk_value.executes_user_command) return true;
-    if (risk_value.writes_require_apply and risk_value.preview_by_default) return false;
-    return risk_value.writes_artifacts or risk_value.mutates_lsp_state or !spec.read_only;
-}
+/// MCP behavior hints derived from risk metadata (see annotations.zig).
+pub const annotations = @import("annotations.zig");
+/// Computes the external `readOnlyHint` (see `annotations.readOnlyHintFor`).
+pub const readOnlyHintFor = annotations.readOnlyHintFor;
+/// Computes the external `idempotentHint` (see `annotations.idempotentHintFor`).
+pub const idempotentHintFor = annotations.idempotentHintFor;
+/// Computes the external `destructiveHint` (see `annotations.destructiveHintFor`).
+pub const destructiveHintFor = annotations.destructiveHintFor;
+/// Computes the external `openWorldHint` (see `annotations.openWorldHintFor`).
+pub const openWorldHintFor = annotations.openWorldHintFor;
 
 /// Builds the group-keyword lookup table at comptime from group specs.
 /// The returned array is indexed by `ToolGroup` ordinal for O(1) lookup.

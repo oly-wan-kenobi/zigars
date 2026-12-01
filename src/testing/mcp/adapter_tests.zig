@@ -251,6 +251,33 @@ test "zig_tool_plan exposes broad planning support for ZLS tools" {
     try std.testing.expectEqualStrings("zls", root.get("backend").?.string);
     try std.testing.expectEqualStrings("textDocument/hover", root.get("method").?.string);
     try std.testing.expect(root.get("requires_document_sync").?.bool);
+    // The plan reports the derived MCP annotations tools/list advertises, not
+    // the raw manifest read_only field.
+    try std.testing.expect(root.get("read_only") == null);
+    const annotations = root.get("annotations").?.object;
+    try std.testing.expect(annotations.get("readOnlyHint").?.bool);
+    try std.testing.expect(!annotations.get("destructiveHint").?.bool);
+    try std.testing.expect(annotations.get("idempotentHint").?.bool);
+    try std.testing.expect(!annotations.get("openWorldHint").?.bool);
+    try std.testing.expect(!root.get("risk").?.object.get("open_world").?.bool);
+}
+
+test "zig_tool_plan annotations mark session-state tools as non-destructive" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var app = try testAppForCommandPlanning(allocator);
+    var runtime_ports = zigars.bootstrap.runtime_ports.RuntimePorts.init(&app, .{ .workspace_read_resolution = .input });
+
+    var args = std.json.ObjectMap.empty;
+    try args.put(allocator, "tool", .{ .string = "zigars_resource_subscribe" });
+    const result = try zigToolPlan(allocator, runtime_ports.context(), .{ .object = args });
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, result.content[0].text.text, .{});
+    const annotations = parsed.value.object.get("annotations").?.object;
+    try std.testing.expect(!annotations.get("readOnlyHint").?.bool);
+    try std.testing.expect(!annotations.get("destructiveHint").?.bool);
+    try std.testing.expect(!annotations.get("idempotentHint").?.bool);
+    try std.testing.expect(parsed.value.object.get("risk").?.object.get("mutates_session_state").?.bool);
 }
 
 /// Checks whether a JSON array contains the requested string value.

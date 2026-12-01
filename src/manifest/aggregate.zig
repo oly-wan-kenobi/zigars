@@ -46,6 +46,8 @@ pub const ToolEntry = struct {
     plan: types.PlanPolicy,
     static_analysis_tier: ?types.StaticAnalysisTier,
     timeout_class: types.TimeoutClass,
+    /// Resolved MCP idempotency (see `types.ToolDefinition.idempotent`).
+    idempotent: bool,
 };
 
 /// Ordered table of all registered tool entries. Declaration order matches
@@ -91,6 +93,7 @@ fn buildEntries() [definition_count]ToolEntry {
                 .plan = definition.plan,
                 .static_analysis_tier = definition.static_analysis_tier,
                 .timeout_class = timeout_class,
+                .idempotent = comptime types.idempotentOf(definition),
             };
         }
     }
@@ -180,12 +183,34 @@ fn validateDefinition(comptime name: []const u8, comptime definition: types.Tool
         else => {},
     }
     validateInputFields(name, definition.input_schema);
+    validateAnnotationInputs(name, definition);
     const needs_static_tier = definition.group == .static_analysis or definition.group == .zwanzig;
     if (needs_static_tier and definition.static_analysis_tier == null) {
         @compileError(name ++ ": static-analysis tools must declare a capability tier");
     }
     if (!needs_static_tier and definition.static_analysis_tier != null) {
         @compileError(name ++ ": only static-analysis tools may declare a capability tier");
+    }
+}
+
+/// Compile-time gate for the inputs of the derived MCP annotations: a tool
+/// that runs project code or a user command reaches an open world; a
+/// session-state tool is not read-only; and idempotency is declared on every
+/// tool with a side effect (and never declared false on one without).
+fn validateAnnotationInputs(comptime name: []const u8, comptime definition: types.ToolDefinition) void {
+    const risk = definition.risk;
+    if ((risk.executes_project_code or risk.executes_user_command) and !risk.open_world) {
+        @compileError(name ++ ": tools that execute project code or a user command must set risk.open_world");
+    }
+    if (risk.mutates_session_state and definition.read_only) {
+        @compileError(name ++ ": session-state tools cannot be read-only");
+    }
+    const side_effects = types.hasSideEffects(definition);
+    if (side_effects and definition.idempotent == null) {
+        @compileError(name ++ ": tools with side effects must declare idempotent");
+    }
+    if (!side_effects and definition.idempotent == false) {
+        @compileError(name ++ ": a tool without side effects cannot be non-idempotent");
     }
 }
 

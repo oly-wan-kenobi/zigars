@@ -3,6 +3,7 @@
 
 test {
     _ = @import("aggregate_tests.zig");
+    _ = @import("annotations_tests.zig");
     _ = @import("all_definitions_tests.zig");
     _ = @import("definitions/adoption_tests.zig");
     _ = @import("definitions/agent_tests.zig");

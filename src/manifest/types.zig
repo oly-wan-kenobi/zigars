@@ -51,8 +51,9 @@ pub const StaticAnalysisTier = enum {
 
 /// Side-effect capabilities used to derive MCP hints and safety policy.
 /// All flags default to false (read-only, no side effects).
-/// Combinations are evaluated by `riskLevel`, `readOnlyHintFor`, and `destructiveHintFor`
-/// in mod.zig; changing a flag here may affect the computed MCP annotations.
+/// Combinations are evaluated by `riskLevel` in mod.zig and by the MCP hint
+/// derivations in annotations.zig; changing a flag here may affect the
+/// computed MCP annotations.
 pub const ToolRisk = struct {
     /// Tool modifies tracked source files in the workspace.
     writes_source: bool = false,
@@ -75,6 +76,18 @@ pub const ToolRisk = struct {
     /// with destructiveHint=true even when its writes are apply-gated.
     /// Required whenever a writing tool declares an output-path field.
     overwrites_files: bool = false,
+    /// Tool may reach the network or other systems outside the workspace that
+    /// zigars does not control: a package fetch (`zig fetch`, or a `zig build`
+    /// that downloads missing dependencies), a remote capture endpoint, or
+    /// project/user code whose reach zigars cannot bound. Required whenever
+    /// the tool executes project code or a user command. Drives the MCP
+    /// `openWorldHint`.
+    open_world: bool = false,
+    /// Tool changes only zigars' own process-local session state (resource
+    /// subscriptions, job bookkeeping, workspace-root selection): nothing on
+    /// disk and no process. Such a tool is not read-only, but it destroys
+    /// nothing, so it is advertised with destructiveHint=false.
+    mutates_session_state: bool = false,
 };
 
 /// Exact argv alternatives for commands that may accept an optional file.
@@ -152,7 +165,46 @@ pub const ToolDefinition = struct {
     /// explicitly for slow tools that do not run project code (for example a
     /// cold `zig translate-c` or a network `zig fetch`).
     timeout_class: ?TimeoutClass = null,
+    /// Whether repeating a call with the same arguments has no additional
+    /// effect (MCP `idempotentHint`). Null means true and is only allowed on a
+    /// tool without side effects (see `hasSideEffects`): every tool that
+    /// writes, runs project or user code, or changes session state declares
+    /// it explicitly, so the hint is a per-tool decision rather than a
+    /// by-product of `read_only`.
+    idempotent: ?bool = null,
 };
+
+/// True for a ZLS request that only reads (hover, definition, references,
+/// completion, symbols, diagnostics, rename and code-action previews). Its
+/// document sync refreshes zigars' in-memory ZLS session; it changes nothing
+/// in the user's environment.
+pub fn isZlsReadRequest(plan: PlanPolicy) bool {
+    return switch (plan) {
+        .zls_request => |zls| !zls.mutates_document_state,
+        else => false,
+    };
+}
+
+/// True when a call can change something a repeated call could compound:
+/// source or artifact writes, project or user code, session state, explicit
+/// LSP document state, or any tool not declared read-only. Running a
+/// configured backend for a read (a version probe, a ZLS query) is not a side
+/// effect here.
+pub fn hasSideEffects(definition: ToolDefinition) bool {
+    const risk = definition.risk;
+    return !definition.read_only or
+        risk.writes_source or
+        risk.writes_artifacts or
+        risk.executes_project_code or
+        risk.executes_user_command or
+        risk.mutates_session_state or
+        (risk.mutates_lsp_state and !isZlsReadRequest(definition.plan));
+}
+
+/// Resolves a definition's idempotency (see `ToolDefinition.idempotent`).
+pub fn idempotentOf(definition: ToolDefinition) bool {
+    return definition.idempotent orelse true;
+}
 
 /// Resolves a definition's timeout class, deriving it from risk when unset.
 pub fn timeoutClassOf(definition: ToolDefinition) TimeoutClass {

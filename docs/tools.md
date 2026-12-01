@@ -93,8 +93,12 @@ the public tool-handler modules.
 Registry-derived argument hints also include a `risk` object. The MCP
 `readOnlyHint` remains useful for client UI, but zigars' risk fields are more
 specific: source writes, artifact writes, apply-gated writes, preview-by-default
-behavior, LSP-state mutation, backend execution, project-code execution, and
-arbitrary user-command execution are tracked independently.
+behavior, LSP-state mutation, session-state changes, backend execution,
+project-code execution, arbitrary user-command execution, and open-world
+(network) reach are tracked independently. The same object carries the derived
+`mcp_read_only_hint`, `mcp_destructive_hint`, `mcp_idempotent_hint`, and
+`mcp_open_world_hint` values that tools/list advertises, and `zig_tool_plan`
+reports them as an `annotations` object with the MCP key names.
 
 Planning support is also registry-derived. `zig_tool_plan` answers for any
 registered tool: command-backed tools get the exact `argv`, `cwd`,

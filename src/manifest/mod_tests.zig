@@ -2,6 +2,7 @@
 //! schema field types, planning policy invariants, and risk-hint policy.
 const std = @import("std");
 const subject = @import("mod.zig");
+const types = @import("types.zig");
 const tooling = subject.tooling;
 const tool_catalog_render = subject.tool_catalog_render;
 const version = subject.version;
@@ -118,17 +119,25 @@ test "risk metadata distinguishes read-only annotations from code execution" {
     try std.testing.expect(destructiveHintFor(fmt));
     try std.testing.expect(!readOnlyHintFor(fmt));
 
+    // A ZLS read request syncs the document into zigars' in-memory ZLS
+    // session (mutates_lsp_state), but that changes nothing in the user's
+    // environment: it is read-only, non-destructive, and idempotent.
     const hover = find("zig_hover").?;
     try std.testing.expect(hover.read_only);
     try std.testing.expect(riskFor(.zig_hover).mutates_lsp_state);
-    try std.testing.expect(!readOnlyHintFor(hover));
-    try std.testing.expect(!idempotentHintFor(hover));
-    try std.testing.expect(destructiveHintFor(hover));
+    try std.testing.expect(readOnlyHintFor(hover));
+    try std.testing.expect(idempotentHintFor(hover));
+    try std.testing.expect(!destructiveHintFor(hover));
 
     const code_actions = find("zig_code_actions").?;
     try std.testing.expect(code_actions.read_only);
     try std.testing.expect(riskFor(.zig_code_actions).mutates_lsp_state);
-    try std.testing.expect(!readOnlyHintFor(code_actions));
+    try std.testing.expect(readOnlyHintFor(code_actions));
+    try std.testing.expect(!destructiveHintFor(code_actions));
+
+    // Explicit document-state tools stay non-read-only.
+    try std.testing.expect(!readOnlyHintFor(find("zig_document_change").?));
+    try std.testing.expect(destructiveHintFor(find("zig_document_change").?));
 
     const matrix_risk = riskFor(.zig_matrix_check);
     try std.testing.expect(matrix_risk.executes_user_command);
@@ -174,6 +183,9 @@ test "parser-backed tools declare the toolchain cross-check backend" {
 test "tools that spawn a backend never advertise readOnlyHint" {
     for (entries) |entry| {
         const risk = entry.risk;
+        // ZLS read requests query the long-lived ZLS session instead of
+        // spawning a process per call (see annotations.readOnlyHintFor).
+        if (types.isZlsReadRequest(entry.plan)) continue;
         if (risk.executes_backend or risk.executes_user_command) {
             try std.testing.expect(!readOnlyHintFor(entry.meta));
         }

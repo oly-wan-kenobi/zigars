@@ -53,7 +53,7 @@ pub fn addTool(
             .readOnlyHint = manifest.readOnlyHintFor(spec),
             .idempotentHint = manifest.idempotentHintFor(spec),
             .destructiveHint = manifest.destructiveHintFor(spec),
-            .openWorldHint = false,
+            .openWorldHint = manifest.openWorldHintFor(spec),
         },
         .handler = mcpHandler(RuntimePtr, spec, handler, record_call),
         .deinit_result = json_result.deinitToolResult,

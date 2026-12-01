@@ -54,6 +54,8 @@ pub const zigars_artifact_prune = tool(.{
     .read_only = false,
     .group = .artifact_registry,
     .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
+    // A repeated prune finds nothing left to remove.
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = "Prunes .zigars-cache artifact registry metadata only when apply=true; preview includes preimage identity." },
 });
 

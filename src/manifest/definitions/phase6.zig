@@ -119,6 +119,7 @@ pub const zig_api_baseline_init = tool(.{
     .read_only = false,
     .group = .api_lifecycle,
     .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .overwrites_files = true },
+    .idempotent = true,
     .plan = .{ .workspace_artifact = api_plan },
 });
 
@@ -248,6 +249,7 @@ pub const zig_sbom = tool(.{
     .read_only = false,
     .group = .dependency_security,
     .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .overwrites_files = true },
+    .idempotent = true,
     .plan = .{ .workspace_artifact = dependency_plan },
 });
 
@@ -315,11 +317,11 @@ pub const zig_zon_dep_sync = tool(.{
     .group = .dependency_security,
     // `zig fetch <url>` runs the zig toolchain against a caller-supplied URL with
     // network access and package-cache writes, and only on apply=true.
-    // `executes_backend` covers running zig; `executes_user_command` marks the
-    // user-URL-driven, network-effecting fetch. ToolRisk has no dedicated
-    // network marker, so this is the closest honest flag. Net risk level stays
-    // "high" via writes_source.
-    .risk = .{ .writes_source = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true, .executes_user_command = true },
+    // `executes_backend` covers running zig and `open_world` the network
+    // fetch; the net risk level stays "high" via writes_source.
+    .risk = .{ .writes_source = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true, .open_world = true },
+    // A repeated sync writes the same hash; zig fetch reuses its package cache.
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = dependency_mutation_plan },
     // A network `zig fetch` of a large package can exceed the 30 s server default.
     .timeout_class = .long_running,
@@ -333,6 +335,8 @@ pub const zig_deps_add = tool(.{
     .read_only = false,
     .group = .dependency_security,
     .risk = .{ .writes_source = true, .writes_require_apply = true, .preview_by_default = true },
+    // A repeated add is refused (the dependency already exists).
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = dependency_mutation_plan },
 });
 
@@ -344,6 +348,7 @@ pub const zig_deps_remove = tool(.{
     .read_only = false,
     .group = .dependency_security,
     .risk = .{ .writes_source = true, .writes_require_apply = true, .preview_by_default = true },
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = dependency_mutation_plan },
 });
 
@@ -355,6 +360,7 @@ pub const zig_deps_upgrade = tool(.{
     .read_only = false,
     .group = .dependency_security,
     .risk = .{ .writes_source = true, .writes_require_apply = true, .preview_by_default = true },
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = dependency_mutation_plan },
 });
 
@@ -366,5 +372,6 @@ pub const zig_dependency_migrate = tool(.{
     .read_only = false,
     .group = .dependency_security,
     .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
+    .idempotent = true,
     .plan = .{ .workspace_artifact = dependency_migration_plan },
 });

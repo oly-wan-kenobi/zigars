@@ -100,7 +100,9 @@ pub const zig_build_graph = tool(.{
     .input_schema = build_graph_input,
     .read_only = true,
     .group = .static_analysis,
-    .risk = .{ .executes_project_code = true, .executes_backend = true },
+    .risk = .{ .executes_project_code = true, .executes_backend = true, .open_world = true },
+    // Runs project or caller code whose effects zigars cannot bound.
+    .idempotent = false,
     .plan = .{ .dynamic_command = build_graph_plan },
     .static_analysis_tier = .compiler_backed,
 });
@@ -110,7 +112,9 @@ pub const zig_build_targets = tool(.{
     .input_schema = build_graph_input,
     .read_only = true,
     .group = .static_analysis,
-    .risk = .{ .executes_project_code = true, .executes_backend = true },
+    .risk = .{ .executes_project_code = true, .executes_backend = true, .open_world = true },
+    // Runs project or caller code whose effects zigars cannot bound.
+    .idempotent = false,
     .plan = .{ .dynamic_command = build_graph_plan },
     .static_analysis_tier = .compiler_backed,
 });
@@ -120,7 +124,9 @@ pub const zig_build_options = tool(.{
     .input_schema = build_graph_input,
     .read_only = true,
     .group = .static_analysis,
-    .risk = .{ .executes_project_code = true, .executes_backend = true },
+    .risk = .{ .executes_project_code = true, .executes_backend = true, .open_world = true },
+    // Runs project or caller code whose effects zigars cannot bound.
+    .idempotent = false,
     .plan = .{ .dynamic_command = build_graph_plan },
     .static_analysis_tier = .compiler_backed,
 });
@@ -266,7 +272,9 @@ pub const zig_memory_layout = tool(.{
     .output_schema = outputSchema(.analysis_result),
     .read_only = true,
     .group = .static_analysis,
-    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true },
+    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true, .open_world = true },
+    // Runs project or caller code whose effects zigars cannot bound.
+    .idempotent = false,
     .plan = .{ .dynamic_command = "Default mode is parser-only; measure=true writes standalone probes under .zigars-cache and runs direct zig build-obj -fno-emit-bin commands with argv evidence." },
     .static_analysis_tier = .compiler_backed,
 });
@@ -287,7 +295,9 @@ pub const zig_abi_layout_diff = tool(.{
     .output_schema = outputSchema(.analysis_result),
     .read_only = true,
     .group = .static_analysis,
-    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true },
+    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true, .open_world = true },
+    // Runs project or caller code whose effects zigars cannot bound.
+    .idempotent = false,
     .plan = .{ .dynamic_command = "Default mode is parser-only; measure=true writes standalone probes under .zigars-cache and runs direct zig build-obj -fno-emit-bin commands for each declaration/target." },
     .static_analysis_tier = .compiler_backed,
 });
@@ -325,7 +335,9 @@ pub const zig_test_failure_triage = tool(.{
     .input_schema = schema(&.{ .{ "text", "string", false }, .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }),
     .read_only = true,
     .group = .static_analysis,
-    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true },
+    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true, .open_world = true },
+    // Runs project or caller code whose effects zigars cannot bound.
+    .idempotent = false,
     .plan = .{ .dynamic_command = "Backend-backed workflow whose exact argv depends on runtime arguments, workspace state, or configured helper paths." },
     .static_analysis_tier = .compiler_backed,
 });

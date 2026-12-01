@@ -48,6 +48,7 @@ pub const zig_analysis_graphs = tool(.{
     .read_only = false,
     .group = .zwanzig,
     .risk = .{ .writes_artifacts = true, .executes_backend = true, .overwrites_files = true },
+    .idempotent = true,
     .plan = .{ .workspace_artifact = "Writes DOT files under .zigars-cache/ or zig-out/, or another workspace directory only with apply=true, using the configured zwanzig backend; never writes source." },
     .static_analysis_tier = .zwanzig_backed,
 });

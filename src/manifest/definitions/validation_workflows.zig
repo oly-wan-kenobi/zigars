@@ -41,7 +41,9 @@ pub const zigars_validation_run = tool(.{
     .input_schema = schemaWithHints(&.{ .{ "changed_files", "string", false }, .{ "diff", "string", false }, .{ "goal", "string", false }, .{ "mode", "string", false }, .{ "include_semantic", "boolean", false }, .{ "stop_on_failure", "boolean", false }, .{ "apply", "boolean", false }, .{ "output", "string", false }, .{ "timeout_ms", "integer", false } }, &.{mode_hint}),
     .read_only = false,
     .group = .agent_workflows,
-    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_project_code = true, .executes_backend = true, .overwrites_files = true },
+    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_project_code = true, .executes_backend = true, .overwrites_files = true, .open_world = true },
+    // Runs project or caller code whose effects zigars cannot bound.
+    .idempotent = false,
     .plan = .{ .dynamic_command = validation_run },
 });
 
@@ -51,7 +53,9 @@ pub const zig_build_events = tool(.{
     .input_schema = schemaWithHints(&.{ .{ "text", "string", false }, .{ "command", "string", false }, .{ "file", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{validation_command_hint}),
     .read_only = false,
     .group = .agent_workflows,
-    .risk = .{ .executes_project_code = true, .executes_backend = true },
+    .risk = .{ .executes_project_code = true, .executes_backend = true, .open_world = true },
+    // Runs project or caller code whose effects zigars cannot bound.
+    .idempotent = false,
     .plan = .{ .dynamic_command = validation_parse },
 });
 
@@ -61,7 +65,9 @@ pub const zig_test_events = tool(.{
     .input_schema = schemaWithHints(&.{ .{ "text", "string", false }, .{ "command", "string", false }, .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{validation_command_hint}),
     .read_only = false,
     .group = .agent_workflows,
-    .risk = .{ .executes_project_code = true, .executes_backend = true },
+    .risk = .{ .executes_project_code = true, .executes_backend = true, .open_world = true },
+    // Runs project or caller code whose effects zigars cannot bound.
+    .idempotent = false,
     .plan = .{ .dynamic_command = validation_parse },
 });
 
@@ -107,6 +113,8 @@ pub const zigars_decision_record = tool(.{
     .read_only = false,
     .group = .agent_workflows,
     .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
+    // Every apply appends another record line.
+    .idempotent = false,
     .plan = .{ .workspace_artifact = project_memory },
 });
 

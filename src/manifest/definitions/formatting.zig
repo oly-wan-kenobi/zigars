@@ -16,6 +16,7 @@ pub const zig_format = tool(.{
     .read_only = false,
     .group = .formatting_and_edits,
     .risk = .{ .writes_source = true, .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true },
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = "Preview-first workspace mutation; writes only when apply=true and reports risk metadata before changes." },
 });
 /// Run `zig fmt --check` on a workspace file or directory.
@@ -34,6 +35,8 @@ pub const zig_patch_preview = tool(.{
     .read_only = false,
     .group = .formatting_and_edits,
     .risk = .{ .writes_source = true, .writes_require_apply = true, .preview_by_default = true },
+    // Writes the complete supplied content, so a repeat leaves the same file.
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = "Preview-first workspace mutation; writes only when apply=true and reports risk metadata before changes." },
 });
 /// Preview a ZLS workspace edit for a symbol rename.

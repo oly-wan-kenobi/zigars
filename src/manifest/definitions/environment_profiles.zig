@@ -58,6 +58,7 @@ pub const zigars_profile_import = tool(.{
     .read_only = false,
     .group = .environment_profiles,
     .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = "Preview-first workspace artifact mutation; writes .zigars/profile.json only when apply=true." },
 });
 
@@ -87,6 +88,7 @@ pub const zigars_env_export = tool(.{
     .read_only = false,
     .group = .environment_profiles,
     .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true, .overwrites_files = true },
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = "Preview-first artifact write under the configured workspace; also registers provenance when apply=true." },
 });
 
@@ -143,6 +145,7 @@ pub const zig_toolchain_pin = tool(.{
     .read_only = false,
     .group = .environment_profiles,
     .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true, .overwrites_files = true },
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = "Preview-first workspace artifact mutation; writes a pin file only when apply=true." },
 });
 
@@ -182,6 +185,7 @@ pub const zigars_dev_env_generate = tool(.{
     .read_only = false,
     .group = .environment_profiles,
     .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .overwrites_files = true },
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = "Preview-first workspace artifact mutation; writes generated setup files only when apply=true." },
 });
 
@@ -202,5 +206,6 @@ pub const zigars_backend_evidence_pack = tool(.{
     .read_only = false,
     .group = .environment_profiles,
     .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .overwrites_files = true },
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = "Preview-first workspace artifact write; reads existing conformance evidence and writes a compact pack only when apply=true." },
 });

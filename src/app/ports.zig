@@ -1215,6 +1215,18 @@ pub const ToolRisk = struct {
     executes_backend: bool = false,
     /// Writes to a caller-chosen path and may replace an existing file there.
     overwrites_files: bool = false,
+    /// May reach the network or other systems zigars does not control.
+    open_world: bool = false,
+    /// Changes only zigars' process-local session state.
+    mutates_session_state: bool = false,
+};
+
+/// MCP behavior hints a tool is advertised with in tools/list.
+pub const ToolAnnotations = struct {
+    read_only: bool = true,
+    destructive: bool = false,
+    idempotent: bool = true,
+    open_world: bool = false,
 };
 
 /// Command argument policy for tools with optional file inputs.
@@ -1257,6 +1269,8 @@ pub const ToolManifestEntry = struct {
     group: []const u8 = "",
     read_only: bool = true,
     mcp_read_only_hint: bool = true,
+    /// The derived MCP hints, exactly as tools/list advertises them.
+    annotations: ToolAnnotations = .{},
     plan_kind: []const u8 = "pure_analysis",
     plan: PlanPolicy = .{ .pure_analysis = "" },
     risk: ToolRisk = .{},

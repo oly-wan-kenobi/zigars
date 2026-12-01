@@ -28,6 +28,18 @@ pub fn expectToolListContracts(client: anytype, tools: []const u8) !void {
     try client.expectToolSchemaPath(tools, "zig_allocations", "annotations.readOnlyHint", .{ .bool = true });
     // zig_decl_summary defaults to the parser-backed engine, so it is not read-only either.
     try client.expectToolSchemaPath(tools, "zig_decl_summary", "annotations.readOnlyHint", .{ .bool = false });
+    // ZLS read requests only sync zigars' in-memory ZLS session.
+    try client.expectToolSchemaPath(tools, "zig_hover", "annotations.readOnlyHint", .{ .bool = true });
+    try client.expectToolSchemaPath(tools, "zig_hover", "annotations.destructiveHint", .{ .bool = false });
+    try client.expectToolSchemaPath(tools, "zig_rename", "annotations.destructiveHint", .{ .bool = false });
+    // Project code and package fetches reach an open world; local analysis does not.
+    try client.expectToolSchemaPath(tools, "zig_build", "annotations.openWorldHint", .{ .bool = true });
+    try client.expectToolSchemaPath(tools, "zig_zon_dep_sync", "annotations.openWorldHint", .{ .bool = true });
+    try client.expectToolSchemaPath(tools, "zig_allocations", "annotations.openWorldHint", .{ .bool = false });
+    // Session-state tools are not destructive; idempotency is per tool.
+    try client.expectToolSchemaPath(tools, "zigars_resource_subscribe", "annotations.destructiveHint", .{ .bool = false });
+    try client.expectToolSchemaPath(tools, "zigars_resource_subscribe", "annotations.idempotentHint", .{ .bool = false });
+    try client.expectToolSchemaPath(tools, "zig_format", "annotations.idempotentHint", .{ .bool = true });
 }
 
 /// Sends a `ping` whose string id holds a quote, a backslash, and a raw

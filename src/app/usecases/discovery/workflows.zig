@@ -554,8 +554,10 @@ fn toolPlanPolicyValue(allocator: std.mem.Allocator, entry: ports.ToolManifestEn
 }
 
 /// Writes the fields that every plan response shares: kind, tool name,
-/// registration state, support flag, plan kind label, group, description, risk
-/// detail object, risk level, source-write flag, and read-only flag.
+/// registration state, support flag, plan kind label, group, description, the
+/// MCP annotations tools/list advertises (derived from risk, not the raw
+/// manifest `read_only` field), risk detail object, risk level, and
+/// source-write flag.
 fn putPlanningBase(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, planner_name: []const u8, entry: ports.ToolManifestEntry, supported: bool) !void {
     // Keep this logic centralized so callers observe one consistent behavior path.
     try obj.put(allocator, "kind", .{ .string = planner_name });
@@ -565,7 +567,7 @@ fn putPlanningBase(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, plann
     try obj.put(allocator, "plan_kind", .{ .string = entry.plan_kind });
     try obj.put(allocator, "group", .{ .string = entry.group });
     try obj.put(allocator, "description", .{ .string = entry.description });
-    try obj.put(allocator, "read_only", .{ .bool = entry.read_only });
+    try obj.put(allocator, "annotations", try annotationsValue(allocator, entry.annotations));
     try obj.put(allocator, "risk", try riskValue(allocator, entry.risk));
     try obj.put(allocator, "risk_level", .{ .string = riskLevel(entry.risk) });
     try obj.put(allocator, "writes_source", .{ .bool = entry.risk.writes_source });
@@ -631,6 +633,20 @@ fn riskValue(allocator: std.mem.Allocator, risk: ports.ToolRisk) !std.json.Value
     try obj.put(allocator, "executes_user_command", .{ .bool = risk.executes_user_command });
     try obj.put(allocator, "executes_backend", .{ .bool = risk.executes_backend });
     try obj.put(allocator, "overwrites_files", .{ .bool = risk.overwrites_files });
+    try obj.put(allocator, "open_world", .{ .bool = risk.open_world });
+    try obj.put(allocator, "mutates_session_state", .{ .bool = risk.mutates_session_state });
+    return .{ .object = obj };
+}
+
+/// Serializes the MCP annotations a tool is advertised with, using the MCP
+/// key names, into an allocator-owned JSON object.
+fn annotationsValue(allocator: std.mem.Allocator, annotations: ports.ToolAnnotations) !std.json.Value {
+    var obj = std.json.ObjectMap.empty;
+    errdefer obj.deinit(allocator);
+    try obj.put(allocator, "readOnlyHint", .{ .bool = annotations.read_only });
+    try obj.put(allocator, "destructiveHint", .{ .bool = annotations.destructive });
+    try obj.put(allocator, "idempotentHint", .{ .bool = annotations.idempotent });
+    try obj.put(allocator, "openWorldHint", .{ .bool = annotations.open_world });
     return .{ .object = obj };
 }
 

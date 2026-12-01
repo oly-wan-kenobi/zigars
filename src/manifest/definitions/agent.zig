@@ -56,7 +56,9 @@ pub const zigars_validate_patch = tool(.{
     }),
     .read_only = true,
     .group = .agent_workflows,
-    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true },
+    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true, .open_world = true },
+    // Runs project or caller code whose effects zigars cannot bound.
+    .idempotent = false,
     .plan = .{ .dynamic_command = "Backend-backed workflow whose exact argv depends on runtime arguments, workspace state, or configured helper paths." },
 });
 /// Fuse compiler/test output, primary failure data, impact hints, and suggested zigars tools.
@@ -68,7 +70,9 @@ pub const zigars_failure_fusion = tool(.{
     }),
     .read_only = true,
     .group = .agent_workflows,
-    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true },
+    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true, .open_world = true },
+    // Runs project or caller code whose effects zigars cannot bound.
+    .idempotent = false,
     .plan = .{ .dynamic_command = "Backend-backed workflow whose exact argv depends on runtime arguments, workspace state, or configured helper paths." },
 });
 /// Analyze the impact or risk of changed files, symbols, or diff text.
@@ -98,6 +102,7 @@ pub const zigars_project_profile = tool(.{
     .read_only = false,
     .group = .agent_workflows,
     .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = "Preview-first workspace artifact mutation; mode=generate writes .zigars/profile.json only when apply=true, and mode=read never writes." },
 });
 /// Validate proposed patch/file paths against zigars workspace and generated-path safety rules.

@@ -19,6 +19,7 @@ pub const zig_document_open = tool(.{
     .read_only = false,
     .group = .zls,
     .risk = .{ .mutates_lsp_state = true, .executes_backend = true },
+    .idempotent = true,
     .plan = .{ .zls_request = .{ .method = "textDocument/didOpen", .requires_document_sync = true, .mutates_document_state = true } },
 });
 /// Replace an already-open in-memory Zig document in the ZLS session.
@@ -28,6 +29,7 @@ pub const zig_document_change = tool(.{
     .read_only = false,
     .group = .zls,
     .risk = .{ .mutates_lsp_state = true, .executes_backend = true },
+    .idempotent = true,
     .plan = .{ .zls_request = .{ .method = "textDocument/didChange", .requires_document_sync = true, .mutates_document_state = true } },
 });
 /// Report a Zig document close in stateless gateway mode.

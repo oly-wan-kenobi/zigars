@@ -41,7 +41,9 @@ pub const zig_profile_run = tool(.{
     .input_schema = schema(&.{ .{ "command", "string", true }, .{ "apply", "boolean", false }, .{ "timeout_ms", "integer", false } }),
     .read_only = false,
     .group = .profiling,
-    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_user_command = true, .writes_require_apply = true, .preview_by_default = true },
+    .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_user_command = true, .writes_require_apply = true, .preview_by_default = true, .open_world = true },
+    // Runs project or caller code whose effects zigars cannot bound.
+    .idempotent = false,
     .plan = .{ .apply_gated_mutation = "Runs the explicit user profiler argv only when apply=true; otherwise previews the resolved argv and the environment allowlist without executing." },
 });
 /// Render captured profiler output to SVG through zflame with explicit format
@@ -60,6 +62,7 @@ pub const zig_flamegraph = tool(.{
     .read_only = false,
     .group = .profiling,
     .risk = .{ .writes_artifacts = true, .executes_backend = true, .overwrites_files = true },
+    .idempotent = true,
     .plan = .{ .workspace_artifact = artifact_plan },
 });
 
@@ -79,5 +82,6 @@ pub const zig_flamegraph_diff = tool(.{
     .read_only = false,
     .group = .profiling,
     .risk = .{ .writes_artifacts = true, .executes_backend = true, .overwrites_files = true },
+    .idempotent = true,
     .plan = .{ .workspace_artifact = artifact_plan },
 });

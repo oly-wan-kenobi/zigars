@@ -33,7 +33,9 @@ pub const zigars_job_start = tool(.{
     }),
     .read_only = false,
     .group = .runtime_ux,
-    .risk = .{ .executes_project_code = true, .executes_backend = true },
+    .risk = .{ .executes_project_code = true, .executes_backend = true, .open_world = true },
+    // Every call starts a new job.
+    .idempotent = false,
     .plan = .{ .dynamic_command = "Runs one allow-listed Zig command without a shell and stores bounded process-local job evidence." },
 });
 
@@ -61,6 +63,8 @@ pub const zigars_job_cancel = tool(.{
     .input_schema = schema(&.{ .{ "job_id", "string", true }, .{ "reason", "string", false } }),
     .read_only = false,
     .group = .runtime_ux,
+    .risk = .{ .mutates_session_state = true },
+    .idempotent = true,
     .plan = .{ .not_plannable = "Mutates process-local cancellation state; currently records cancellation for completed synchronous jobs." },
 });
 
@@ -97,6 +101,9 @@ pub const zigars_resource_subscribe = tool(.{
     .input_schema = schemaWithHints(&.{.{ "uri", "string", true }}, &.{resource_uri_hint}),
     .read_only = false,
     .group = .runtime_ux,
+    .risk = .{ .mutates_session_state = true },
+    // Every call creates a new subscription record.
+    .idempotent = false,
     .plan = .{ .not_plannable = "Mutates process-local subscription state only." },
 });
 
@@ -106,6 +113,8 @@ pub const zigars_resource_unsubscribe = tool(.{
     .input_schema = schemaWithHints(&.{ .{ "subscription_id", "string", false }, .{ "uri", "string", false } }, &.{resource_uri_hint}),
     .read_only = false,
     .group = .runtime_ux,
+    .risk = .{ .mutates_session_state = true },
+    .idempotent = true,
     .plan = .{ .not_plannable = "Mutates process-local subscription state only." },
 });
 
@@ -115,7 +124,8 @@ pub const zigars_roots_sync = tool(.{
     .input_schema = schema(&.{ .{ "roots", "string", false }, .{ "apply", "boolean", false } }),
     .read_only = false,
     .group = .runtime_ux,
-    .risk = .{ .writes_require_apply = true, .preview_by_default = true },
+    .risk = .{ .writes_require_apply = true, .preview_by_default = true, .mutates_session_state = true },
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = "Updates process-local workspace root selection only when apply=true." },
 });
 
@@ -134,7 +144,8 @@ pub const zigars_workspace_select = tool(.{
     .input_schema = schema(&.{ .{ "workspace_id", "string", true }, .{ "apply", "boolean", false } }),
     .read_only = false,
     .group = .runtime_ux,
-    .risk = .{ .writes_require_apply = true, .preview_by_default = true },
+    .risk = .{ .writes_require_apply = true, .preview_by_default = true, .mutates_session_state = true },
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = "Updates process-local selected workspace only when apply=true." },
 });
 

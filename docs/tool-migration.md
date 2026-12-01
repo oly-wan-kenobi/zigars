@@ -174,3 +174,27 @@ return a different result:
   questions and `profile` only the profile and toolchain-pin questions, where
   before any topic still returned the full setup set. It no longer advertises
   `mode`, which it never read.
+
+## Tool metadata changes
+
+The tool ids above are unchanged by these, but the advertised metadata is:
+
+- Annotations are derived from more precise risk metadata. ZLS read requests
+  (`zig_hover`, `zig_definition`, `zig_references`, `zig_completion`,
+  `zig_signature_help`, `zig_document_symbols`, `zig_workspace_symbols`,
+  `zig_diagnostics`, `zig_rename`, `zig_code_actions`,
+  `zig_code_action_preview`) are now advertised with `readOnlyHint: true` and
+  `destructiveHint: false`. `openWorldHint` is `true` for every tool that runs
+  project code or a caller command and for `zig_zon_dep_sync`. The
+  session-state tools `zigars_resource_subscribe`,
+  `zigars_resource_unsubscribe`, `zigars_job_cancel`, `zigars_roots_sync`, and
+  `zigars_workspace_select` are no longer advertised as destructive.
+  `idempotentHint` is now declared per tool, so apply-gated writers whose
+  repeat converges (for example `zig_format`, `zig_organize_imports`,
+  `zigars_patch_session_apply`, and the artifact exporters) report `true`.
+- `zig_zon_dep_sync` risk metadata reports `open_world` for its apply-gated
+  `zig fetch` instead of `executes_user_command`.
+- `zig_tool_plan` results report the derived MCP hints as `annotations`
+  (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`)
+  instead of the raw manifest `read_only` field, and their `risk` object adds
+  `open_world` and `mutates_session_state`.
