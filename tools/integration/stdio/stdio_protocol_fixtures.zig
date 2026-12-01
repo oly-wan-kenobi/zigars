@@ -25,6 +25,25 @@ pub fn expectToolListContracts(client: anytype, tools: []const u8) !void {
     try client.expectToolSchemaPath(tools, "zig_decl_summary", "annotations.readOnlyHint", .{ .bool = true });
 }
 
+/// Sends a `ping` whose string id holds a quote, a backslash, and a raw
+/// control byte (as JSON escapes), and checks the answer is one valid JSON
+/// line that echoes the same id. The serializer used to copy string ids
+/// unescaped, which broke the stdout frame.
+pub fn expectEscapedStringIdRoundTrip(client: anytype) !void {
+    try client.write("{\"jsonrpc\":\"2.0\",\"id\":\"q\\\"x\\\\\\u0001\\u001b\",\"method\":\"ping\"}\n");
+    while (true) {
+        const line = try client.readLine();
+        defer client.allocator.free(line);
+        const parsed = try std.json.parseFromSlice(JsonValue, client.allocator, line, .{});
+        defer parsed.deinit();
+        const id = parsed.value.object.get("id") orelse continue;
+        if (id != .string) continue;
+        if (!std.mem.eql(u8, id.string, "q\"x\\\x01\x1b")) return error.AssertionFailed;
+        if (parsed.value.object.get("result") == null) return error.AssertionFailed;
+        return;
+    }
+}
+
 /// Pipelines a cancellable `tools/call` and a `ping` without waiting in
 /// between, then reads until both answers arrive. The server must answer
 /// the ping while the tool runs on its worker, or right after it finishes,

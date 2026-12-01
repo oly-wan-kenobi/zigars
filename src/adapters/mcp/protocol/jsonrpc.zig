@@ -206,6 +206,13 @@ fn parseRequestId(value: std.json.Value) !types.RequestId {
 }
 
 /// Serializes a message to a JSON string.
+///
+/// The output is always valid UTF-8 JSON (RFC 8259): every string, including
+/// object keys, string request ids, method names, and error messages, goes
+/// through `serializeString`, which escapes `"`, `\`, and all control bytes
+/// 0x00-0x1F and replaces invalid UTF-8 with U+FFFD. Non-finite floats are
+/// written as `null`. stdout carries these frames, so a raw control byte from
+/// a compiler message or an echoed request id must never reach it unescaped.
 pub fn serializeMessage(allocator: std.mem.Allocator, message: Message) ![]u8 {
     var buffer: std.ArrayList(u8) = .empty;
     errdefer buffer.deinit(allocator);
@@ -223,9 +230,8 @@ pub fn serializeMessage(allocator: std.mem.Allocator, message: Message) ![]u8 {
 fn serializeRequest(allocator: std.mem.Allocator, buffer: *std.ArrayList(u8), req: Request) !void {
     try buffer.appendSlice(allocator, "{\"jsonrpc\":\"2.0\",\"id\":");
     try serializeRequestId(allocator, buffer, req.id);
-    try buffer.appendSlice(allocator, ",\"method\":\"");
-    try buffer.appendSlice(allocator, req.method);
-    try buffer.appendSlice(allocator, "\"");
+    try buffer.appendSlice(allocator, ",\"method\":");
+    try serializeString(allocator, buffer, req.method);
     if (req.params) |params| {
         try buffer.appendSlice(allocator, ",\"params\":");
         try serializeValue(allocator, buffer, params);
@@ -234,9 +240,8 @@ fn serializeRequest(allocator: std.mem.Allocator, buffer: *std.ArrayList(u8), re
 }
 
 fn serializeNotification(allocator: std.mem.Allocator, buffer: *std.ArrayList(u8), notif: Notification) !void {
-    try buffer.appendSlice(allocator, "{\"jsonrpc\":\"2.0\",\"method\":\"");
-    try buffer.appendSlice(allocator, notif.method);
-    try buffer.appendSlice(allocator, "\"");
+    try buffer.appendSlice(allocator, "{\"jsonrpc\":\"2.0\",\"method\":");
+    try serializeString(allocator, buffer, notif.method);
     if (notif.params) |params| {
         try buffer.appendSlice(allocator, ",\"params\":");
         try serializeValue(allocator, buffer, params);
@@ -267,9 +272,8 @@ fn serializeErrorResponse(allocator: std.mem.Allocator, buffer: *std.ArrayList(u
     var code_buf: [16]u8 = undefined;
     const code_str = std.fmt.bufPrint(&code_buf, "{d}", .{err.@"error".code}) catch "0";
     try buffer.appendSlice(allocator, code_str);
-    try buffer.appendSlice(allocator, ",\"message\":\"");
-    try buffer.appendSlice(allocator, err.@"error".message);
-    try buffer.appendSlice(allocator, "\"");
+    try buffer.appendSlice(allocator, ",\"message\":");
+    try serializeString(allocator, buffer, err.@"error".message);
     if (err.@"error".data) |data| {
         try buffer.appendSlice(allocator, ",\"data\":");
         try serializeValue(allocator, buffer, data);
@@ -279,11 +283,7 @@ fn serializeErrorResponse(allocator: std.mem.Allocator, buffer: *std.ArrayList(u
 
 fn serializeRequestId(allocator: std.mem.Allocator, buffer: *std.ArrayList(u8), id: types.RequestId) !void {
     switch (id) {
-        .string => |s| {
-            try buffer.appendSlice(allocator, "\"");
-            try buffer.appendSlice(allocator, s);
-            try buffer.appendSlice(allocator, "\"");
-        },
+        .string => |s| try serializeString(allocator, buffer, s),
         .integer => |i| {
             var int_buf: [32]u8 = undefined;
             const int_str = std.fmt.bufPrint(&int_buf, "{d}", .{i}) catch "0";
@@ -301,25 +301,8 @@ fn serializeValue(allocator: std.mem.Allocator, buffer: *std.ArrayList(u8), valu
             const int_str = std.fmt.bufPrint(&int_buf, "{d}", .{i}) catch "0";
             try buffer.appendSlice(allocator, int_str);
         },
-        .float => |f| {
-            var float_buf: [64]u8 = undefined;
-            const float_str = std.fmt.bufPrint(&float_buf, "{d}", .{f}) catch "0";
-            try buffer.appendSlice(allocator, float_str);
-        },
-        .string => |s| {
-            try buffer.appendSlice(allocator, "\"");
-            for (s) |c| {
-                switch (c) {
-                    '"' => try buffer.appendSlice(allocator, "\\\""),
-                    '\\' => try buffer.appendSlice(allocator, "\\\\"),
-                    '\n' => try buffer.appendSlice(allocator, "\\n"),
-                    '\r' => try buffer.appendSlice(allocator, "\\r"),
-                    '\t' => try buffer.appendSlice(allocator, "\\t"),
-                    else => try buffer.append(allocator, c),
-                }
-            }
-            try buffer.appendSlice(allocator, "\"");
-        },
+        .float => |f| try serializeFloat(allocator, buffer, f),
+        .string => |s| try serializeString(allocator, buffer, s),
         .array => |arr| {
             try buffer.appendSlice(allocator, "[");
             for (arr.items, 0..) |item, i| {
@@ -335,15 +318,84 @@ fn serializeValue(allocator: std.mem.Allocator, buffer: *std.ArrayList(u8), valu
             while (iter.next()) |entry| {
                 if (!first) try buffer.appendSlice(allocator, ",");
                 first = false;
-                try buffer.appendSlice(allocator, "\"");
-                try buffer.appendSlice(allocator, entry.key_ptr.*);
-                try buffer.appendSlice(allocator, "\":");
+                try serializeString(allocator, buffer, entry.key_ptr.*);
+                try buffer.append(allocator, ':');
                 try serializeValue(allocator, buffer, entry.value_ptr.*);
             }
             try buffer.appendSlice(allocator, "}");
         },
         .number_string => |s| try buffer.appendSlice(allocator, s),
     }
+}
+
+/// JSON has no NaN or infinity, so those become `null`. Finite values use
+/// decimal notation, or scientific notation when the decimal form is too long.
+fn serializeFloat(allocator: std.mem.Allocator, buffer: *std.ArrayList(u8), f: f64) !void {
+    if (!std.math.isFinite(f)) return buffer.appendSlice(allocator, "null");
+    var float_buf: [64]u8 = undefined;
+    const float_str = std.fmt.bufPrint(&float_buf, "{d}", .{f}) catch
+        std.fmt.bufPrint(&float_buf, "{e}", .{f}) catch unreachable;
+    try buffer.appendSlice(allocator, float_str);
+}
+
+/// Writes `s` as a quoted JSON string. Escapes `"` and `\`, writes control
+/// bytes 0x00-0x1F as `\b`, `\f`, `\n`, `\r`, `\t`, or `\u00XX`, keeps valid
+/// UTF-8 as is, and writes each byte that does not start a valid UTF-8
+/// sequence as `\ufffd`, so the frame stays valid JSON for any input bytes.
+pub fn serializeString(allocator: std.mem.Allocator, buffer: *std.ArrayList(u8), s: []const u8) !void {
+    try buffer.append(allocator, '"');
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        const c = s[i];
+        switch (c) {
+            0x20...0x21, 0x23...0x5B, 0x5D...0x7F => i += 1,
+            0x00...0x1F, '"', '\\' => {
+                try buffer.appendSlice(allocator, s[start..i]);
+                try appendControlEscape(allocator, buffer, c);
+                i += 1;
+                start = i;
+            },
+            0x80...0xFF => {
+                if (validUtf8SequenceLength(s[i..])) |len| {
+                    i += len;
+                } else {
+                    try buffer.appendSlice(allocator, s[start..i]);
+                    try buffer.appendSlice(allocator, "\\ufffd");
+                    i += 1;
+                    start = i;
+                }
+            },
+        }
+    }
+    try buffer.appendSlice(allocator, s[start..]);
+    try buffer.append(allocator, '"');
+}
+
+fn appendControlEscape(allocator: std.mem.Allocator, buffer: *std.ArrayList(u8), c: u8) !void {
+    switch (c) {
+        '"' => try buffer.appendSlice(allocator, "\\\""),
+        '\\' => try buffer.appendSlice(allocator, "\\\\"),
+        0x08 => try buffer.appendSlice(allocator, "\\b"),
+        0x0C => try buffer.appendSlice(allocator, "\\f"),
+        '\n' => try buffer.appendSlice(allocator, "\\n"),
+        '\r' => try buffer.appendSlice(allocator, "\\r"),
+        '\t' => try buffer.appendSlice(allocator, "\\t"),
+        else => {
+            const hex = "0123456789abcdef";
+            const escape = [_]u8{ '\\', 'u', '0', '0', hex[c >> 4], hex[c & 0x0F] };
+            try buffer.appendSlice(allocator, &escape);
+        },
+    }
+}
+
+/// Length of the well-formed UTF-8 sequence at the start of `bytes`, or null
+/// when it is truncated, overlong, a surrogate half, or above U+10FFFF.
+fn validUtf8SequenceLength(bytes: []const u8) ?usize {
+    const len = std.unicode.utf8ByteSequenceLength(bytes[0]) catch return null;
+    if (len > bytes.len) return null;
+    _ = std.unicode.utf8Decode(bytes[0..len]) catch return null;
+    return len;
 }
 
 /// Creates a request message.

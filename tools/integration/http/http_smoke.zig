@@ -81,6 +81,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":45,\"method\":\"tools/call\",\"params\":{\"name\":\"zig_debug_plan\",\"arguments\":{\"probe_backend\":true,\"lldb_path\":\"/tmp/zigars-unconfigured-lldb\"}}}", "--backend-path lldb=<path>", &scenarios);
     // Forwarded zig args cannot redirect install output outside the workspace.
     try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":46,\"method\":\"tools/call\",\"params\":{\"name\":\"zig_build\",\"arguments\":{\"args\":\"--prefix /tmp/zigars-prefix-escape\"}}}", "install_output", &scenarios);
+    try expectEscapedStringIdRoundTrip(allocator, io, port, &scenarios);
     try http_transport_smoke.run(allocator, io, port, expected.value, &scenarios);
 
     try http_tool_contract_smoke.assertToolPaths(allocator, io, port, 3, "zigars_schema", "{}", expected.value, "schema_paths", &scenarios);
@@ -276,4 +277,16 @@ fn waitForInitialize(allocator: std.mem.Allocator, io: Io, port: u16) !void {
 
 test "http smoke command exposes run entrypoint" {
     try std.testing.expect(@hasDecl(@This(), "run"));
+}
+
+/// A string request id with a quote, a backslash, and a control byte must come
+/// back as valid JSON with the same id (the serializer used to copy it raw).
+fn expectEscapedStringIdRoundTrip(allocator: std.mem.Allocator, io: std.Io, port: u16, scenarios: *usize) !void {
+    const body = try smoke.rpc(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":\"q\\\"x\\\\\\u0001\",\"method\":\"ping\"}");
+    defer allocator.free(body);
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{});
+    defer parsed.deinit();
+    const id = parsed.value.object.get("id") orelse return error.AssertionFailed;
+    if (id != .string or !std.mem.eql(u8, id.string, "q\"x\\\x01")) return error.AssertionFailed;
+    scenarios.* += 1;
 }

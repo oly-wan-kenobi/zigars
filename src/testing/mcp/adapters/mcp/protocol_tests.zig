@@ -111,6 +111,113 @@ test "serializeMessage writes compact frames in a fixed member order" {
     );
 }
 
+/// Serializes `message`, checks the exact bytes, and checks they parse as JSON.
+fn expectSerializedValidJson(expected: []const u8, message: jsonrpc.Message) !void {
+    const bytes = try jsonrpc.serializeMessage(std.testing.allocator, message);
+    defer std.testing.allocator.free(bytes);
+    try std.testing.expectEqualStrings(expected, bytes);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(bytes));
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, bytes, .{});
+    parsed.deinit();
+}
+
+test "serializeMessage escapes quotes and control bytes in string request ids" {
+    // An echoed id with a quote used to end the string early.
+    try expectSerializedValidJson(
+        "{\"jsonrpc\":\"2.0\",\"id\":\"a\\\"b\",\"result\":{}}",
+        .{ .response = jsonrpc.createResponse(.{ .string = "a\"b" }, .{ .object = .empty }) },
+    );
+    try expectSerializedValidJson(
+        "{\"jsonrpc\":\"2.0\",\"id\":\"x\\u0001\\\\y\",\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}",
+        .{ .error_response = jsonrpc.createMethodNotFound(.{ .string = "x\x01\\y" }, "nope") },
+    );
+
+    const parsed = try jsonrpc.parseMessage(std.testing.allocator, "{\"jsonrpc\":\"2.0\",\"id\":\"q\\\"\\u001b\",\"method\":\"ping\"}");
+    defer parsed.deinit();
+    const bytes = try jsonrpc.serializeMessage(std.testing.allocator, .{
+        .response = jsonrpc.createResponse(parsed.message.request.id, .{ .object = .empty }),
+    });
+    defer std.testing.allocator.free(bytes);
+    const reparsed = try jsonrpc.parseMessage(std.testing.allocator, bytes);
+    defer reparsed.deinit();
+    try std.testing.expectEqualStrings("q\"\x1b", reparsed.message.response.id.string);
+}
+
+test "serializeMessage escapes control bytes in values, keys, methods, and error messages" {
+    var result_obj = std.json.ObjectMap.empty;
+    defer result_obj.deinit(std.testing.allocator);
+    // A compiler message that echoes a source line can carry raw ESC bytes.
+    try result_obj.put(std.testing.allocator, "stderr", .{ .string = "\x1b[31merror\x1b[0m \x01\x08\x0c\x1f\x7f" });
+    try result_obj.put(std.testing.allocator, "k\"\x02", .{ .bool = true });
+    try expectSerializedValidJson(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"stderr\":\"\\u001b[31merror\\u001b[0m \\u0001\\b\\f\\u001f\x7f\",\"k\\\"\\u0002\":true}}",
+        .{ .response = jsonrpc.createResponse(.{ .integer = 1 }, .{ .object = result_obj }) },
+    );
+    try expectSerializedValidJson(
+        "{\"jsonrpc\":\"2.0\",\"method\":\"a\\\"\\u0000b\"}",
+        .{ .notification = jsonrpc.createNotification("a\"\x00b", null) },
+    );
+    try expectSerializedValidJson(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"m\\\\\\n\"}",
+        .{ .request = jsonrpc.createRequest(.{ .integer = 2 }, "m\\\n", null) },
+    );
+    try expectSerializedValidJson(
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32602,\"message\":\"bad \\\"arg\\\"\\u0003\"}}",
+        .{ .error_response = jsonrpc.createInvalidParams(.{ .integer = 3 }, "bad \"arg\"\x03") },
+    );
+}
+
+test "serializeMessage keeps valid UTF-8 and replaces invalid bytes with U+FFFD" {
+    var result_obj = std.json.ObjectMap.empty;
+    defer result_obj.deinit(std.testing.allocator);
+    try result_obj.put(std.testing.allocator, "ok", .{ .string = "\u{e9}\u{2028}\u{1f600}" });
+    // Lone continuation, truncated 3-byte, overlong NUL, surrogate half, Latin-1.
+    try result_obj.put(std.testing.allocator, "bad", .{ .string = "a\x80b\xe2\x82c\xc0\x80\xed\xa0\x80\xff" });
+    try expectSerializedValidJson(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":\"\u{e9}\u{2028}\u{1f600}\",\"bad\":\"a\\ufffdb\\ufffd\\ufffdc\\ufffd\\ufffd\\ufffd\\ufffd\\ufffd\\ufffd\"}}",
+        .{ .response = jsonrpc.createResponse(.{ .integer = 1 }, .{ .object = result_obj }) },
+    );
+}
+
+test "serializeMessage writes every single byte string as valid JSON that round-trips" {
+    var byte: usize = 0;
+    while (byte < 256) : (byte += 1) {
+        const text = [_]u8{ 'x', @intCast(byte), 'y' };
+        const bytes = try jsonrpc.serializeMessage(std.testing.allocator, .{
+            .response = jsonrpc.createResponse(.{ .string = &text }, .{ .string = &text }),
+        });
+        defer std.testing.allocator.free(bytes);
+        try std.testing.expect(std.unicode.utf8ValidateSlice(bytes));
+        const parsed = try jsonrpc.parseMessage(std.testing.allocator, bytes);
+        defer parsed.deinit();
+        const expected: []const u8 = if (byte < 0x80) &text else "x\u{fffd}y";
+        try std.testing.expectEqualStrings(expected, parsed.message.response.id.string);
+        try std.testing.expectEqualStrings(expected, parsed.message.response.result.?.string);
+    }
+}
+
+test "serializeMessage writes non-finite floats as null and huge floats as numbers" {
+    var params = std.json.Array.init(std.testing.allocator);
+    defer params.deinit();
+    try params.append(.{ .float = 0.5 });
+    try params.append(.{ .float = std.math.nan(f64) });
+    try params.append(.{ .float = std.math.inf(f64) });
+    try params.append(.{ .float = -std.math.inf(f64) });
+    try params.append(.{ .float = 1e300 });
+    const bytes = try jsonrpc.serializeMessage(std.testing.allocator, .{
+        .notification = jsonrpc.createNotification("notifications/progress", .{ .array = params }),
+    });
+    defer std.testing.allocator.free(bytes);
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, bytes, .{});
+    defer parsed.deinit();
+    const items = parsed.value.object.get("params").?.array.items;
+    try std.testing.expectEqual(@as(f64, 0.5), items[0].float);
+    try std.testing.expect(items[1] == .null);
+    try std.testing.expect(items[2] == .null);
+    try std.testing.expect(items[3] == .null);
+    try std.testing.expectEqual(@as(f64, 1e300), items[4].float);
+}
+
 test "error factories carry the JSON-RPC codes and messages zigars sends" {
     try std.testing.expectEqual(@as(i32, -32700), jsonrpc.ErrorCode.PARSE_ERROR);
     try std.testing.expectEqual(@as(i32, -32600), jsonrpc.ErrorCode.INVALID_REQUEST);

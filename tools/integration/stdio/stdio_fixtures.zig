@@ -320,6 +320,7 @@ const StdioClient = struct {
         try self.expectTool(tools, "zigars_conformance_report");
         try stdio_protocol_fixtures.expectToolListContracts(self, tools);
         try stdio_protocol_fixtures.expectPipelinedLiveness(self);
+        try stdio_protocol_fixtures.expectEscapedStringIdRoundTrip(self);
 
         const resources = try self.request("resources/list", null);
         defer self.allocator.free(resources);
