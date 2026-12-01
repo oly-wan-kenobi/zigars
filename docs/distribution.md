@@ -117,10 +117,16 @@ Minimum behavior:
   and optional one-level `references/`;
 - include static Claude Code plugin and Gemini CLI extension metadata when those
   clients can consume the same skill folders without install side effects;
+- in that plugin and extension metadata, declare one `zigars` MCP server that
+  runs `npx -y @zigars/mcp@<same version> --profile core --workspace <project>`,
+  using only each client's documented project-directory variable
+  (`${CLAUDE_PROJECT_DIR}` for Claude Code, `${workspacePath}` for Gemini
+  CLI), so loading the package as a plugin or extension starts zigars for the
+  open project; the package tests pin both manifests to the package version;
 - provide an explicit helper command for listing skills and printing package
   paths, including the package root for plugin or extension clients;
-- avoid postinstall hooks, automatic client config writes, or implicit MCP
-  installation;
+- avoid postinstall hooks, automatic client config writes, or MCP setup outside
+  the plugin and extension manifests that a user explicitly loads;
 - avoid claiming skills are part of base MCP; clients consume them through their
   own skill/plugin mechanisms.
 

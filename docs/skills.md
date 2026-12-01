@@ -1,9 +1,11 @@
 # zigars Skills
 
 `@zigars/skills` ships client-consumable agent skills that teach MCP clients how
-to use zigars effectively. The package has no install side effects: it does not
-start the MCP server, configure a client, or copy files into a user profile. It
-distributes workflow guidance that clients reference as skill directories.
+to use zigars effectively. Installing the package has no side effects: it does
+not configure a client or copy files into a user profile. It distributes
+workflow guidance that clients reference as skill directories, plus Claude Code
+plugin and Gemini CLI extension manifests that also declare the zigars MCP
+server (see [Bundled MCP server](#bundled-mcp-server)).
 
 ```sh
 npx -y @zigars/skills@0.2.0 list          # list shipped skills
@@ -14,6 +16,29 @@ npx -y @zigars/skills@0.2.0 root          # print the package root
 Each skill carries portable metadata so the same directory works with Codex
 (OpenAI), Claude Code (plugin), and Gemini CLI (extension). See
 [docs/agent-clients.md](agent-clients.md) for per-client wiring.
+
+## Bundled MCP server
+
+When Claude Code loads the package root as a plugin, or Gemini CLI loads it as
+an extension, the client also starts zigars for the open project through the
+npm launcher of the same release:
+
+| Client | Manifest | Workspace argument |
+| --- | --- | --- |
+| Claude Code | `.claude-plugin/plugin.json` `mcpServers.zigars` | `--workspace ${CLAUDE_PROJECT_DIR}` (the project root Claude Code substitutes in plugin MCP server `args`) |
+| Gemini CLI | `gemini-extension.json` `mcpServers.zigars` | `--workspace ${workspacePath}` (the current workspace Gemini CLI substitutes in extension manifests) |
+
+Both run `npx -y @zigars/mcp@<version> --profile core --workspace ...`, where
+`<version>` is the skills package version, so the server and the skills that
+name its tools come from one release. The first start downloads and verifies
+the zigars binary, which needs Node.js 18 or newer and network access to npm
+and GitHub Releases. zigars refuses to start on a filesystem root or the home
+directory, so open a project directory. For another profile, a pinned
+`--zig-path`, or a different workspace, turn the bundled server off (Claude
+Code: `/mcp`; Gemini CLI: define your own `zigars` server in
+`settings.json`, which takes precedence) and configure zigars directly as in
+[docs/agent-clients.md](agent-clients.md). Codex reads only the skill folders,
+so add the server to Codex by hand.
 
 ## Tool profiles
 
