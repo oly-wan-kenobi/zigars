@@ -9,10 +9,32 @@ the message names the replacement call and `error.data` carries it as
 `retired_tool`, `replacement`, `replacement_arguments`, and `note`, so a client
 can retry without reading this page.
 
-Use the table below to rewrite each old call. Arguments not listed in the
-"Replacement call" column keep their old names and meaning. Every merged tool
-validates its selector argument and rejects unknown values with an
-`invalid_argument` error that names the accepted values.
+The registered tool count drops from 304 to 283. Use the table below to
+rewrite each old call. Arguments not listed in the "Replacement call" column
+keep their old names and meaning. Every merged tool validates its selector
+argument and rejects unknown values with an argument error that names the
+accepted values.
+
+## Merged tools at a glance
+
+Each merged tool reports its own id as the result `kind` and echoes the
+selector value that ran (`mode`, `engine`, or `format`). Selectors marked
+"inferred" have no fixed default: an omitted value follows the other
+arguments.
+
+- `zig_decl_summary` `engine`: `ast` (default), `heuristic`; plus
+  `public_only`.
+- `zig_imports` `mode` (inferred): `graph`, `file` (when `file` is set),
+  `resolve` (when `import` is set).
+- `zig_test_discover` `engine` (inferred): `heuristic`, `ast` (when `file` is
+  set).
+- `zig_test_select` `mode` (inferred): `semantic`, `heuristic`, `symbol` (when
+  `symbol` is set).
+- `zigars_impact` `mode`: `semantic` (default), `heuristic`, `risk`.
+- `zig_api_check` `mode`: `baseline` (default), `git`.
+- `zig_semantic_index_build` `engine`: `ast` (default), `heuristic`; plus
+  `refresh` and `query`.
+- `zig_zlint` and `zig_zwanzig` `format`: `json` (default), `sarif`.
 
 ## Removed and renamed tools
 
@@ -72,3 +94,8 @@ return a different result:
   strings, as the `analysis_result` output schema the tool now declares
   requires. Because the semantic mode runs the toolchain cross-check, the
   tool is no longer advertised with `readOnlyHint: true`.
+- `zig_api_check` gained `mode: "git"`, which may run `git show`, so the tool
+  now declares a backend and is no longer advertised with
+  `readOnlyHint: true`. Its baseline results add `mode: "baseline"`.
+- `zig_zlint`, `zig_zwanzig`, and `zig_semantic_index_build` results add the
+  `format` or `engine` that ran; their default behavior is unchanged.

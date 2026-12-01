@@ -1054,7 +1054,8 @@ pub fn workspaceSymbolIndexValue(allocator: std.mem.Allocator, context: app_cont
     }
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zig_workspace_symbol_cache" });
+    try obj.put(allocator, "kind", .{ .string = "zig_semantic_index_build" });
+    try obj.put(allocator, "engine", .{ .string = "heuristic" });
     try obj.put(allocator, "files", .{ .array = files });
     try obj.put(allocator, "file_count", .{ .integer = @intCast(seen) });
     try obj.put(allocator, "declaration_count", .{ .integer = @intCast(total_decls) });
