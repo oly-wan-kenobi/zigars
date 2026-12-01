@@ -504,3 +504,51 @@ test "dispatcher routing classifies tool barriers and runtime-locked methods" {
         try std.testing.expect(!dispatch.needsRuntimeLock(method));
     }
 }
+
+/// Reports two subprocess samples through the call's token, as the command
+/// runner does while it polls a running command.
+fn reportingTool(_: ?*anyopaque, server: *Server, _: std.Io, _: std.mem.Allocator, _: ?std.json.Value) ToolError!ToolResult {
+    const token = server.currentCancellationToken() orelse return textResult("no-token");
+    token.reportProgress(.{ .argv = &.{ "zig", "build" }, .elapsed_ms = 1_200, .stderr_lines = 3 });
+    token.reportProgress(.{ .argv = &.{ "zig", "build" }, .elapsed_ms = 1_300, .stderr_lines = 5 });
+    return textResult("reported");
+}
+
+/// Counts sent frames that contain `needle`.
+fn sentContainingCount(transport: *ChannelTransport, needle: []const u8) usize {
+    transport.mutex.lockUncancelable(transport.io);
+    defer transport.mutex.unlock(transport.io);
+    var count: usize = 0;
+    for (transport.sent.items) |message| {
+        if (std.mem.indexOf(u8, message, needle) != null) count += 1;
+    }
+    return count;
+}
+
+test "a call with a progress token gets notifications/progress from its worker" {
+    var transport = initTransport(&.{
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"reporting","arguments":{},"_meta":{"progressToken":"p-1"}}}
+        },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reporting","arguments":{}}}
+        },
+    }, "\"id\":3");
+    defer transport.deinit();
+    var fixture: Fixture = .{ .transport = &transport };
+    var server = Server.init(std.testing.allocator, .{ .name = "dispatch", .version = "1" });
+    defer server.deinit();
+    server.state = .ready;
+    server.dispatch.progress_interval_ms = 0;
+    try addTool(&server, "reporting", true, &fixture, reportingTool);
+
+    try server.runWithTransport(std.testing.io, std.testing.allocator, transport.transport());
+
+    try std.testing.expect(!transport.hold_timed_out);
+    // Only the call that sent a token gets progress, and all of it precedes its reply.
+    try std.testing.expectEqual(@as(usize, 2), sentContainingCount(&transport, "\"method\":\"notifications/progress\""));
+    try std.testing.expectEqual(@as(usize, 2), sentContainingCount(&transport, "\"progressToken\":\"p-1\""));
+    try std.testing.expectEqual(@as(usize, 1), sentContainingCount(&transport, "zig build: 1.3s, stdout 0 lines, stderr 5 lines"));
+    try std.testing.expect(transport.sentIndex("notifications/progress").? < transport.sentIndex("\"id\":2").?);
+    try std.testing.expectEqual(@as(usize, 0), sentContainingCount(&transport, "\"total\""));
+}

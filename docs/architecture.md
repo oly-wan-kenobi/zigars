@@ -300,6 +300,16 @@ ZLS-bound tool handler to finish. While a worker exists the dispatcher only
 `tryLock`s the runtime lock, so it keeps routing cancellations while the worker
 holds it.
 
+Progress rides on the same token. When the call carries
+`params._meta.progressToken`, the worker installs a progress hook on its
+cancellation state (`src/adapters/mcp/server/progress.zig`). The command runner
+reports a `cancellation.ProgressSample` (argv, elapsed time, stdout/stderr line
+and byte counts) on every poll of its subprocess, about every 50 ms, and the
+hook turns at most one sample per 2 seconds into `notifications/progress`,
+written by the worker thread through the send mutex while the runtime lock is
+released. The hook only runs inside the handler, so no progress follows the
+reply.
+
 Other shared state has its own narrow guard: every transport write goes through
 one send mutex, stderr diagnostics through a log mutex, outbound request ids,
 `pending_requests`, the completed-request ring, and the worker waiter through a

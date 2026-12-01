@@ -407,6 +407,19 @@ reports `resources.subscribe: false`, and refuses `resources/subscribe`
 (`logging/setLevel` is still accepted). Registries never change after
 startup, so every `listChanged` flag is `false`.
 
+Long tool calls report progress over stdio. When a `tools/call` carries
+`params._meta.progressToken` (a string or an integer) and the tool runs a
+command (the cancellable tools: builds, tests, backends, project code), zigars
+sends `notifications/progress` for that token at most every 2 seconds while
+the command runs: `progress` is the elapsed time of the call in seconds and
+always increases, `total` is omitted because the end is unknown, and `message`
+names the command with its elapsed time and stdout/stderr line counts, for
+example `zig build: 6.0s, stdout 0 lines, stderr 5 lines`. Progress stops
+before the reply. Clients that reset their request timeout on progress (the
+TypeScript SDK's `resetTimeoutOnProgress`) can then wait out builds longer than
+their default timeout. Tools that do not run a command, calls without a token,
+and HTTP calls get no progress.
+
 `zigars_roots_sync`, `zigars_workspace_map`, and
 `zigars_workspace_select` expose client root guidance while file tools continue
 to resolve paths inside the configured zigars workspace.

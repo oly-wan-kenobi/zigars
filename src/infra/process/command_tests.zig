@@ -420,3 +420,45 @@ test "a command that closes its pipes and then exits reports its exit status" {
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 4 }, delayed.term);
     try std.testing.expect(delayed.duration_ms >= 250);
 }
+
+test "a token with a progress hook sees growing line counts while the command runs" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    const Recorder = struct {
+        reports: usize = 0,
+        max_stdout_lines: u64 = 0,
+        max_stderr_lines: u64 = 0,
+        max_elapsed_ms: u64 = 0,
+        argv0_matches: bool = true,
+
+        fn report(ctx: *anyopaque, sample: cancellation.ProgressSample) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.reports += 1;
+            self.max_stdout_lines = @max(self.max_stdout_lines, sample.stdout_lines);
+            self.max_stderr_lines = @max(self.max_stderr_lines, sample.stderr_lines);
+            self.max_elapsed_ms = @max(self.max_elapsed_ms, sample.elapsed_ms);
+            self.argv0_matches = self.argv0_matches and std.mem.eql(u8, sample.argv[0], "/bin/sh");
+        }
+    };
+    var recorder: Recorder = .{};
+    var state = cancellation.State{ .progress_hook = .{ .context = &recorder, .report = Recorder.report } };
+    // Output arrives before a pause, so polls during the pause see the counts.
+    var result = try runWithOutputLimitCancellable(
+        std.testing.allocator,
+        std.testing.io,
+        ".",
+        &.{ "/bin/sh", "-c", "printf 'a\\nb\\nc\\n'; printf 'e\\n' >&2; sleep 0.3" },
+        10_000,
+        1024,
+        1024,
+        state.token(),
+    );
+    defer result.deinit(std.testing.allocator);
+
+    try std.testing.expect(result.succeeded());
+    try std.testing.expect(recorder.reports >= 2);
+    try std.testing.expect(recorder.argv0_matches);
+    try std.testing.expectEqual(@as(u64, 3), recorder.max_stdout_lines);
+    try std.testing.expectEqual(@as(u64, 1), recorder.max_stderr_lines);
+    try std.testing.expect(recorder.max_elapsed_ms >= 200);
+}

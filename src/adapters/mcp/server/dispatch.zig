@@ -18,6 +18,7 @@ const cancellation = @import("cancellation");
 
 const correlation = @import("../correlation.zig");
 const inbox_mod = @import("inbox.zig");
+const progress_mod = @import("progress.zig");
 
 const jsonrpc = mcp.jsonrpc;
 const types = mcp.types;
@@ -70,6 +71,8 @@ pub const State = struct {
     /// Forces the serial loop (no reader task, no worker). Tests use it to pin
     /// the fallback taken when the Io implementation cannot run tasks concurrently.
     serial: bool = false,
+    /// Minimum time between progress notifications of one call (tests lower it).
+    progress_interval_ms: u64 = progress_mod.default_interval_ms,
 };
 
 /// A cancellable `tools/call` running on its own thread.
@@ -92,6 +95,10 @@ pub const Worker = struct {
     /// cancel racing the response is classified completed_late.
     answered: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     done: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// Set when the request carries `params._meta.progressToken`; turns the
+    /// command runner's progress samples into `notifications/progress`.
+    /// Touched only by the worker thread.
+    progress: ?progress_mod.Reporter = null,
     thread: std.Thread = undefined,
 };
 
@@ -560,6 +567,10 @@ fn startTool(server: anytype, io: std.Io, allocator: std.mem.Allocator, frame: [
         .request_id = correlation.RequestId.from(parsed.message.request.id),
     };
     worker.cancellation.blocking_hook = .{ .context = worker, .begin = Entry.begin, .end = Entry.end };
+    if (progress_mod.tokenFromParams(parsed.message.request.params)) |token| {
+        worker.progress = .{ .token = token, .started_ms = nowMs(io), .interval_ms = server.dispatch.progress_interval_ms };
+        worker.cancellation.progress_hook = .{ .context = worker, .report = Entry.progress };
+    }
     worker.thread = std.Thread.spawn(.{}, Entry.run, .{worker}) catch {
         // Spawn failed: serve the call inline so it is still answered (just
         // not cancellable this time).
@@ -609,6 +620,16 @@ fn WorkerEntry(comptime ServerPtr: type) type {
         fn end(context: *anyopaque) void {
             const worker: *Worker = @ptrCast(@alignCast(context));
             endBlocking(serverOf(worker), worker.io);
+        }
+
+        /// Runs on the worker thread while its subprocess runs (the runtime
+        /// lock is released then); sends through the serialized writer.
+        fn progress(context: *anyopaque, sample: cancellation.ProgressSample) void {
+            const worker: *Worker = @ptrCast(@alignCast(context));
+            const reporter = if (worker.progress) |*value| value else return;
+            var buffer: [192]u8 = undefined;
+            const note = reporter.next(nowMs(worker.io), sample, &buffer) orelse return;
+            serverOf(worker).sendProgress(worker.io, worker.allocator, reporter.token, note.progress, null, note.message) catch {};
         }
     };
 }
