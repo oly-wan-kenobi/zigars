@@ -344,7 +344,11 @@ compile errors, tests, refactors, API changes, releases, and performance work.
 MCP protocol enhancements are capability-gated. `tools/list` publishes declared
 `outputSchema` metadata, large artifact-producing results can include
 `resource_link` blocks, and older clients can ignore both while still reading
-the text and `structuredContent` fallback. `zigars_patch_session_apply` may issue
+the text and `structuredContent` fallback. Every success and error
+`structuredContent` of a tool that declares an `outputSchema` validates against
+it, so clients that enforce output schemas accept the result; array properties
+declare typed `items`, and analysis results report `limitations` as an array of
+strings. `zigars_patch_session_apply` may issue
 `elicitation/create` when `apply=true` and the active client advertises
 elicitation support; accepted responses still must pass the existing
 `apply=true`, workspace, generated/vendor, and stale-preimage checks. Declined,

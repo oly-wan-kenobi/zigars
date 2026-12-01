@@ -59,6 +59,8 @@
       "outputSchema.type": "object",
       "outputSchema.properties.kind.type": "string",
       "outputSchema.properties.resource_uri.type": "string",
+      "outputSchema.properties.omitted_sections.type": "array",
+      "outputSchema.properties.omitted_sections.items.type": "object",
       "outputSchema.required.0": "kind",
       "outputSchema.required.1": "ok"
     },
@@ -140,7 +142,8 @@
     "zig_insertion_sites": {
       "inputSchema.properties.topic.type": "string",
       "inputSchema.required.0": "topic",
-      "outputSchema.properties.limitations.type": "string"
+      "outputSchema.properties.limitations.type": "array",
+      "outputSchema.properties.limitations.items.type": "string"
     },
     "zig_io_migration_scan": {
       "inputSchema.properties.path.type": "string",
@@ -195,7 +198,8 @@
     "zigars_patch_session_preview": {
       "inputSchema.properties.edits.type": "string",
       "inputSchema.required.0": "edits",
-      "outputSchema.properties.session_id.type": "string"
+      "outputSchema.properties.session_id.type": "string",
+      "outputSchema.properties.preimages.items.type": "object"
     },
     "zigars_patch_session_apply": {
       "inputSchema.properties.apply.type": "boolean",
@@ -943,7 +947,8 @@
     "kind": "zig_pkg_search",
     "provider.id": "direct",
     "package_count": 1,
-    "packages.0.name": "dep-a"
+    "packages.0.name": "dep-a",
+    "limitations.0": "build.zig.zon edits are text-preserving for common Zig 0.16 dependency literals; unsupported computed expressions are reported as diagnostics."
   },
   "phase6_pkg_info_paths": {
     "kind": "zig_pkg_info",

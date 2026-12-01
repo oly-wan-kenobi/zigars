@@ -448,6 +448,8 @@ const StdioClient = struct {
         defer self.allocator.free(pkg_search);
         try self.expectPathString(pkg_search, "provider.id", "direct");
         try self.expectPathJson(pkg_search, "package_count", .{ .integer = 1 });
+        // analysis_result outputSchema declares limitations as an array of strings.
+        try self.expectPathString(pkg_search, "limitations.0", "build.zig.zon edits are text-preserving for common Zig 0.16 dependency literals; unsupported computed expressions are reported as diagnostics.");
         const migrate = try self.callTool("zig_dependency_migrate", "{\"manifest\":\".{\\n    .dependencies = .{},\\n}\\n\",\"dependency\":\"stdio_dep\",\"target_url\":\"https://example.invalid/stdio-v2.tar.gz\",\"apply\":false}");
         defer self.allocator.free(migrate);
         try self.expectPathString(migrate, "session_kind", "dependency_migration");

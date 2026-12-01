@@ -22,9 +22,9 @@ pub const SchemaSpec = struct {
 };
 
 /// Shared output schema families used by tools/list outputSchema projection.
+/// Every family must be declared by at least one manifest tool; an unused
+/// family is an untested public contract and should be removed instead.
 pub const OutputSchemaShape = enum {
-    error_envelope,
-    command_result,
     analysis_result,
     patch_session,
     artifact,

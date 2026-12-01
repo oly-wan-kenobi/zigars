@@ -22,6 +22,12 @@ const default_manifest_path = "build.zig.zon";
 const manifest_read_limit: usize = 2 * 1024 * 1024;
 const migration_session_kind = "dependency_migration";
 const dependency_elicitation_reason = "MCP elicitation is not invoked by this deterministic dependency workflow; apply=true and expected preimages remain the fallback confirmation contract.";
+/// Shared caveats for every dependency lifecycle result. Emitted as a JSON
+/// array of strings to match the `limitations` type declared by the
+/// analysis_result outputSchema that the zig_pkg_* tools advertise.
+const dependency_limitations = [_][]const u8{
+    "build.zig.zon edits are text-preserving for common Zig 0.16 dependency literals; unsupported computed expressions are reported as diagnostics.",
+};
 
 /// Holds manifest source bytes and their origin. `owned` is non-null only when
 /// the bytes were read from disk (and must be freed); `is_inline` marks caller-
@@ -499,7 +505,7 @@ fn migrationEnvelopeValue(allocator: std.mem.Allocator, workspace_root: []const 
     try obj.put(allocator, "ok", .{ .bool = true });
     try obj.put(allocator, "evidence_source", .{ .string = "resumable dependency migration plan" });
     try obj.put(allocator, "confidence", .{ .string = "medium" });
-    try obj.put(allocator, "limitations", .{ .string = "build.zig.zon edits are text-preserving for common Zig 0.16 dependency literals; unsupported computed expressions are reported as diagnostics." });
+    try obj.put(allocator, "limitations", try stringArray(allocator, &dependency_limitations));
     try obj.put(allocator, "migration_session_id", .{ .string = session_id });
     try obj.put(allocator, "session_kind", .{ .string = migration_session_kind });
     try obj.put(allocator, "state", .{ .string = "planned" });
@@ -547,7 +553,7 @@ fn putBase(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, kind: []const
     try obj.put(allocator, "schema_version", .{ .integer = schema_version });
     try obj.put(allocator, "evidence_source", .{ .string = evidence_source });
     try obj.put(allocator, "confidence", .{ .string = confidence });
-    try obj.put(allocator, "limitations", .{ .string = "build.zig.zon edits are text-preserving for common Zig 0.16 dependency literals; unsupported computed expressions are reported as diagnostics." });
+    try obj.put(allocator, "limitations", try stringArray(allocator, &dependency_limitations));
 }
 
 /// Builds the `current_manifest_entry` JSON object for a dependency. When the

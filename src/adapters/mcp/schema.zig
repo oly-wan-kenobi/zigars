@@ -2,6 +2,7 @@
 const std = @import("std");
 const mcp = @import("mcp");
 
+const json_helpers = @import("server/json_helpers.zig");
 const tooling = @import("../../manifest/tooling.zig");
 
 /// Converts manifest schema fields into MCP inputSchema properties/required
@@ -40,22 +41,24 @@ pub fn buildInputSchema(allocator: std.mem.Allocator, spec: tooling.SchemaSpec) 
 }
 
 /// Converts a shared manifest output envelope into an MCP outputSchema.
+/// Array-typed properties always carry an `items` schema so strict JSON Schema
+/// consumers (and the official MCP SDK validators) see a complete contract.
+/// The whole returned schema, including nested `items` objects, is owned by
+/// `allocator`; on any allocation failure every partially built container is
+/// released before the error propagates.
 pub fn buildOutputSchema(allocator: std.mem.Allocator, spec: tooling.OutputSchemaSpec) !mcp.types.OutputSchema {
     const fields = outputFields(spec.shape);
     var properties = std.json.ObjectMap.empty;
+    errdefer json_helpers.deinitBorrowedJsonContainers(allocator, .{ .object = properties });
     var required = std.ArrayList([]const u8).empty;
-    var schema_owned = true;
-    defer if (schema_owned) required.deinit(allocator);
-    defer if (schema_owned) properties.deinit(allocator);
+    errdefer required.deinit(allocator);
 
     for (fields) |field| {
-        var property = std.json.ObjectMap.empty;
-        var property_owned = true;
-        defer if (property_owned) property.deinit(allocator);
-        try property.put(allocator, "type", .{ .string = field.type });
-        try property.put(allocator, "description", .{ .string = field.description });
-        try properties.put(allocator, field.name, .{ .object = property });
-        property_owned = false;
+        const property = try outputPropertyValue(allocator, field);
+        properties.put(allocator, field.name, property) catch |err| {
+            json_helpers.deinitBorrowedJsonContainers(allocator, property);
+            return err;
+        };
         if (field.required) try required.append(allocator, field.name);
     }
 
@@ -64,11 +67,26 @@ pub fn buildOutputSchema(allocator: std.mem.Allocator, spec: tooling.OutputSchem
     else
         null;
 
-    schema_owned = false;
     return .{
         .properties = .{ .object = properties },
         .required = required_slice,
     };
+}
+
+/// Projects one declared output field into its JSON Schema property object
+/// (`type`, `description`, and `items` for arrays). Owned by `allocator`.
+fn outputPropertyValue(allocator: std.mem.Allocator, field: OutputField) !std.json.Value {
+    var property = std.json.ObjectMap.empty;
+    errdefer json_helpers.deinitBorrowedJsonContainers(allocator, .{ .object = property });
+    try property.put(allocator, "type", .{ .string = field.type });
+    try property.put(allocator, "description", .{ .string = field.description });
+    if (field.items) |item_type| {
+        var items = std.json.ObjectMap.empty;
+        errdefer items.deinit(allocator);
+        try items.put(allocator, "type", .{ .string = item_type });
+        try property.put(allocator, "items", .{ .object = items });
+    }
+    return .{ .object = property };
 }
 
 /// Adds zigars-specific JSON schema hints such as defaults, enums, and path kind.
@@ -110,48 +128,68 @@ fn applyFieldHint(
 }
 
 /// One projected outputSchema property: JSON name, type, requiredness, and the
-/// client-facing description.
-const OutputField = struct {
+/// client-facing description. `items` names the JSON type of every element and
+/// is required for (and only valid on) `array` properties; the comptime check
+/// below rejects a shape table that breaks that rule.
+pub const OutputField = struct {
     name: []const u8,
     type: []const u8,
+    items: ?[]const u8 = null,
     required: bool,
     description: []const u8,
 };
 
+/// JSON Schema primitive type names a projected output property may declare.
+const output_json_types = [_][]const u8{ "string", "boolean", "integer", "number", "array", "object" };
+
+comptime {
+    for (std.enums.values(tooling.OutputSchemaShape)) |shape| validateOutputFields(shape, outputFields(shape));
+}
+
+/// Compile-time JSON Schema validity gate for one shape's field table: every
+/// property declares a known type, arrays declare a known `items` type,
+/// non-arrays declare none, names are unique, and `kind` is required.
+fn validateOutputFields(comptime shape: tooling.OutputSchemaShape, comptime fields: []const OutputField) void {
+    var has_required_kind = false;
+    for (fields, 0..) |field, index| {
+        if (!isOutputJsonType(field.type)) @compileError("outputSchema " ++ @tagName(shape) ++ "." ++ field.name ++ " declares unknown JSON type " ++ field.type);
+        const is_array = std.mem.eql(u8, field.type, "array");
+        if (is_array) {
+            const item_type = field.items orelse @compileError("outputSchema " ++ @tagName(shape) ++ "." ++ field.name ++ " is an array without an items type");
+            if (!isOutputJsonType(item_type) or std.mem.eql(u8, item_type, "array")) @compileError("outputSchema " ++ @tagName(shape) ++ "." ++ field.name ++ " declares unsupported items type " ++ item_type);
+        } else if (field.items != null) {
+            @compileError("outputSchema " ++ @tagName(shape) ++ "." ++ field.name ++ " declares items on a non-array property");
+        }
+        if (field.description.len == 0) @compileError("outputSchema " ++ @tagName(shape) ++ "." ++ field.name ++ " needs a description");
+        for (fields[0..index]) |previous| {
+            if (std.mem.eql(u8, previous.name, field.name)) @compileError("outputSchema " ++ @tagName(shape) ++ " declares " ++ field.name ++ " twice");
+        }
+        if (std.mem.eql(u8, field.name, "kind") and field.required and std.mem.eql(u8, field.type, "string")) has_required_kind = true;
+    }
+    if (!has_required_kind) @compileError("outputSchema " ++ @tagName(shape) ++ " must require a string kind");
+}
+
+/// Returns true for the JSON Schema primitive names zigars projects.
+fn isOutputJsonType(name: []const u8) bool {
+    for (output_json_types) |candidate| if (std.mem.eql(u8, candidate, name)) return true;
+    return false;
+}
+
 /// Returns the compact shared output fields for an envelope shape. Tools share a
 /// few envelope shapes rather than each declaring a bespoke outputSchema, so the
-/// advertised result contract stays small and uniform across the catalog.
-fn outputFields(shape: tooling.OutputSchemaShape) []const OutputField {
+/// advertised result contract stays small and uniform across the catalog. Every
+/// structured result (success or error) of a tool that declares a shape must
+/// satisfy these types; `src/testing/mcp/output_schema_conformance_tests.zig`
+/// replays real handlers against this table.
+pub fn outputFields(shape: tooling.OutputSchemaShape) []const OutputField {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (shape) {
-        .error_envelope => &.{
-            .{ .name = "kind", .type = "string", .required = true, .description = "Stable zigars result kind or error envelope kind." },
-            .{ .name = "tool", .type = "string", .required = false, .description = "Tool that produced the error." },
-            .{ .name = "code", .type = "string", .required = true, .description = "Stable error code." },
-            .{ .name = "error", .type = "string", .required = false, .description = "Underlying Zig or backend error name." },
-            .{ .name = "resolution", .type = "string", .required = true, .description = "Deterministic recovery guidance." },
-        },
-        .command_result => &.{
-            .{ .name = "kind", .type = "string", .required = true, .description = "Stable zigars result kind." },
-            .{ .name = "ok", .type = "boolean", .required = true, .description = "Whether the command-backed workflow succeeded." },
-            .{ .name = "command", .type = "string", .required = false, .description = "Command or workflow label." },
-            .{ .name = "argv", .type = "array", .required = false, .description = "Exact argv when available." },
-            .{ .name = "stdout", .type = "string", .required = false, .description = "Bounded stdout text or tail." },
-            .{ .name = "stderr", .type = "string", .required = false, .description = "Bounded stderr text or tail." },
-            .{ .name = "elicitation_used", .type = "boolean", .required = false, .description = "Whether MCP elicitation/create contributed to the result." },
-            .{ .name = "elicitation_status", .type = "string", .required = false, .description = "Normalized elicitation/create status when a workflow attempted or reported elicitation." },
-            .{ .name = "elicitation_unavailable_reason", .type = "string", .required = false, .description = "Why elicitation was not used when the workflow could otherwise ask for confirmation." },
-            .{ .name = "sampling_used", .type = "boolean", .required = false, .description = "Whether MCP sampling contributed to the result summary." },
-            .{ .name = "sampling_status", .type = "string", .required = false, .description = "Normalized sampling/createMessage status when a workflow attempted or reported sampling." },
-            .{ .name = "sampled_summary", .type = "string", .required = false, .description = "Client-sampled summary text when sampling/createMessage succeeds." },
-            .{ .name = "summary_unavailable_reason", .type = "string", .required = false, .description = "Why protocol sampling did not provide a summary." },
-        },
         .analysis_result => &.{
             .{ .name = "kind", .type = "string", .required = true, .description = "Stable analysis result kind." },
             .{ .name = "ok", .type = "boolean", .required = false, .description = "Whether the analysis completed without a tool error." },
             .{ .name = "evidence_source", .type = "string", .required = false, .description = "Primary evidence basis for the analysis." },
             .{ .name = "confidence", .type = "string", .required = false, .description = "Declared confidence tier." },
-            .{ .name = "limitations", .type = "string", .required = false, .description = "Bounded analysis limitations." },
+            .{ .name = "limitations", .type = "array", .items = "string", .required = false, .description = "Bounded analysis limitations, one caveat per entry." },
             .{ .name = "resolution", .type = "string", .required = false, .description = "Suggested deterministic follow-up." },
             .{ .name = "elicitation_used", .type = "boolean", .required = false, .description = "Whether MCP elicitation/create contributed to the result." },
             .{ .name = "elicitation_status", .type = "string", .required = false, .description = "Normalized elicitation/create status when a workflow attempted or reported elicitation." },
@@ -165,8 +203,8 @@ fn outputFields(shape: tooling.OutputSchemaShape) []const OutputField {
             .{ .name = "kind", .type = "string", .required = true, .description = "Stable patch/session result kind." },
             .{ .name = "session_id", .type = "string", .required = false, .description = "Process or workspace-local session identity." },
             .{ .name = "applied", .type = "boolean", .required = false, .description = "Whether a mutation was applied." },
-            .{ .name = "preimages", .type = "array", .required = false, .description = "Preimage identities used to gate mutation." },
-            .{ .name = "artifacts", .type = "array", .required = false, .description = "Artifact identities emitted by the workflow." },
+            .{ .name = "preimages", .type = "array", .items = "object", .required = false, .description = "Preimage identity objects used to gate mutation." },
+            .{ .name = "artifacts", .type = "array", .items = "object", .required = false, .description = "Artifact identity objects emitted by the workflow." },
             .{ .name = "resolution", .type = "string", .required = false, .description = "Next action guidance." },
             .{ .name = "elicitation_used", .type = "boolean", .required = false, .description = "Whether MCP elicitation/create contributed to the result." },
             .{ .name = "elicitation_status", .type = "string", .required = false, .description = "Normalized elicitation/create status when a patch-session apply attempted or reported elicitation." },
@@ -178,7 +216,7 @@ fn outputFields(shape: tooling.OutputSchemaShape) []const OutputField {
             .{ .name = "path", .type = "string", .required = false, .description = "Workspace-relative artifact path." },
             .{ .name = "sha256", .type = "string", .required = false, .description = "Artifact sha256 identity." },
             .{ .name = "resource_uri", .type = "string", .required = false, .description = "MCP resource URI for reading the artifact by sha." },
-            .{ .name = "omitted_sections", .type = "array", .required = false, .description = "Explicit result-shape omissions." },
+            .{ .name = "omitted_sections", .type = "array", .items = "object", .required = false, .description = "Explicit result-shape omissions, each naming the section, reason, and recovery path." },
             .{ .name = "resolution", .type = "string", .required = false, .description = "Next action guidance." },
         },
     };
