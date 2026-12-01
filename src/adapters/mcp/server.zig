@@ -11,6 +11,7 @@ const transport_mod = mcp.transport;
 const prompts_mod = mcp.prompts;
 const resources_mod = mcp.resources;
 const completion_ext = @import("server/completion.zig");
+const dispatch_mod = @import("server/dispatch.zig");
 const http_runner = @import("server/http_runner.zig");
 const json_helpers = @import("server/json_helpers.zig");
 const mcp_result = @import("result.zig");
@@ -47,9 +48,10 @@ pub const Tool = struct {
     /// enum arrays) and required-name slices with this allocator; schema
     /// strings stay borrowed. Leave null when the schemas are borrowed/static.
     schema_allocator: ?std.mem.Allocator = null,
-    /// When true, a tools/call for this tool is dispatched on a worker thread so
-    /// the message loop can read `notifications/cancelled` and cooperatively stop
-    /// the in-flight work. Set for tools that spawn subprocesses or backends.
+    /// When true, a tools/call for this tool runs on a worker thread so the
+    /// stdio dispatcher keeps answering lightweight requests, routes
+    /// `notifications/cancelled` to the in-flight work, and queues further calls.
+    /// Set for tools that spawn subprocesses or backends.
     cancellable: bool = false,
 };
 
@@ -85,58 +87,6 @@ pub const ServerState = enum {
     stopped,
 };
 
-/// Minimal lock-guarded allocator wrapper. The message loop and a tools/call
-/// worker thread allocate from the same parent allocator concurrently; this
-/// serializes those calls. This Zig std has no ThreadSafeAllocator wrapper, and
-/// `std.Io.Mutex.lock` needs an `io` the allocator vtable cannot supply, so a
-/// small io-free spinlock guards the short allocation critical sections. The
-/// production parent (`std.process.Init.gpa`) is itself thread-safe, so this is
-/// defensive — it keeps the worker path correct under any parent allocator.
-const ThreadSafeAllocator = struct {
-    child_allocator: std.mem.Allocator,
-    locked: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-
-    fn allocator(self: *ThreadSafeAllocator) std.mem.Allocator {
-        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
-    }
-
-    fn lock(self: *ThreadSafeAllocator) void {
-        while (self.locked.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
-    }
-
-    fn unlock(self: *ThreadSafeAllocator) void {
-        self.locked.store(false, .release);
-    }
-
-    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
-        const self: *ThreadSafeAllocator = @ptrCast(@alignCast(ctx));
-        self.lock();
-        defer self.unlock();
-        return self.child_allocator.rawAlloc(len, alignment, ret_addr);
-    }
-
-    fn resize(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
-        const self: *ThreadSafeAllocator = @ptrCast(@alignCast(ctx));
-        self.lock();
-        defer self.unlock();
-        return self.child_allocator.rawResize(memory, alignment, new_len, ret_addr);
-    }
-
-    fn remap(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
-        const self: *ThreadSafeAllocator = @ptrCast(@alignCast(ctx));
-        self.lock();
-        defer self.unlock();
-        return self.child_allocator.rawRemap(memory, alignment, new_len, ret_addr);
-    }
-
-    fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
-        const self: *ThreadSafeAllocator = @ptrCast(@alignCast(ctx));
-        self.lock();
-        defer self.unlock();
-        self.child_allocator.rawFree(memory, alignment, ret_addr);
-    }
-};
-
 /// MCP Server that handles client connections and routes requests
 pub const Server = struct {
     allocator: std.mem.Allocator,
@@ -161,26 +111,24 @@ pub const Server = struct {
     transport: ?transport_mod.Transport = null,
     stdio_transport: ?*transport_mod.StdioTransport = null,
     correlation_generator: correlation.Generator = .{},
-    /// Correlation of the message being serialized right now; tags outbound audit
-    /// records. Distinct from `active_request`, which tracks cancellation state.
+    /// Correlation of the message being serialized right now on the dispatcher
+    /// (or HTTP) thread; tags outbound audit records. A tool worker keeps its own
+    /// copy in `dispatch.Worker`; read through `currentCorrelation`.
     active_correlation: ?*const correlation.Context = null,
-    /// Inbound request currently executing, carrying its cancellation token.
+    /// Inbound request executing on the dispatcher (or HTTP) thread, carrying its
+    /// cancellation token. A tool worker keeps its own in `dispatch.Worker`.
     active_request: ?ActiveRequest = null,
-    /// True while a tools/call runs on a worker thread. Read by the protocol
-    /// helper path so client round-trips (elicitation/sampling) fall back instead
-    /// of reading the transport, which the message loop owns during that window.
-    worker_active: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     /// Re-entrancy guard for `refreshClientRoots`: prevents a
     /// `notifications/roots/list_changed` from nesting a second `roots/list`
-    /// wait inside one already in flight on the serial transport.
+    /// wait inside one already in flight on the dispatcher thread.
     roots_refresh_in_flight: bool = false,
-    /// Set by the message loop before spawning a worker so the worker's
-    /// `handleRequest` adopts this main-loop-owned cancellation state (whose flip
-    /// the loop controls) instead of a request-local one. Null on the inline path.
-    worker_cancellation: ?*cancellation.State = null,
+    /// Reader task, tool worker, queues, and the locks that make them safe; see
+    /// server/dispatch.zig.
+    dispatch: dispatch_mod.State = .{},
     /// Fixed-size ring of recently completed request ids. Lets a late
     /// `notifications/cancelled` be classified as `completed_late` rather than
-    /// `unknown`; oldest entries are overwritten once full.
+    /// `unknown`; oldest entries are overwritten once full. Guarded by the
+    /// dispatch bookkeeping lock because a worker completes requests too.
     completed_requests: [64]CompletedRequest = [_]CompletedRequest{.{}} ** 64,
     completed_request_count: u64 = 0,
     startup_started_ns: ?i128 = null,
@@ -196,13 +144,16 @@ pub const Server = struct {
     next_request_id: i64 = 1,
     /// Outbound requests awaiting a peer response, keyed by integer id. Cleared
     /// when the matching response/error arrives so late replies are ignored.
-    pending_requests: std.AutoHashMap(i64, PendingRequest),
-    /// Raw inbound client frames that arrived on the serial transport while the
-    /// message loop was blocked awaiting a server→client protocol reply
-    /// (elicitation/sampling/roots). Re-entrant dispatch during that wait is
-    /// unsafe, so such frames are duped here and replayed by the message loop
-    /// once the wait returns. Owned by `allocator`.
+    /// Guarded, with `next_request_id`, by the dispatch bookkeeping lock.
+    pending_requests: std.AutoHashMapUnmanaged(i64, PendingRequest) = .empty,
+    /// Raw inbound client frames that arrived while the dispatcher thread was
+    /// blocked awaiting a server→client protocol reply (elicitation/sampling/
+    /// roots). Re-entrant dispatch during that wait is unsafe, so such frames
+    /// are duped here and replayed by the message loop once the wait returns.
+    /// Owned by `allocator`.
     deferred_requests: std.ArrayListUnmanaged([]u8),
+    /// Minimum level for `notifications/message`; read and written atomically
+    /// because a tool worker logs while the dispatcher handles logging/setLevel.
     log_level: protocol.LogLevel = .info,
     /// Maximum accepted JSON-RPC POST body size for the built-in HTTP transport.
     pub const max_http_body_size: usize = http_runner.max_body_size;
@@ -234,13 +185,6 @@ pub const Server = struct {
         pub fn requestCanObserveCancellation(method: []const u8) bool {
             return isCancellableMethod(method);
         }
-
-        /// Exposes the cancel-frame matcher so the worker-dispatch cancel path
-        /// can be unit-tested without spawning a thread (threads in the test
-        /// binary break ptrace-based coverage on Linux).
-        pub fn cancelReasonFor(server: *Self, allocator: std.mem.Allocator, frame: []const u8, request_id: correlation.RequestId, reason_buf: []u8) ?usize {
-            return server.cancelReasonFor(allocator, frame, request_id, reason_buf);
-        }
     };
 
     /// Outbound request bookkeeping for responses from the peer.
@@ -250,12 +194,7 @@ pub const Server = struct {
     };
 
     /// Currently executing inbound JSON-RPC request.
-    const ActiveRequest = struct {
-        request_id: correlation.RequestId,
-        method: []const u8,
-        cancellable: bool,
-        state: *cancellation.State,
-    };
+    const ActiveRequest = dispatch_mod.ActiveRequest;
 
     /// Recently completed request id retained to classify late cancellation notifications.
     const CompletedRequest = struct {
@@ -296,7 +235,6 @@ pub const Server = struct {
             .resource_templates = .empty,
             .prompts = .empty,
             .prompt_message_deinits = .init(allocator),
-            .pending_requests = .init(allocator),
             .deferred_requests = .empty,
         };
     }
@@ -320,13 +258,15 @@ pub const Server = struct {
         self.resource_templates.deinit(self.allocator);
         self.prompts.deinit(self.allocator);
         self.prompt_message_deinits.deinit();
-        self.pending_requests.deinit();
+        self.pending_requests.deinit(self.allocator);
         if (self.client_info) |ci| {
             self.allocator.free(ci.name);
             self.allocator.free(ci.version);
         }
         for (self.deferred_requests.items) |raw| self.allocator.free(raw);
         self.deferred_requests.deinit(self.allocator);
+        if (self.dispatch.pending_roots) |text| self.allocator.free(text);
+        self.dispatch.pending_roots = null;
     }
 
     /// Frees the owned containers of a registered tool schema: nested property
@@ -434,8 +374,9 @@ pub const Server = struct {
             };
         }
 
-        /// Replaces the runtime roots snapshot with the supplied newline-joined text.
-        fn sync(self: RootsSync, roots_text: []const u8) void {
+        /// Replaces the runtime roots snapshot with the supplied newline-joined
+        /// text. Callers hold the runtime lock.
+        pub fn sync(self: RootsSync, roots_text: []const u8) void {
             self.sync_fn(self.ptr, self.workspace_root, roots_text);
         }
     };
@@ -472,9 +413,44 @@ pub const Server = struct {
 
     /// Returns the active cooperative cancellation token, if the current request is cancellable.
     pub fn currentCancellationToken(self: *Self) ?app_ports.CancellationToken {
-        const active = self.active_request orelse return null;
+        const active = self.activeRequestSlot().* orelse return null;
         if (!active.cancellable) return null;
         return active.state.token();
+    }
+
+    /// Correlation of the request executing on the calling thread, if any.
+    pub fn currentCorrelation(self: *Self) ?*const correlation.Context {
+        return self.correlationSlot().*;
+    }
+
+    /// Request slot of the calling thread: the tool worker's own, else the server's.
+    fn activeRequestSlot(self: *Self) *?ActiveRequest {
+        if (dispatch_mod.currentWorker(self)) |worker| return &worker.active_request;
+        return &self.active_request;
+    }
+
+    /// Correlation slot of the calling thread: the tool worker's own, else the server's.
+    fn correlationSlot(self: *Self) *?*const correlation.Context {
+        if (dispatch_mod.currentWorker(self)) |worker| return &worker.active_correlation;
+        return &self.active_correlation;
+    }
+
+    /// Allocates an outbound request id and records it as pending.
+    pub fn registerOutboundRequest(self: *Self, io: std.Io, method: []const u8) !i64 {
+        const timestamp: i64 = @intCast(@divTrunc(std.Io.Clock.now(.real, io).nanoseconds, std.time.ns_per_ms));
+        dispatch_mod.lockProtocol(self);
+        defer dispatch_mod.unlockProtocol(self);
+        const id = self.next_request_id;
+        try self.pending_requests.put(self.allocator, id, .{ .method = method, .timestamp = timestamp });
+        self.next_request_id += 1;
+        return id;
+    }
+
+    /// Drops pending bookkeeping for an outbound request id.
+    pub fn forgetOutboundRequest(self: *Self, id: i64) void {
+        dispatch_mod.lockProtocol(self);
+        defer dispatch_mod.unlockProtocol(self);
+        _ = self.pending_requests.remove(id);
     }
 
     /// Options for running the server
@@ -514,217 +490,11 @@ pub const Server = struct {
         try self.messageLoop(io, allocator);
     }
 
-    /// Main message processing loop
+    /// Main message processing loop. A reader task owns `transport.receive()`;
+    /// this thread routes frames and schedules tool calls (see server/dispatch.zig).
     fn messageLoop(self: *Self, io: std.Io, base_allocator: std.mem.Allocator) !void {
-        // A cancellable tools/call runs on a worker thread while this loop keeps
-        // reading the transport. Both threads then allocate, so wrap the request
-        // allocator in a thread-safe one. The wrapper is a thin per-allocation
-        // mutex over the parent; the inline (no-worker) path is unaffected.
-        var thread_safe = ThreadSafeAllocator{ .child_allocator = base_allocator };
-        const allocator = thread_safe.allocator();
-        while (self.state != .stopped and self.state != .shutting_down) {
-            const message_data = self.transport.?.receive(io, allocator) catch |err| {
-                switch (err) {
-                    // EndOfStream is the clean client shutdown. ReadError and
-                    // ConnectionClosed mean the stream is unusable — Zig 0.16
-                    // surfaces a closed stdin as a read error through the
-                    // upstream transport — so retrying would spin hot without
-                    // ever yielding another message.
-                    error.EndOfStream, error.ReadError, error.ConnectionClosed => {
-                        self.state = .shutting_down;
-                        break;
-                    },
-                    else => {
-                        self.logError(io, "Transport receive error");
-                        continue;
-                    },
-                }
-            };
-
-            if (message_data) |data| {
-                defer allocator.free(data);
-                try self.dispatchFrame(io, allocator, data);
-            }
-            // Replay any inbound frames buffered while a dispatch was blocked on
-            // a server→client protocol reply. Dispatching a buffered frame may
-            // buffer further frames, so drain until stable.
-            try self.drainDeferredRequests(io, allocator);
-        }
-
-        self.state = .stopped;
-    }
-
-    /// Replays inbound frames buffered while the server was blocked awaiting a
-    /// server→client protocol reply. Each frame is dispatched through the normal
-    /// path (which may itself buffer further frames), preserving client-visible
-    /// request ordering. No-op when nothing was buffered.
-    fn drainDeferredRequests(self: *Self, io: std.Io, allocator: std.mem.Allocator) !void {
-        // Index-based drain avoids the O(n^2) shift of orderedRemove(0). Dispatching
-        // a frame may append more to the tail, so we walk by index. On any dispatch
-        // error we free the remaining buffered frames (no leak) and propagate.
-        var i: usize = 0;
-        while (i < self.deferred_requests.items.len) {
-            // Once a drained frame (e.g. `shutdown`) moves us into a terminal
-            // lifecycle state, stop dispatching further buffered requests: the
-            // MCP spec only allows initialized/cancelled/exit after shutdown.
-            // Remaining buffered frames are released by Server.deinit.
-            if (self.state == .shutting_down or self.state == .stopped) break;
-            const raw = self.deferred_requests.items[i];
-            self.dispatchFrame(io, allocator, raw) catch |err| {
-                self.allocator.free(raw);
-                for (self.deferred_requests.items[i + 1 ..]) |remaining| self.allocator.free(remaining);
-                self.deferred_requests.clearRetainingCapacity();
-                return err;
-            };
-            self.allocator.free(raw);
-            i += 1;
-        }
-        self.deferred_requests.clearRetainingCapacity();
-    }
-
-    /// State shared with a tools/call worker thread. Lives on the dispatching
-    /// loop frame, which joins the worker before the frame returns, so all
-    /// borrowed fields outlive the thread.
-    const WorkerContext = struct {
-        server: *Self,
-        io: std.Io,
-        allocator: std.mem.Allocator,
-        data: []const u8,
-        done: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-    };
-
-    /// Worker-thread entry point: handles the request and signals completion.
-    fn runWorker(ctx: *WorkerContext) void {
-        ctx.server.handleMessage(ctx.io, ctx.allocator, ctx.data) catch {
-            ctx.server.logError(ctx.io, "Worker request handling failed");
-        };
-        ctx.done.store(true, .release);
-    }
-
-    /// Routes one received frame. A tools/call for a cancellable tool runs on a
-    /// worker thread (so this loop can keep reading the transport and honor a
-    /// notifications/cancelled); every other frame is handled inline.
-    fn dispatchFrame(self: *Self, io: std.Io, allocator: std.mem.Allocator, data: []const u8) !void {
-        if (self.transport != null and !self.worker_active.load(.acquire)) {
-            if (jsonrpc.parseMessage(allocator, data)) |parsed| {
-                defer parsed.deinit();
-                if (parsed.message == .request) {
-                    const request = parsed.message.request;
-                    if (std.mem.eql(u8, request.method, "tools/call")) {
-                        if (mcp.tools.getString(request.params, "name")) |tool_name| {
-                            if (self.tools.get(tool_name)) |tool| {
-                                if (tool.cancellable) {
-                                    // request_id borrows from `parsed`, which stays
-                                    // alive (defer below) for the whole dispatch.
-                                    const request_id = correlation.RequestId.from(request.id);
-                                    return self.dispatchCancellable(io, allocator, data, request_id);
-                                }
-                            }
-                        }
-                    }
-                }
-            } else |_| {}
-        }
-        try self.handleMessage(io, allocator, data);
-    }
-
-    /// Runs a cancellable tools/call on a worker thread while this loop thread
-    /// keeps reading the transport. A matching notifications/cancelled flips the
-    /// shared cancellation state (cooperatively stopping subprocess work); any
-    /// other frame is buffered and processed after the worker joins, preserving
-    /// serial request ordering. The worker is the sole transport writer and this
-    /// loop the sole reader for the duration, so no output lock is needed.
-    fn dispatchCancellable(self: *Self, io: std.Io, allocator: std.mem.Allocator, data: []const u8, request_id: correlation.RequestId) !void {
-        // The worker re-parses its own stable copy of the frame; the loop's `data`
-        // is never shared with the worker.
-        const worker_data = try allocator.dupe(u8, data);
-        defer allocator.free(worker_data);
-
-        var state: cancellation.State = .{};
-        self.worker_cancellation = &state;
-        self.worker_active.store(true, .release);
-
-        var ctx: WorkerContext = .{ .server = self, .io = io, .allocator = allocator, .data = worker_data };
-        var thread = std.Thread.spawn(.{}, runWorker, .{&ctx}) catch {
-            // Spawn failed: serve the request inline so it is still answered
-            // (just not cancellable this time).
-            self.worker_active.store(false, .release);
-            self.worker_cancellation = null;
-            try self.handleMessage(io, allocator, data);
-            return;
-        };
-
-        // While the cancellable tool runs on a worker thread, this loop stays the
-        // sole transport reader. Each received frame is caller-owned (the
-        // transport returns owned memory): a cancel-match is read and freed
-        // immediately; any other frame is buffered for post-worker dispatch and
-        // freed after that dispatch below. Only worker_data (this function's own
-        // dupe) is freed above.
-        var buffer: std.ArrayList([]const u8) = .empty;
-        defer buffer.deinit(allocator);
-        var reason_buf: [160]u8 = undefined;
-        var cancelled = false;
-
-        while (!ctx.done.load(.acquire)) {
-            const message_data = self.transport.?.receive(io, allocator) catch |err| switch (err) {
-                // Transport gone: stop reading, but still let the worker finish.
-                error.EndOfStream, error.ReadError, error.ConnectionClosed => break,
-                else => continue,
-            };
-            const frame = message_data orelse continue;
-            if (self.cancelReasonFor(allocator, frame, request_id, &reason_buf)) |reason_len| {
-                state.request(reason_buf[0..reason_len]);
-                cancelled = true;
-                allocator.free(frame);
-            } else {
-                buffer.append(allocator, frame) catch {
-                    // OOM buffering: free the orphaned frame so it does not leak;
-                    // the client request is dropped (logged) rather than hung.
-                    allocator.free(frame);
-                    self.logError(io, "Buffered frame dropped on allocation failure");
-                };
-            }
-        }
-
-        thread.join();
-        // The worker has stopped; clear the worker markers before draining so a
-        // buffered cancellable call can itself re-dispatch on a fresh worker.
-        self.worker_active.store(false, .release);
-        self.worker_cancellation = null;
-
-        // Record the cancellation only now that the worker has stopped touching
-        // observability state, avoiding a concurrent-write race on it.
-        if (cancelled) self.recordCancellationEvent("requested_active", request_id, "tools/call");
-
-        // Drain buffered frames in arrival order. They run inline via
-        // handleMessage (a buffered cancellable call is therefore not itself
-        // cancellable — an acceptable edge case, since buffering only happens
-        // when a client sends frames while a prior worker is still running).
-        // Each frame is owned by `buffer`; free it once dispatched.
-        for (buffer.items) |frame| {
-            self.handleMessage(io, allocator, frame) catch self.logError(io, "Buffered frame handling failed");
-            allocator.free(frame);
-        }
-    }
-
-    /// Returns the reason length written into `reason_buf` when `frame` is a
-    /// notifications/cancelled targeting `request_id`; null otherwise. The reason
-    /// is copied out before the transient parse is freed.
-    fn cancelReasonFor(self: *Self, allocator: std.mem.Allocator, frame: []const u8, request_id: correlation.RequestId, reason_buf: []u8) ?usize {
-        _ = self;
-        const parsed = jsonrpc.parseMessage(allocator, frame) catch return null;
-        defer parsed.deinit();
-        const notification = switch (parsed.message) {
-            .notification => |n| n,
-            else => return null,
-        };
-        if (!std.mem.eql(u8, notification.method, "notifications/cancelled")) return null;
-        const target = cancellationTargetId(notification.params) orelse return null;
-        if (!requestIdEqual(target, request_id)) return null;
-        const reason = cancellationReason(notification.params) orelse "client requested cancellation";
-        const copy_len = @min(reason.len, reason_buf.len);
-        @memcpy(reason_buf[0..copy_len], reason[0..copy_len]);
-        return copy_len;
+        defer self.state = .stopped;
+        try dispatch_mod.run(self, io, base_allocator);
     }
 
     /// Parses one framed JSON-RPC message and routes it by kind. A parse failure
@@ -769,23 +539,26 @@ pub const Server = struct {
     pub fn handleRequest(self: *Self, io: std.Io, allocator: std.mem.Allocator, request: jsonrpc.Request, raw_payload: ?[]const u8) !void {
         const started_ns = monotonicNowNs(io);
         var request_correlation = self.nextCorrelation(correlation.RequestId.from(request.id), request.method, null);
-        const previous_correlation = self.active_correlation;
-        self.active_correlation = &request_correlation;
-        defer self.active_correlation = previous_correlation;
+        const correlation_slot = self.correlationSlot();
+        const previous_correlation = correlation_slot.*;
+        correlation_slot.* = &request_correlation;
+        defer correlation_slot.* = previous_correlation;
 
-        // On the worker path the message loop pre-owns the cancellation state and
+        // On a tool worker the dispatcher owns the cancellation state and
         // controls its flip; adopt it so the cooperative poll observes a cancel.
-        // Inline requests use a request-local state and are not cancellable.
+        // Other requests use a request-local state and are not cancellable.
+        const worker = dispatch_mod.currentWorker(self);
         var cancellation_state: cancellation.State = .{};
-        const state_ptr = self.worker_cancellation orelse &cancellation_state;
-        const previous_active = self.active_request;
-        self.active_request = .{
+        const state_ptr = if (worker) |value| &value.cancellation else &cancellation_state;
+        const active_slot = self.activeRequestSlot();
+        const previous_active = active_slot.*;
+        active_slot.* = .{
             .request_id = request_correlation.request_id,
             .method = request.method,
-            .cancellable = self.worker_cancellation != null,
+            .cancellable = worker != null,
             .state = state_ptr,
         };
-        defer self.active_request = previous_active;
+        defer active_slot.* = previous_active;
 
         var request_is_error = false;
         defer {
@@ -829,6 +602,11 @@ pub const Server = struct {
             try self.sendResponse(io, allocator, .{ .error_response = error_response });
             return;
         }
+
+        // Handlers that read shared runtime state (resources, retained jobs) run
+        // under the runtime lock so they never observe a tool worker mid-update.
+        const runtime_guard: ?dispatch_mod.RuntimeGuard = if (dispatch_mod.needsRuntimeLock(request.method)) dispatch_mod.lockRuntime(self, io) else null;
+        defer if (runtime_guard) |guard| guard.release();
 
         if (std.mem.eql(u8, request.method, "initialize")) {
             if (self.state != .uninitialized) {
@@ -1132,10 +910,17 @@ pub const Server = struct {
             var tool_arena = std.heap.ArenaAllocator.init(allocator);
             defer tool_arena.deinit();
             const tool_allocator = tool_arena.allocator();
-            const previous_correlation = self.active_correlation;
-            self.active_correlation = request_correlation;
-            defer self.active_correlation = previous_correlation;
-            const tool_result = tool.handler(tool.user_data, self, io, tool_allocator, arguments) catch |err| {
+            const correlation_slot = self.correlationSlot();
+            const previous_correlation = correlation_slot.*;
+            correlation_slot.* = request_correlation;
+            defer correlation_slot.* = previous_correlation;
+            // Tool handlers touch shared runtime state, so they run under the
+            // runtime lock; a handler releases it around blocking waits through
+            // its cancellation token (see dispatch.beginBlocking).
+            const runtime_guard = dispatch_mod.lockRuntime(self, io);
+            const handler_result = tool.handler(tool.user_data, self, io, tool_allocator, arguments);
+            runtime_guard.release();
+            const tool_result = handler_result catch |err| {
                 self.logWithCorrelation(io, request_correlation, "Tool handler failed");
                 try self.sendToolHandlerErrorResponse(io, allocator, request, tool_name, err, request_correlation);
                 return;
@@ -1531,9 +1316,10 @@ pub const Server = struct {
         if (level_json != .string) {
             return self.sendInvalidParams(io, allocator, request.id, shape_error);
         }
-        self.log_level = parseLogLevel(level_json.string) orelse {
+        const level = parseLogLevel(level_json.string) orelse {
             return self.sendInvalidParams(io, allocator, request.id, "Unsupported logging level");
         };
+        @atomicStore(protocol.LogLevel, &self.log_level, level, .monotonic);
 
         const result: std.json.ObjectMap = .empty;
         const response = jsonrpc.createResponse(request.id, .{ .object = result });
@@ -1640,7 +1426,7 @@ pub const Server = struct {
             .integer => |i| i,
             .string => return,
         };
-        _ = self.pending_requests.remove(id);
+        self.forgetOutboundRequest(id);
     }
 
     /// Handles peer error responses by clearing pending request bookkeeping and logging.
@@ -1651,7 +1437,7 @@ pub const Server = struct {
                 .integer => |i| i,
                 .string => return,
             };
-            _ = self.pending_requests.remove(int_id);
+            self.forgetOutboundRequest(int_id);
         }
         self.logError(io, err.@"error".message);
     }
@@ -1665,7 +1451,7 @@ pub const Server = struct {
     /// Sends a log notification when it meets the configured level threshold.
     pub fn sendLogMessage(self: *Self, io: std.Io, allocator: std.mem.Allocator, level: protocol.LogLevel, message: []const u8) !void {
         // Keep this logic centralized so callers observe one consistent behavior path.
-        if (@intFromEnum(level) < @intFromEnum(self.log_level)) return;
+        if (@intFromEnum(level) < @intFromEnum(@atomicLoad(protocol.LogLevel, &self.log_level, .monotonic))) return;
 
         var response_arena = std.heap.ArenaAllocator.init(allocator);
         defer response_arena.deinit();
@@ -1766,7 +1552,15 @@ pub const Server = struct {
         }
         const text = clientRootsText(allocator, response.result) catch return;
         defer allocator.free(text);
-        sink.sync(text);
+        // The roots snapshot is runtime state. A tool worker may hold the runtime
+        // lock; rather than stall this thread, park the text for the dispatcher
+        // to apply once the lock frees.
+        if (dispatch_mod.tryLockRuntime(self, io)) |guard| {
+            defer guard.release();
+            sink.sync(text);
+        } else if (self.allocator.dupe(u8, text)) |owned| {
+            dispatch_mod.deferRoots(self, owned);
+        } else |_| {}
     }
 
     /// Builds a newline-joined list of client root URIs from a roots/list result.
@@ -1837,6 +1631,12 @@ pub const Server = struct {
             };
             defer allocator.free(json);
             self.appendAudit(allocator, self.auditEventForOutboundMessage(message, json));
+            // Flag a worker's own response before it can reach the client, so a
+            // cancel the client sends after seeing it is classified as late.
+            if (dispatch_mod.currentWorker(self)) |worker| dispatch_mod.noteResponse(worker, message);
+            // The dispatcher and a tool worker both write; one frame at a time.
+            self.dispatch.send_mutex.lockUncancelable(io);
+            defer self.dispatch.send_mutex.unlock(io);
             t.send(io, allocator, json) catch {
                 self.logError(io, "Failed to send response");
                 return;
@@ -1844,10 +1644,11 @@ pub const Server = struct {
         }
     }
 
-    /// Classifies and applies an MCP cancellation notification to the currently active request.
+    /// Classifies and applies an MCP cancellation notification: to the running
+    /// tool worker or a queued call (via the dispatcher), else to the request
+    /// active on this thread, else as a late cancel of a completed request.
     fn handleCancellationNotification(self: *Self, io: std.Io, notification: jsonrpc.Notification, notification_correlation: *const correlation.Context) void {
         // Translate internal outcomes into protocol-facing responses without leaking internal details.
-        _ = io;
         var target_id = cancellationTargetId(notification.params) orelse {
             self.recordCancellationEvent("malformed", correlation.RequestId.absent(), null);
             self.appendAudit(self.allocator, .{
@@ -1865,7 +1666,15 @@ pub const Server = struct {
 
         var status: []const u8 = "unknown";
         var target_method: ?[]const u8 = null;
-        if (self.active_request) |active| {
+        var method_buf: [64]u8 = undefined;
+        if (dispatch_mod.cancelTarget(self, io, target_id, reason)) |route| {
+            target_method = "tools/call";
+            status = switch (route) {
+                .running => "requested_active",
+                .queued => "requested_queued",
+                .answered => "completed_late",
+            };
+        } else if (self.activeRequestSlot().*) |active| {
             if (requestIdEqual(active.request_id, target_id)) {
                 target_method = active.method;
                 if (active.cancellable) {
@@ -1877,7 +1686,7 @@ pub const Server = struct {
             }
         }
         if (std.mem.eql(u8, status, "unknown")) {
-            if (self.completedRequestMethod(target_id)) |method| {
+            if (self.completedRequestMethod(target_id, &method_buf)) |method| {
                 status = "completed_late";
                 target_method = method;
             }
@@ -1892,7 +1701,7 @@ pub const Server = struct {
             .mcp_request_id_type = target_id.typeName(),
             .mcp_request_id_value = target_id.valueString(),
             .correlation = auditCorrelation(notification_correlation),
-            .ok = std.mem.eql(u8, status, "requested_active") or std.mem.eql(u8, status, "completed_late"),
+            .ok = std.mem.eql(u8, status, "requested_active") or std.mem.eql(u8, status, "requested_queued") or std.mem.eql(u8, status, "completed_late"),
             .is_error = std.mem.eql(u8, status, "unknown") or std.mem.eql(u8, status, "not_cancellable"),
         });
     }
@@ -1910,7 +1719,7 @@ pub const Server = struct {
     /// Builds the audit record for an outbound JSON-RPC message after serialization.
     fn auditEventForOutboundMessage(self: *Self, message: jsonrpc.Message, payload: []const u8) app_ports.AuditEvent {
         // Keep this logic centralized so callers observe one consistent behavior path.
-        const active = self.active_correlation;
+        const active = self.currentCorrelation();
         const corr = if (active) |context| auditCorrelation(context) else null;
         return switch (message) {
             .request => |request| blk: {
@@ -1972,6 +1781,8 @@ pub const Server = struct {
     fn rememberCompletedRequest(self: *Self, request_id: correlation.RequestId, method: []const u8) void {
         // Keep this logic centralized so callers observe one consistent behavior path.
         if (request_id.kind == .absent) return;
+        dispatch_mod.lockProtocol(self);
+        defer dispatch_mod.unlockProtocol(self);
         const index: usize = @intCast(self.completed_request_count % @as(u64, self.completed_requests.len));
         const slot = &self.completed_requests[index];
         slot.* = .{};
@@ -1990,15 +1801,21 @@ pub const Server = struct {
         self.completed_request_count +|= 1;
     }
 
-    /// Finds the method for a recently completed request id, if still retained.
-    fn completedRequestMethod(self: *Self, request_id: correlation.RequestId) ?[]const u8 {
+    /// Finds the method for a recently completed request id, if still retained,
+    /// copying it into `buf` because a worker may reuse the ring slot afterwards.
+    fn completedRequestMethod(self: *Self, request_id: correlation.RequestId, buf: *[64]u8) ?[]const u8 {
         // Keep this logic centralized so callers observe one consistent behavior path.
+        dispatch_mod.lockProtocol(self);
+        defer dispatch_mod.unlockProtocol(self);
         const retained: usize = @intCast(@min(self.completed_request_count, @as(u64, self.completed_requests.len)));
         var offset: usize = 0;
         while (offset < retained) : (offset += 1) {
             const index: usize = @intCast((self.completed_request_count - 1 - @as(u64, offset)) % @as(u64, self.completed_requests.len));
             const slot = &self.completed_requests[index];
-            if (requestIdEqual(slot.request_id, request_id)) return slot.method[0..slot.method_len];
+            if (requestIdEqual(slot.request_id, request_id)) {
+                @memcpy(buf[0..slot.method_len], slot.method[0..slot.method_len]);
+                return buf[0..slot.method_len];
+            }
         }
         return null;
     }
@@ -2032,31 +1849,33 @@ pub const Server = struct {
         self.log(io, line);
     }
 
-    /// Writes diagnostic text to stderr when stdio transport owns the error stream.
-    fn log(self: *Self, io: std.Io, message: []const u8) void {
+    /// Writes diagnostic text to stderr when stdio transport owns the error
+    /// stream; serialized so lines from the dispatcher, reader, and worker never interleave.
+    pub fn log(self: *Self, io: std.Io, message: []const u8) void {
         if (self.stdio_transport) |t| {
+            self.dispatch.log_mutex.lockUncancelable(io);
+            defer self.dispatch.log_mutex.unlock(io);
             t.writeStderr(io, message);
         }
     }
 
     /// Formats a server log error message without taking ownership of the input text.
-    fn logError(self: *Self, io: std.Io, message: []const u8) void {
-        if (self.stdio_transport) |t| {
-            var buf: [512]u8 = undefined;
-            const formatted = std.fmt.bufPrint(&buf, "ERROR: {s}", .{message}) catch message;
-            t.writeStderr(io, formatted);
-        }
+    pub fn logError(self: *Self, io: std.Io, message: []const u8) void {
+        var buf: [512]u8 = undefined;
+        const formatted = std.fmt.bufPrint(&buf, "ERROR: {s}", .{message}) catch message;
+        self.log(io, formatted);
     }
 };
 
-/// Returns whether a foreground request method can cooperatively observe cancellation.
+/// Returns whether a request handled on the dispatcher (or HTTP) thread can
+/// cooperatively observe cancellation.
 fn isCancellableMethod(method: []const u8) bool {
     _ = method;
-    // The current stdio and HTTP transports dispatch inbound messages serially.
-    // A notifications/cancelled message for an active request cannot be handled
-    // until that request returns, so no normal request should receive a live
-    // cooperative cancellation token. Runtime jobs remain cancellable through
-    // tasks/cancel because those jobs run outside the foreground request.
+    // Requests handled on the dispatcher thread block that thread, so a
+    // notifications/cancelled for them cannot be read until they return; they
+    // get no live token. Cancellable tools/call requests run on a tool worker
+    // instead and adopt the worker's dispatcher-controlled token. Runtime jobs
+    // remain cancellable through tasks/cancel.
     return false;
 }
 
@@ -2083,12 +1902,7 @@ fn cancellationReason(params: ?std.json.Value) ?[]const u8 {
 
 /// Compares normalized MCP request ids without conflating integer and string forms.
 fn requestIdEqual(left: correlation.RequestId, right: correlation.RequestId) bool {
-    if (left.kind != right.kind) return false;
-    return switch (left.kind) {
-        .integer => left.integer == right.integer,
-        .string => std.mem.eql(u8, left.string, right.string),
-        .absent => true,
-    };
+    return left.eql(right);
 }
 
 /// Captures adapter correlation metadata for the audit sink.

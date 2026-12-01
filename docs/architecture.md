@@ -220,6 +220,67 @@ The release gate scans `build.zig`, `build.zig.zon`, and the adapter contract so
 future dependency updates keep using upstream `mcp` APIs directly while
 retaining explicit zigars-owned cleanup hooks.
 
+## Request Concurrency
+
+The stdio message loop (`src/adapters/mcp/server/dispatch.zig`) never waits on a
+future client frame. Three kinds of threads cooperate:
+
+- A reader task (`std.Io.concurrent`) is the only caller of
+  `transport.receive()`. It pushes every owned frame into a mutex-guarded
+  `Inbox` (`src/adapters/mcp/server/inbox.zig`) and closes it on EOF or a read
+  error. On `shutdown` the loop cancels the task, which interrupts a blocked
+  stdin read on POSIX and Windows.
+- The dispatcher (the thread that entered the loop) pops frames, answers
+  lightweight requests inline, routes `notifications/cancelled` and client
+  responses, and schedules tool calls. It sleeps on the inbox event counter,
+  which a new frame, EOF, a finished worker, or a released runtime lock bumps,
+  so queued work starts as soon as it can.
+- At most one tool worker (`std.Thread`) runs a cancellable `tools/call`
+  (manifest risk `executes_user_command`, `executes_project_code`, or
+  `executes_backend`). It adopts a cancellation token whose flip the dispatcher
+  controls.
+
+Scheduling rules while a worker runs:
+
+| Request | Handling |
+|---|---|
+| `ping`, `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list`, `prompts/get`, `completion/complete`, `logging/setLevel`, subscriptions, notifications | Answered immediately on the dispatcher. |
+| `resources/read`, `tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel` | Need the runtime lock: answered immediately when it is free, otherwise parked FIFO and answered as soon as the worker releases it. |
+| `tools/call`, `shutdown` | Queued FIFO and started when the running call finishes. |
+| `notifications/cancelled` | Flips the running call's token, or drops a still-queued call without a response; a cancel that arrives after completion is recorded as `completed_late`. |
+| Client responses | Routed to the worker awaiting that id (elicitation, sampling, roots), else cleared from pending bookkeeping. |
+
+Tool calls are serialized rather than run concurrently because the handlers
+share per-call runtime fields (`protocol_client`, `active_cancellation`), the
+ZLS session, and the runtime job/event rings, none of which are designed for two
+tool calls at once. Only one tool runs at a time, so those stay single-writer.
+
+The runtime lock (`dispatch.State.runtime_mutex`) makes the remaining overlap
+safe. Tool handlers run under it, as do the `resources/read` and `tasks/*`
+handlers and client-roots syncs. A tool releases it around blocking waits that
+touch only its own locals: the command runner brackets each subprocess run with
+`cancellation.Token.beginBlocking`/`endBlocking`, and a worker-side client round
+trip releases it while waiting for the response. That is why `resources/read`
+and `tasks/*` are served while a `zig build` runs, but wait for a CPU-bound or
+ZLS-bound tool handler to finish. While a worker exists the dispatcher only
+`tryLock`s the runtime lock, so it keeps routing cancellations while the worker
+holds it.
+
+Other shared state has its own narrow guard: every transport write goes through
+one send mutex, stderr diagnostics through a log mutex, outbound request ids,
+`pending_requests`, the completed-request ring, and the worker waiter through a
+short spin lock, and observability recorders through the recorder's internal
+lock. While the loop runs, the reader, dispatcher, and worker allocate request
+and server memory through a lock-guarded wrapper of those allocators; runtime
+state keeps using the process allocator, which is itself thread-safe.
+
+Requests handled on the dispatcher (including non-cancellable tool calls) block
+it while they run, so they get no live cancellation token. HTTP mode handles one
+request per connection on one thread and does not use the dispatcher. When the
+`Io` implementation cannot run a concurrent reader, the loop falls back to the
+serial path: the loop thread reads the transport itself and runs every request
+inline.
+
 ## Heuristic Analysis Rules
 
 Heuristic scanners are useful for fast orientation, but they are not semantic

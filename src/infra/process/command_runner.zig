@@ -94,7 +94,13 @@ pub const Runner = struct {
         var scrubbed_env = self.scrubbedEnv(allocator, request.env) catch return error.OutOfMemory;
         defer if (scrubbed_env) |*map| map.deinit();
         const environ_map: ?*const std.process.Environ.Map = if (scrubbed_env) |*map| map else null;
-        const result = command.runWithOutputLimitCancellableEnv(allocator, self.io, cwd, request.argv, timeout_ms, stdout_limit, stderr_limit, self.cancellation_token, environ_map) catch |err| {
+        // The subprocess run touches only this call's locals (argv, pipes,
+        // output buffers), so the token owner may release shared runtime state
+        // while it waits; observability is recorded after the section ends.
+        if (self.cancellation_token) |token| token.beginBlocking();
+        const run_result = command.runWithOutputLimitCancellableEnv(allocator, self.io, cwd, request.argv, timeout_ms, stdout_limit, stderr_limit, self.cancellation_token, environ_map);
+        if (self.cancellation_token) |token| token.endBlocking();
+        const result = run_result catch |err| {
             self.recordCommand(title, request.argv, elapsedMs(self.io, started_ns), false, @errorName(err));
             if (self.record_observability) {
                 if (self.tool_errors) |counter| counter.* += 1;

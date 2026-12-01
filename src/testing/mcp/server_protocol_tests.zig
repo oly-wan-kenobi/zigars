@@ -9,7 +9,6 @@ const mcp = @import("mcp");
 const server_mod = @import("../../adapters/mcp/server.zig");
 const app_ports = @import("../../app/ports.zig");
 const mcp_result = @import("../../adapters/mcp/result.zig");
-const correlation = @import("../../adapters/mcp/correlation.zig");
 
 const Server = server_mod.Server;
 
@@ -377,45 +376,6 @@ test "refreshClientRoots queries the client and ingests declared roots" {
     defer allocator.free(sent);
     try std.testing.expect(std.mem.indexOf(u8, sent, "roots/list") != null);
     try std.testing.expectEqual(@as(usize, 0), server.pending_requests.count());
-}
-
-test "cancelReasonFor matches a cancel notification by request id" {
-    // The worker-dispatch cancel match is unit-tested here without a thread; the
-    // full worker flow (spawn -> flip -> observe) is exercised by the server
-    // integration fixtures and the manual cancellation check. A thread in this
-    // (kcov-measured) binary would break ptrace-based coverage on Linux.
-    const allocator = std.testing.allocator;
-    var server = Server.init(allocator, .{ .name = "cancel", .version = "1" });
-    defer server.deinit();
-    const request_id = correlation.RequestId.from(.{ .integer = 2 });
-    var reason_buf: [160]u8 = undefined;
-
-    // Matching cancel for id 2 carries its reason back.
-    const matched = Server.TestAccess.cancelReasonFor(&server, allocator,
-        \\{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2,"reason":"stop now"}}
-    , request_id, &reason_buf);
-    try std.testing.expect(matched != null);
-    try std.testing.expectEqualStrings("stop now", reason_buf[0..matched.?]);
-
-    // A matching cancel without a reason falls back to the default reason.
-    const defaulted = Server.TestAccess.cancelReasonFor(&server, allocator,
-        \\{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}
-    , request_id, &reason_buf);
-    try std.testing.expect(defaulted != null);
-    try std.testing.expectEqualStrings("client requested cancellation", reason_buf[0..defaulted.?]);
-
-    // Non-matching id, non-cancel notification, a request frame, and malformed
-    // JSON all return null (and never crash).
-    try std.testing.expect(Server.TestAccess.cancelReasonFor(&server, allocator,
-        \\{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":99}}
-    , request_id, &reason_buf) == null);
-    try std.testing.expect(Server.TestAccess.cancelReasonFor(&server, allocator,
-        \\{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"p","progress":1}}
-    , request_id, &reason_buf) == null);
-    try std.testing.expect(Server.TestAccess.cancelReasonFor(&server, allocator,
-        \\{"jsonrpc":"2.0","id":5,"method":"ping"}
-    , request_id, &reason_buf) == null);
-    try std.testing.expect(Server.TestAccess.cancelReasonFor(&server, allocator, "{ not json", request_id, &reason_buf) == null);
 }
 
 test "refreshClientRoots is inert when the client does not advertise roots" {

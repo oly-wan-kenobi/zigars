@@ -1,0 +1,789 @@
+//! Stdio request dispatcher for the first-party MCP server.
+//!
+//! Three kinds of threads cooperate while the stdio message loop runs:
+//! - a reader task (`std.Io.concurrent`) is the only caller of
+//!   `transport.receive()` and pushes every owned frame into the `Inbox`;
+//! - the dispatcher (the thread that entered the message loop) pops frames,
+//!   answers lightweight requests inline, routes `notifications/cancelled` and
+//!   client responses, and schedules `tools/call` requests;
+//! - at most one tool worker (`std.Thread`) runs a cancellable `tools/call`.
+//!
+//! Tool calls and `shutdown` are serialized FIFO behind the running worker.
+//! Requests that read runtime state (`resources/read`, `tasks/*`) take the
+//! runtime lock, which the worker holds while its tool handler runs and releases
+//! around blocking waits. See docs/architecture.md ("Request concurrency").
+const std = @import("std");
+const mcp = @import("mcp");
+const cancellation = @import("cancellation");
+
+const correlation = @import("../correlation.zig");
+const inbox_mod = @import("inbox.zig");
+
+const jsonrpc = mcp.jsonrpc;
+const types = mcp.types;
+
+// Functions here take the server as `anytype` (always `*Server`) and identify
+// it by its type-erased address, so this module never imports server.zig.
+
+/// Frame queue shared by the reader task and the dispatcher.
+pub const Inbox = inbox_mod.Inbox;
+
+/// Inbound request executing on one thread, carrying its cancellation token.
+pub const ActiveRequest = struct {
+    request_id: correlation.RequestId,
+    method: []const u8,
+    cancellable: bool,
+    state: *cancellation.State,
+};
+
+/// Dispatcher scheduling state embedded in `Server`. Fields documented as
+/// dispatcher-owned are touched only by the thread running the message loop.
+pub const State = struct {
+    /// Serializes every write to the transport (responses, notifications, and
+    /// server-to-client requests) so frames from different threads never interleave.
+    send_mutex: std.Io.Mutex = .init,
+    /// Serializes stderr diagnostics written from different threads.
+    log_mutex: std.Io.Mutex = .init,
+    /// Spin lock for short bookkeeping sections: outbound request ids and
+    /// `pending_requests`, the completed-request ring, and `waiter`.
+    protocol_mutex: std.atomic.Mutex = .unlocked,
+    /// Runtime lock. Held while a tool handler, a `resources/read` or `tasks/*`
+    /// handler, or a client-roots sync touches shared runtime state.
+    runtime_mutex: std.Io.Mutex = .init,
+    /// Inbox of the running stdio loop; null in serial mode, HTTP mode, and tests
+    /// that call handlers directly. Set before any worker starts and cleared only
+    /// after the worker has been joined, so a worker may read it.
+    inbox: ?*Inbox = null,
+    /// Allocator owning queued frames while the loop runs (dispatcher-owned).
+    frame_allocator: ?std.mem.Allocator = null,
+    /// Tool worker currently running (dispatcher-owned).
+    worker: ?*Worker = null,
+    /// Worker-side client round trip awaiting its response (guarded by `protocol_mutex`).
+    waiter: ?*Waiter = null,
+    /// `tools/call` and `shutdown` frames waiting for the worker (FIFO, dispatcher-owned).
+    tool_queue: std.ArrayListUnmanaged([]const u8) = .empty,
+    /// Runtime-touching frames waiting for the runtime lock (FIFO, dispatcher-owned).
+    runtime_queue: std.ArrayListUnmanaged([]const u8) = .empty,
+    /// Client roots text that arrived while the runtime lock was busy. Owned by
+    /// the server allocator; applied by the loop once the lock frees.
+    pending_roots: ?[]const u8 = null,
+    /// Forces the serial loop (no reader task, no worker). Tests use it to pin
+    /// the fallback taken when the Io implementation cannot run tasks concurrently.
+    serial: bool = false,
+};
+
+/// A cancellable `tools/call` running on its own thread.
+pub const Worker = struct {
+    /// The owning `*Server`, type-erased.
+    server: *anyopaque,
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    inbox: ?*Inbox,
+    /// Owned raw frame and the parse that `request_id` borrows from.
+    frame: []const u8,
+    parsed: jsonrpc.ParsedMessage,
+    request_id: correlation.RequestId,
+    /// Flipped by the dispatcher when `notifications/cancelled` targets this call.
+    cancellation: cancellation.State = .{},
+    /// Request bookkeeping of the worker thread (mirrors `Server.active_request`).
+    active_request: ?ActiveRequest = null,
+    active_correlation: ?*const correlation.Context = null,
+    /// Set just before the worker writes the response for `request_id`, so a
+    /// cancel racing the response is classified completed_late.
+    answered: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    done: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    thread: std.Thread = undefined,
+};
+
+/// One worker-side client round trip (elicitation, sampling, roots) waiting for
+/// the dispatcher to route the matching response.
+pub const Waiter = struct {
+    id: i64,
+    /// Owned copy of the response frame, set by the dispatcher.
+    frame: ?[]const u8 = null,
+    event: std.Io.Event = .unset,
+};
+
+/// How a worker-side round trip ended.
+pub const WaitOutcome = union(enum) {
+    /// Owned response frame; free with the server allocator.
+    frame: []const u8,
+    cancelled,
+    closed,
+    timeout,
+};
+
+/// Where a `notifications/cancelled` was applied by the dispatcher.
+pub const CancelRoute = enum {
+    /// Flipped the running worker's token.
+    running,
+    /// Dropped a call that was still queued.
+    queued,
+    /// The running worker had already written its response.
+    answered,
+};
+
+/// Worker that the current thread is executing, if it belongs to `server`.
+threadlocal var tls_worker: ?*Worker = null;
+/// Server whose runtime lock the current thread holds.
+threadlocal var tls_runtime_holder: ?*const anyopaque = null;
+/// Server whose runtime lock the current thread released for a blocking wait.
+threadlocal var tls_runtime_released: ?*const anyopaque = null;
+
+/// Type-erased identity of a `*Server`.
+fn identity(server: anytype) *const anyopaque {
+    return @ptrCast(server);
+}
+
+/// Returns the worker the calling thread runs for `server`, or null on the
+/// dispatcher, HTTP, and test threads.
+pub fn currentWorker(server: anytype) ?*Worker {
+    const worker = tls_worker orelse return null;
+    return if (@as(*const anyopaque, worker.server) == identity(server)) worker else null;
+}
+
+/// Releases a runtime lock acquired through `lockRuntime`/`tryLockRuntime`.
+pub const RuntimeGuard = struct {
+    /// Lock this guard acquired; null for a re-entrant (no-op) guard.
+    mutex: ?*std.Io.Mutex = null,
+    owner: ?*const anyopaque = null,
+    io: std.Io,
+
+    /// Unlocks when this guard acquired the lock; re-entrant guards are no-ops.
+    pub fn release(self: RuntimeGuard) void {
+        const mutex = self.mutex orelse return;
+        tls_runtime_released = null;
+        if (tls_runtime_holder != self.owner) return;
+        tls_runtime_holder = null;
+        mutex.unlock(self.io);
+    }
+};
+
+/// Blocks until the runtime lock is held by this thread. Re-entrant per thread.
+pub fn lockRuntime(server: anytype, io: std.Io) RuntimeGuard {
+    if (tls_runtime_holder == identity(server)) return .{ .io = io };
+    server.dispatch.runtime_mutex.lockUncancelable(io);
+    tls_runtime_holder = identity(server);
+    return .{ .mutex = &server.dispatch.runtime_mutex, .owner = identity(server), .io = io };
+}
+
+/// Takes the runtime lock without blocking; null while another thread holds it.
+pub fn tryLockRuntime(server: anytype, io: std.Io) ?RuntimeGuard {
+    if (tls_runtime_holder == identity(server)) return .{ .io = io };
+    if (!server.dispatch.runtime_mutex.tryLock()) return null;
+    tls_runtime_holder = identity(server);
+    return .{ .mutex = &server.dispatch.runtime_mutex, .owner = identity(server), .io = io };
+}
+
+/// Temporarily releases the runtime lock held by this thread before a wait
+/// that touches no shared runtime state, and wakes the dispatcher so parked
+/// requests can run. No-op when the thread does not hold the lock.
+pub fn beginBlocking(server: anytype, io: std.Io) void {
+    if (tls_runtime_holder != identity(server)) return;
+    tls_runtime_holder = null;
+    tls_runtime_released = identity(server);
+    server.dispatch.runtime_mutex.unlock(io);
+    if (server.dispatch.inbox) |inbox| inbox.wake(io);
+}
+
+/// Reacquires a runtime lock released by `beginBlocking`.
+pub fn endBlocking(server: anytype, io: std.Io) void {
+    if (tls_runtime_released != identity(server)) return;
+    server.dispatch.runtime_mutex.lockUncancelable(io);
+    tls_runtime_released = null;
+    tls_runtime_holder = identity(server);
+}
+
+/// Acquires the short bookkeeping spin lock.
+pub fn lockProtocol(server: anytype) void {
+    while (!server.dispatch.protocol_mutex.tryLock()) std.atomic.spinLoopHint();
+}
+
+/// Releases the short bookkeeping spin lock.
+pub fn unlockProtocol(server: anytype) void {
+    server.dispatch.protocol_mutex.unlock();
+}
+
+/// Lock-guarded allocator wrapper. The dispatcher, the reader task, and a tool
+/// worker allocate from the same parent concurrently; this serializes them even
+/// when the parent is not thread-safe (the production `init.gpa` already is).
+pub const ThreadSafeAllocator = struct {
+    child_allocator: std.mem.Allocator,
+    io: std.Io,
+    mutex: std.Io.Mutex = .init,
+
+    /// Returns the wrapped allocator; `self` must outlive every use of it.
+    pub fn allocator(self: *ThreadSafeAllocator) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+        const self: *ThreadSafeAllocator = @ptrCast(@alignCast(ctx));
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.child_allocator.rawAlloc(len, alignment, ret_addr);
+    }
+
+    fn resize(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+        const self: *ThreadSafeAllocator = @ptrCast(@alignCast(ctx));
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.child_allocator.rawResize(memory, alignment, new_len, ret_addr);
+    }
+
+    fn remap(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+        const self: *ThreadSafeAllocator = @ptrCast(@alignCast(ctx));
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.child_allocator.rawRemap(memory, alignment, new_len, ret_addr);
+    }
+
+    fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+        const self: *ThreadSafeAllocator = @ptrCast(@alignCast(ctx));
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.child_allocator.rawFree(memory, alignment, ret_addr);
+    }
+};
+
+/// Runs the message loop until EOF, a fatal read error, or `shutdown`. While it
+/// runs, request and server allocations from the reader, dispatcher, and worker
+/// threads go through a lock-guarded wrapper of `base_allocator` (and of the
+/// server allocator when they differ).
+pub fn run(server: anytype, io: std.Io, base_allocator: std.mem.Allocator) !void {
+    var request_wrapper: ThreadSafeAllocator = .{ .child_allocator = base_allocator, .io = io };
+    var server_wrapper: ThreadSafeAllocator = .{ .child_allocator = server.allocator, .io = io };
+    const allocator = request_wrapper.allocator();
+    const saved_server_allocator = server.allocator;
+    server.allocator = if (sameAllocator(base_allocator, saved_server_allocator)) allocator else server_wrapper.allocator();
+    defer server.allocator = saved_server_allocator;
+
+    if (server.dispatch.serial) return runSerial(server, io, allocator);
+
+    var inbox = Inbox.init(allocator);
+    defer inbox.deinit();
+    var reader = io.concurrent(ReaderEntry(@TypeOf(server)).run, .{ server, io, allocator, &inbox }) catch {
+        server.logError(io, "Concurrent transport reader unavailable; serving requests serially");
+        return runSerial(server, io, allocator);
+    };
+    // Teardown order (defers run in reverse): join the worker and free queued
+    // frames, unpublish the inbox, stop the reader (cancellation interrupts a
+    // blocked stdin read), then free the inbox.
+    defer reader.cancel(io);
+    server.dispatch.inbox = &inbox;
+    server.dispatch.frame_allocator = allocator;
+    defer {
+        server.dispatch.inbox = null;
+        server.dispatch.frame_allocator = null;
+    }
+    defer stopAll(server, io, allocator);
+
+    while (server.state != .stopped and server.state != .shutting_down) {
+        // Sample the event counter before checking predicates so a wake that
+        // lands after a check still ends the wait below.
+        const observed = inbox.epoch();
+        if (try serviceQueues(server, io, allocator)) continue;
+        if (inbox.tryPop(io)) |frame| {
+            try dispatchFrame(server, io, allocator, frame);
+            continue;
+        }
+        if (inbox.drained(io)) {
+            // Queues are empty here; without a worker nothing else can happen.
+            if (server.dispatch.worker == null) {
+                server.state = .shutting_down;
+                break;
+            }
+            // A worker awaiting a client reply learns the transport closed.
+            wakeWaiter(server, io);
+        }
+        inbox.wait(io, observed, .none);
+    }
+}
+
+/// Serial fallback: the loop thread reads the transport itself and handles
+/// every frame inline, so a cancellable tool is not cancellable here.
+fn runSerial(server: anytype, io: std.Io, allocator: std.mem.Allocator) !void {
+    while (server.state != .stopped and server.state != .shutting_down) {
+        const message_data = server.transport.?.receive(io, allocator) catch |err| switch (err) {
+            // EndOfStream is the clean client shutdown. ReadError and
+            // ConnectionClosed mean the stream is unusable — Zig 0.16 surfaces a
+            // closed stdin as a read error — so retrying would spin forever.
+            error.EndOfStream, error.ReadError, error.ConnectionClosed => {
+                server.state = .shutting_down;
+                break;
+            },
+            else => {
+                server.logError(io, "Transport receive error");
+                continue;
+            },
+        };
+        if (message_data) |data| {
+            defer allocator.free(data);
+            try server.handleMessage(io, allocator, data);
+        }
+        try replayDeferredSerial(server, io, allocator);
+    }
+}
+
+/// Replays frames buffered by a dispatcher-thread client round trip, in
+/// arrival order, stopping once a replayed `shutdown` ends the session.
+fn replayDeferredSerial(server: anytype, io: std.Io, allocator: std.mem.Allocator) !void {
+    while (server.deferred_requests.items.len > 0) {
+        if (server.state == .shutting_down or server.state == .stopped) return;
+        const raw = server.deferred_requests.orderedRemove(0);
+        defer server.allocator.free(raw);
+        try server.handleMessage(io, allocator, raw);
+    }
+}
+
+/// Reader task entry point for a concrete `*Server` type.
+fn ReaderEntry(comptime ServerPtr: type) type {
+    return struct {
+        fn run(server: ServerPtr, io: std.Io, allocator: std.mem.Allocator, inbox: *Inbox) void {
+            readerMain(server, io, allocator, inbox);
+        }
+    };
+}
+
+/// Reader task: the only caller of `transport.receive()` while the loop runs.
+fn readerMain(server: anytype, io: std.Io, allocator: std.mem.Allocator, inbox: *Inbox) void {
+    defer inbox.close(io);
+    const transport = server.transport orelse return;
+    while (true) {
+        const message = transport.receive(io, allocator) catch |err| switch (err) {
+            // A canceled stdin read also lands here (the transport maps it to
+            // ReadError), which is how the loop stops a reader blocked on input.
+            error.EndOfStream, error.ReadError, error.ConnectionClosed => return,
+            // MessageTooLarge and OutOfMemory consume the offending input.
+            else => {
+                server.logError(io, "Transport receive error");
+                continue;
+            },
+        };
+        const frame = message orelse continue;
+        inbox.push(io, frame) catch {
+            allocator.free(frame);
+            server.logError(io, "Inbound frame dropped on allocation failure");
+        };
+    }
+}
+
+/// Performs one unit of queued work, returning true when it did something.
+fn serviceQueues(server: anytype, io: std.Io, allocator: std.mem.Allocator) !bool {
+    const d = &server.dispatch;
+    if (d.worker) |worker| {
+        if (worker.done.load(.acquire)) {
+            finishWorker(server, allocator);
+            return true;
+        }
+    }
+    if (d.pending_roots) |text| {
+        if (tryLockRuntime(server, io)) |guard| {
+            defer guard.release();
+            d.pending_roots = null;
+            defer server.allocator.free(text);
+            if (server.roots_sync) |sink| sink.sync(text);
+            return true;
+        }
+    }
+    if (d.runtime_queue.items.len > 0) {
+        const maybe_guard = if (d.worker == null) lockRuntime(server, io) else tryLockRuntime(server, io);
+        if (maybe_guard) |guard| {
+            defer guard.release();
+            const frame = d.runtime_queue.orderedRemove(0);
+            defer allocator.free(frame);
+            try server.handleMessage(io, allocator, frame);
+            return true;
+        }
+    }
+    if (server.deferred_requests.items.len > 0) {
+        const raw = server.deferred_requests.orderedRemove(0);
+        defer server.allocator.free(raw);
+        // Re-home the frame in the loop allocator so queues stay homogeneous.
+        try dispatchFrame(server, io, allocator, try allocator.dupe(u8, raw));
+        return true;
+    }
+    if (d.worker == null and d.tool_queue.items.len > 0) {
+        try startTool(server, io, allocator, d.tool_queue.orderedRemove(0));
+        return true;
+    }
+    return false;
+}
+
+/// How the dispatcher schedules an inbound request.
+const Route = enum {
+    /// `tools/call` and `shutdown`: serialized FIFO behind the running worker.
+    tool,
+    /// Reads shared runtime state: needs the runtime lock.
+    runtime,
+    /// Touches only server-owned registries: answered immediately.
+    inline_request,
+};
+
+fn routeFor(method: []const u8) Route {
+    const tool_methods = [_][]const u8{ "tools/call", "shutdown" };
+    const runtime_methods = [_][]const u8{ "resources/read", "tasks/get", "tasks/result", "tasks/list", "tasks/cancel" };
+    for (tool_methods) |name| if (std.mem.eql(u8, method, name)) return .tool;
+    for (runtime_methods) |name| if (std.mem.eql(u8, method, name)) return .runtime;
+    return .inline_request;
+}
+
+/// True for methods the dispatcher serializes behind a running tool worker.
+pub fn isToolBarrier(method: []const u8) bool {
+    return routeFor(method) == .tool;
+}
+
+/// True for methods whose handlers run under the runtime lock.
+pub fn needsRuntimeLock(method: []const u8) bool {
+    return routeFor(method) == .runtime;
+}
+
+/// Routes one owned frame. Ownership passes to a queue or worker when the frame
+/// is scheduled; otherwise it is freed here after handling.
+fn dispatchFrame(server: anytype, io: std.Io, allocator: std.mem.Allocator, frame: []const u8) !void {
+    var owned = true;
+    defer if (owned) allocator.free(frame);
+    const parsed = jsonrpc.parseMessage(allocator, frame) catch return server.handleMessage(io, allocator, frame);
+    defer parsed.deinit();
+    const d = &server.dispatch;
+    switch (parsed.message) {
+        .response, .error_response => routeResponse(server, io, parsed.message, frame),
+        .notification => |notification| try server.handleNotification(io, notification, frame),
+        .request => |request| switch (routeFor(request.method)) {
+            .tool => {
+                if (d.worker != null or d.tool_queue.items.len > 0) {
+                    try d.tool_queue.append(allocator, frame);
+                    owned = false;
+                    return;
+                }
+                owned = false;
+                try startTool(server, io, allocator, frame);
+            },
+            .runtime => {
+                if (d.worker != null) {
+                    if (d.runtime_queue.items.len == 0) {
+                        if (tryLockRuntime(server, io)) |guard| {
+                            defer guard.release();
+                            return server.handleMessage(io, allocator, frame);
+                        }
+                    }
+                    try d.runtime_queue.append(allocator, frame);
+                    owned = false;
+                    return;
+                }
+                try server.handleMessage(io, allocator, frame);
+            },
+            .inline_request => try server.handleMessage(io, allocator, frame),
+        },
+    }
+}
+
+/// Delivers a client response to the worker waiting for it, or falls back to
+/// the server's pending-request bookkeeping.
+pub fn routeResponse(server: anytype, io: std.Io, message: jsonrpc.Message, frame: []const u8) void {
+    switch (message) {
+        .response => |response| if (!deliverResponse(server, io, response.id, frame)) server.handleResponse(response),
+        .error_response => |err| {
+            const delivered = if (err.id) |id| deliverResponse(server, io, id, frame) else false;
+            if (!delivered) server.handleErrorResponse(io, err);
+        },
+        else => {},
+    }
+}
+
+fn deliverResponse(server: anytype, io: std.Io, id: types.RequestId, frame: []const u8) bool {
+    const int_id = switch (id) {
+        .integer => |value| value,
+        .string => return false,
+    };
+    if (!waiterExpects(server, int_id)) return false;
+    // Copy outside the spin lock. A failed copy leaves the waiter's frame null
+    // and it reports the reply unavailable; an unused copy is released below.
+    var copy: ?[]const u8 = server.allocator.dupe(u8, frame) catch null;
+    defer if (copy) |unused| server.allocator.free(unused);
+    lockProtocol(server);
+    defer unlockProtocol(server);
+    const waiter = server.dispatch.waiter orelse return false;
+    if (waiter.id != int_id) return false;
+    waiter.frame = copy;
+    copy = null;
+    server.dispatch.waiter = null;
+    waiter.event.set(io);
+    return true;
+}
+
+fn waiterExpects(server: anytype, id: i64) bool {
+    lockProtocol(server);
+    defer unlockProtocol(server);
+    const waiter = server.dispatch.waiter orelse return false;
+    return waiter.id == id;
+}
+
+/// Wakes a worker blocked on a client round trip so it re-checks cancellation
+/// and transport state.
+fn wakeWaiter(server: anytype, io: std.Io) void {
+    lockProtocol(server);
+    defer unlockProtocol(server);
+    if (server.dispatch.waiter) |waiter| waiter.event.set(io);
+}
+
+/// Starts a scheduled tool-barrier frame (taking ownership): a cancellable
+/// `tools/call` on a worker thread, anything else inline.
+fn startTool(server: anytype, io: std.Io, allocator: std.mem.Allocator, frame: []const u8) !void {
+    var parsed = jsonrpc.parseMessage(allocator, frame) catch {
+        defer allocator.free(frame);
+        return server.handleMessage(io, allocator, frame);
+    };
+    if (!wantsWorker(server, parsed.message)) {
+        parsed.deinit();
+        defer allocator.free(frame);
+        return server.handleMessage(io, allocator, frame);
+    }
+    const worker = allocator.create(Worker) catch |err| {
+        parsed.deinit();
+        allocator.free(frame);
+        return err;
+    };
+    const Entry = WorkerEntry(@TypeOf(server));
+    worker.* = .{
+        .server = @ptrCast(server),
+        .io = io,
+        .allocator = allocator,
+        .inbox = server.dispatch.inbox,
+        .frame = frame,
+        .parsed = parsed,
+        .request_id = correlation.RequestId.from(parsed.message.request.id),
+    };
+    worker.cancellation.blocking_hook = .{ .context = worker, .begin = Entry.begin, .end = Entry.end };
+    worker.thread = std.Thread.spawn(.{}, Entry.run, .{worker}) catch {
+        // Spawn failed: serve the call inline so it is still answered (just
+        // not cancellable this time).
+        defer destroyWorker(worker, allocator);
+        return server.handleMessage(io, allocator, frame);
+    };
+    server.dispatch.worker = worker;
+}
+
+/// A worker is used only for a cancellable `tools/call` after the handshake.
+fn wantsWorker(server: anytype, message: jsonrpc.Message) bool {
+    if (server.state != .ready or server.dispatch.inbox == null) return false;
+    const request = switch (message) {
+        .request => |value| value,
+        else => return false,
+    };
+    if (!std.mem.eql(u8, request.method, "tools/call")) return false;
+    const tool_name = mcp.tools.getString(request.params, "name") orelse return false;
+    const tool = server.tools.get(tool_name) orelse return false;
+    return tool.cancellable;
+}
+
+/// Thread entry points for a worker of a concrete `*Server` type.
+fn WorkerEntry(comptime ServerPtr: type) type {
+    return struct {
+        fn serverOf(worker: *Worker) ServerPtr {
+            return @ptrCast(@alignCast(worker.server));
+        }
+
+        fn run(worker: *Worker) void {
+            tls_worker = worker;
+            defer tls_worker = null;
+            const server = serverOf(worker);
+            server.handleMessage(worker.io, worker.allocator, worker.frame) catch {
+                server.logError(worker.io, "Worker request handling failed");
+            };
+            const inbox = worker.inbox;
+            worker.done.store(true, .release);
+            if (inbox) |value| value.wake(worker.io);
+        }
+
+        fn begin(context: *anyopaque) void {
+            const worker: *Worker = @ptrCast(@alignCast(context));
+            beginBlocking(serverOf(worker), worker.io);
+        }
+
+        fn end(context: *anyopaque) void {
+            const worker: *Worker = @ptrCast(@alignCast(context));
+            endBlocking(serverOf(worker), worker.io);
+        }
+    };
+}
+
+fn finishWorker(server: anytype, allocator: std.mem.Allocator) void {
+    const worker = server.dispatch.worker orelse return;
+    worker.thread.join();
+    server.dispatch.worker = null;
+    destroyWorker(worker, allocator);
+}
+
+fn destroyWorker(worker: *Worker, allocator: std.mem.Allocator) void {
+    worker.parsed.deinit();
+    allocator.free(worker.frame);
+    allocator.destroy(worker);
+}
+
+/// Loop teardown: a worker still running here means the loop failed, so ask it
+/// to stop, then join it and release every queued frame.
+fn stopAll(server: anytype, io: std.Io, allocator: std.mem.Allocator) void {
+    const d = &server.dispatch;
+    if (d.worker) |worker| {
+        worker.cancellation.request("MCP server message loop stopped");
+        wakeWaiter(server, io);
+        finishWorker(server, allocator);
+    }
+    for (d.tool_queue.items) |frame| allocator.free(frame);
+    d.tool_queue.deinit(allocator);
+    d.tool_queue = .empty;
+    for (d.runtime_queue.items) |frame| allocator.free(frame);
+    d.runtime_queue.deinit(allocator);
+    d.runtime_queue = .empty;
+    if (d.pending_roots) |text| server.allocator.free(text);
+    d.pending_roots = null;
+}
+
+/// Applies `notifications/cancelled` to the running worker or drops a queued
+/// call. Returns null when the target is neither (the caller classifies it).
+/// Dispatcher thread only.
+pub fn cancelTarget(server: anytype, io: std.Io, target: correlation.RequestId, reason: []const u8) ?CancelRoute {
+    const d = &server.dispatch;
+    if (d.worker) |worker| {
+        if (worker.request_id.eql(target)) {
+            // The response may already be on the wire before the worker
+            // records completion; such a cancel arrived late.
+            if (worker.answered.load(.acquire) or worker.done.load(.acquire)) return .answered;
+            worker.cancellation.request(reason);
+            wakeWaiter(server, io);
+            return .running;
+        }
+    }
+    // A queued call has not started: drop it without a response, as the MCP
+    // cancellation contract allows for requests the receiver never processed.
+    const frame_allocator = d.frame_allocator orelse return null;
+    for (d.tool_queue.items, 0..) |frame, index| {
+        if (queuedRequestMatches(frame_allocator, frame, target)) {
+            frame_allocator.free(d.tool_queue.orderedRemove(index));
+            return .queued;
+        }
+    }
+    return null;
+}
+
+/// Marks `worker` answered when `message` is the response to its own call.
+/// Runs on the worker thread just before the frame is written.
+pub fn noteResponse(worker: *Worker, message: jsonrpc.Message) void {
+    const id = switch (message) {
+        .response => |response| correlation.RequestId.from(response.id),
+        .error_response => |err| correlation.RequestId.fromOptional(err.id),
+        else => return,
+    };
+    if (id.eql(worker.request_id)) worker.answered.store(true, .release);
+}
+
+fn queuedRequestMatches(allocator: std.mem.Allocator, frame: []const u8, target: correlation.RequestId) bool {
+    const parsed = jsonrpc.parseMessage(allocator, frame) catch return false;
+    defer parsed.deinit();
+    const request = switch (parsed.message) {
+        .request => |value| value,
+        else => return false,
+    };
+    return correlation.RequestId.from(request.id).eql(target);
+}
+
+/// Parks client roots text until the runtime lock frees (takes ownership).
+pub fn deferRoots(server: anytype, text: []const u8) void {
+    if (server.dispatch.pending_roots) |previous| server.allocator.free(previous);
+    server.dispatch.pending_roots = text;
+}
+
+/// Next inbound frame for a client round trip running on the dispatcher thread.
+pub const PumpFrame = union(enum) {
+    /// Owned frame; free with the allocator passed to `nextPumpFrame`.
+    frame: []const u8,
+    /// No frame before `timeout_ms`; check the deadline and try again.
+    idle,
+    /// The transport reported no message (one-shot HTTP transport).
+    unavailable,
+};
+
+/// Reads the next frame for a dispatcher-thread round trip: from the inbox
+/// while the stdio loop runs (bounded by `timeout_ms`), otherwise straight from
+/// the transport. `error.EndOfStream` means no further frame can arrive.
+pub fn nextPumpFrame(server: anytype, io: std.Io, allocator: std.mem.Allocator, timeout_ms: u64) mcp.transport.Transport.ReceiveError!PumpFrame {
+    if (server.dispatch.inbox) |inbox| {
+        return switch (inbox.popWait(io, timeout_ms)) {
+            .frame => |frame| frame: {
+                // Inbox frames belong to the loop allocator; hand the caller its own copy.
+                defer inbox.allocator.free(frame);
+                break :frame .{ .frame = try allocator.dupe(u8, frame) };
+            },
+            .closed => error.EndOfStream,
+            .idle => .idle,
+        };
+    }
+    const data = try server.transport.?.receive(io, allocator);
+    return if (data) |frame| .{ .frame = frame } else .unavailable;
+}
+
+/// Registers `waiter` so the dispatcher routes the response with its id to it.
+/// Call before sending the request so a fast reply cannot be missed.
+pub fn armWaiter(server: anytype, waiter: *Waiter) void {
+    lockProtocol(server);
+    defer unlockProtocol(server);
+    server.dispatch.waiter = waiter;
+}
+
+/// Unregisters `waiter` without waiting, releasing any response already delivered.
+pub fn disarmWaiter(server: anytype, waiter: *Waiter) void {
+    if (detachWaiter(server, waiter)) |frame| server.allocator.free(frame);
+}
+
+/// Unregisters `waiter` and takes the delivered response frame, if any. After
+/// this the dispatcher can no longer deliver to it.
+fn detachWaiter(server: anytype, waiter: *Waiter) ?[]const u8 {
+    lockProtocol(server);
+    defer unlockProtocol(server);
+    if (server.dispatch.waiter == waiter) server.dispatch.waiter = null;
+    const frame = waiter.frame;
+    waiter.frame = null;
+    return frame;
+}
+
+/// Waits (with the runtime lock released) until the dispatcher delivers the
+/// response for `waiter`, the tool is cancelled, the transport closes, or
+/// `timeout_ms` elapses.
+pub fn awaitWaiter(server: anytype, io: std.Io, waiter: *Waiter, timeout_ms: u64) WaitOutcome {
+    const worker = currentWorker(server);
+    beginBlocking(server, io);
+    defer endBlocking(server, io);
+    const deadline = nowMs(io) +| timeout_ms;
+    // The dispatcher sets the event on delivery, on a cancel for this call, and
+    // on EOF; bounded slices keep those responsive even if a wake were lost.
+    while (!waiter.event.isSet()) {
+        if (waiterCancelled(worker) or transportClosed(server, io)) break;
+        const now = nowMs(io);
+        if (now >= deadline) break;
+        waiter.event.waitTimeout(io, inbox_mod.timeoutFromMs(@min(deadline - now, 250))) catch {};
+    }
+    if (detachWaiter(server, waiter)) |frame| return .{ .frame = frame };
+    if (waiterCancelled(worker)) return .cancelled;
+    if (transportClosed(server, io)) return .closed;
+    return .timeout;
+}
+
+fn waiterCancelled(worker: ?*Worker) bool {
+    const value = worker orelse return false;
+    return value.cancellation.token().isCancelled();
+}
+
+fn transportClosed(server: anytype, io: std.Io) bool {
+    const inbox = server.dispatch.inbox orelse return false;
+    return inbox.drained(io);
+}
+
+fn nowMs(io: std.Io) u64 {
+    const ns = std.Io.Clock.now(.awake, io).nanoseconds;
+    return std.math.cast(u64, @divTrunc(ns, std.time.ns_per_ms)) orelse 0;
+}
+
+fn sameAllocator(a: std.mem.Allocator, b: std.mem.Allocator) bool {
+    return a.ptr == b.ptr and a.vtable == b.vtable;
+}

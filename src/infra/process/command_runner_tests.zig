@@ -49,3 +49,51 @@ test "process command runner maps timeout to port timeout error" {
         .timeout_ms = 20,
     }));
 }
+
+test "process command runner brackets each run with the token blocking hooks" {
+    const cancellation = @import("cancellation");
+    const observability_mod = @import("../observability/state.zig");
+    const Hooks = struct {
+        begins: usize = 0,
+        ends: usize = 0,
+        /// Command events already recorded when the section ended; recording
+        /// must happen after the token owner regains shared state.
+        recorded_before_end: u64 = 0,
+        observability: *observability_mod.State,
+
+        fn begin(ctx: *anyopaque) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.begins += 1;
+        }
+
+        fn end(ctx: *anyopaque) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.ends += 1;
+            self.recorded_before_end = self.observability.snapshot().command_event_count;
+        }
+    };
+
+    var observability = observability_mod.State{};
+    var hooks: Hooks = .{ .observability = &observability };
+    var state = cancellation.State{ .blocking_hook = .{ .context = &hooks, .begin = Hooks.begin, .end = Hooks.end } };
+    // A pre-cancelled token returns before any child is spawned, so this test
+    // never forks under coverage tooling.
+    state.request("test cancellation");
+    var runner = Runner.init(.{
+        .io = std.testing.io,
+        .default_cwd = ".",
+        .default_timeout_ms = 1000,
+        .observability = &observability,
+        .record_observability = true,
+        .cancellation_token = state.token(),
+    });
+
+    try std.testing.expectError(error.Cancelled, runner.port().run(std.testing.allocator, .{
+        .argv = &.{"definitely-not-spawned"},
+        .provenance = "blocking-hook-test",
+    }));
+    try std.testing.expectEqual(@as(usize, 1), hooks.begins);
+    try std.testing.expectEqual(@as(usize, 1), hooks.ends);
+    try std.testing.expectEqual(@as(u64, 0), hooks.recorded_before_end);
+    try std.testing.expectEqual(@as(u64, 1), observability.snapshot().command_event_count);
+}

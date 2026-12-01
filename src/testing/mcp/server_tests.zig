@@ -450,8 +450,8 @@ test "Server routes JSON-RPC methods and serializes registered surfaces" {
     };
     var transport: ScriptTransport = .{ .messages = messages[0..] };
     defer transport.deinit(allocator);
-    try server.pending_requests.put(23, .{ .method = "client/request", .timestamp = 1 });
-    try server.pending_requests.put(24, .{ .method = "client/error", .timestamp = 2 });
+    try server.pending_requests.put(server.allocator, 23, .{ .method = "client/request", .timestamp = 1 });
+    try server.pending_requests.put(server.allocator, 24, .{ .method = "client/error", .timestamp = 2 });
 
     try server.runWithTransport(std.testing.io, allocator, transport.transport());
     try std.testing.expectEqual(ServerState.stopped, server.state);

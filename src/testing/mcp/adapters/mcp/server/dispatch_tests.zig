@@ -1,0 +1,506 @@
+//! Stdio dispatcher liveness tests. A thread-safe in-memory transport plays a
+//! scripted client while fake slow tools run on the tool worker, pinning that:
+//! lightweight requests are answered while a tool runs; queued tool calls start
+//! without any further client frame; notifications/cancelled reaches the running
+//! tool, drops a queued call, and is classified completed_late afterwards; EOF
+//! during a running tool shuts down cleanly; a worker-side client round trip gets
+//! its response routed; runtime-state requests wait for the runtime lock but are
+//! served while the tool is in a blocking section; and the serial fallback keeps
+//! request order.
+
+const std = @import("std");
+const mcp = @import("mcp");
+
+const server_mod = @import("../../../../../adapters/mcp/server.zig");
+const observability_mod = @import("../../../../../infra/observability/state.zig");
+
+const Server = server_mod.Server;
+const ToolResult = mcp.tools.ToolResult;
+const ToolError = mcp.tools.ToolError;
+
+/// Upper bound for every wait in this file; a regression fails instead of hanging.
+const wait_budget_ms: u64 = 10_000;
+
+/// Thread-safe scripted client. `receive` runs on the server's reader task and
+/// `send` on the dispatcher and the tool worker, while tool fixtures and the test
+/// thread inspect the sent frames.
+const ChannelTransport = struct {
+    io: std.Io,
+    script: []const Step,
+    index: usize = 0,
+    /// After the script: hold the stream open until a sent frame contains this
+    /// needle (or `wait_budget_ms` elapses), then report EndOfStream.
+    hold_until: ?[]const u8 = null,
+    hold_timed_out: bool = false,
+    mutex: std.Io.Mutex = .init,
+    sent: std.ArrayList([]u8) = .empty,
+
+    const Step = struct {
+        frame: []const u8,
+        /// Deliver this frame only after a sent frame contains the needle.
+        after_sent: ?[]const u8 = null,
+    };
+
+    fn deinit(self: *ChannelTransport) void {
+        for (self.sent.items) |message| std.testing.allocator.free(message);
+        self.sent.deinit(std.testing.allocator);
+    }
+
+    fn transport(self: *ChannelTransport) mcp.transport.Transport {
+        return .{ .ptr = self, .vtable = &.{ .send = send, .receive = receive, .close = close } };
+    }
+
+    fn send(ptr: *anyopaque, _: std.Io, _: std.mem.Allocator, message: []const u8) mcp.transport.Transport.SendError!void {
+        const self: *ChannelTransport = @ptrCast(@alignCast(ptr));
+        const owned = std.testing.allocator.dupe(u8, message) catch return error.OutOfMemory;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.sent.append(std.testing.allocator, owned) catch {
+            std.testing.allocator.free(owned);
+            return error.OutOfMemory;
+        };
+    }
+
+    fn receive(ptr: *anyopaque, _: std.Io, allocator: std.mem.Allocator) mcp.transport.Transport.ReceiveError!?[]const u8 {
+        const self: *ChannelTransport = @ptrCast(@alignCast(ptr));
+        if (self.index < self.script.len) {
+            const step = self.script[self.index];
+            self.index += 1;
+            if (step.after_sent) |needle| _ = self.waitSent(needle);
+            return allocator.dupe(u8, step.frame) catch return error.OutOfMemory;
+        }
+        if (self.hold_until) |needle| {
+            self.hold_until = null;
+            if (!self.waitSent(needle)) self.hold_timed_out = true;
+        }
+        return error.EndOfStream;
+    }
+
+    fn close(_: *anyopaque) void {}
+
+    /// Index of the first sent frame containing `needle`.
+    fn sentIndex(self: *ChannelTransport, needle: []const u8) ?usize {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        for (self.sent.items, 0..) |message, index| {
+            if (std.mem.indexOf(u8, message, needle) != null) return index;
+        }
+        return null;
+    }
+
+    fn sawSent(self: *ChannelTransport, needle: []const u8) bool {
+        return self.sentIndex(needle) != null;
+    }
+
+    /// Polls until a sent frame contains `needle`; false after the wait budget.
+    fn waitSent(self: *ChannelTransport, needle: []const u8) bool {
+        const started = nowMs(self.io);
+        while (nowMs(self.io) - started < wait_budget_ms) {
+            if (self.sawSent(needle)) return true;
+            sleepMs(self.io, 2);
+        }
+        return false;
+    }
+
+    fn sentCount(self: *ChannelTransport) usize {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.sent.items.len;
+    }
+};
+
+fn nowMs(io: std.Io) u64 {
+    const ns = std.Io.Clock.now(.awake, io).nanoseconds;
+    return @intCast(@divTrunc(ns, std.time.ns_per_ms));
+}
+
+fn sleepMs(io: std.Io, ms: i64) void {
+    io.sleep(std.Io.Duration.fromMilliseconds(ms), .awake) catch {};
+}
+
+/// Shared state handed to fake tools through `Tool.user_data`.
+const Fixture = struct {
+    transport: *ChannelTransport,
+    observability: ?*observability_mod.State = null,
+};
+
+fn fixtureFrom(user_data: ?*anyopaque) *Fixture {
+    return @ptrCast(@alignCast(user_data.?));
+}
+
+/// Static single-text-block result; no deinit callback is needed.
+fn textResult(comptime text: []const u8) ToolResult {
+    const content = comptime [_]mcp.types.ContentBlock{.{ .text = .{ .text = text } }};
+    return .{ .content = &content };
+}
+
+fn addTool(server: *Server, name: []const u8, cancellable: bool, fixture: *Fixture, handler: anytype) !void {
+    try server.addTool(.{ .name = name, .handler = handler, .user_data = fixture, .cancellable = cancellable });
+}
+
+/// Waits until the ping with id 3 was answered, proving the dispatcher served it
+/// while this tool still ran.
+fn waitForPingTool(user_data: ?*anyopaque, _: *Server, _: std.Io, _: std.mem.Allocator, _: ?std.json.Value) ToolError!ToolResult {
+    const fixture = fixtureFrom(user_data);
+    if (fixture.transport.waitSent("\"id\":3")) return textResult("ping-answered-during-tool");
+    return textResult("ping-not-answered");
+}
+
+fn slowTool(_: ?*anyopaque, _: *Server, io: std.Io, _: std.mem.Allocator, _: ?std.json.Value) ToolError!ToolResult {
+    sleepMs(io, 100);
+    return textResult("slow-done");
+}
+
+fn fastTool(_: ?*anyopaque, _: *Server, _: std.Io, _: std.mem.Allocator, _: ?std.json.Value) ToolError!ToolResult {
+    return textResult("fast-done");
+}
+
+/// Polls the cooperative cancellation token the way subprocess runners do.
+fn cancellableTool(_: ?*anyopaque, server: *Server, io: std.Io, _: std.mem.Allocator, _: ?std.json.Value) ToolError!ToolResult {
+    const token = server.currentCancellationToken() orelse return textResult("no-token");
+    const started = nowMs(io);
+    while (nowMs(io) - started < wait_budget_ms) {
+        if (token.isCancelled()) return textResult("observed-cancellation");
+        sleepMs(io, 2);
+    }
+    return textResult("cancellation-never-arrived");
+}
+
+/// Holds the worker until the dispatcher recorded the cancellation of the
+/// queued call, so the cancel provably arrives while the call is still queued.
+fn holdUntilQueuedCancelTool(user_data: ?*anyopaque, _: *Server, io: std.Io, _: std.mem.Allocator, _: ?std.json.Value) ToolError!ToolResult {
+    const state = fixtureFrom(user_data).observability.?;
+    const started = nowMs(io);
+    while (nowMs(io) - started < wait_budget_ms) {
+        if (state.snapshot().cancellation_event_count >= 1) return textResult("queued-cancel-seen");
+        sleepMs(io, 2);
+    }
+    return textResult("queued-cancel-missing");
+}
+
+/// Runs an elicitation round trip from the worker thread.
+fn elicitingTool(_: ?*anyopaque, server: *Server, io: std.Io, allocator: std.mem.Allocator, _: ?std.json.Value) ToolError!ToolResult {
+    const response = server.requestClientProtocol(io, allocator, .{
+        .feature = .elicitation,
+        .method = "elicitation/create",
+        .params = .{ .object = .empty },
+        .timeout_ms = wait_budget_ms,
+    }) catch return error.OutOfMemory;
+    if (response.status == .accepted and response.used) return textResult("elicitation-accepted");
+    if (response.status == .cancelled) return textResult("elicitation-cancelled");
+    if (response.status == .timeout and std.mem.indexOf(u8, response.unavailable_reason, "transport closed") != null) {
+        return textResult("elicitation-transport-closed");
+    }
+    return textResult("elicitation-not-accepted");
+}
+
+/// Holds the runtime lock (as every tool handler does), checks that a
+/// resources/read stays parked while ping is still answered, then opens a
+/// blocking section and expects the parked read to be served inside it.
+fn runtimeLockTool(user_data: ?*anyopaque, server: *Server, io: std.Io, allocator: std.mem.Allocator, _: ?std.json.Value) ToolError!ToolResult {
+    const transport = fixtureFrom(user_data).transport;
+    // Tell the scripted client the handler (and so the runtime lock) is live;
+    // it sends the resources/read and ping only after this frame.
+    server.sendLogMessage(io, allocator, .info, "tool-holds-runtime-lock") catch return error.OutOfMemory;
+    if (!transport.waitSent("\"id\":4")) return textResult("ping-blocked-by-runtime-lock");
+    if (transport.sawSent("\"id\":3")) return textResult("resource-read-ignored-runtime-lock");
+    const token = server.currentCancellationToken() orelse return textResult("no-token");
+    token.beginBlocking();
+    const served = transport.waitSent("\"id\":3");
+    token.endBlocking();
+    if (served) return textResult("resource-served-in-blocking-section");
+    return textResult("resource-not-served-in-blocking-section");
+}
+
+fn staticResource(_: ?*anyopaque, _: std.Io, _: std.mem.Allocator, uri: []const u8) mcp.resources.ResourceError!mcp.resources.ResourceContent {
+    return .{ .uri = uri, .mimeType = "text/plain", .text = "resource-body" };
+}
+
+fn initTransport(script: []const ChannelTransport.Step, hold_until: ?[]const u8) ChannelTransport {
+    return .{ .io = std.testing.io, .script = script, .hold_until = hold_until };
+}
+
+fn expectSentContains(transport: *ChannelTransport, needle: []const u8) !void {
+    if (!transport.sawSent(needle)) {
+        std.debug.print("missing sent frame containing {s}\n", .{needle});
+        return error.TestExpectedEqual;
+    }
+}
+
+test "ping is answered while a cancellable tool runs on the worker" {
+    var transport = initTransport(&.{
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"wait_for_ping","arguments":{}}}
+        },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":3,"method":"ping"}
+        },
+    }, "\"id\":2");
+    defer transport.deinit();
+    var fixture: Fixture = .{ .transport = &transport };
+    var server = Server.init(std.testing.allocator, .{ .name = "dispatch", .version = "1" });
+    defer server.deinit();
+    server.state = .ready;
+    try addTool(&server, "wait_for_ping", true, &fixture, waitForPingTool);
+
+    try server.runWithTransport(std.testing.io, std.testing.allocator, transport.transport());
+
+    try std.testing.expect(!transport.hold_timed_out);
+    try expectSentContains(&transport, "ping-answered-during-tool");
+    // The ping response went out before the tool response.
+    try std.testing.expect(transport.sentIndex("\"id\":3").? < transport.sentIndex("\"id\":2").?);
+    try std.testing.expectEqual(server_mod.ServerState.stopped, server.state);
+}
+
+test "queued tool calls run FIFO without waiting for another client frame" {
+    var transport = initTransport(&.{
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"slow","arguments":{}}}
+        },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"slow","arguments":{}}}
+        },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"fast_inline","arguments":{}}}
+        },
+    }, "\"id\":4");
+    defer transport.deinit();
+    var fixture: Fixture = .{ .transport = &transport };
+    var server = Server.init(std.testing.allocator, .{ .name = "dispatch", .version = "1" });
+    defer server.deinit();
+    server.state = .ready;
+    try addTool(&server, "slow", true, &fixture, slowTool);
+    try addTool(&server, "fast_inline", false, &fixture, fastTool);
+
+    try server.runWithTransport(std.testing.io, std.testing.allocator, transport.transport());
+
+    // The reader holds the stream open after the script, so every queued call
+    // had to start from the worker-completion wakeup alone.
+    try std.testing.expect(!transport.hold_timed_out);
+    const first = transport.sentIndex("\"id\":2").?;
+    const second = transport.sentIndex("\"id\":3").?;
+    const third = transport.sentIndex("\"id\":4").?;
+    try std.testing.expect(first < second and second < third);
+    try expectSentContains(&transport, "fast-done");
+}
+
+test "cancellation reaches the running tool and later cancels are completed_late" {
+    var transport = initTransport(&.{
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cancellable","arguments":{}}}
+        },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2,"reason":"user stopped"}}
+        },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2,"reason":"again"}}
+        , .after_sent = "\"id\":2" },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":9,"method":"ping"}
+        },
+    }, "\"id\":9");
+    defer transport.deinit();
+    var state = observability_mod.State{};
+    var fixture: Fixture = .{ .transport = &transport };
+    var server = Server.init(std.testing.allocator, .{ .name = "dispatch", .version = "1" });
+    defer server.deinit();
+    server.state = .ready;
+    server.setObservability(state.recorder());
+    try addTool(&server, "cancellable", true, &fixture, cancellableTool);
+
+    try server.runWithTransport(std.testing.io, std.testing.allocator, transport.transport());
+
+    try std.testing.expect(!transport.hold_timed_out);
+    try expectSentContains(&transport, "observed-cancellation");
+    const snapshot = state.snapshot();
+    try std.testing.expectEqual(@as(u64, 2), snapshot.cancellation_event_count);
+    try std.testing.expectEqualStrings("requested_active", snapshot.cancellation_events[0].status);
+    try std.testing.expectEqualStrings("completed_late", snapshot.cancellation_events[1].status);
+}
+
+test "cancelling a queued tool call drops it without a response" {
+    var transport = initTransport(&.{
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"hold","arguments":{}}}
+        },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fast","arguments":{}}}
+        },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}
+        },
+    }, "\"id\":2");
+    defer transport.deinit();
+    var state = observability_mod.State{};
+    var fixture: Fixture = .{ .transport = &transport, .observability = &state };
+    var server = Server.init(std.testing.allocator, .{ .name = "dispatch", .version = "1" });
+    defer server.deinit();
+    server.state = .ready;
+    server.setObservability(state.recorder());
+    try addTool(&server, "hold", true, &fixture, holdUntilQueuedCancelTool);
+    try addTool(&server, "fast", true, &fixture, fastTool);
+
+    try server.runWithTransport(std.testing.io, std.testing.allocator, transport.transport());
+
+    try std.testing.expect(!transport.hold_timed_out);
+    try expectSentContains(&transport, "queued-cancel-seen");
+    try std.testing.expect(!transport.sawSent("\"id\":3"));
+    try std.testing.expect(!transport.sawSent("fast-done"));
+    const snapshot = state.snapshot();
+    try std.testing.expectEqualStrings("requested_queued", snapshot.cancellation_events[0].status);
+}
+
+test "EOF while a tool runs still answers it and shuts down cleanly" {
+    var transport = initTransport(&.{
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"slow","arguments":{}}}
+        },
+    }, null);
+    defer transport.deinit();
+    var fixture: Fixture = .{ .transport = &transport };
+    var server = Server.init(std.testing.allocator, .{ .name = "dispatch", .version = "1" });
+    defer server.deinit();
+    server.state = .ready;
+    try addTool(&server, "slow", true, &fixture, slowTool);
+
+    try server.runWithTransport(std.testing.io, std.testing.allocator, transport.transport());
+
+    try expectSentContains(&transport, "slow-done");
+    try std.testing.expectEqual(server_mod.ServerState.stopped, server.state);
+    try std.testing.expect(server.dispatch.worker == null);
+    try std.testing.expect(server.dispatch.inbox == null);
+}
+
+test "worker-side client round trips get their response routed by the dispatcher" {
+    var transport = initTransport(&.{
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"elicit","arguments":{}}}
+        },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":1,"result":{"action":"accept","content":{"confirm":true}}}
+        , .after_sent = "elicitation/create" },
+    }, "\"id\":2");
+    defer transport.deinit();
+    var fixture: Fixture = .{ .transport = &transport };
+    var server = Server.init(std.testing.allocator, .{ .name = "dispatch", .version = "1" });
+    defer server.deinit();
+    server.state = .ready;
+    server.client_capabilities = .{ .elicitation = .{ .form = .{} } };
+    try addTool(&server, "elicit", true, &fixture, elicitingTool);
+
+    try server.runWithTransport(std.testing.io, std.testing.allocator, transport.transport());
+
+    try std.testing.expect(!transport.hold_timed_out);
+    try expectSentContains(&transport, "elicitation-accepted");
+    try std.testing.expectEqual(@as(usize, 0), server.pending_requests.count());
+}
+
+test "cancelling a tool blocked on a client round trip ends the wait" {
+    var transport = initTransport(&.{
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"elicit","arguments":{}}}
+        },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}
+        , .after_sent = "elicitation/create" },
+    }, "\"id\":2");
+    defer transport.deinit();
+    var fixture: Fixture = .{ .transport = &transport };
+    var server = Server.init(std.testing.allocator, .{ .name = "dispatch", .version = "1" });
+    defer server.deinit();
+    server.state = .ready;
+    server.client_capabilities = .{ .elicitation = .{ .form = .{} } };
+    try addTool(&server, "elicit", true, &fixture, elicitingTool);
+
+    try server.runWithTransport(std.testing.io, std.testing.allocator, transport.transport());
+
+    try std.testing.expect(!transport.hold_timed_out);
+    try expectSentContains(&transport, "elicitation-cancelled");
+    try std.testing.expectEqual(@as(usize, 0), server.pending_requests.count());
+}
+
+test "EOF while a tool awaits a client round trip reports the closed transport" {
+    var transport = initTransport(&.{
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"elicit","arguments":{}}}
+        },
+    }, "elicitation/create");
+    defer transport.deinit();
+    var fixture: Fixture = .{ .transport = &transport };
+    var server = Server.init(std.testing.allocator, .{ .name = "dispatch", .version = "1" });
+    defer server.deinit();
+    server.state = .ready;
+    server.client_capabilities = .{ .elicitation = .{ .form = .{} } };
+    try addTool(&server, "elicit", true, &fixture, elicitingTool);
+
+    try server.runWithTransport(std.testing.io, std.testing.allocator, transport.transport());
+
+    try std.testing.expect(!transport.hold_timed_out);
+    try expectSentContains(&transport, "elicitation-transport-closed");
+    try std.testing.expectEqual(server_mod.ServerState.stopped, server.state);
+}
+
+test "runtime-state requests wait for the runtime lock and run in blocking sections" {
+    var transport = initTransport(&.{
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"runtime_lock","arguments":{}}}
+        },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"zigars://test/resource"}}
+        , .after_sent = "tool-holds-runtime-lock" },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":4,"method":"ping"}
+        },
+    }, "\"id\":2");
+    defer transport.deinit();
+    var fixture: Fixture = .{ .transport = &transport };
+    var server = Server.init(std.testing.allocator, .{ .name = "dispatch", .version = "1" });
+    defer server.deinit();
+    server.state = .ready;
+    try server.addResource(.{ .uri = "zigars://test/resource", .name = "test resource", .handler = staticResource });
+    try addTool(&server, "runtime_lock", true, &fixture, runtimeLockTool);
+
+    try server.runWithTransport(std.testing.io, std.testing.allocator, transport.transport());
+
+    try std.testing.expect(!transport.hold_timed_out);
+    try expectSentContains(&transport, "resource-served-in-blocking-section");
+    try expectSentContains(&transport, "resource-body");
+}
+
+test "serial dispatch fallback answers requests in order without a worker" {
+    var transport = initTransport(&.{
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cancellable","arguments":{}}}
+        },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":3,"method":"ping"}
+        },
+    }, null);
+    defer transport.deinit();
+    var fixture: Fixture = .{ .transport = &transport };
+    var server = Server.init(std.testing.allocator, .{ .name = "dispatch", .version = "1" });
+    defer server.deinit();
+    server.state = .ready;
+    server.dispatch.serial = true;
+    try addTool(&server, "cancellable", true, &fixture, cancellableTool);
+
+    try server.runWithTransport(std.testing.io, std.testing.allocator, transport.transport());
+
+    // Inline on the loop thread a tool gets no live cancellation token.
+    try expectSentContains(&transport, "no-token");
+    try std.testing.expect(transport.sentIndex("\"id\":2").? < transport.sentIndex("\"id\":3").?);
+    try std.testing.expectEqual(@as(usize, 2), transport.sentCount());
+}
+
+test "dispatcher routing classifies tool barriers and runtime-locked methods" {
+    const dispatch = @import("../../../../../adapters/mcp/server/dispatch.zig");
+    try std.testing.expect(dispatch.isToolBarrier("tools/call"));
+    try std.testing.expect(dispatch.isToolBarrier("shutdown"));
+    try std.testing.expect(!dispatch.isToolBarrier("ping"));
+    for ([_][]const u8{ "resources/read", "tasks/get", "tasks/result", "tasks/list", "tasks/cancel" }) |method| {
+        try std.testing.expect(dispatch.needsRuntimeLock(method));
+    }
+    for ([_][]const u8{ "ping", "tools/list", "resources/list", "prompts/get", "completion/complete", "logging/setLevel" }) |method| {
+        try std.testing.expect(!dispatch.needsRuntimeLock(method));
+    }
+}

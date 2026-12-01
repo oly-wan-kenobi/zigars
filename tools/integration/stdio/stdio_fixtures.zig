@@ -302,6 +302,7 @@ const StdioClient = struct {
         try self.expectTool(tools, "zigars_client_config_generate");
         try self.expectTool(tools, "zigars_smoke_plan");
         try self.expectTool(tools, "zigars_conformance_report");
+        try self.expectPipelinedLiveness();
 
         const resources = try self.request("resources/list", null);
         defer self.allocator.free(resources);
@@ -493,6 +494,38 @@ const StdioClient = struct {
                 const result = parsed.value.object.get("result").?;
                 return jsonStringifyAlloc(self.allocator, result, .{ .whitespace = .minified });
             }
+        }
+    }
+
+    /// Pipelines a cancellable `tools/call` and a `ping` without waiting in
+    /// between, then reads until both answers arrive. The server must answer
+    /// the ping while the tool runs on its worker, or right after it finishes,
+    /// without needing another client frame; the stall this pins would block
+    /// here forever.
+    fn expectPipelinedLiveness(self: *StdioClient) !void {
+        const call_id = self.next_id;
+        const ping_id = self.next_id + 1;
+        self.next_id += 2;
+        self.tool_calls += 1;
+        const frames = try std.fmt.allocPrint(
+            self.allocator,
+            "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"tools/call\",\"params\":{{\"name\":\"zig_build\",\"arguments\":{{}}}}}}\n" ++
+                "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"ping\"}}\n",
+            .{ call_id, ping_id },
+        );
+        defer self.allocator.free(frames);
+        try self.write(frames);
+        var saw_call = false;
+        var saw_ping = false;
+        while (!(saw_call and saw_ping)) {
+            const line = try self.readLine();
+            defer self.allocator.free(line);
+            const parsed = try std.json.parseFromSlice(JsonValue, self.allocator, line, .{});
+            defer parsed.deinit();
+            const id = parsed.value.object.get("id") orelse continue;
+            if (id != .integer) continue;
+            if (id.integer == call_id) saw_call = true;
+            if (id.integer == ping_id) saw_ping = true;
         }
     }
 

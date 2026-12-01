@@ -82,7 +82,7 @@ fn mcpHandler(
             })));
             const started_ns = std.Io.Clock.now(.real, io).nanoseconds;
             if (try mcp_args.validateToolArgs(allocator, spec, args)) |validation_error| {
-                record_call(runtime, spec.name, elapsedMs(io, started_ns), validation_error.is_error, server.active_correlation);
+                record_call(runtime, spec.name, elapsedMs(io, started_ns), validation_error.is_error, server.currentCorrelation());
                 return validation_error;
             }
             // Expose this call's protocol client and cancellation token on the
@@ -105,10 +105,10 @@ fn mcpHandler(
                 runtime.active_cancellation = null;
             };
             const result = handler(runtime, allocator, args) catch |err| {
-                record_call(runtime, spec.name, elapsedMs(io, started_ns), true, server.active_correlation);
+                record_call(runtime, spec.name, elapsedMs(io, started_ns), true, server.currentCorrelation());
                 return err;
             };
-            record_call(runtime, spec.name, elapsedMs(io, started_ns), result.is_error, server.active_correlation);
+            record_call(runtime, spec.name, elapsedMs(io, started_ns), result.is_error, server.currentCorrelation());
             return result;
         }
     }.call;

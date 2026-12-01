@@ -56,6 +56,16 @@ pub const RequestId = struct {
         };
     }
 
+    /// Compares ids without conflating integer and string forms; two absent ids match.
+    pub fn eql(self: RequestId, other: RequestId) bool {
+        if (self.kind != other.kind) return false;
+        return switch (self.kind) {
+            .integer => self.integer == other.integer,
+            .string => std.mem.eql(u8, self.string, other.string),
+            .absent => true,
+        };
+    }
+
     /// Stable type label used in JSON metadata.
     pub fn typeName(self: RequestId) []const u8 {
         return switch (self.kind) {
@@ -201,7 +211,9 @@ pub const Context = struct {
 
 /// Monotonic process-local correlation generator.
 pub const Generator = struct {
-    next_sequence: u64 = 0,
+    /// Atomic because the stdio dispatcher and a tool worker thread both mint
+    /// correlations; each caller gets a distinct sequence.
+    next_sequence: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
 
     /// Returns a new correlation context. Ids are process-local and not persisted,
     /// so they correlate logs within one server run only and are not stable across
@@ -209,9 +221,9 @@ pub const Generator = struct {
     pub fn next(self: *Generator, request_id: RequestId, mcp_method: []const u8, tool_name: ?[]const u8) Context {
         // Wrapping add, then skip 0: sequence 0 would render as all-zero ids that
         // read like "uninitialized", so it stays reserved even after wraparound.
-        self.next_sequence +%= 1;
-        if (self.next_sequence == 0) self.next_sequence = 1;
-        return Context.init(self.next_sequence, request_id, mcp_method, tool_name);
+        var sequence = self.next_sequence.fetchAdd(1, .monotonic) +% 1;
+        if (sequence == 0) sequence = self.next_sequence.fetchAdd(1, .monotonic) +% 1;
+        return Context.init(sequence, request_id, mcp_method, tool_name);
     }
 };
 
@@ -326,4 +338,25 @@ test "correlation model generates tool call ids and MCP result metadata" {
     const id = correlation.get("mcp_request_id").?.object;
     try std.testing.expectEqualStrings("integer", id.get("type").?.string);
     try std.testing.expectEqualStrings("7", id.get("value").?.string);
+}
+
+test "correlation generator hands out distinct sequences across threads and ids compare by kind" {
+    var generator: Generator = .{};
+    const Minter = struct {
+        fn run(target: *Generator) void {
+            for (0..1000) |_| _ = target.next(RequestId.absent(), "ping", null);
+        }
+    };
+    var threads: [2]std.Thread = undefined;
+    for (&threads) |*thread| thread.* = try std.Thread.spawn(.{}, Minter.run, .{&generator});
+    for (threads) |thread| thread.join();
+    // Every mint advanced the shared counter exactly once.
+    try std.testing.expectEqual(@as(u64, 2000), generator.next_sequence.load(.monotonic));
+    const next = generator.next(RequestId.absent(), "ping", null);
+    try std.testing.expectEqualStrings("zigars-tc-000000002001", next.toolCallId());
+
+    try std.testing.expect(RequestId.from(.{ .integer = 3 }).eql(RequestId.from(.{ .integer = 3 })));
+    try std.testing.expect(!RequestId.from(.{ .integer = 3 }).eql(RequestId.from(.{ .string = "3" })));
+    try std.testing.expect(RequestId.from(.{ .string = "a" }).eql(RequestId.from(.{ .string = "a" })));
+    try std.testing.expect(RequestId.absent().eql(RequestId.absent()));
 }

@@ -203,10 +203,14 @@ pub const CancellationEvent = struct {
 };
 
 /// Process-local observability state with bounded rings and saturating totals.
-/// Zero-initializable; all fields have sensible defaults.  Not thread-safe by
-/// itself; callers that mutate state from multiple threads must add their own
-/// synchronization (the MCP adapter does this via the recorder port).
+/// Zero-initializable; all fields have sensible defaults. Every `record*`
+/// method serializes on an internal spin lock because the MCP dispatcher, a
+/// tool worker thread, and ZLS reader threads record concurrently; the critical
+/// sections are a few fixed-size stores, so a spin lock is cheaper than a
+/// futex. Readers that need a consistent view take `snapshot()`.
 pub const State = struct {
+    /// Guards every field below for writers and `snapshot()`.
+    mutex: std.atomic.Mutex = .unlocked,
     tool_stats: [max_tool_stats]ToolStats = [_]ToolStats{.{}} ** max_tool_stats,
     method_stats: [max_method_stats]MethodStats = [_]MethodStats{.{}} ** max_method_stats,
     tool_call_correlations: [max_tool_call_correlations]ToolCallCorrelation = [_]ToolCallCorrelation{.{}} ** max_tool_call_correlations,
@@ -247,6 +251,26 @@ pub const State = struct {
     cancellation_completed: u64 = 0,
     cancellation_uncancellable: u64 = 0,
 
+    /// Acquires the internal writer lock.
+    fn lock(self: *State) void {
+        while (!self.mutex.tryLock()) std.atomic.spinLoopHint();
+    }
+
+    /// Releases the internal writer lock.
+    fn unlock(self: *State) void {
+        self.mutex.unlock();
+    }
+
+    /// Returns a consistent by-value copy taken under the writer lock. The copy
+    /// carries an unlocked mutex so it can be inspected or recorded into freely.
+    pub fn snapshot(self: *State) State {
+        self.lock();
+        var copy = self.*;
+        self.unlock();
+        copy.mutex = .unlocked;
+        return copy;
+    }
+
     /// Records per-tool latency and error counters, dropping new names after capacity.
     pub fn recordToolCall(self: *State, name: []const u8, latency_ms: u64, is_error: bool) void {
         self.recordToolCallWithCorrelation(name, latency_ms, is_error, null);
@@ -254,6 +278,8 @@ pub const State = struct {
 
     /// Records per-tool counters plus optional bounded request correlation.
     pub fn recordToolCallWithCorrelation(self: *State, name: []const u8, latency_ms: u64, is_error: bool, correlation: ?ToolCallCorrelationInput) void {
+        self.lock();
+        defer self.unlock();
         // Keep this logic centralized so callers observe one consistent behavior path.
         self.total_tool_calls += 1;
         if (is_error) self.total_tool_errors += 1;
@@ -275,6 +301,8 @@ pub const State = struct {
 
     /// Records per-MCP-method request latency and error counters.
     pub fn recordMcpRequest(self: *State, method: []const u8, latency_ms: u64, is_error: bool) void {
+        self.lock();
+        defer self.unlock();
         // Keep this logic centralized so callers observe one consistent behavior path.
         self.total_mcp_requests += 1;
         if (is_error) self.total_mcp_request_errors += 1;
@@ -331,6 +359,8 @@ pub const State = struct {
 
     /// Appends a backend probe result to the bounded ring.
     pub fn recordBackendProbe(self: *State, name: []const u8, ok: bool, status: []const u8, resolution: []const u8) void {
+        self.lock();
+        defer self.unlock();
         // Keep this logic centralized so callers observe one consistent behavior path.
         const sequence = self.backend_event_count + 1;
         const index = ringIndex(sequence, max_backend_events);
@@ -346,6 +376,8 @@ pub const State = struct {
 
     /// Appends a command event and accumulates non-negative duration.
     pub fn recordCommand(self: *State, title: []const u8, argv: []const []const u8, duration_ms: i64, ok: bool, error_name: ?[]const u8) void {
+        self.lock();
+        defer self.unlock();
         // Keep this logic centralized so callers observe one consistent behavior path.
         const sequence = self.command_event_count + 1;
         const index = ringIndex(sequence, max_command_events);
@@ -365,6 +397,8 @@ pub const State = struct {
 
     /// Records one monotonic startup phase timing.
     pub fn recordStartupPhase(self: *State, name: []const u8, start_ms: u64, duration_ms: u64) void {
+        self.lock();
+        defer self.unlock();
         // Keep this logic centralized so callers observe one consistent behavior path.
         const sequence = self.startup_phase_count + 1;
         const index = ringIndex(sequence, max_startup_phases);
@@ -379,6 +413,8 @@ pub const State = struct {
 
     /// Records audit mode once bootstrap successfully enables the writer.
     pub fn recordAuditEnabled(self: *State, mode: []const u8, path: []const u8) void {
+        self.lock();
+        defer self.unlock();
         self.audit_enabled = true;
         self.audit_mode = mode;
         self.audit_path = path;
@@ -386,21 +422,29 @@ pub const State = struct {
 
     /// Records one successful audit append.
     pub fn recordAuditWriteOk(self: *State) void {
+        self.lock();
+        defer self.unlock();
         self.audit_records_written +|= 1;
     }
 
     /// Records one failed audit append without affecting JSON-RPC stdout.
     /// The most recent error name is retained; earlier failures are overwritten.
     pub fn recordAuditWriteError(self: *State, err_name: []const u8) void {
+        self.lock();
+        defer self.unlock();
         self.audit_write_errors +|= 1;
         self.audit_last_error = err_name;
     }
 
     /// Records an inbound cancellation notification outcome.
-    /// `status` is one of: "unknown", "completed", "completed_late",
-    /// "uncancellable", "not_cancellable".  Unrecognised values only increment
-    /// `cancellation_requested`; the named counters are unaffected.
+    /// `status` is one of: "requested_active" (flipped the running tool's
+    /// token), "requested_queued" (dropped a queued tool call), "unknown",
+    /// "completed", "completed_late", "uncancellable", "not_cancellable", or
+    /// "malformed". Values without a named counter below only increment
+    /// `cancellation_requested`.
     pub fn recordCancellation(self: *State, status: []const u8, request_id_type: []const u8, request_id_value: ?[]const u8, method: ?[]const u8) void {
+        self.lock();
+        defer self.unlock();
         // Keep this logic centralized so callers observe one consistent behavior path.
         self.cancellation_requested +|= 1;
         if (std.mem.eql(u8, status, "unknown")) self.cancellation_unknown +|= 1;
@@ -436,6 +480,8 @@ pub const State = struct {
     /// Deduplication keeps the timeline readable when the LSP client emits
     /// repeated status notifications for the same state (e.g. keep-alive pings).
     pub fn recordZlsStatus(self: *State, status: []const u8, failure: ?[]const u8, restart_attempts: u64) void {
+        self.lock();
+        defer self.unlock();
         if (self.zls_event_count > 0) {
             // Compare against the most-recently written ring slot, not sequence 1,
             // so the dedup check works correctly when the ring has wrapped.

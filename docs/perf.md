@@ -37,8 +37,14 @@ request ports. Unknown, already-completed, malformed, or non-cancellable targets
 are counted in runtime metrics instead of creating a second request identity
 system.
 
-The server still dispatches tools sequentially. Cancellation support is
-cooperative and does not imply broad concurrent tool execution.
+The server still runs one tool call at a time. Over stdio, a cancellable tool
+(one that runs a subprocess or backend) runs on a worker thread: further
+`tools/call` requests queue in arrival order and start as soon as it finishes,
+while `ping`, list requests, `resources/read`, `tasks/*`, and
+`notifications/cancelled` are answered meanwhile. A cancel for a call that is
+still queued drops it without a response. See "Request Concurrency" in
+`docs/architecture.md`. Cancellation support is cooperative and does not imply
+concurrent tool execution.
 
 ## Startup And Latency Metrics
 

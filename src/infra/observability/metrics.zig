@@ -36,7 +36,7 @@ pub const Reader = struct {
     /// partially allocated slices via errdefer chains in order.
     fn snapshot(ptr: *anyopaque, allocator: std.mem.Allocator) ports.PortError!ports.ObservabilitySnapshot {
         const self: *Self = @ptrCast(@alignCast(ptr));
-        const state = self.state.*;
+        const state = self.state.snapshot();
 
         // Copy fixed metric slots and ring buffers into caller-owned slices so
         // the port result is stable after the state changes.

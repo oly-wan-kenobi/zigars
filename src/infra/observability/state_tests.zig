@@ -203,3 +203,35 @@ test "retention metrics report capacity drops and truncated identifiers" {
     try std.testing.expectEqual(@as(i64, 1), retention.object.get("dropped_tool_stat_observations").?.integer);
     try std.testing.expectEqual(@as(i64, 1), retention.object.get("truncated_cancellation_methods").?.integer);
 }
+
+test "concurrent recorders keep exact totals and snapshots are consistent copies" {
+    var state = observability.State{};
+    const Recorder = struct {
+        fn run(target: *observability.State, index: usize) void {
+            var method_buf: [32]u8 = undefined;
+            const method = std.fmt.bufPrint(&method_buf, "method/{d}", .{index % 3}) catch unreachable;
+            for (0..500) |_| {
+                // The method names live on this stack frame; the slot copies them.
+                target.recordMcpRequest(method, 1, false);
+                target.recordCancellation("requested_active", "integer", "7", "tools/call");
+                target.recordToolCall("static_tool", 2, false);
+            }
+        }
+    };
+    var threads: [4]std.Thread = undefined;
+    for (&threads, 0..) |*thread, index| thread.* = try std.Thread.spawn(.{}, Recorder.run, .{ &state, index });
+    for (threads) |thread| thread.join();
+
+    const snapshot = state.snapshot();
+    try std.testing.expectEqual(@as(u64, 2000), snapshot.total_mcp_requests);
+    try std.testing.expectEqual(@as(u64, 2000), snapshot.total_tool_calls);
+    try std.testing.expectEqual(@as(u64, 2000), snapshot.cancellation_requested);
+    try std.testing.expectEqual(@as(usize, 3), snapshot.method_stat_count);
+    var method_calls: u64 = 0;
+    for (snapshot.method_stats[0..snapshot.method_stat_count]) |stat| method_calls += stat.calls;
+    try std.testing.expectEqual(@as(u64, 2000), method_calls);
+    // The copy carries an unlocked mutex, so it can be recorded into directly.
+    var copy = snapshot;
+    copy.recordAuditWriteOk();
+    try std.testing.expectEqual(@as(u64, 1), copy.audit_records_written);
+}
