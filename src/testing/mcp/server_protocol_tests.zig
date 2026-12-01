@@ -284,6 +284,43 @@ test "client protocol request returns unsupported and transport timeout metadata
     try std.testing.expectEqual(@as(usize, 0), server.pending_requests.count());
 }
 
+test "a transport without a server-to-client channel reports elicitation unsupported" {
+    const allocator = std.testing.allocator;
+    var server = Server.init(allocator, .{ .name = "protocol", .version = "1" });
+    defer server.deinit();
+    server.state = .ready;
+    server.client_capabilities = .{ .elicitation = .{ .form = .{} } };
+    server.transport_name = "http";
+    const messages = [_][]const u8{};
+    var transport = ScriptTransport{ .messages = &messages };
+    defer transport.deinit(allocator);
+    server.transport = transport.transport();
+    try std.testing.expect(!server.supportsElicitation());
+
+    var params = std.json.ObjectMap.empty;
+    try params.put(allocator, "message", .{ .string = "Apply?" });
+    defer params.deinit(allocator);
+    const response = try server.requestClientProtocol(std.testing.io, allocator, .{
+        .feature = .elicitation,
+        .method = "elicitation/create",
+        .params = .{ .object = params },
+    });
+    try std.testing.expect(!response.supported);
+    try std.testing.expect(!response.used);
+    try std.testing.expectEqual(app_ports.ProtocolResponseStatus.unsupported, response.status);
+    try std.testing.expect(std.mem.indexOf(u8, response.unavailable_reason, "no stream for server-to-client requests") != null);
+
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const fallback = try server.tryElicitationCreate(std.testing.io, arena.allocator(), .{ .object = params });
+    try std.testing.expectEqualStrings("protocol_helper_fallback", fallback.object.get("kind").?.string);
+    try std.testing.expect(std.mem.indexOf(u8, fallback.object.get("resolution").?.string, "no stream for server-to-client requests") != null);
+
+    // Nothing was written and nothing waits for a reply.
+    try std.testing.expectEqual(@as(usize, 0), transport.sent.items.len);
+    try std.testing.expectEqual(@as(usize, 0), server.pending_requests.count());
+}
+
 test "declared sampling and roots never trigger sampling/createMessage or roots/list" {
     const allocator = std.testing.allocator;
     var server = Server.init(allocator, .{ .name = "deprecated", .version = "1" });

@@ -191,9 +191,12 @@ argument, workspace guard, generated/vendor policy, and stale-preimage checks
 remain mandatory. Clients without elicitation support keep the older
 apply-gated behavior.
 
-- A 2025-era session that declared `elicitation` in `initialize` receives an
-  `elicitation/create` request; only an accept writes, and a decline, cancel,
-  malformed answer, or timeout leaves the files untouched.
+- A 2025-era stdio session that declared `elicitation` in `initialize`
+  receives an `elicitation/create` request; only an accept writes, and a
+  decline, cancel, malformed answer, or timeout leaves the files untouched.
+  A 2025-era HTTP session never does: the HTTP transport has no stream for
+  server-to-client requests, so it takes the apply-gated path whatever the
+  session declared.
 - A 2026-07-28 request that declares form elicitation in
   `_meta["io.modelcontextprotocol/clientCapabilities"]` (`"elicitation": {}`
   or `{"form": {}}`) gets, instead of the tool result,

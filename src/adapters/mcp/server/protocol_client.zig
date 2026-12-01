@@ -8,7 +8,9 @@
 //! `inputResponses`, or makes the call end with an `InputRequiredResult`
 //! (status `input_required`); one that names no `input_key`, or whose feature
 //! the request did not declare, reports `unsupported` and the tool takes its
-//! deterministic fallback.
+//! deterministic fallback. A handshake-era request over a transport with no
+//! server-to-client channel (the HTTP transport) reports `unsupported` too,
+//! even when the session declared the feature.
 //!
 //! Elicitation (`elicitation/create`) is the only helper. zigars never sends
 //! `sampling/createMessage` or `roots/list`: both features are deprecated in
@@ -68,12 +70,22 @@ pub fn classifyElicitationResponse(response: ?std.json.Value) ResponseStatus {
     return .malformed;
 }
 
-/// Returns whether the initialized client advertised elicitation support
-/// (always false for a modern request; see the module comment).
+/// Returns whether the initialized client advertised elicitation support and
+/// the active transport can carry the request to it. Always false for a
+/// modern request (see the module comment) and on a transport that delivers
+/// no messages between replies (`Server.deliversNotifications`): the HTTP
+/// transport answers each POST with one JSON body and drops server-to-client
+/// requests, so waiting for an `elicitation/create` reply there could only
+/// time out.
 pub fn supportsElicitation(server: anytype) bool {
     if (server.requestEra() == .modern) return false;
+    if (!server.deliversNotifications()) return false;
     return server.client_capabilities != null and server.client_capabilities.?.elicitation != null;
 }
+
+/// Why a helper is unavailable on a transport without a server-to-client
+/// channel.
+pub const no_stream_unsupported_reason = "the active transport answers each request with one JSON body and has no stream for server-to-client requests; continue with the deterministic fallback";
 
 /// Why a helper is unavailable to a modern request that cannot carry it as
 /// an input request.
@@ -110,7 +122,7 @@ pub fn requestClientProtocol(server: anytype, io: std.Io, allocator: std.mem.All
             .supported = false,
             .used = false,
             .status = .unsupported,
-            .unavailable_reason = unsupportedProtocolReason(request.feature),
+            .unavailable_reason = if (server.deliversNotifications()) unsupportedProtocolReason(request.feature) else no_stream_unsupported_reason,
         };
     }
     if (server.transport == null) {
@@ -399,6 +411,7 @@ fn fallbackValue(allocator: std.mem.Allocator, feature: []const u8, method: []co
 /// `resolution` of a helper fallback for the request running now.
 fn fallbackResolution(server: anytype) []const u8 {
     if (server.requestEra() == .modern) return modern_unsupported_reason;
+    if (!server.deliversNotifications()) return no_stream_unsupported_reason;
     return "Client did not advertise this optional MCP capability; continue with deterministic zigars arguments and structured tool results.";
 }
 

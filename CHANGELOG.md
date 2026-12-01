@@ -191,10 +191,13 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   `resources/subscribe` covers `zigars://jobs`, `zigars://run/events`, and
   `zigars://metrics`. The HTTP transport, which has no SSE stream, advertises
   neither.
-- `zigars_patch_session_apply` asks a 2025-era client that declared
+- `zigars_patch_session_apply` asks a 2025-era stdio client that declared
   elicitation to confirm: the confirmation request was built but never
   reached the client, because the editing context did not carry the
-  protocol client.
+  protocol client. Over HTTP, which has no stream for server-to-client
+  requests, elicitation counts as unsupported whatever the session declared,
+  so an `apply=true` call takes the apply-gated path instead of failing
+  closed on an `elicitation/create` that could never be delivered.
 - Vendor data lives in `_meta`; patch-session elicitations use form mode;
   `serverInfo` carries an icon; the `initialize` instructions cover first
   calls, profiles, tool search, apply gating, evidence labels, and supported

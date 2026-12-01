@@ -467,8 +467,9 @@ of an `input_required` result that the client answers by retrying with
 [agent-clients.md](agent-clients.md)); accepted responses still must pass the existing
 `apply=true`, workspace, generated/vendor, and stale-preimage checks. Declined,
 cancelled, malformed, or timed-out elicitation responses block the write.
-Clients without elicitation support continue to use the existing apply-gated
-path. zigars never sends `sampling/createMessage` or `roots/list`: both are
+Clients without elicitation support, and 2025-era HTTP sessions (the HTTP
+transport cannot carry server-to-client requests), continue to use the
+existing apply-gated path. zigars never sends `sampling/createMessage` or `roots/list`: both are
 deprecated in MCP 2026-07-28, `zigars_failure_fusion` returns deterministic
 failure evidence only, and the workspace comes from `--workspace` and tool
 arguments (`zigars_roots_sync` takes roots as its `roots` argument).

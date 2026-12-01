@@ -161,7 +161,8 @@ edits that need stable preimage hashes before applying. Apply with
 `expected_preimages`; stale files or generated/vendor paths block the write.
 When the active MCP client advertises protocol elicitation, an applied patch
 session requests confirmation: an `elicitation/create` request for a
-2025-era session, or an `input_required` result whose `confirm_apply` input
+2025-era stdio session (HTTP sessions cannot carry it and keep the
+apply-gated path), or an `input_required` result whose `confirm_apply` input
 the 2026-07-28 client answers by retrying the call with `inputResponses` and
 the returned `requestState`. Declined, cancelled, malformed, or timed-out
 answers block the write. Clients without elicitation support keep the same

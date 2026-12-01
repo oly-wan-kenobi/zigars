@@ -271,3 +271,45 @@ test "a 2025-era session ignores inputResponses and requestState" {
     try std.testing.expectEqualStrings("status:unsupported", toolText(reply));
     try std.testing.expectEqual(@as(usize, 0), h.effects.applied);
 }
+
+test "a 2025-era HTTP session that declares elicitation takes the fallback" {
+    const initialize_with_elicitation =
+        \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"elicitation":{"form":{}}},"clientInfo":{"name":"t","version":"1"}}}
+    ;
+    const call_apply = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"apply\",\"arguments\":{}}}";
+
+    // Over stdio the declared feature is used: elicitation/create goes out
+    // and, with no reply before the transport closes, the call reports timeout.
+    {
+        var h: Harness = undefined;
+        try h.init();
+        defer h.deinit();
+        const init_reply = try h.exchange(initialize_with_elicitation);
+        init_reply.deinit();
+        try h.server.handleMessage(std.testing.io, std.testing.allocator, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+        const before = h.capture.count;
+        const reply = try h.exchange(call_apply);
+        defer reply.deinit();
+        try std.testing.expectEqualStrings("status:timeout", toolText(reply));
+        try std.testing.expectEqual(before + 2, h.capture.count);
+    }
+
+    // The HTTP transport answers each POST with one JSON body and drops
+    // server-to-client requests, so the same session gets the deterministic
+    // fallback at once: no elicitation/create is written and nothing waits.
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.server.transport_name = "http";
+    const init_reply = try h.exchange(initialize_with_elicitation);
+    init_reply.deinit();
+    try h.server.handleMessage(std.testing.io, std.testing.allocator, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+    try std.testing.expect(h.server.client_capabilities.?.elicitation != null);
+    const before = h.capture.count;
+    const reply = try h.exchange(call_apply);
+    defer reply.deinit();
+    try std.testing.expectEqualStrings("status:unsupported", toolText(reply));
+    try std.testing.expectEqual(before + 1, h.capture.count);
+    try std.testing.expectEqual(@as(usize, 0), h.server.pending_requests.count());
+    try std.testing.expectEqual(@as(usize, 0), h.effects.applied);
+}
