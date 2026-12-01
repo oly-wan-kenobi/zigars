@@ -249,7 +249,7 @@ test "real handler results conform to every declared outputSchema" {
 
     for (cases, bound_handlers) |case, handler| {
         const spec = manifest.entryFor(case.id).meta;
-        // Mirror `Server.handleToolsCall`: each call gets a fresh arena that is
+        // Mirror `handleToolsCall` (server/tool_call.zig): each call gets a fresh arena that is
         // released after the response is serialized. Runtime-owned state (the
         // App caches) still uses the leak-checking testing allocator.
         var call_arena = std.heap.ArenaAllocator.init(allocator);

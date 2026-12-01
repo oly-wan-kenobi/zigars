@@ -24,7 +24,11 @@ MCP adapter boundary:
   zigars imports protocol types, JSON-RPC helpers, content/resource/prompt types,
   and transport primitives from the vendored `mcp` module, but zigars owns
   server-side request routing and the result-lifetime boundary for
-  `tools/call`, `resources/read`, and `prompts/get`.
+  `tools/call`, `resources/read`, and `prompts/get`. `server.zig` keeps the
+  `Server` state, registration, routing, and outbound sends; method handlers
+  live under `src/adapters/mcp/server/` (`lifecycle.zig`,
+  `registry_requests.zig`, `tool_call.zig`, `cancellation_notice.zig`, and the
+  protocol extensions next to them).
 - `src/adapters/mcp/protocol/` is the vendored `mcp` module: the subset of
   `mcp.zig` 0.0.5 that zigars uses (MIT; see `NOTICE.md`). `build.zig` wires it
   as the named module `mcp`, so adapter code keeps `@import("mcp")`; it is a
@@ -293,7 +297,7 @@ add `ttlMs`/`cacheScope`. The stdio dispatcher starts a modern `tools/call` on
 the tool worker without a handshake. 2026-07-28 carries no server-to-client
 requests, so a protocol helper called during a modern `tools/call`
 (`server/mrtr.zig`) answers from the retry's verified `inputResponses`, or
-leaves a pending input request that `handleToolsCall` sends as an
+leaves a pending input request that `handleToolsCall` (`server/tool_call.zig`) sends as an
 `InputRequiredResult` in place of the tool result. The call's `requestState`
 (HMAC-SHA256 under a per-process random key, binding method, tool name, the
 tool's salient arguments, and an expiry) is checked before the tool runs, so

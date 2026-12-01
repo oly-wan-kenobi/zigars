@@ -59,8 +59,8 @@ pub const line_budgets = [_]LineBudget{
     },
     .{
         .path = "src/adapters/mcp/server.zig",
-        .max_lines = 1680,
-        .reason = "first-party MCP adapter is over the preferred audit size and should split remaining routing or lifecycle helpers next",
+        .max_lines = 830,
+        .reason = "first-party MCP adapter keeps Server state, registration, routing, and outbound sends; method handlers belong in focused server/ modules",
     },
     .{
         .path = "src/testing/mcp/server_tests.zig",
@@ -542,6 +542,7 @@ pub const tool_error_contract_tokens = [_]ToolErrorContractToken{
 /// MCP resource and prompt files covered by the expected-error contract.
 pub const resource_error_contract_paths = [_][]const u8{
     "src/adapters/mcp/server.zig",
+    "src/adapters/mcp/server/registry_requests.zig",
     "src/adapters/mcp/resources.zig",
 };
 
