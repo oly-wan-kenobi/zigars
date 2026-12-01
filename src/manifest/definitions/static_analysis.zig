@@ -133,17 +133,23 @@ pub const zig_file_owner = tool(.{
     .plan = .{ .pure_analysis = "Static workspace analysis; reads project files and returns deterministic guidance without executing backends." },
     .static_analysis_tier = .advisory_orientation,
 });
-/// Heuristically discover Zig test declarations and runnable test commands.
+/// Engine selector for `zig_test_discover`. It has no fixed default: an
+/// omitted engine follows the arguments (file -> ast, otherwise heuristic).
+const test_discover_engine_hint = fieldHint("engine", .{ .description = "Test discovery engine: \"heuristic\" scans every workspace Zig file for test declarations and returns a test map (names, likely symbols, test files, and commands); \"ast\" parses one file with std.zig.Ast. When omitted: ast if file is set, otherwise heuristic.", .enum_values = &.{ "heuristic", "ast" } });
+/// Discover Zig tests: a workspace test map, or one file's parser-backed test declarations.
 pub const zig_test_discover = tool(.{
-    .description = "Heuristically discover Zig test declarations and runnable test commands.",
-    .input_schema = schema(&.{.{ "limit", "integer", false }}),
+    .description = "Discover Zig test declarations and runnable test commands. engine=heuristic maps every workspace test declaration to its file, name, likely symbols, and zig test command; engine=ast returns parser-backed test declarations for one file. An omitted engine follows the arguments: file selects ast, otherwise heuristic.",
+    .input_schema = schemaWithHints(&.{ .{ "engine", "string", false }, .{ "file", "string", false }, .{ "limit", "integer", false } }, &.{
+        test_discover_engine_hint,
+        fieldHint("file", .{ .description = "engine=ast: workspace-relative Zig file whose test declarations to parse.", .path_kind = "input_file" }),
+        fieldHint("limit", .{ .description = "engine=heuristic: maximum number of test declarations to return.", .default_int = 500, .minimum = 1 }),
+    }),
     .read_only = true,
     .group = .static_analysis,
-    .plan = .{ .pure_analysis = "Static workspace analysis; reads project files and returns deterministic guidance without executing backends." },
+    .risk = .{ .executes_backend = true },
+    .plan = .{ .dynamic_command = "Static workspace analysis; engine=heuristic reads project files without executing backends. engine=ast is parser-backed source analysis of one file with std.zig.Ast." ++ types.parser_toolchain_plan_note },
     .static_analysis_tier = .advisory_orientation,
 });
-/// Return parser-backed Zig test declarations for one source file.
-pub const zig_ast_tests = tool(.{ .description = "Return parser-backed Zig test declarations for a Zig file using std.zig.Ast.", .input_schema = schema(&.{.{ "file", "string", true }}), .read_only = true, .group = .static_analysis, .risk = .{ .executes_backend = true }, .plan = .{ .dynamic_command = parser_file_plan }, .static_analysis_tier = .parser_backed });
 /// Resolve requested test filters to actual declared Zig test names.
 pub const zig_test_name_resolve = tool(.{
     .description = "Resolve requested test filters to actual declared Zig test names, files, commands, duplicate-name flags, confidence, and limitations.",
@@ -355,15 +361,6 @@ pub const zig_package_cache_doctor = tool(.{
     .group = .static_analysis,
     .risk = .{ .executes_backend = true },
     .plan = .{ .dynamic_command = "Backend-backed workflow whose exact argv depends on runtime arguments, workspace state, or configured helper paths." },
-    .static_analysis_tier = .advisory_orientation,
-});
-/// Build a deterministic map of Zig test declarations, files, likely symbols, and test commands.
-pub const zig_test_map = tool(.{
-    .description = "Build a deterministic map of Zig test declarations, files, likely symbols, and test commands.",
-    .input_schema = schema(&.{.{ "limit", "integer", false }}),
-    .read_only = true,
-    .group = .static_analysis,
-    .plan = .{ .pure_analysis = "Static workspace analysis; reads project files and returns deterministic guidance without executing backends." },
     .static_analysis_tier = .advisory_orientation,
 });
 /// Recommend focused Zig test commands for changed files or symbols.

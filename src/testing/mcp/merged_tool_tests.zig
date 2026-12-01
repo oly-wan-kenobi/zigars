@@ -109,6 +109,24 @@ const cases = [_]Case{
     .{ .id = .zig_imports, .args = "{\"mode\":\"tree\"}", .expect_error = true, .checks = &.{
         .{ "field", "mode" },
     } },
+    .{ .id = .zig_test_discover, .args = "{}", .checks = &.{
+        .{ "kind", "zig_test_discover" },
+        .{ "engine", "heuristic" },
+        .{ "capability_tier", "advisory_orientation" },
+        .{ "analysis_kind", "heuristic_test_declaration_scan" },
+    } },
+    .{ .id = .zig_test_discover, .args = "{\"file\":\"src/root.zig\"}", .checks = &.{
+        .{ "kind", "zig_test_discover" },
+        .{ "engine", "ast" },
+        .{ "capability_tier", "parser_backed" },
+        .{ "tests.0.name", "add works" },
+    } },
+    .{ .id = .zig_test_discover, .args = "{\"engine\":\"ast\"}", .expect_error = true, .checks = &.{
+        .{ "field", "file" },
+    } },
+    .{ .id = .zig_test_discover, .args = "{\"engine\":\"zls\"}", .expect_error = true, .checks = &.{
+        .{ "field", "engine" },
+    } },
 };
 
 const bound_handlers = blk: {
@@ -163,6 +181,7 @@ test "merged tool selector arguments are advertised enums" {
         .{ .zig_api_check, "mode", "baseline" },
         .{ .zig_decl_summary, "engine", "ast" },
         .{ .zig_imports, "mode", null },
+        .{ .zig_test_discover, "engine", null },
     };
     for (selectors) |selector| {
         const meta = manifest.entryFor(selector[0]).meta;

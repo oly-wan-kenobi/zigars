@@ -76,7 +76,7 @@ changes in Zig workspaces. Source writes require explicit `apply=true`.
 | Formatting and edits | `zig_format`, `zig_format_check`, `zig_patch_preview`, `zig_move_decl`, `zig_extract_decl`, `zig_rename` | Preview-first; source writes require `apply=true`. |
 | ZLS intelligence | `zig_diagnostics`, `zig_hover`, `zig_definition`, `zig_references`, `zig_completion`, `zig_document_symbols` | Requires a compatible `zls` for live LSP-backed results. |
 | Docs lookup | `zig_builtin_doc`, `zig_std_search`, `zig_std_item`, `zig_lang_ref_search` | Uses installed source/docs and curated fallback data. |
-| Static analysis | `zig_imports`, `zig_decl_summary`, `zig_allocations`, `zig_test_map`, `zig_static_fusion` | Results include confidence, limitations, and verification guidance. |
+| Static analysis | `zig_imports`, `zig_decl_summary`, `zig_allocations`, `zig_test_discover`, `zig_static_fusion` | Results include confidence, limitations, and verification guidance. |
 | Optional lint backends | `zig_zlint`, `zig_zwanzig`, `zig_lint_gate`, `zig_lint_fix_plan` | ZLint and zwanzig are optional. Missing backends return structured errors. |
 | Profiling and performance | `zig_profile_plan`, `zig_flamegraph`, `zig_coverage_run`, `zig_bench_run`, `zig_perf_budget_check` | Command-running tools are apply-gated and preserve backend provenance. |
 | Runtime diagnostics | `zig_debug_plan`, `zig_lldb_backtrace`, `zig_valgrind_memcheck`, `zig_fuzz_plan`, `zig_binary_size` | Uses explicit local backend paths when needed. |

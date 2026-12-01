@@ -583,9 +583,8 @@ optional-backend support is claimed only from a release evidence artifact.
   the public API), `zig_allocations`,
   `zig_error_sets`, `zig_dead_decl_candidates`,
   `zig_build_graph`, `zig_build_targets`, `zig_build_options`,
-  `zig_file_owner`, `zig_test_discover`,
-  `zig_ast_tests`,
-  `zig_test_map`, `zig_test_select`,
+  `zig_file_owner`, `zig_test_discover` (`engine`: `heuristic` workspace test
+  map or `ast` for one file), `zig_test_select`,
   `zig_changed_files_plan`, `zig_dependency_inspect`, `zig_zon_dep_sync`,
   `zig_target_matrix_plan`, `zig_test_failure_triage`,
   `zig_package_cache_doctor`,

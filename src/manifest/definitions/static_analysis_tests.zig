@@ -13,7 +13,6 @@ const zig_build_targets = subject.zig_build_targets;
 const zig_build_options = subject.zig_build_options;
 const zig_file_owner = subject.zig_file_owner;
 const zig_test_discover = subject.zig_test_discover;
-const zig_ast_tests = subject.zig_ast_tests;
 const zig_test_name_resolve = subject.zig_test_name_resolve;
 const zig_test_fixture_inventory = subject.zig_test_fixture_inventory;
 const zig_safety_site_catalog = subject.zig_safety_site_catalog;
@@ -27,7 +26,6 @@ const zig_dependency_inspect = subject.zig_dependency_inspect;
 const zig_target_matrix_plan = subject.zig_target_matrix_plan;
 const zig_test_failure_triage = subject.zig_test_failure_triage;
 const zig_package_cache_doctor = subject.zig_package_cache_doctor;
-const zig_test_map = subject.zig_test_map;
 const zig_test_select = subject.zig_test_select;
 
 test "static analysis definitions expose import graph metadata" {

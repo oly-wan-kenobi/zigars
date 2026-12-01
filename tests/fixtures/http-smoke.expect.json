@@ -1304,8 +1304,15 @@
     "analysis_kind": "heuristic_import_symbol_test_scan"
   },
   "test_map_paths": {
-    "kind": "zig_test_map",
+    "kind": "zig_test_discover",
+    "engine": "heuristic",
     "analysis_kind": "heuristic_test_declaration_scan"
+  },
+  "test_discover_ast_paths": {
+    "kind": "zig_test_discover",
+    "engine": "ast",
+    "capability_tier": "parser_backed",
+    "parse_status": "ok"
   },
   "test_select_paths": {
     "kind": "zig_test_select",

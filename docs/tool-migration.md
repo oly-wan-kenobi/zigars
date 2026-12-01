@@ -31,6 +31,8 @@ validates its selector argument and rejects unknown values with an
 | `zig_import_graph` `{limit, output_format}` | `zig_imports` `{limit, output_format}` (`mode` resolves to `graph` without `file` or `import`) | Same graph payload or text, now with `kind: "zig_imports"` and `mode: "graph"`. The JSON graph also gained `kind`. |
 | `zig_ast_imports` `{file}` | `zig_imports` `{"mode":"file", file}` (`mode` may be omitted when `file` is set) | Same parser-backed payload, now with `kind: "zig_imports"` and `mode: "file"`. |
 | `zig_import_resolve` `{import, from}` | `zig_imports` `{"mode":"resolve", import, from}` (`mode` may be omitted when `import` is set) | The classification (`stdlib`, `compiler_builtin`, `build_module`, `package_dependency`, `workspace_file`, `unresolved`) moved from `kind` to `import_kind`; `kind` is now `zig_imports` and `mode` is `resolve`. |
+| `zig_ast_tests` `{file}` | `zig_test_discover` `{"engine":"ast", file}` (`engine` may be omitted when `file` is set) | Same parser-backed payload, now with `kind: "zig_test_discover"` and `engine: "ast"`. |
+| `zig_test_map` `{limit}` | `zig_test_discover` `{limit}` (`engine` resolves to `heuristic` without `file`) | Same test map (`tests` with names and `likely_symbols`, `test_files`, `commands`, `count`), now with `kind: "zig_test_discover"` and `engine: "heuristic"`. |
 | `zig_ast_decl_summary` `{file}` | `zig_decl_summary` `{file}` (`engine` defaults to `ast`) | Same parser-backed payload, now with `kind: "zig_decl_summary"`, `engine: "ast"`, and `public_only`. |
 | `zig_public_api` `{file}` | `zig_decl_summary` `{"engine":"heuristic", "public_only":true, file}` | Same text summary of `pub` declaration lines. With the default `engine: "ast"`, `public_only: true` returns the parser-backed `pub` declarations instead. |
 | `zig_public_api_diff` `{file, before, after, baseline_ref}` | `zig_api_check` `{"mode":"git", file, before, after, baseline_ref}` | Same diff payload (`added`, `removed`, `changed`, `breaking_change_risk`), now with `kind: "zig_api_check"` and `mode: "git"`. |
@@ -48,3 +50,9 @@ return a different result:
   applies to that engine. Because the default engine runs the configured
   `zig version` (and `zig ast-check` on a parser/toolchain mismatch), the tool
   is no longer advertised with `readOnlyHint: true`.
+- `zig_test_discover` now returns the former `zig_test_map` payload for the
+  workspace scan (`engine: "heuristic"`, the default without `file`): each
+  test also has `name` and `likely_symbols`, and the result adds `test_files`
+  and `commands`. `skipped_files` is now a count instead of a list of
+  `{path, error}` objects, and `limit` caps returned tests instead of scanned
+  files.

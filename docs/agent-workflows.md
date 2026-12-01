@@ -109,7 +109,7 @@ skipped validation. `zig_test_select_semantic` turns that evidence into focused
 test commands with an explicit `zig build test` fallback. These tools improve
 routing, but release decisions still need compiler-backed validation or CI.
 
-Use `zig_test_map` to inspect discovered test declarations and `zig_test_select`
+Use `zig_test_discover` to inspect discovered test declarations and `zig_test_select`
 to choose heuristic focused test commands for changed files or symbols.
 
 Use `zig_import_cycles`, `zig_module_surface`, `zig_symbol_dossier`,

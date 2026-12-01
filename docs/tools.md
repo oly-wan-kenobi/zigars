@@ -527,7 +527,7 @@ still needs reference checks before deletion, `zig_api_check` has a public
 declaration line comparison basis with known blind spots, and `zig_test_select`
 returns recommendations unless a stronger dependency model validates them. Use
 `parser_backed` tools such as `zig_decl_summary`, `zig_imports` (`mode: "file"`),
-`zig_ast_tests`, `zig_semantic_index_build`, `zig_semantic_query`,
+`zig_test_discover` (`engine: "ast"`), `zig_semantic_index_build`, `zig_semantic_query`,
 `zig_semantic_decl`, `zig_impact_semantic`, and
 `zig_test_select_semantic` when syntactic precision matters. Parser-backed results
 expose `parse_status`, `partial_result`, `result_complete`, and

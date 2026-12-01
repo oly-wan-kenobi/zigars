@@ -207,18 +207,19 @@ pub fn zigFileOwner(
     return staticStructuredValue(allocator, scratch, "zig_file_owner", value);
 }
 
-/// Handles MCP `zig_test_discover` requests by delegating to app logic and shaping owned results/errors.
+/// Handles MCP `zig_test_discover` requests. engine=heuristic returns the
+/// workspace test map; engine=ast returns one file's parser-backed test
+/// declarations. An omitted engine follows the arguments: `file` selects
+/// ast, otherwise heuristic.
 pub fn zigTestDiscover(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
     args: ?std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var tests = workspace_scans.testDiscover(allocator, context, .{ .limit = argInt(args, "limit") orelse 500 }) catch |err| return staticToolError(allocator, "zig_test_discover", "scan_test_declarations", "scan_workspace", err);
-    defer tests.deinit(allocator);
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    return staticStructuredValue(allocator, arena.allocator(), "zig_test_discover", try testDiscoverJsonValue(arena.allocator(), tests));
+    const engine = argString(args, "engine") orelse (if (argHas(args, "file")) "ast" else "heuristic");
+    if (std.mem.eql(u8, engine, "heuristic")) return selectorValueResult(allocator, context, "zig_test_discover", "engine", "heuristic", "zig_test_discover", project_values.testMapValue(allocator, context, argInt(args, "limit") orelse 500));
+    if (std.mem.eql(u8, engine, "ast")) return static_source_summary.zigTestDiscoverAst(allocator, context, args);
+    return invalidSelector(allocator, "zig_test_discover", "engine", "one of heuristic, ast", engine, "Set engine to heuristic (workspace test map) or ast (one file, needs file), or omit it.");
 }
 
 /// Handles MCP `zig_test_name_resolve` requests by resolving filters to actual test declarations.
@@ -507,15 +508,6 @@ pub fn zigPackageCacheDoctor(
     args: ?std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
     return staticValueResult(allocator, context, "zig_package_cache_doctor", project_values.packageCacheDoctorValue(allocator, context, timeoutMs(context, args)));
-}
-
-/// Handles MCP `zig_test_map` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigTestMap(
-    allocator: std.mem.Allocator,
-    context: app_context.StaticAnalysisContext,
-    args: ?std.json.Value,
-) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return staticValueResult(allocator, context, "zig_test_map", project_values.testMapValue(allocator, context, argInt(args, "limit") orelse 500));
 }
 
 /// Handles MCP `zig_test_select` requests by delegating to app logic and shaping owned results/errors.
@@ -1025,7 +1017,21 @@ fn variantValueResult(
     comptime variant: []const u8,
     result: anyerror!std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
-    const contract_key = tool_name ++ "/" ++ variant;
+    return selectorValueResult(allocator, context, tool_name, selector, variant, tool_name ++ "/" ++ variant, result);
+}
+
+/// Finishes one selector value of a merged tool with an explicit evidence
+/// contract key (the tool id for its default variant): sets `kind` to the
+/// surviving tool id, echoes `selector` = `variant`, and stamps the contract.
+fn selectorValueResult(
+    allocator: std.mem.Allocator,
+    context: app_context.StaticAnalysisContext,
+    comptime tool_name: []const u8,
+    comptime selector: []const u8,
+    comptime variant: []const u8,
+    comptime contract_key: []const u8,
+    result: anyerror!std.json.Value,
+) mcp.tools.ToolError!mcp.tools.ToolResult {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
@@ -1133,34 +1139,6 @@ fn importGraphJsonValue(allocator: std.mem.Allocator, graph: workspace_scans.Imp
     try obj.put(allocator, "file_count", .{ .integer = @intCast(graph.files.len) });
     try obj.put(allocator, "skipped_files", .{ .array = skipped_files });
     try obj.put(allocator, "skipped_file_count", .{ .integer = @intCast(graph.skipped_files.len) });
-    return .{ .object = obj };
-}
-
-/// Returns an allocator-owned JSON value for test discovery JSON.
-fn testDiscoverJsonValue(allocator: std.mem.Allocator, result: workspace_scans.TestDiscoverResult) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var tests = std.json.Array.init(allocator);
-    for (result.tests) |test_item| {
-        var item = std.json.ObjectMap.empty;
-        try item.put(allocator, "file", try ownedString(allocator, test_item.file));
-        try item.put(allocator, "line", .{ .integer = @intCast(test_item.line) });
-        try item.put(allocator, "declaration", try ownedString(allocator, test_item.declaration));
-        try item.put(allocator, "command", try ownedString(allocator, test_item.command));
-        try tests.append(.{ .object = item });
-    }
-    var skipped_files = std.json.Array.init(allocator);
-    for (result.skipped_files) |item| {
-        var skipped_obj = std.json.ObjectMap.empty;
-        try skipped_obj.put(allocator, "path", try ownedString(allocator, item.path));
-        try skipped_obj.put(allocator, "error", try ownedString(allocator, item.error_name));
-        try skipped_files.append(.{ .object = skipped_obj });
-    }
-
-    var obj = std.json.ObjectMap.empty;
-    try obj.put(allocator, "tests", .{ .array = tests });
-    try obj.put(allocator, "count", .{ .integer = @intCast(result.tests.len) });
-    try obj.put(allocator, "skipped_files", .{ .array = skipped_files });
-    try obj.put(allocator, "skipped_file_count", .{ .integer = @intCast(result.skipped_files.len) });
     return .{ .object = obj };
 }
 
@@ -1697,14 +1675,17 @@ test "static analysis adapters exercise scanner and project value wrappers" {
     defer mcp_result.deinitToolResult(allocator, graph_json);
     try expectResultHasMetadata(graph_json);
 
-    try scanner.expectScan(.{ .max_files = 3, .provenance = "static_analysis.test_discover" }, &.{"src/main.zig"});
-    try store.expectRead(.{ .path = "src/main.zig", .max_bytes = workspace_scans.default_source_read_limit, .provenance = "static_analysis.test_discover" },
+    try scanner.expectScan(.{ .max_files = null, .provenance = "static_analysis.test_map" }, &.{"src/main.zig"});
+    try store.expectRead(.{ .path = "src/main.zig", .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" },
         \\test "alpha" {}
         \\pub fn main() void {}
     );
     const tests = try zigTestDiscover(allocator, context, try testArgs(arena.allocator(), "{\"limit\":3}"));
     defer mcp_result.deinitToolResult(allocator, tests);
     try expectResultHasMetadata(tests);
+    try expectResultObjectKind(tests, "zig_test_discover");
+    try std.testing.expectEqualStrings("heuristic", tests.structuredContent.?.object.get("engine").?.string);
+    try std.testing.expectEqualStrings("alpha", tests.structuredContent.?.object.get("tests").?.array.items[0].object.get("name").?.string);
 
     try expectBuildGraphReads(&store);
     const build_graph = try zigBuildGraph(allocator, context, null);
@@ -2176,21 +2157,6 @@ test "static adapter JSON value helpers include skipped files and metadata fallb
     const graph_value = try importGraphJsonValue(allocator, graph);
     try std.testing.expectEqual(@as(usize, 1), graph_value.object.get("skipped_files").?.array.items.len);
     try std.testing.expectEqual(@as(i64, 1), graph_value.object.get("skipped_file_count").?.integer);
-
-    var test_decls = [_]workspace_scans.TestDecl{.{
-        .file = "src/main.zig",
-        .line = 9,
-        .declaration = "test \"unit\"",
-        .command = "zig test src/main.zig --test-filter unit",
-    }};
-    var test_skipped = [_]workspace_scans.SkippedFile{.{ .path = "src/unreadable.zig", .error_name = "FileNotFound" }};
-    const discovered = workspace_scans.TestDiscoverResult{
-        .tests = test_decls[0..],
-        .skipped_files = test_skipped[0..],
-    };
-    const discover_value = try testDiscoverJsonValue(allocator, discovered);
-    try std.testing.expectEqual(@as(usize, 1), discover_value.object.get("skipped_files").?.array.items.len);
-    try std.testing.expectEqual(@as(i64, 1), discover_value.object.get("skipped_file_count").?.integer);
 
     const unknown_contract = contractFor("zig_unknown_tool");
     try std.testing.expect(unknown_contract == null);

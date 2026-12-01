@@ -467,7 +467,7 @@ fn semanticTestValue(allocator: std.mem.Allocator, file: []const u8, line: usize
     try out.put(allocator, "command", try ownedString(allocator, command));
     try out.put(allocator, "source", try ownedString(allocator, source));
     try out.put(allocator, "confidence", .{ .string = "high" });
-    try out.put(allocator, "evidence", try evidenceValue(allocator, source, "high", "Test declaration recovered from workspace source.", &.{ "zig_ast_tests", "zig test <file>" }));
+    try out.put(allocator, "evidence", try evidenceValue(allocator, source, "high", "Test declaration recovered from workspace source.", &.{ "zig_test_discover engine=ast", "zig test <file>" }));
     return .{ .object = out };
 }
 

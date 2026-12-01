@@ -732,7 +732,9 @@ pub fn appendDependencyRecord(allocator: std.mem.Allocator, deps: *std.json.Arra
     }
 }
 
-/// Serializes test map fields into an allocator-owned JSON value; allocation failures propagate.
+/// `zig_test_discover` engine=heuristic body: maps every workspace test
+/// declaration to its file, name, likely symbols, and command. Returns an
+/// allocator-owned value; allocation failures propagate.
 pub fn testMapValue(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, limit: usize) ports.PortError!std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var tests = std.json.Array.init(allocator);
@@ -786,7 +788,8 @@ pub fn testMapValue(allocator: std.mem.Allocator, context: app_context.StaticAna
 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zig_test_map" });
+    try obj.put(allocator, "kind", .{ .string = "zig_test_discover" });
+    try obj.put(allocator, "engine", .{ .string = "heuristic" });
     try obj.put(allocator, "tests", .{ .array = tests });
     try obj.put(allocator, "test_files", .{ .array = files });
     try obj.put(allocator, "commands", .{ .array = commands });
