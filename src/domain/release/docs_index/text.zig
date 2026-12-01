@@ -81,7 +81,7 @@ pub fn parseDeclaration(line: []const u8) ?ParsedDecl {
 }
 
 /// Returns whether a byte is accepted in a Zig identifier name.
-pub fn isIdentChar(c: u8) bool {
+fn isIdentChar(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_';
 }
 
@@ -135,7 +135,7 @@ pub fn countDocCommentLines(comments: []const u8) usize {
 }
 
 /// Returns the byte index where the containing line begins.
-pub fn lineStart(text: []const u8, index: usize) usize {
+fn lineStart(text: []const u8, index: usize) usize {
     var start = @min(index, text.len);
     while (start > 0 and text[start - 1] != '\n') start -= 1;
     return start;

@@ -14,8 +14,6 @@ pub const App = support.UsecaseApp(app_context.EnvironmentContext);
 /// Aliases the structured result type returned by workflow entrypoints.
 pub const Result = support.Result;
 const artifacts = support.artifacts;
-/// Aliases command execution helpers shared by workflow entrypoints.
-const command = support.command;
 
 const argBool = support.argBool;
 const argString = support.argString;

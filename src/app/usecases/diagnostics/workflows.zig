@@ -14,7 +14,6 @@ const crash_evidence = @import("crash_evidence.zig");
 pub const App = support.UsecaseApp(app_context.DiagnosticsContext);
 /// Aliases the structured result type returned by workflow entrypoints.
 pub const Result = support.Result;
-const artifacts = support.artifacts;
 const argBool = support.argBool;
 const argInt = support.argInt;
 const argString = support.argString;

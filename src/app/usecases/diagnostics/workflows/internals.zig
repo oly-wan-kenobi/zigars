@@ -43,12 +43,12 @@ const unixMs = support.unixMs;
 const workspacePathErrorResult = support.workspacePathErrorResult;
 
 /// Schema version written into this module's structured payloads.
-pub const schema_version = 1;
+const schema_version = 1;
 pub const max_evidence_bytes = 16 * 1024 * 1024;
-pub const max_binary_bytes = 64 * 1024 * 1024;
+const max_binary_bytes = 64 * 1024 * 1024;
 
 /// Carries evidence input data across use case and port boundaries.
-pub const EvidenceInput = struct {
+const EvidenceInput = struct {
     bytes: []const u8,
     source_kind: []const u8,
     path: ?[]const u8 = null,
@@ -62,7 +62,7 @@ pub const EvidenceInput = struct {
 };
 
 /// Carries binary info data across use case and port boundaries.
-pub const BinaryInfo = struct {
+const BinaryInfo = struct {
     path: []const u8,
     abs_path: []const u8,
     bytes_len: usize,
@@ -72,7 +72,7 @@ pub const BinaryInfo = struct {
 };
 
 /// Carries backend command spec data across use case and port boundaries.
-pub const BackendCommandSpec = struct {
+const BackendCommandSpec = struct {
     tool_name: []const u8,
     backend_name: []const u8,
     operation: []const u8,
@@ -183,7 +183,7 @@ pub fn applyGatedUserCommand(a: *App, result_allocator: std.mem.Allocator, scrat
 }
 
 /// Carries binary backend spec data across use case and port boundaries.
-pub const BinaryBackendSpec = struct {
+const BinaryBackendSpec = struct {
     tool_name: []const u8,
     backend_name: []const u8,
     path_arg: []const u8,
@@ -355,7 +355,7 @@ pub fn frameArrayValue(allocator: std.mem.Allocator, frames: []const diagnostic_
 }
 
 /// Serializes frame fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn frameValue(allocator: std.mem.Allocator, frame: diagnostic_stack.Frame) !std.json.Value {
+fn frameValue(allocator: std.mem.Allocator, frame: diagnostic_stack.Frame) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "index", .{ .integer = @intCast(frame.index) });
     try obj.put(allocator, "raw", .{ .string = try allocator.dupe(u8, frame.raw) });
@@ -371,7 +371,7 @@ pub fn topFrameValue(allocator: std.mem.Allocator, frames: diagnostic_stack.Pars
 }
 
 /// Serializes memory findings fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn memoryFindingsValue(allocator: std.mem.Allocator, text: []const u8) !std.json.Value {
+fn memoryFindingsValue(allocator: std.mem.Allocator, text: []const u8) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "failure_kind", .{ .string = diagnostic_crash.classifyFailure(text).name() });
     try obj.put(allocator, "definitely_lost_bytes", .{ .integer = parseMetricBefore(text, "bytes in", "definitely lost") orelse 0 });
@@ -385,7 +385,7 @@ pub fn memoryFindingsValue(allocator: std.mem.Allocator, text: []const u8) !std.
 /// `number_context` (the number_context requirement is dropped for the
 /// "ERROR SUMMARY" line, whose count precedes "errors from"). Returns null when
 /// no such line exists. Tolerant text scan over valgrind/heaptrack output.
-pub fn parseMetricBefore(text: []const u8, number_context: []const u8, line_context: []const u8) ?i64 {
+fn parseMetricBefore(text: []const u8, number_context: []const u8, line_context: []const u8) ?i64 {
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
         if (std.mem.indexOf(u8, line, line_context) == null) continue;
@@ -440,7 +440,7 @@ pub fn callgrindEventsValue(allocator: std.mem.Allocator, text: []const u8) !std
 }
 
 /// Serializes callgrind hotspots fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn callgrindHotspotsValue(allocator: std.mem.Allocator, text: []const u8, limit: usize) !std.json.Value {
+fn callgrindHotspotsValue(allocator: std.mem.Allocator, text: []const u8, limit: usize) !std.json.Value {
     var items = std.json.Array.init(allocator);
     var current_fn: []const u8 = "";
     var lines = std.mem.splitScalar(u8, text, '\n');
@@ -567,7 +567,7 @@ pub fn symbolSummaryValue(allocator: std.mem.Allocator, text: []const u8) !std.j
 }
 
 /// Serializes target plan fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn targetPlanValue(allocator: std.mem.Allocator, target: []const u8, command_text: ?[]const u8) !std.json.Value {
+fn targetPlanValue(allocator: std.mem.Allocator, target: []const u8, command_text: ?[]const u8) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "target", .{ .string = try allocator.dupe(u8, target) });
     try obj.put(allocator, "runtime_class", .{ .string = runtimeClass(target) });
@@ -627,12 +627,12 @@ pub fn embeddedDetectValue(allocator: std.mem.Allocator, a: *App, limit: usize) 
 }
 
 /// Reports whether embedded path matches the caller-provided data.
-pub fn looksEmbeddedPath(path: []const u8) bool {
+fn looksEmbeddedPath(path: []const u8) bool {
     return containsAny(path, &.{ "microzig", "board", "boards", "linker", ".ld", "memory", "firmware", "flash", "openocd" });
 }
 
 /// Implements embedded signal workflow logic using caller-owned inputs.
-pub fn embeddedSignal(path: []const u8, bytes: []const u8) []const u8 {
+fn embeddedSignal(path: []const u8, bytes: []const u8) []const u8 {
     if (containsAny(bytes, &.{ "microzig", "MicroZig" })) return "microzig";
     if (containsAny(path, &.{ ".ld", "linker" })) return "linker_script";
     if (containsAny(bytes, &.{ "rp2040", "stm32", "nrf52", "cortex_m" })) return "board_or_mcu";
@@ -641,7 +641,7 @@ pub fn embeddedSignal(path: []const u8, bytes: []const u8) []const u8 {
 }
 
 /// Implements first embedded signal index workflow logic using caller-owned inputs.
-pub fn firstEmbeddedSignalIndex(bytes: []const u8) usize {
+fn firstEmbeddedSignalIndex(bytes: []const u8) usize {
     var best: ?usize = null;
     const needles = [_][]const u8{ "microzig", "MicroZig", "flash", "linker", "rp2040", "stm32", "nrf52", "cortex_m" };
     for (&needles) |needle| {
@@ -706,7 +706,7 @@ pub fn backendStatusValue(allocator: std.mem.Allocator, backend: []const u8, ok:
 }
 
 /// Serializes platform fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn platformValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
+fn platformValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "os", .{ .string = a.context.platform.os });
     try obj.put(allocator, "arch", .{ .string = a.context.platform.arch });
@@ -714,7 +714,7 @@ pub fn platformValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
 }
 
 /// Serializes toolchain fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn toolchainValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
+fn toolchainValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "zig_path", .{ .string = a.config.zig_path });
     try obj.put(allocator, "zls_path", .{ .string = a.config.zls_path });
@@ -724,7 +724,7 @@ pub fn toolchainValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
 }
 
 /// Implements toolchain provenance workflow logic using caller-owned inputs.
-pub fn toolchainProvenance(a: *App) artifacts.Toolchain {
+fn toolchainProvenance(a: *App) artifacts.Toolchain {
     return .{
         .zig_path = a.config.zig_path,
         .zls_path = a.config.zls_path,
@@ -748,7 +748,7 @@ pub fn unsupportedBackendResult(a: *App, allocator: std.mem.Allocator, backend: 
 }
 
 /// Writes evidence artifact fields to the provided JSON stream and propagates writer failures.
-pub fn writeEvidenceArtifact(a: *App, allocator: std.mem.Allocator, path: []const u8, value: std.json.Value, producer: []const u8, artifact_kind: []const u8, argv: []const []const u8, backend: []const u8, target: []const u8, notes: []const u8) !void {
+fn writeEvidenceArtifact(a: *App, allocator: std.mem.Allocator, path: []const u8, value: std.json.Value, producer: []const u8, artifact_kind: []const u8, argv: []const []const u8, backend: []const u8, target: []const u8, notes: []const u8) !void {
     const bytes = try serializeAlloc(allocator, value);
     try a.workspace.putFile(path, bytes);
     const resolved_abs = try a.workspace.resolveOutput(path);
@@ -770,7 +770,7 @@ pub fn writeEvidenceArtifact(a: *App, allocator: std.mem.Allocator, path: []cons
 }
 
 /// Serializes artifact identity fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn artifactIdentityValue(allocator: std.mem.Allocator, a: *App, path: []const u8, bytes: []const u8) !std.json.Value {
+fn artifactIdentityValue(allocator: std.mem.Allocator, a: *App, path: []const u8, bytes: []const u8) !std.json.Value {
     const resolved_abs = try a.workspace.resolveOutput(path);
     defer a.workspace.allocator.free(resolved_abs);
     const identity = try artifacts.identityFromBytes(allocator, path, try allocator.dupe(u8, resolved_abs), bytes);
@@ -783,7 +783,7 @@ pub fn artifactIdentityValue(allocator: std.mem.Allocator, a: *App, path: []cons
 }
 
 /// Builds preimage identity metadata for the requested workspace path.
-pub fn preimageIdentityForPath(a: *App, allocator: std.mem.Allocator, path: []const u8) !std.json.Value {
+fn preimageIdentityForPath(a: *App, allocator: std.mem.Allocator, path: []const u8) !std.json.Value {
     const bytes = a.workspace.readFileAlloc(a.io, path, max_evidence_bytes) catch |err| switch (err) {
         error.FileNotFound => return preimageValue(allocator, false, 0, ""),
         else => return err,
@@ -835,7 +835,7 @@ pub fn pctDelta(before: usize, after: usize) f64 {
 }
 
 /// Implements count needle workflow logic using caller-owned inputs.
-pub fn countNeedle(text: []const u8, needle: []const u8) usize {
+fn countNeedle(text: []const u8, needle: []const u8) usize {
     var count: usize = 0;
     var rest = text;
     while (std.mem.indexOf(u8, rest, needle)) |idx| {
@@ -846,7 +846,7 @@ pub fn countNeedle(text: []const u8, needle: []const u8) usize {
 }
 
 /// Reports whether any matches the caller-provided data.
-pub fn containsAny(haystack: []const u8, needles: []const []const u8) bool {
+fn containsAny(haystack: []const u8, needles: []const []const u8) bool {
     for (needles) |needle| if (std.mem.indexOf(u8, haystack, needle) != null) return true;
     return false;
 }

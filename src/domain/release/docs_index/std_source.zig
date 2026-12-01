@@ -255,7 +255,7 @@ pub fn stdItem(allocator: std.mem.Allocator, std_dir: []const u8, name: []const 
 }
 
 /// Appends an owned stdlib source-scan match; frees partially owned fields on failure.
-pub fn appendStdSourceMatch(
+fn appendStdSourceMatch(
     allocator: std.mem.Allocator,
     collected: *std.ArrayList(StdSourceMatch),
     file: TextFile,
@@ -311,7 +311,7 @@ pub fn appendStdSourceMatch(
 }
 
 /// Appends an owned stdlib item match; frees partially owned fields on failure.
-pub fn appendStdItemMatch(
+fn appendStdItemMatch(
     allocator: std.mem.Allocator,
     collected: *std.ArrayList(StdItemMatch),
     name: []const u8,
@@ -369,14 +369,14 @@ pub fn appendStdItemMatch(
 }
 
 /// Orders std source matches by relative path and line.
-pub fn stdSourceMatchLessThan(_: void, lhs: StdSourceMatch, rhs: StdSourceMatch) bool {
+fn stdSourceMatchLessThan(_: void, lhs: StdSourceMatch, rhs: StdSourceMatch) bool {
     const path_order = std.mem.order(u8, lhs.path, rhs.path);
     if (path_order != .eq) return path_order == .lt;
     return lhs.line < rhs.line;
 }
 
 /// Orders std item matches by path preference, relative path, and line.
-pub fn stdItemMatchLessThan(_: void, lhs: StdItemMatch, rhs: StdItemMatch) bool {
+fn stdItemMatchLessThan(_: void, lhs: StdItemMatch, rhs: StdItemMatch) bool {
     if (lhs.preferred_path != rhs.preferred_path) return lhs.preferred_path;
     const path_order = std.mem.order(u8, lhs.path, rhs.path);
     if (path_order != .eq) return path_order == .lt;

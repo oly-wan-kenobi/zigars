@@ -19,7 +19,6 @@ const mcp_result = @import("../result.zig");
 
 // Adapter support helpers extracted to static_analysis_support.zig.
 const sa_support = @import("static_analysis_support.zig");
-const Contract = sa_support.Contract;
 const argBool = sa_support.argBool;
 const argInt = sa_support.argInt;
 const argString = sa_support.argString;
@@ -35,7 +34,7 @@ const splitArgs = sa_support.splitArgs;
 const timeoutMs = sa_support.timeoutMs;
 
 /// Output format of the backend lint tools (`zig_zlint`, `zig_zwanzig`).
-pub const LintFormat = backend_contracts.ZwanzigLintFormat;
+const LintFormat = backend_contracts.ZwanzigLintFormat;
 
 /// Parses the lint `format` selector; json when absent, null when unknown.
 pub fn lintFormat(args: ?std.json.Value) ?LintFormat {
@@ -50,7 +49,7 @@ pub fn invalidLintFormat(allocator: std.mem.Allocator, comptime tool_name: []con
 
 /// Evidence-contract key for a lint result: the tool id for JSON output,
 /// `<tool id>/sarif` for SARIF output.
-pub fn lintContractKey(comptime tool_name: []const u8, format: LintFormat) []const u8 {
+fn lintContractKey(comptime tool_name: []const u8, format: LintFormat) []const u8 {
     return switch (format) {
         .json => tool_name,
         .sarif => tool_name ++ "/sarif",
@@ -58,7 +57,7 @@ pub fn lintContractKey(comptime tool_name: []const u8, format: LintFormat) []con
 }
 
 /// Records the selected `format` on an object result that does not set one.
-pub fn putLintFormat(scratch: std.mem.Allocator, value: *std.json.Value, format: LintFormat) mcp.tools.ToolError!void {
+fn putLintFormat(scratch: std.mem.Allocator, value: *std.json.Value, format: LintFormat) mcp.tools.ToolError!void {
     switch (value.*) {
         .object => |*obj| if (obj.get("format") == null) try obj.put(scratch, "format", .{ .string = format.name() }),
         else => {},
@@ -211,7 +210,7 @@ pub fn stampStaticMetadata(scratch: std.mem.Allocator, tool_name: []const u8, va
 }
 
 /// Returns the MCP tool result for static text.
-pub fn staticTextResult(allocator: std.mem.Allocator, tool_name: []const u8, body: []const u8) mcp.tools.ToolError!mcp.tools.ToolResult {
+fn staticTextResult(allocator: std.mem.Allocator, tool_name: []const u8, body: []const u8) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -385,7 +384,7 @@ pub fn exportIndexResult(
 }
 
 /// Adds cache export metadata to a structured semantic-index result.
-pub fn addExportMetadata(allocator: std.mem.Allocator, value: *std.json.Value, tool_name: []const u8) !void {
+fn addExportMetadata(allocator: std.mem.Allocator, value: *std.json.Value, tool_name: []const u8) !void {
     // Keep this logic centralized so callers observe one consistent behavior path.
     switch (value.*) {
         .object => |*obj| {
@@ -451,7 +450,7 @@ pub fn structuredLintValue(
 
 /// Wraps a lint result, stamping the `contract_key` evidence contract when the
 /// result is the tool's own payload (its `kind` is `tool_name`).
-pub fn structuredLintValueWithContract(
+fn structuredLintValueWithContract(
     allocator: std.mem.Allocator,
     scratch: std.mem.Allocator,
     tool_name: []const u8,

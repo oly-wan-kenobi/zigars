@@ -61,7 +61,7 @@ pub fn generatedProfileV2Value(allocator: std.mem.Allocator, a: *App) !std.json.
 }
 
 /// Serializes profile toolchain fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn profileToolchainValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
+fn profileToolchainValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
@@ -75,7 +75,7 @@ pub fn profileToolchainValue(allocator: std.mem.Allocator, a: *App) !std.json.Va
 }
 
 /// Serializes project type fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn projectTypeValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
+fn projectTypeValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
@@ -95,7 +95,7 @@ pub fn projectTypeValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
 }
 
 /// Serializes generated dirs fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn generatedDirsValue(allocator: std.mem.Allocator) !std.json.Value {
+fn generatedDirsValue(allocator: std.mem.Allocator) !std.json.Value {
     var dirs = std.json.Array.init(allocator);
     for ([_][]const u8{ ".zig-cache", ".zigars-cache", "zig-out", "zig-pkg", "coverage" }) |dir| {
         try dirs.append(try ownedString(allocator, dir));
@@ -104,7 +104,7 @@ pub fn generatedDirsValue(allocator: std.mem.Allocator) !std.json.Value {
 }
 
 /// Serializes source sets fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn sourceSetsValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
+fn sourceSetsValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var sets = std.json.Array.init(allocator);
     const roots = [_][]const u8{ "src", "lib", "test", "tests" };
@@ -129,7 +129,7 @@ pub fn sourceSetsValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
 }
 
 /// Serializes tests fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn testsValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
+fn testsValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var commands = std.json.Array.init(allocator);
     if (workspacePathExists(a, "build.zig")) {
@@ -144,7 +144,7 @@ pub fn testsValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
 }
 
 /// Serializes command policy fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn commandPolicyValue(allocator: std.mem.Allocator, name: []const u8, command_text: []const u8, evidence: []const u8, confidence: []const u8) !std.json.Value {
+fn commandPolicyValue(allocator: std.mem.Allocator, name: []const u8, command_text: []const u8, evidence: []const u8, confidence: []const u8) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "name", .{ .string = name });
     try obj.put(allocator, "command", .{ .string = command_text });
@@ -154,12 +154,12 @@ pub fn commandPolicyValue(allocator: std.mem.Allocator, name: []const u8, comman
 }
 
 /// Serializes targets fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn targetsValue(allocator: std.mem.Allocator) !std.json.Value {
+fn targetsValue(allocator: std.mem.Allocator) !std.json.Value {
     return stringArrayValue(allocator, &.{"native"});
 }
 
 /// Serializes benchmarks fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn benchmarksValue(allocator: std.mem.Allocator) !std.json.Value {
+fn benchmarksValue(allocator: std.mem.Allocator) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "commands", try stringArrayValue(allocator, &.{}));
     try obj.put(allocator, "policy", .{ .string = "unconfigured" });
@@ -167,7 +167,7 @@ pub fn benchmarksValue(allocator: std.mem.Allocator) !std.json.Value {
 }
 
 /// Serializes public api policy fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn publicApiPolicyValue(allocator: std.mem.Allocator) !std.json.Value {
+fn publicApiPolicyValue(allocator: std.mem.Allocator) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "change_check", .{ .string = "zig_api_check" });
     try obj.put(allocator, "confidence", .{ .string = "advisory" });
@@ -175,7 +175,7 @@ pub fn publicApiPolicyValue(allocator: std.mem.Allocator) !std.json.Value {
 }
 
 /// Serializes ci policy fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn ciPolicyValue(allocator: std.mem.Allocator) !std.json.Value {
+fn ciPolicyValue(allocator: std.mem.Allocator) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "matrix", try stringArrayValue(allocator, &.{"native"}));
     try obj.put(allocator, "artifact_tools", try stringArrayValue(allocator, &.{ "zig_ci_annotations", "zig_junit", "zig_matrix_check" }));
@@ -183,7 +183,7 @@ pub fn ciPolicyValue(allocator: std.mem.Allocator) !std.json.Value {
 }
 
 /// Serializes lint policy fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn lintPolicyValue(allocator: std.mem.Allocator) !std.json.Value {
+fn lintPolicyValue(allocator: std.mem.Allocator) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "formatter", .{ .string = "zig_format_check" });
     try obj.put(allocator, "optional_backend", .{ .string = "zlint or zwanzig" });
@@ -193,7 +193,7 @@ pub fn lintPolicyValue(allocator: std.mem.Allocator) !std.json.Value {
 }
 
 /// Serializes perf budgets fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn perfBudgetsValue(allocator: std.mem.Allocator) !std.json.Value {
+fn perfBudgetsValue(allocator: std.mem.Allocator) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "configured", .{ .bool = false });
     try obj.put(allocator, "evidence_tool", .{ .string = "zig_profile_plan" });
@@ -201,7 +201,7 @@ pub fn perfBudgetsValue(allocator: std.mem.Allocator) !std.json.Value {
 }
 
 /// Serializes profile backends fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn profileBackendsValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
+fn profileBackendsValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
@@ -215,7 +215,7 @@ pub fn profileBackendsValue(allocator: std.mem.Allocator, a: *App) !std.json.Val
 }
 
 /// Serializes profile backend fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn profileBackendValue(allocator: std.mem.Allocator, name: []const u8, optional: bool, path: []const u8) !std.json.Value {
+fn profileBackendValue(allocator: std.mem.Allocator, name: []const u8, optional: bool, path: []const u8) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "name", .{ .string = name });
     try obj.put(allocator, "optional", .{ .bool = optional });
@@ -237,7 +237,7 @@ pub fn profileUnknownsValue(allocator: std.mem.Allocator, a: *App) !std.json.Val
 }
 
 /// Serializes unknown fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn unknownValue(allocator: std.mem.Allocator, key: []const u8, reason: []const u8, verification: []const u8) !std.json.Value {
+fn unknownValue(allocator: std.mem.Allocator, key: []const u8, reason: []const u8, verification: []const u8) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "key", .{ .string = key });
     try obj.put(allocator, "reason", .{ .string = reason });
@@ -304,7 +304,7 @@ pub fn validateProfileValue(allocator: std.mem.Allocator, profile: std.json.Valu
 }
 
 /// Serializes finding fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn findingValue(allocator: std.mem.Allocator, rule: []const u8, severity: []const u8, message: []const u8, recommendation: []const u8) !std.json.Value {
+fn findingValue(allocator: std.mem.Allocator, rule: []const u8, severity: []const u8, message: []const u8, recommendation: []const u8) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "source", .{ .string = "zigars_profile_validate" });
@@ -344,7 +344,7 @@ pub fn backendStatesValue(allocator: std.mem.Allocator, a: *App, selected: []con
 }
 
 /// Serializes executable state fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn executableStateValue(allocator: std.mem.Allocator, a: *App, name: []const u8, path: []const u8, argv: []const []const u8, probe: bool, include_hashes: bool, timeout_ms: i64) !std.json.Value {
+fn executableStateValue(allocator: std.mem.Allocator, a: *App, name: []const u8, path: []const u8, argv: []const []const u8, probe: bool, include_hashes: bool, timeout_ms: i64) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
@@ -388,7 +388,7 @@ pub fn compatibilityValueWithKind(allocator: std.mem.Allocator, a: *App, args: ?
 }
 
 /// Serializes a probed Zig/ZLS version match report data into an allocator-owned JSON value; allocation failures propagate.
-pub fn compatibilityValueWithProbe(allocator: std.mem.Allocator, a: *App, probe: bool, timeout_ms: i64, kind: []const u8) !std.json.Value {
+fn compatibilityValueWithProbe(allocator: std.mem.Allocator, a: *App, probe: bool, timeout_ms: i64, kind: []const u8) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const zig_version = if (probe) probeVersion(allocator, a, &.{ a.config.zig_path, "version" }, timeout_ms) catch null else null;
     defer if (zig_version) |value| allocator.free(value);
@@ -479,7 +479,7 @@ pub fn explicitPinValue(allocator: std.mem.Allocator, a: *App, args: ?std.json.V
 }
 
 /// Serializes pin entry fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn pinEntryValue(allocator: std.mem.Allocator, name: []const u8, path: []const u8, version: ?[]const u8) !std.json.Value {
+fn pinEntryValue(allocator: std.mem.Allocator, name: []const u8, path: []const u8, version: ?[]const u8) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "name", .{ .string = name });
     try obj.put(allocator, "path", .{ .string = path });
@@ -504,7 +504,7 @@ pub fn backendInstallPlanValue(allocator: std.mem.Allocator, entry: backend_cata
 }
 
 /// Serializes setup commands fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn setupCommandsValue(allocator: std.mem.Allocator, backend: []const u8, manager: []const u8) !std.json.Value {
+fn setupCommandsValue(allocator: std.mem.Allocator, backend: []const u8, manager: []const u8) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var commands = std.json.Array.init(allocator);
     const zig_version = backend_catalog.supported_zig_version;
@@ -588,7 +588,7 @@ pub fn backendEvidencePackValue(a: *App, allocator: std.mem.Allocator, input: []
 }
 
 /// Serializes unavailable evidence pack fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn unavailableEvidencePackValue(allocator: std.mem.Allocator, input: []const u8) !std.json.Value {
+fn unavailableEvidencePackValue(allocator: std.mem.Allocator, input: []const u8) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "kind", .{ .string = "zigars_backend_evidence_pack" });
@@ -711,7 +711,7 @@ pub fn missingProfileRead(allocator: std.mem.Allocator, path: []const u8) !Resul
 }
 
 /// Implements single finding array workflow logic using caller-owned inputs.
-pub fn singleFindingArray(allocator: std.mem.Allocator, rule: []const u8, severity: []const u8, message: []const u8, recommendation: []const u8) !std.json.Value {
+fn singleFindingArray(allocator: std.mem.Allocator, rule: []const u8, severity: []const u8, message: []const u8, recommendation: []const u8) !std.json.Value {
     var array = std.json.Array.init(allocator);
     try array.append(try findingValue(allocator, rule, severity, message, recommendation));
     return .{ .array = array };
@@ -743,7 +743,7 @@ pub fn preimageIdentityForPath(a: *App, allocator: std.mem.Allocator, path: []co
 }
 
 /// Serializes preimage fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn preimageValue(allocator: std.mem.Allocator, exists: bool, bytes: usize, sha256: []const u8) !std.json.Value {
+fn preimageValue(allocator: std.mem.Allocator, exists: bool, bytes: usize, sha256: []const u8) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "exists", .{ .bool = exists });
     try obj.put(allocator, "bytes", .{ .integer = @intCast(bytes) });
@@ -871,13 +871,13 @@ pub fn devEnvContent(allocator: std.mem.Allocator, a: *App, kind: []const u8) ![
 }
 
 /// Implements version from hints workflow logic using caller-owned inputs.
-pub fn versionFromHints(a: *App) ?[]const u8 {
+fn versionFromHints(a: *App) ?[]const u8 {
     _ = a;
     return null;
 }
 
 /// Implements first version hint workflow logic using caller-owned inputs.
-pub fn firstVersionHint(allocator: std.mem.Allocator, a: *App) !std.json.Value {
+fn firstVersionHint(allocator: std.mem.Allocator, a: *App) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var hints = std.json.Array.init(allocator);
     tryAppendVersionHint(allocator, &hints, a, ".zigversion", "zig", ".zigversion");
@@ -890,7 +890,7 @@ pub fn firstVersionHint(allocator: std.mem.Allocator, a: *App) !std.json.Value {
 }
 
 /// Serializes project version hints fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn projectVersionHintsValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
+fn projectVersionHintsValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
     var hints = std.json.Array.init(allocator);
     tryAppendVersionHint(allocator, &hints, a, ".zigversion", "zig", ".zigversion");
     tryAppendToolVersionsHint(allocator, &hints, a);
@@ -903,7 +903,7 @@ pub fn projectVersionHintsValue(allocator: std.mem.Allocator, a: *App) !std.json
 /// Best-effort: a missing/unreadable file or any allocation failure is silently
 /// skipped so version-hint collection never fails the calling workflow. The
 /// reads stay inside the workspace sandbox and are size-bounded.
-pub fn tryAppendVersionHint(allocator: std.mem.Allocator, hints: *std.json.Array, a: *App, path: []const u8, tool: []const u8, source: []const u8) void {
+fn tryAppendVersionHint(allocator: std.mem.Allocator, hints: *std.json.Array, a: *App, path: []const u8, tool: []const u8, source: []const u8) void {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const bytes = a.workspace.readFileAlloc(a.io, path, 128 * 1024) catch return;
     defer allocator.free(bytes);
@@ -918,7 +918,7 @@ pub fn tryAppendVersionHint(allocator: std.mem.Allocator, hints: *std.json.Array
 }
 
 /// Implements try append tool versions hint workflow logic using caller-owned inputs.
-pub fn tryAppendToolVersionsHint(allocator: std.mem.Allocator, hints: *std.json.Array, a: *App) void {
+fn tryAppendToolVersionsHint(allocator: std.mem.Allocator, hints: *std.json.Array, a: *App) void {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const bytes = a.workspace.readFileAlloc(a.io, ".tool-versions", 256 * 1024) catch return;
     defer allocator.free(bytes);
@@ -940,7 +940,7 @@ pub fn tryAppendToolVersionsHint(allocator: std.mem.Allocator, hints: *std.json.
 }
 
 /// Implements try append mise hint workflow logic using caller-owned inputs.
-pub fn tryAppendMiseHint(allocator: std.mem.Allocator, hints: *std.json.Array, a: *App) void {
+fn tryAppendMiseHint(allocator: std.mem.Allocator, hints: *std.json.Array, a: *App) void {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const bytes = a.workspace.readFileAlloc(a.io, "mise.toml", 256 * 1024) catch return;
     defer allocator.free(bytes);
@@ -962,7 +962,7 @@ pub fn tryAppendMiseHint(allocator: std.mem.Allocator, hints: *std.json.Array, a
 }
 
 /// Implements try append build zon minimum hint workflow logic using caller-owned inputs.
-pub fn tryAppendBuildZonMinimumHint(allocator: std.mem.Allocator, hints: *std.json.Array, a: *App) void {
+fn tryAppendBuildZonMinimumHint(allocator: std.mem.Allocator, hints: *std.json.Array, a: *App) void {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const bytes = a.workspace.readFileAlloc(a.io, "build.zig.zon", 256 * 1024) catch return;
     defer allocator.free(bytes);
@@ -1019,7 +1019,7 @@ pub fn toolchainPinsValue(allocator: std.mem.Allocator, a: *App) !std.json.Value
 }
 
 /// Implements probe version workflow logic using caller-owned inputs.
-pub fn probeVersion(allocator: std.mem.Allocator, a: *App, argv: []const []const u8, timeout_ms: i64) ![]u8 {
+fn probeVersion(allocator: std.mem.Allocator, a: *App, argv: []const []const u8, timeout_ms: i64) ![]u8 {
     const result = try support.runCommand(allocator, a, argv, timeout_ms);
     defer result.deinit(allocator);
     if (!result.succeeded()) return error.ProbeFailed;
@@ -1038,7 +1038,7 @@ pub fn compatibilityStatus(zig_version: ?[]const u8, zls_version: ?[]const u8) [
 }
 
 /// Serializes executable hash fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn executableHashValue(allocator: std.mem.Allocator, a: *App, path: []const u8) !std.json.Value {
+fn executableHashValue(allocator: std.mem.Allocator, a: *App, path: []const u8) !std.json.Value {
     if (!std.fs.path.isAbsolute(path)) return .null;
     const bytes = a.workspace.readFileAlloc(a.io, path, 64 * 1024 * 1024) catch return .null;
     defer allocator.free(bytes);
@@ -1048,7 +1048,7 @@ pub fn executableHashValue(allocator: std.mem.Allocator, a: *App, path: []const 
 }
 
 /// Serializes trimmed output fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn trimmedOutputValue(allocator: std.mem.Allocator, result: command.RunResult) !std.json.Value {
+fn trimmedOutputValue(allocator: std.mem.Allocator, result: command.RunResult) !std.json.Value {
     const raw = if (result.stdout.len > 0) result.stdout else result.stderr;
     const trimmed = std.mem.trim(u8, raw, " \t\r\n");
     if (trimmed.len == 0) return .null;
@@ -1056,7 +1056,7 @@ pub fn trimmedOutputValue(allocator: std.mem.Allocator, result: command.RunResul
 }
 
 /// Implements configured backend path workflow logic using caller-owned inputs.
-pub fn configuredBackendPath(a: *App, name: []const u8) []const u8 {
+fn configuredBackendPath(a: *App, name: []const u8) []const u8 {
     if (std.mem.eql(u8, name, "zig")) return a.config.zig_path;
     if (std.mem.eql(u8, name, "zls")) return a.config.zls_path;
     if (std.mem.eql(u8, name, "zlint")) return a.config.zlint_path;

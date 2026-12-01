@@ -355,11 +355,11 @@ pub fn langrefInstalled(allocator: std.mem.Allocator, path: []const u8, html: []
 }
 
 /// Ranking pass used when matching bundled language-reference sections.
-pub const MatchPass = enum { title, body };
+const MatchPass = enum { title, body };
 
 /// Appends bundled langref matches of `release` for one ranking pass;
 /// allocation failures are returned without leaking partial matches.
-pub fn appendBundledMatches(allocator: std.mem.Allocator, matches: *std.ArrayList(LangrefMatch), lower_query: []const u8, limit: usize, release: Release, pass: MatchPass) !usize {
+fn appendBundledMatches(allocator: std.mem.Allocator, matches: *std.ArrayList(LangrefMatch), lower_query: []const u8, limit: usize, release: Release, pass: MatchPass) !usize {
     // Append in deterministic order so completion and snapshot output remain stable.
     var count: usize = 0;
     for (sections) |section| {
@@ -388,7 +388,7 @@ pub fn appendBundledMatches(allocator: std.mem.Allocator, matches: *std.ArrayLis
 }
 
 /// Returns whether a bundled langref section matches the current title/body pass.
-pub fn sectionMatches(section: Section, lower_query: []const u8, pass: MatchPass) bool {
+fn sectionMatches(section: Section, lower_query: []const u8, pass: MatchPass) bool {
     const title_hit = containsLowered(section.title, lower_query) or containsLowered(section.anchor, lower_query);
     return switch (pass) {
         .title => title_hit,
@@ -397,7 +397,7 @@ pub fn sectionMatches(section: Section, lower_query: []const u8, pass: MatchPass
 }
 
 /// Performs an ASCII-insensitive containment check against lowercase query text.
-pub fn containsLowered(haystack: []const u8, lower_query: []const u8) bool {
+fn containsLowered(haystack: []const u8, lower_query: []const u8) bool {
     // Keep this logic centralized so callers observe one consistent behavior path.
     if (lower_query.len == 0) return true;
     if (lower_query.len > haystack.len) return false;
@@ -411,7 +411,7 @@ pub fn containsLowered(haystack: []const u8, lower_query: []const u8) bool {
 }
 
 /// Borrowed HTML heading span and title slices found during langref parsing.
-pub const HtmlHeading = struct {
+const HtmlHeading = struct {
     start: usize,
     end: usize,
     anchor: []const u8,
@@ -419,7 +419,7 @@ pub const HtmlHeading = struct {
 };
 
 /// Finds the next HTML heading and returns borrowed source slices.
-pub fn nextHeading(html: []const u8, start_pos: usize) ?HtmlHeading {
+fn nextHeading(html: []const u8, start_pos: usize) ?HtmlHeading {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var pos = start_pos;
     while (std.mem.indexOfPos(u8, html, pos, "<h")) |start| {
@@ -444,7 +444,7 @@ pub fn nextHeading(html: []const u8, start_pos: usize) ?HtmlHeading {
 }
 
 /// Extracts an anchor id from a heading tag or linked heading content.
-pub fn headingAnchor(open_tag: []const u8, title_html: []const u8) ?[]const u8 {
+fn headingAnchor(open_tag: []const u8, title_html: []const u8) ?[]const u8 {
     return attrValue(open_tag, "id") orelse
         attrValue(open_tag, "name") orelse
         attrValue(title_html, "id") orelse
@@ -476,7 +476,7 @@ pub fn anchorHrefFragment(text: []const u8) ?[]const u8 {
 }
 
 /// Strips HTML tags into allocator-owned text; allocation failures are returned.
-pub fn stripHtmlAlloc(allocator: std.mem.Allocator, html: []const u8) ![]u8 {
+fn stripHtmlAlloc(allocator: std.mem.Allocator, html: []const u8) ![]u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
@@ -507,7 +507,7 @@ pub fn stripHtmlAlloc(allocator: std.mem.Allocator, html: []const u8) ![]u8 {
 }
 
 /// Decoded HTML entity byte and consumed source length.
-pub const Entity = struct { char: u8, len: usize };
+const Entity = struct { char: u8, len: usize };
 
 /// Decodes a supported HTML entity prefix into one ASCII character.
 pub fn consumeEntity(text: []const u8) ?Entity {
@@ -539,7 +539,7 @@ pub fn snippetForQuery(text: []const u8, lower_text: []const u8, lower_query: []
 }
 
 /// Returns a trimmed summary slice capped to the display limit.
-pub fn boundedSummary(text: []const u8) []const u8 {
+fn boundedSummary(text: []const u8) []const u8 {
     const trimmed = std.mem.trim(u8, text, " \t\r\n");
     return trimmed[0..@min(trimmed.len, 360)];
 }
