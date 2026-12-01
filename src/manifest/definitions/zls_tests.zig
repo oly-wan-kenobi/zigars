@@ -7,7 +7,6 @@ const zig_document_change = subject.zig_document_change;
 const zig_document_close = subject.zig_document_close;
 const zig_document_status = subject.zig_document_status;
 const zig_diagnostics = subject.zig_diagnostics;
-const zig_diagnostics_all = subject.zig_diagnostics_all;
 const zig_diagnostics_workspace = subject.zig_diagnostics_workspace;
 const zig_hover = subject.zig_hover;
 const zig_definition = subject.zig_definition;
@@ -23,10 +22,6 @@ test "zls definitions expose document metadata" {
 
 test "zls diagnostics plan advertises pull diagnostic request" {
     switch (zig_diagnostics.plan) {
-        .zls_request => |plan| try std.testing.expectEqualStrings("textDocument/diagnostic", plan.method),
-        else => return error.TestExpectedEqual,
-    }
-    switch (zig_diagnostics_all.plan) {
         .zls_request => |plan| try std.testing.expectEqualStrings("textDocument/diagnostic", plan.method),
         else => return error.TestExpectedEqual,
     }

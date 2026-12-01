@@ -246,7 +246,7 @@ requests = [
         "jsonrpc": "2.0",
         "id": 7,
         "method": "tools/call",
-        "params": {"name": "zig_diagnostics_all", "arguments": {"file": "src/main.zig", "content": main_source}},
+        "params": {"name": "zig_diagnostics_workspace", "arguments": {}},
     },
     {
         "jsonrpc": "2.0",
@@ -362,7 +362,7 @@ required_tools = {
     "zig_document_symbols",
     "zig_hover",
     "zig_diagnostics",
-    "zig_diagnostics_all",
+    "zig_diagnostics_workspace",
     "zig_format",
     "zig_rename",
     "zig_workspace_symbols",
@@ -401,7 +401,7 @@ for response_id, name, marker in [
     (4, "zig_document_symbols", "textDocument/documentSymbol"),
     (5, "zig_hover", "textDocument/hover"),
     (6, "zig_diagnostics", "diagnostics"),
-    (7, "zig_diagnostics_all", "ast-check"),
+    (7, "zig_diagnostics_workspace", "diagnostics"),
     (8, "zig_format_preview", "textDocument/formatting"),
     (9, "zig_format_apply", "apply"),
     (10, "zig_rename_preview", "textDocument/rename"),
@@ -412,10 +412,11 @@ for response_id, name, marker in [
     if response_id in (10, 11) and ("unsupported_capability" in text or "zls_unavailable" in text):
         status = "unsupported"
     # Some scenarios are not pure ZLS-method calls and so do not echo an LSP
-    # method marker: ids 6/7 (zig_diagnostics, zig_diagnostics_all) share one
-    # ZLS/ast-check fallback path and answer via textDocument/diagnostic with
-    # real ZLS present; ids 8/9 (zig_format preview/apply) are zig-fmt-backed
-    # apply-gated mutations, not textDocument/formatting. payload() still fails
+    # method marker: id 6 (zig_diagnostics) answers via textDocument/diagnostic
+    # with real ZLS present or the ast-check fallback without it, id 7
+    # (zig_diagnostics_workspace) reads the cached publishDiagnostics, and
+    # ids 8/9 (zig_format preview/apply) are zig-fmt-backed apply-gated
+    # mutations, not textDocument/formatting. payload() still fails
     # the scenario on isError and the apply step is verified by the formatted
     # source-content check below, so a genuine failure is not masked.
     elif marker not in text and response_id not in (3, 6, 7, 8, 9):

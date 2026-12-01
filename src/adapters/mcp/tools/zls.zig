@@ -191,11 +191,6 @@ pub fn zigDiagnostics(allocator: std.mem.Allocator, context: app_context.Context
     return zls_result catch core_adapter.zigCheck(allocator, context.coreCommands() catch |err| return contextError(allocator, "zig_diagnostics", "core_context", err), args);
 }
 
-/// Handles MCP `zig_diagnostics_all` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigDiagnosticsAll(allocator: std.mem.Allocator, context: app_context.Context, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return zigDiagnostics(allocator, context, args);
-}
-
 /// Handles MCP `zig_diagnostics_workspace` requests by delegating to app logic and shaping owned results/errors.
 pub fn zigDiagnosticsWorkspace(allocator: std.mem.Allocator, context: app_context.Context, _: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.

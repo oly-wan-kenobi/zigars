@@ -953,7 +953,7 @@ fn diagnosticsResourceValue(allocator: std.mem.Allocator, file: []const u8) !std
     try obj.put(allocator, "diagnostics", .{ .array = std.json.Array.init(allocator) });
     try obj.put(allocator, "diagnostic_count", .{ .integer = 0 });
     try obj.put(allocator, "confidence", .{ .string = "low" });
-    try obj.put(allocator, "recommended_cross_check", try stringArrayValue(allocator, &.{ "zig_diagnostics_all", "zig_check", "zigars_run_stream" }));
+    try obj.put(allocator, "recommended_cross_check", try stringArrayValue(allocator, &.{ "zig_diagnostics", "zig_check", "zigars_run_stream" }));
     try obj.put(allocator, "note", .{ .string = "dynamic diagnostics resource is read-only and does not execute Zig or require ZLS; use compiler or ZLS tools for authoritative diagnostics" });
     return .{ .object = obj };
 }

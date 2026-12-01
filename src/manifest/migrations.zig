@@ -45,6 +45,7 @@ pub const retired_tools = [_]Migration{
     .{ .old = "zig_public_api_diff", .replacement = "zig_api_check", .replacement_args = "{\"mode\":\"git\"}", .note = "Merged: zig_api_check with mode=git compares a file at baseline_ref (or inline before text) with the workspace file (or inline after text)." },
     .{ .old = "zig_api_diff_baseline", .replacement = "zig_api_check", .replacement_args = "{\"mode\":\"baseline\"}", .note = "Merged: it was zig_api_check under another name; mode=baseline is the default." },
     .{ .old = "zig_workspace_symbol_cache", .replacement = "zig_semantic_index_build", .replacement_args = "{\"engine\":\"heuristic\"}", .note = "Merged: zig_semantic_index_build with engine=heuristic returns the line-scan declaration/import index; query still filters it." },
+    .{ .old = "zig_diagnostics_all", .replacement = "zig_diagnostics", .note = "Merged: it was zig_diagnostics under another name (the same ZLS pull diagnostics with the ast-check fallback)." },
 };
 
 /// Returns the migration record for a retired tool id, or null when `name`

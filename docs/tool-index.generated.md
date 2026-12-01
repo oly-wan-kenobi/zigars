@@ -34,7 +34,7 @@ Keywords: `fmt`, `formatter`, `formatting`, `zig fmt`, `patch preview`, `patch s
 
 ### zls
 
-Tools: `zig_document_open`, `zig_document_change`, `zig_document_close`, `zig_document_status`, `zig_diagnostics`, `zig_diagnostics_all`, `zig_diagnostics_workspace`, `zig_hover`, `zig_definition`, `zig_references`, `zig_completion`, `zig_signature_help`, `zig_document_symbols`, `zig_workspace_symbols`
+Tools: `zig_document_open`, `zig_document_change`, `zig_document_close`, `zig_document_status`, `zig_diagnostics`, `zig_diagnostics_workspace`, `zig_hover`, `zig_definition`, `zig_references`, `zig_completion`, `zig_signature_help`, `zig_document_symbols`, `zig_workspace_symbols`
 
 Keywords: `zls`, `lsp`, `diagnostics`, `hover`, `definition`, `references`, `completion`, `symbols`, `unsaved document`
 
@@ -272,7 +272,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_deps_remove`: required `dependency: string`; optional `manifest_path: string`, `manifest: string`, `apply: boolean`, `expected_preimage_sha256: string`, `expected_preimage_bytes: integer`
 - `zig_deps_upgrade`: required `dependency: string`, `url: string`; optional `manifest_path: string`, `manifest: string`, `hash: string`, `apply: boolean`, `expected_preimage_sha256: string`, `expected_preimage_bytes: integer`
 - `zig_diagnostics`: required `file: string`; optional `content: string`
-- `zig_diagnostics_all`: required `file: string`; optional `content: string`
 - `zig_doc_example_check`: optional `path: string`, `content: string`, `limit: integer`
 - `zig_docs_index_build`: optional `scope: string`, `limit: integer`
 - `zig_docs_query`: required `query: string`; optional `scope: string`, `autodoc: string`, `limit: integer`
@@ -542,7 +541,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_deps_remove`: `apply_gated_mutation` preview/apply mutation
 - `zig_deps_upgrade`: `apply_gated_mutation` preview/apply mutation
 - `zig_diagnostics`: `zls_request` `textDocument/diagnostic`
-- `zig_diagnostics_all`: `zls_request` `textDocument/diagnostic`
 - `zig_diagnostics_workspace`: `pure_analysis` read-only analysis
 - `zig_doc_example_check`: `pure_analysis` read-only analysis
 - `zig_docs_index_build`: `pure_analysis` read-only analysis

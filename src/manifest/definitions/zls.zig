@@ -55,15 +55,6 @@ pub const zig_diagnostics = tool(.{
     .risk = .{ .mutates_lsp_state = true, .executes_backend = true },
     .plan = .{ .zls_request = .{ .method = "textDocument/diagnostic", .requires_document_sync = true } },
 });
-/// Return diagnostics for one file using the same ZLS/ast-check fallback path as `zig_diagnostics`.
-pub const zig_diagnostics_all = tool(.{
-    .description = "Return diagnostics for one file using the same ZLS/ast-check fallback path as `zig_diagnostics`.",
-    .input_schema = schema(&.{ .{ "file", "string", true }, .{ "content", "string", false } }),
-    .read_only = true,
-    .group = .zls,
-    .risk = .{ .mutates_lsp_state = true, .executes_backend = true },
-    .plan = .{ .zls_request = .{ .method = "textDocument/diagnostic", .requires_document_sync = true } },
-});
 /// Return cached workspace diagnostics grouped by file and severity.
 pub const zig_diagnostics_workspace = tool(.{
     .description = "Return cached workspace diagnostics grouped by file and severity.",

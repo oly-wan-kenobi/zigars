@@ -50,7 +50,7 @@ pub fn run(client: anytype, workspace: []const u8) !void {
     try client.expectZlsUnavailable("zig_code_actions", "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0}");
     try client.expectZlsUnavailable("zig_code_action_apply", "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0}");
     try client.expectZlsUnavailable("zig_rename", "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0,\"new_name\":\"renamed\"}");
-    try client.expectZlsUnavailable("zig_diagnostics_all", "{\"file\":\"src/main.zig\"}");
+    try client.expectZlsUnavailable("zig_diagnostics", "{\"file\":\"src/main.zig\"}");
     const diagnostics_workspace = try client.callTool("zig_diagnostics_workspace", "{}");
     defer client.allocator.free(diagnostics_workspace);
     try client.expectPathString(diagnostics_workspace, "kind", "zig_diagnostics_workspace");

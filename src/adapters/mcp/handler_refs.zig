@@ -311,7 +311,6 @@ pub fn handlerFor(id: manifest.ToolId) HandlerRef {
         .zig_document_close => .{ .module = .edit_zls, .name = "zigDocumentClose" },
         .zig_document_status => .{ .module = .edit_zls, .name = "zigDocumentStatus" },
         .zig_diagnostics => .{ .module = .edit_zls_diagnostics, .name = "zigDiagnostics" },
-        .zig_diagnostics_all => .{ .module = .edit_zls_diagnostics, .name = "zigDiagnosticsAll" },
         .zig_diagnostics_workspace => .{ .module = .edit_zls_diagnostics, .name = "zigDiagnosticsWorkspace" },
         .zig_hover => .{ .module = .edit_zls, .name = "zigHover" },
         .zig_definition => .{ .module = .edit_zls, .name = "zigDefinition" },

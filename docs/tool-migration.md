@@ -9,7 +9,7 @@ the message names the replacement call and `error.data` carries it as
 `retired_tool`, `replacement`, `replacement_arguments`, and `note`, so a client
 can retry without reading this page.
 
-The registered tool count drops from 304 to 283. Use the table below to
+The registered tool count drops from 304 to 282. Use the table below to
 rewrite each old call. Arguments not listed in the "Replacement call" column
 keep their old names and meaning. Every merged tool validates its selector
 argument and rejects unknown values with an argument error that names the
@@ -64,6 +64,7 @@ arguments.
 | `zig_public_api_diff` `{file, before, after, baseline_ref}` | `zig_api_check` `{"mode":"git", file, before, after, baseline_ref}` | Same diff payload (`added`, `removed`, `changed`, `breaking_change_risk`), now with `kind: "zig_api_check"` and `mode: "git"`. |
 | `zig_api_diff_baseline` `{file, content, baseline, baseline_path, limit}` | `zig_api_check` `{file, content, baseline, baseline_path, limit}` (`mode` defaults to `baseline`) | It ran the same comparison as `zig_api_check`; only the result `kind` differed. Results now carry `mode: "baseline"`. |
 | `zig_workspace_symbol_cache` `{refresh, query, limit}` | `zig_semantic_index_build` `{"engine":"heuristic", query, limit}` | Same line-scan payload (`files`, `cache`, `matches`), now with `kind: "zig_semantic_index_build"` and `engine: "heuristic"`. The old `refresh` argument was never read; the heuristic scan always reads current files. |
+| `zig_diagnostics_all` `{file, content}` | `zig_diagnostics` `{file, content}` | It called the `zig_diagnostics` handler under another name: the same ZLS pull diagnostics with the `zig ast-check` fallback. |
 
 ## Surviving tools with changed behavior
 

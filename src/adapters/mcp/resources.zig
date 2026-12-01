@@ -111,7 +111,7 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     try server.addResourceTemplate(.{
         .uriTemplate = "zigars://file/{+path}/diagnostics",
         .name = "File Diagnostics",
-        .description = "Use zig_diagnostics_all for the given workspace file.",
+        .description = "Use zig_diagnostics for the given workspace file.",
         .mimeType = "application/json",
     });
     try server.addResourceTemplate(.{

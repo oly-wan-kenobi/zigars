@@ -120,7 +120,6 @@ pub const definitions = struct {
     pub const zig_document_close = zls.zig_document_close;
     pub const zig_document_status = zls.zig_document_status;
     pub const zig_diagnostics = zls.zig_diagnostics;
-    pub const zig_diagnostics_all = zls.zig_diagnostics_all;
     pub const zig_diagnostics_workspace = zls.zig_diagnostics_workspace;
     pub const zig_hover = zls.zig_hover;
     pub const zig_definition = zls.zig_definition;

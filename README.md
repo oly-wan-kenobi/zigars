@@ -568,10 +568,9 @@ optional-backend support is claimed only from a release evidence artifact.
   `zig_patch_preview`, `zigars_patch_session_preview`,
   `zigars_patch_session_apply`, `zigars_patch_session_revert`, `zig_move_decl`,
   `zig_extract_decl`, `zig_update_imports`, `zig_organize_imports`
-- ZLS intelligence: `zig_diagnostics`, `zig_diagnostics_all`,
-  `zig_diagnostics_workspace`, `zig_hover`, `zig_definition`,
-  `zig_references`, `zig_completion`, `zig_signature_help`,
-  `zig_document_symbols`, `zig_workspace_symbols`
+- ZLS intelligence: `zig_diagnostics`, `zig_diagnostics_workspace`,
+  `zig_hover`, `zig_definition`, `zig_references`, `zig_completion`,
+  `zig_signature_help`, `zig_document_symbols`, `zig_workspace_symbols`
 - ZLS edits/session: `zig_rename`, `zig_code_actions`,
   `zig_code_action_apply`, `zig_document_open`, `zig_document_change`,
   `zig_document_close`, `zig_document_status`
