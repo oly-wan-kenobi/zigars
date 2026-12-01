@@ -245,6 +245,15 @@ fn validateInputFields(comptime name: []const u8, comptime input_schema: types.t
             if (encoding == .separated_text and !std.mem.eql(u8, items.type, "string")) @compileError(label ++ " joins separated text from non-string items");
         }
     }
+    for (input_schema.require_any) |group| {
+        if (group.len < 2) @compileError(name ++ ": a require_any group needs at least two fields");
+        for (group) |field_name| {
+            const field = for (input_schema.fields) |field| {
+                if (std.mem.eql(u8, field[0], field_name)) break field;
+            } else @compileError(name ++ ": require_any names undeclared field " ++ field_name);
+            if (field[2]) @compileError(name ++ ": require_any field " ++ field_name ++ " is already required");
+        }
+    }
 }
 
 /// Returns whether a schema declares an `apply: boolean` field.

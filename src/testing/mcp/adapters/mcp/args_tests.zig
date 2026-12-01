@@ -365,3 +365,59 @@ test "list normalization turns arrays into the legacy string each handler parses
     // The caller's object is not mutated.
     try std.testing.expect(obj.get("files").? == .array);
 }
+
+test "handler-required arguments are declared required" {
+    // Each handler refuses to run without these, so the schema must say so.
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "zig_symbolize", "addresses" },
+        .{ "zig_symbolize", "path" },
+        .{ "zig_lldb_backtrace", "binary" },
+        .{ "zig_core_inspect", "core" },
+        .{ "zigars_next_action", "goal" },
+    };
+    for (cases) |case| {
+        const spec = manifest.find(case[0]).?;
+        errdefer std.debug.print("{s}.{s} must be required\n", .{ case[0], case[1] });
+        try std.testing.expect(args.findSchemaField(spec.input_schema, case[1]).?[2]);
+    }
+    // The shared debug schema stays optional for the planner.
+    try std.testing.expect(!args.findSchemaField(manifest.find("zig_debug_plan").?.input_schema, "binary").?[2]);
+}
+
+test "require_any groups reject a call that supplies none of their fields" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const spec = manifest.find("zig_update_imports").?;
+
+    var neither = std.json.ObjectMap.empty;
+    try neither.put(allocator, "old_import", .{ .string = "a.zig" });
+    try neither.put(allocator, "new_import", .{ .string = "b.zig" });
+    const err = (try args.validateToolArgs(allocator, spec, .{ .object = neither })).?.structuredContent.?.object;
+    try std.testing.expectEqualStrings("missing_required_argument", err.get("code").?.string);
+    try std.testing.expectEqualStrings("files", err.get("field").?.string);
+    try std.testing.expectEqualStrings("one of: files, file", err.get("expected").?.string);
+
+    var with_file = try neither.clone(allocator);
+    try with_file.put(allocator, "file", .{ .string = "src/main.zig" });
+    try std.testing.expect((try args.validateToolArgs(allocator, spec, .{ .object = with_file })) == null);
+    var with_files = try neither.clone(allocator);
+    try with_files.put(allocator, "files", .{ .string = "src/main.zig" });
+    try std.testing.expect((try args.validateToolArgs(allocator, spec, .{ .object = with_files })) == null);
+
+    // Absent params report the same group.
+    const absent = (try args.validateToolArgs(allocator, manifest.find("zig_samply_import").?, null)).?.structuredContent.?.object;
+    try std.testing.expectEqualStrings("missing_required_argument", absent.get("code").?.string);
+    try std.testing.expectEqualStrings("content", absent.get("field").?.string);
+}
+
+test "zig_samply_import advertises only the fields its handler reads" {
+    // It used to share the profiler capture schema and advertise command,
+    // timeout, backend-path, address, port, seconds, and limit fields it ignored.
+    for ([_][]const u8{ "command", "timeout_ms", "samply_path", "tracy_capture_path", "probe_backend", "address", "port", "seconds", "limit" }) |field| {
+        try std.testing.expect(try unknownArgRejected("zig_samply_import", field, .{ .string = "x" }));
+    }
+    for ([_][]const u8{ "content", "path", "profile", "output" }) |field| {
+        try std.testing.expect(try advertisedArgAccepted("zig_samply_import", field, .{ .string = "{}" }));
+    }
+}

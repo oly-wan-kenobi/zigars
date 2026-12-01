@@ -41,8 +41,57 @@ pub fn buildInputSchema(allocator: std.mem.Allocator, spec: tooling.SchemaSpec) 
         try schema.put(allocator, "required", .{ .array = required });
         required_owned = false;
     }
+    if (spec.require_any.len > 0) {
+        const constraint = try requireAnyValue(allocator, spec.require_any);
+        schema.put(allocator, if (spec.require_any.len == 1) "anyOf" else "allOf", constraint) catch |err| {
+            json_helpers.deinitBorrowedJsonContainers(allocator, constraint);
+            return err;
+        };
+    }
     try schema.put(allocator, "additionalProperties", .{ .bool = false });
     return .{ .object = schema };
+}
+
+/// Projects `require_any` groups: one group becomes the `anyOf` array
+/// `[{"required":["a"]},{"required":["b"]}]`; several become an `allOf` of
+/// such `anyOf` objects. Owned by `allocator`.
+fn requireAnyValue(allocator: std.mem.Allocator, groups: []const []const []const u8) !std.json.Value {
+    if (groups.len == 1) return anyOfRequiredValue(allocator, groups[0]);
+    var all = std.json.Array.init(allocator);
+    errdefer json_helpers.deinitBorrowedJsonContainers(allocator, .{ .array = all });
+    for (groups) |group| {
+        var wrapper = std.json.ObjectMap.empty;
+        var wrapper_owned = true;
+        defer if (wrapper_owned) json_helpers.deinitBorrowedJsonContainers(allocator, .{ .object = wrapper });
+        const any_of = try anyOfRequiredValue(allocator, group);
+        wrapper.put(allocator, "anyOf", any_of) catch |err| {
+            json_helpers.deinitBorrowedJsonContainers(allocator, any_of);
+            return err;
+        };
+        try all.append(.{ .object = wrapper });
+        wrapper_owned = false;
+    }
+    return .{ .array = all };
+}
+
+/// Builds `[{"required":[name]}, ...]` for one require_any group.
+fn anyOfRequiredValue(allocator: std.mem.Allocator, group: []const []const u8) !std.json.Value {
+    var any_of = std.json.Array.init(allocator);
+    errdefer json_helpers.deinitBorrowedJsonContainers(allocator, .{ .array = any_of });
+    for (group) |name| {
+        var clause = std.json.ObjectMap.empty;
+        var clause_owned = true;
+        defer if (clause_owned) json_helpers.deinitBorrowedJsonContainers(allocator, .{ .object = clause });
+        var required = std.json.Array.init(allocator);
+        var required_owned = true;
+        defer if (required_owned) required.deinit();
+        try required.append(.{ .string = name });
+        try clause.put(allocator, "required", .{ .array = required });
+        required_owned = false;
+        try any_of.append(.{ .object = clause });
+        clause_owned = false;
+    }
+    return .{ .array = any_of };
 }
 
 /// Converts a shared manifest output envelope into an MCP outputSchema object

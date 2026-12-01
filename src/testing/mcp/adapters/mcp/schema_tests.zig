@@ -59,6 +59,22 @@ test "every manifest tool publishes a closed input schema with typed arrays" {
     }
 }
 
+test "require_any groups project as anyOf required clauses" {
+    const s = try schema.buildInputSchema(std.testing.allocator, manifest.find("zig_update_imports").?.input_schema);
+    defer deinitSchema(s);
+    const any_of = s.object.get("anyOf").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), any_of.len);
+    try std.testing.expectEqualStrings("files", any_of[0].object.get("required").?.array.items[0].string);
+    try std.testing.expectEqualStrings("file", any_of[1].object.get("required").?.array.items[0].string);
+    const two = try schema.buildInputSchema(std.testing.allocator, tooling.withRequireAny(tooling.schema(&.{
+        .{ "a", "string", false }, .{ "b", "string", false }, .{ "c", "string", false }, .{ "d", "string", false },
+    }), &.{ &.{ "a", "b" }, &.{ "c", "d" } }));
+    defer deinitSchema(two);
+    const all_of = two.object.get("allOf").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), all_of.len);
+    try std.testing.expectEqualStrings("d", all_of[1].object.get("anyOf").?.array.items[1].object.get("required").?.array.items[0].string);
+}
+
 test "array fields project their items schema" {
     const s = try schema.buildInputSchema(std.testing.allocator, tooling.schemaWithHints(&.{
         .{ "files", "array", false },

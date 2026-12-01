@@ -198,3 +198,14 @@ The tool ids above are unchanged by these, but the advertised metadata is:
   (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`)
   instead of the raw manifest `read_only` field, and their `risk` object adds
   `open_world` and `mutates_session_state`.
+- Arguments a handler cannot run without are now declared required, so a call
+  that omits them fails argument validation (`missing_required_argument`)
+  before the handler runs: `zig_symbolize` `addresses`, `zig_lldb_backtrace`
+  `binary`, and `zig_core_inspect` `core`. `zig_update_imports` requires
+  `files` or `file`, and `zig_samply_import` one of `content`, `path`, or
+  `profile`; their schemas publish these as `anyOf` required clauses.
+- `zig_samply_import` advertises only the fields its handler reads
+  (`content`, `path`, `profile`, `output`, `apply`). It no longer accepts the
+  capture fields it ignored (`command`, `timeout_ms`, `samply_path`,
+  `tracy_capture_path`, `probe_backend`, `address`, `port`, `seconds`,
+  `limit`), and `profile`, which the handler always read, is now accepted.

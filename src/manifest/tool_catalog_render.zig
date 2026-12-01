@@ -235,6 +235,11 @@ fn toolArgumentValue(allocator: std.mem.Allocator, spec: ToolMeta) !std.json.Val
         optional.object.deinit(allocator);
     }
     try obj.put(allocator, "fields", try richSchemaFieldsValue(allocator, spec.input_schema));
+    if (spec.input_schema.require_any.len > 0) {
+        var groups = std.json.Array.init(allocator);
+        for (spec.input_schema.require_any) |group| try groups.append(try stringArrayValue(allocator, group));
+        try obj.put(allocator, "require_any", .{ .array = groups });
+    }
     if (spec.output_schema) |output_schema| {
         try obj.put(allocator, "output_shape", .{ .string = @tagName(output_schema.shape) });
     }

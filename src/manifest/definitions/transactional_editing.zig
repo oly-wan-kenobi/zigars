@@ -136,7 +136,7 @@ pub const zig_extract_decl = tool(.{
 pub const zig_update_imports = tool(.{
     .title = "Update Imports",
     .description = "Preview or apply exact @import path replacements across one or more Zig files.",
-    .input_schema = schemaWithHints(&.{ .{ "file", "string", false }, .{ "files", "string", false }, .{ "old_import", "string", true }, .{ "new_import", "string", true }, .{ "apply", "boolean", false } }, &.{apply_hint}),
+    .input_schema = types.withRequireAny(schemaWithHints(&.{ .{ "file", "string", false }, .{ "files", "string", false }, .{ "old_import", "string", true }, .{ "new_import", "string", true }, .{ "apply", "boolean", false } }, &.{apply_hint}), &.{&.{ "files", "file" }}),
     .read_only = false,
     .group = .formatting_and_edits,
     .risk = .{ .writes_source = true, .writes_require_apply = true, .preview_by_default = true },

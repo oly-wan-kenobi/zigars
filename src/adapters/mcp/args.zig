@@ -18,7 +18,7 @@ pub fn validateToolArgs(allocator: std.mem.Allocator, spec: manifest.ToolMeta, a
                 return try argumentErrorResult(allocator, spec.name, "missing_required_argument", field[0], field[1], "missing");
             }
         }
-        return null;
+        return validateRequireAny(allocator, spec, null);
     };
 
     const obj = switch (value) {
@@ -46,7 +46,23 @@ pub fn validateToolArgs(allocator: std.mem.Allocator, spec: manifest.ToolMeta, a
             return try argumentErrorResult(allocator, spec.name, "missing_required_argument", field[0], field[1], "missing");
         }
     }
+    if (try validateRequireAny(allocator, spec, obj)) |validation_error| return validation_error;
 
+    return null;
+}
+
+/// Enforces `require_any`: each group needs at least one supplied field. The
+/// error names the group's first field and lists the alternatives.
+fn validateRequireAny(allocator: std.mem.Allocator, spec: manifest.ToolMeta, obj: ?std.json.ObjectMap) mcp.tools.ToolError!?mcp.tools.ToolResult {
+    for (spec.input_schema.require_any) |group| {
+        const present = if (obj) |map| for (group) |name| {
+            if (map.get(name) != null) break true;
+        } else false else false;
+        if (present) continue;
+        const expected = enumExpectedString(allocator, group) catch return error.OutOfMemory;
+        defer allocator.free(expected);
+        return try argumentErrorResult(allocator, spec.name, "missing_required_argument", group[0], expected, "missing");
+    }
     return null;
 }
 

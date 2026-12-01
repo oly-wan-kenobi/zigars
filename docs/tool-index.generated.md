@@ -247,7 +247,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_compile_error_index`: optional `text: string`, `command: string`, `file: string`, `args: string`, `timeout_ms: integer`
 - `zig_completion`: required `file: string`, `line: integer`, `character: integer`; optional `content: string`
 - `zig_comptime_diagnose`: optional `text: string`, `path: string`, `diagnostic: string`, `limit: integer`
-- `zig_core_inspect`: optional `binary: string`, `core: string`, `command: string`, `target: string`, `lldb_path: string`, `apply: boolean`, `timeout_ms: integer`, `probe_backend: boolean`
+- `zig_core_inspect`: required `core: string`; optional `binary: string`, `command: string`, `target: string`, `lldb_path: string`, `apply: boolean`, `timeout_ms: integer`, `probe_backend: boolean`
 - `zig_coverage`: optional `mode: string`, `coverage: string`, `path: string`, `content: string`, `format: string`, `current: string`, `baseline: string`, `min_line_rate_bp: integer`, `min_changed_line_rate_bp: integer`, `changed_files: string`, `limit: integer`
 - `zig_coverage_baseline`: optional `coverage: string`, `path: string`, `content: string`, `format: string`, `baseline_id: string`, `output: string`, `apply: boolean`, `limit: integer`
 - `zig_coverage_merge`: optional `current: string`, `baseline: string`, `left: string`, `right: string`, `output: string`, `apply: boolean`, `min_line_rate_bp: integer`, `min_changed_line_rate_bp: integer`, `changed_files: string`
@@ -312,7 +312,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_lint_profile`: optional `profile: string`
 - `zig_lint_suppressions`: required `findings: string`; optional `suppressions: string`
 - `zig_lint_trend`: required `before: string`, `after: string`
-- `zig_lldb_backtrace`: optional `binary: string`, `core: string`, `command: string`, `target: string`, `lldb_path: string`, `apply: boolean`, `timeout_ms: integer`, `probe_backend: boolean`
+- `zig_lldb_backtrace`: required `binary: string`; optional `core: string`, `command: string`, `target: string`, `lldb_path: string`, `apply: boolean`, `timeout_ms: integer`, `probe_backend: boolean`
 - `zig_matrix_check`: optional `zig_paths: string`, `args: string`, `timeout_ms: integer`
 - `zig_memory_layout`: optional `path: string`, `limit: integer`, `measure: boolean`, `targets: string`, `allow_project_comptime: boolean`, `timeout_ms: integer`
 - `zig_microzig_plan`: optional `board: string`, `target: string`, `image: string`, `flash_tool: string`, `probe_backend: boolean`, `timeout_ms: integer`, `limit: integer`
@@ -339,7 +339,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_rename`: required `file: string`, `line: integer`, `character: integer`, `new_name: string`; optional `content: string`
 - `zig_safety_site_catalog`: optional `path: string`, `limit: integer`
 - `zig_samply_artifact`: required `path: string`; optional `apply: boolean`
-- `zig_samply_import`: optional `command: string`, `path: string`, `content: string`, `output: string`, `apply: boolean`, `timeout_ms: integer`, `samply_path: string`, `tracy_capture_path: string`, `probe_backend: boolean`, `address: string`, `port: integer`, `seconds: integer`, `limit: integer`
+- `zig_samply_import`: optional `content: string`, `path: string`, `profile: string`, `output: string`, `apply: boolean`
 - `zig_samply_record`: required `command: string`; optional `output: string`, `apply: boolean`, `timeout_ms: integer`, `samply_path: string`
 - `zig_samply_summary`: optional `path: string`, `content: string`, `profile: string`, `limit: integer`
 - `zig_sbom`: optional `manifest: string`, `output: string`, `apply: boolean`
@@ -356,7 +356,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_std_item`: required `name: string`; optional `mode: string`, `limit: integer`, `output_format: string`
 - `zig_std_search`: required `query: string`; optional `limit: integer`, `output_format: string`
 - `zig_symbol_dossier`: required `symbol: string`; optional `limit: integer`
-- `zig_symbolize`: required `path: string`; optional `baseline: string`, `objdump_path: string`, `dwarfdump_path: string`, `symbolizer_path: string`, `addresses: string`, `apply: boolean`, `timeout_ms: integer`
+- `zig_symbolize`: required `path: string`, `addresses: string`; optional `baseline: string`, `objdump_path: string`, `dwarfdump_path: string`, `symbolizer_path: string`, `apply: boolean`, `timeout_ms: integer`
 - `zig_target_matrix_plan`: optional `targets: string`, `steps: string`
 - `zig_target_runtime_plan`: optional `target: string`, `targets: string`, `command: string`, `binary: string`, `qemu_path: string`, `apply: boolean`, `timeout_ms: integer`
 - `zig_test`: optional `file: string`, `filter: string`, `args: string`, `timeout_ms: integer`

@@ -269,6 +269,16 @@ pub fn schemaWithHints(comptime fields: []const tooling.SchemaField, comptime fi
     return tooling.schemaWithHints(fields, field_hints);
 }
 
+/// Marks named fields of a shared schema required (see `tooling.withRequired`).
+pub fn withRequired(comptime spec: tooling.SchemaSpec, comptime names: []const []const u8) tooling.SchemaSpec {
+    return tooling.withRequired(spec, names);
+}
+
+/// Requires at least one field of each group (see `tooling.withRequireAny`).
+pub fn withRequireAny(comptime spec: tooling.SchemaSpec, comptime groups: []const []const []const u8) tooling.SchemaSpec {
+    return tooling.withRequireAny(spec, groups);
+}
+
 /// Builds a shared output schema declaration.
 pub fn outputSchema(shape: tooling.OutputSchemaShape) tooling.OutputSchemaSpec {
     return tooling.outputSchema(shape);

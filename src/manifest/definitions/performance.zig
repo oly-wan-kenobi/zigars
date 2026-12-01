@@ -111,6 +111,21 @@ const profiler_schema = schemaWithHints(&.{
     fieldHint("tracy_capture_path", .{ .description = "Optional; must equal the server-configured tracy-capture (`--backend-path tracy-capture=<path>`, default `tracy-capture` from PATH). Omit to use it." }),
     fieldHint("probe_backend", .{ .description = "Run a backend availability probe for this call.", .default_bool = false }),
 });
+/// Input schema for importing profile JSON: exactly the fields the import
+/// handler reads (inline `content`, a workspace `path`, or `profile` as either),
+/// plus the apply-gated `output` artifact.
+const samply_import_schema = types.withRequireAny(schemaWithHints(&.{
+    .{ "content", "string", false },
+    .{ "path", "string", false },
+    .{ "profile", "string", false },
+    .{ "output", "string", false },
+    .{ "apply", "boolean", false },
+}, &.{
+    fieldHint("content", .{ .description = "Inline Samply or Firefox-profile JSON to import." }),
+    fieldHint("path", .{ .description = "Workspace-relative Samply or Firefox-profile JSON file to import.", .path_kind = "input_file" }),
+    fieldHint("profile", .{ .description = "Inline profile JSON, or a workspace-relative path to one; used when content and path are absent." }),
+    fieldHint("output", .{ .description = "Workspace-relative artifact path for the normalized profile (default .zigars-cache/profile/samply/imported.json).", .path_kind = "output_path" }),
+}), &.{&.{ "content", "path", "profile" }});
 /// Input schema for recording a Samply capture.
 const samply_record_schema = schemaWithHints(&.{
     .{ "command", "string", true },
@@ -178,7 +193,7 @@ pub const zig_samply_record = tool(.{ .description = "Record or preview a Samply
 /// Summarize Samply or Firefox-profile JSON evidence.
 pub const zig_samply_summary = tool(.{ .description = "Summarize Samply or Firefox-profile JSON evidence.", .input_schema = profile_input_schema, .group = group, .plan = .{ .pure_analysis = "Summarizes supplied profile evidence without invoking a viewer." } });
 /// Import profile JSON into a normalized Samply profile artifact.
-pub const zig_samply_import = tool(.{ .description = "Import profile JSON into a normalized Samply-compatible artifact.", .input_schema = profiler_schema, .read_only = false, .group = group, .risk = artifact_output_risk, .idempotent = true, .plan = .{ .apply_gated_mutation = "Writes imported profile artifacts only with apply=true." } });
+pub const zig_samply_import = tool(.{ .description = "Import profile JSON into a normalized Samply-compatible artifact.", .input_schema = samply_import_schema, .read_only = false, .group = group, .risk = artifact_output_risk, .idempotent = true, .plan = .{ .apply_gated_mutation = "Writes imported profile artifacts only with apply=true." } });
 /// Describe and optionally register a Samply profile artifact.
 pub const zig_samply_artifact = tool(.{ .description = "Describe and optionally register a Samply profile artifact.", .input_schema = profile_artifact_schema, .read_only = false, .group = group, .risk = artifact_risk, .idempotent = true, .plan = .{ .apply_gated_mutation = "Registers profile artifacts only with apply=true." } });
 /// Return a safe plan for opening a profile artifact in an external viewer.

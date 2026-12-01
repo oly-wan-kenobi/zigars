@@ -71,6 +71,10 @@ pub const SchemaFieldHint = struct {
 pub const SchemaSpec = struct {
     fields: []const SchemaField,
     field_hints: []const SchemaFieldHint = &.{},
+    /// Groups of optional fields of which a call must supply at least one
+    /// (for example `file` or `files`). Each group is published as an `anyOf`
+    /// of `required` clauses and enforced by argument validation.
+    require_any: []const []const []const u8 = &.{},
 };
 
 /// Shared output schema families used by tools/list outputSchema projection.
@@ -134,7 +138,31 @@ pub fn withTimeoutClass(comptime spec: SchemaSpec, comptime class: command_timeo
         if (std.mem.eql(u8, existing.field_name, "timeout_ms")) return spec;
     }
     const hints = [_]SchemaFieldHint{.{ .field_name = "timeout_ms", .hint = long_running_timeout_hint }} ++ spec.field_hints[0..spec.field_hints.len].*;
-    return .{ .fields = spec.fields, .field_hints = &hints };
+    return .{ .fields = spec.fields, .field_hints = &hints, .require_any = spec.require_any };
+}
+
+/// Returns `spec` with the named fields marked required: for a shared schema
+/// whose fields one tool's handler cannot run without.
+pub fn withRequired(comptime spec: SchemaSpec, comptime names: []const []const u8) SchemaSpec {
+    comptime {
+        var fields: [spec.fields.len]SchemaField = spec.fields[0..spec.fields.len].*;
+        for (names) |name| {
+            for (&fields) |*field| {
+                if (std.mem.eql(u8, field[0], name)) {
+                    field[2] = true;
+                    break;
+                }
+            } else @compileError("withRequired names undeclared field " ++ name);
+        }
+        const frozen = fields;
+        return .{ .fields = &frozen, .field_hints = spec.field_hints, .require_any = spec.require_any };
+    }
+}
+
+/// Returns `spec` requiring at least one field of each group (see
+/// `SchemaSpec.require_any`).
+pub fn withRequireAny(comptime spec: SchemaSpec, comptime groups: []const []const []const u8) SchemaSpec {
+    return .{ .fields = spec.fields, .field_hints = spec.field_hints, .require_any = spec.require_any ++ groups };
 }
 
 /// Creates a schema with no custom field hints.
