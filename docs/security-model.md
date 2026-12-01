@@ -220,9 +220,45 @@ configured binary and still require zigars' `apply=true` source-write gate.
 
 HTTP transport is local-only by default. `--transport http` must bind a loopback
 host such as `127.0.0.1`, `localhost`, or `::1`; non-loopback hosts are rejected
-rather than exposed as an unauthenticated remote endpoint. HTTP remains
-unauthenticated by design because its supported use is local integration; stdio
-is the default transport for agent clients.
+rather than exposed as a remote endpoint. Its supported use is local
+integration; stdio is the default transport for agent clients.
+
+Every HTTP request must carry the server's per-launch bearer token, so other
+local processes and other users on the machine cannot drive tools (including
+`apply=true` writes) just because they can reach the loopback port:
+
+- At startup zigars generates the token: 32 bytes from the operating system's
+  secure random source, written as 64 lowercase hex characters. Once the port
+  is bound it writes the token to `<cache-dir>/http-<port>.token` (by default
+  `<workspace>/.zigars-cache/http-8080.token`) with mode 0600. An existing
+  entry at that name is removed first and the file is created exclusively, so
+  a planted symlink is never followed. On Windows the file inherits the cache
+  directory's access control list. A server that cannot bind its port never
+  touches another server's token file.
+- stderr names the token file; the token itself is never printed and never
+  reaches stdout. A clean shutdown removes the file, but only while it still
+  holds that run's token. A killed server leaves the file behind; the next
+  start on that port replaces it.
+- Clients send `Authorization: Bearer <token>` on every request, including
+  DELETE and requests inside an open session. A request without it, with
+  another scheme, with a wrong token, or with two `Authorization` headers gets
+  401 with `WWW-Authenticate: Bearer realm="zigars"` (plus
+  `error="invalid_token"` when a bearer token was sent) and a JSON-RPC error
+  body. The check runs before the method, media-type, and body checks.
+- The server keeps only the token's SHA-256 digest. A presented token is
+  hashed and the two digests are compared in constant time.
+- `--http-token-file <path>` supplies the token instead, for clients that need
+  a stable value. The file must hold one token of 32-512 characters from the
+  RFC 6750 `b64token` alphabet (letters, digits, `-._~+/`, trailing `=`);
+  surrounding whitespace is ignored. zigars warns when other users can read or
+  write the file, and does not write or remove it.
+- `--http-no-auth` turns the check off, with a stderr warning. Use it only for
+  local testing, for example with tools that cannot send headers.
+
+The token is a local secret sent in clear text over loopback. It is not
+network authentication, which is why non-loopback binds stay refused. It does
+not separate processes running as the same user: they can read the token file
+like any other file in the workspace.
 
 Because any local web page can make the browser send requests to a loopback
 port, the HTTP endpoint applies these checks before it reads a request body:
@@ -230,7 +266,7 @@ port, the HTTP endpoint applies these checks before it reads a request body:
 - `Host` must name a loopback host. This defeats DNS rebinding.
 - A present `Origin` must be the server's own origin: `http`, a loopback host,
   and the bound port. Pages served from another local port, such as a dev
-  server, are rejected with 403.
+  server, are rejected with 403. Host and Origin are checked before the token.
 - POST requires `Content-Type: application/json`. This rejects the CORS-simple
   `text/plain` and form posts that a page could send without a preflight.
 
@@ -239,7 +275,8 @@ requests.
 
 `Mcp-Session-Id` values are 128-bit random hex strings that scope the MCP
 lifecycle (handshake, client capabilities, log level) per client. They are not
-credentials: any local process that can reach the port can open a session.
+credentials: the bearer token is, and any client that has it can open a
+session.
 
 Connection deadlines bound how long a client can hold a connection while idle,
 reading, writing, or draining. Bodies are capped at 4 MiB (413). The listener
@@ -262,7 +299,7 @@ cleanup of owned tool, resource, and prompt results.
 | Source writes | Mutating tools are preview-first and require `apply=true`; patch sessions also check preimage hashes. | Agents and users decide whether a preview is correct before applying it, and rerun previews after unrelated edits. |
 | Generated/vendor paths | Policy tools classify generated, cache, artifact, and vendored paths and route them to source or regeneration steps. Artifact writers never write Zig, ZON, or C-family source or `.git/`. | Maintainers still own generator behavior, dependency policy, and review of regenerated diffs. An artifact written with `apply=true` may still replace an existing non-source file at the chosen path. |
 | Command execution | Commands use argv vectors without shell expansion, bounded output/timeouts, and an allowlisted environment; timeouts, cancellation, and output limits terminate the whole process tree. Forwarded zig `args` cannot redirect output, caches, toolchain, build/test logic, or system roots outside the workspace. | `zig build`, profilers, and user-provided commands still execute local project code. |
-| MCP transport | stdio is local-process only; HTTP binds only loopback hosts, requires a loopback `Host`, a same-origin `Origin` when present, and a JSON media type, and bounds connections with deadlines. | Do not place the unauthenticated HTTP endpoint behind a remote proxy; session ids are not credentials. |
+| MCP transport | stdio is local-process only; HTTP binds only loopback hosts, requires the per-launch bearer token (`Authorization: Bearer`, 401 otherwise), a loopback `Host`, a same-origin `Origin` when present, and a JSON media type, and bounds connections with deadlines. | Do not place the HTTP endpoint behind a remote proxy; keep the token file private, and use `--http-no-auth` only for local testing. Processes running as the same user can read the token file. |
 | Optional backends | Backend executables come only from startup flags or the startup `PATH`; per-call paths must match them. Backend absence and unsupported capabilities are structured results. | Pin and validate backend versions when release or CI decisions depend on them, and keep untrusted directories off the server's `PATH`. |
 
 See [security-audit.md](security-audit.md) for the release-review checklist.

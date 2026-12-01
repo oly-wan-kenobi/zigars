@@ -73,6 +73,15 @@ zigars, and several security defaults, so read the upgrade notes first.
   `analysis_result` output schema. zigars no longer sends `roots/list` after
   the handshake or on `notifications/roots/list_changed`: the workspace is
   `--workspace`, and `zigars_roots_sync` takes roots as its `roots` argument.
+- **HTTP needs a bearer token.** Every request to `--transport http` must
+  send `Authorization: Bearer <token>`; anything else gets 401 with
+  `WWW-Authenticate: Bearer realm="zigars"`. zigars generates the token per
+  launch and writes it, mode 0600, to `<cache-dir>/http-<port>.token`
+  (stderr prints the path, never the token; a clean shutdown removes it).
+  `--http-token-file <path>` supplies a fixed token for client configs, and
+  `--http-no-auth` restores unauthenticated loopback HTTP for local testing.
+  The trust manifest's `http_transport.authentication` is now `bearer`,
+  `none`, or `not_applicable`, with details under `bearer_token`.
 
 ### Before this cycle's integration branch (20 commits on `main`)
 

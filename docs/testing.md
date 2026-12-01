@@ -78,11 +78,17 @@ pure-Zig release helpers.
 
 `zig build smoke` starts zigars over HTTP and checks `initialize`,
 `tools/list`, `zigars_capabilities`, `zigars_doctor`, and representative tool calls
-against `tests/fixtures/http-smoke.expect.json`. The smoke opens an MCP session
-with `initialize` and sends its `Mcp-Session-Id` on every later request. The
-fixture's `transport_cases` matrix pins the Streamable HTTP contract over raw
-sockets: 202 for notifications and client responses; 400, 404, 403, 415, 405
-(with `Allow`), 411, and 413 rejections; chunked bodies; DELETE ending one of
+against `tests/fixtures/http-smoke.expect.json`. The smoke reads the server's
+per-launch bearer token from `.zigars-cache/http-<port>.token` and sends it on
+every request, opens an MCP session with `initialize`, and sends its
+`Mcp-Session-Id` on every later request. It checks that the token file is
+owner-only, that stderr names it without printing the token, and that a clean
+shutdown removes it; a second short run checks that `--http-no-auth` serves
+without a token and warns. The fixture's `transport_cases` matrix pins the
+Streamable HTTP contract over raw sockets: 401 with `WWW-Authenticate` for a
+missing, wrong, repeated, or non-Bearer credential (checked after Host and
+Origin, before the method); 202 for notifications and client responses; 400,
+404, 403, 415, 405 (with `Allow`), 411, and 413 rejections; chunked bodies; DELETE ending one of
 two independent sessions; and 2026-07-28 requests served without a session,
 with `HeaderMismatch` (-32020), unsupported-version, envelope, and
 method-not-found rejections and a Base64 `Mcp-Name`. The helper also enforces a
@@ -137,9 +143,12 @@ templates expanded with the SDK `UriTemplate`. It also connects the SDK v2
 client in default and dual-era mode, and in modern-only mode once zigars
 implements `server/discover`.
 
-`src/conformance.mjs` starts one `zigars --transport http` server and runs the
-generic `@modelcontextprotocol/conformance` server scenarios against it. It
-skips `logging-set-level`, `resources-subscribe`, and `resources-unsubscribe`,
+`src/conformance.mjs` first checks the bearer-token gate against a server
+started with `--http-token-file` (`zigars-bearer-auth`: 401 with
+`WWW-Authenticate` without the token or with a wrong one, 200 with it). It then
+starts one `zigars --transport http --http-no-auth` server, because the
+conformance CLI cannot send an `Authorization` header, and runs the generic
+`@modelcontextprotocol/conformance` server scenarios against it. It skips `logging-set-level`, `resources-subscribe`, and `resources-unsubscribe`,
 because zigars advertises `logging` and `resources.subscribe` only over stdio,
 and fails if the advertised capabilities stop matching that skip list.
 

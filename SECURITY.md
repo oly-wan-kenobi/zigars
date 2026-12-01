@@ -91,14 +91,22 @@ integrations only:
   loopback host, and the bound port), so pages served from other local ports
   are rejected with 403. POST bodies must be `application/json`, which rules
   out CORS-simple form and `text/plain` posts, and zigars sends no CORS headers.
+- Every request must send `Authorization: Bearer <token>` with the server's
+  per-launch token; anything else gets 401 with `WWW-Authenticate: Bearer
+  realm="zigars"`. zigars generates the token at startup (32 random bytes,
+  hex) and writes it to `<cache-dir>/http-<port>.token` with mode 0600.
+  stderr names the file but never prints the token, and a clean shutdown
+  removes it. The server compares SHA-256 digests in constant time.
+  `--http-token-file <path>` supplies the token instead. See
+  [docs/security-model.md](docs/security-model.md) for details.
+- `--http-no-auth` turns the token check off. Any local process or user that
+  can reach the port can then call every tool the server registers, with the
+  server's privileges. Use it only for local testing.
+- The token is a local secret, not network authentication. Processes running
+  as the same user can read the token file. Do not expose the endpoint through
+  a proxy, tunnel, or port forward, and treat the token like a local password.
 - `Mcp-Session-Id` values are 128-bit random identifiers that scope the MCP
   lifecycle per client. They are not credentials.
-- The endpoint has no authentication. Any local process or user that can reach
-  the port can call every tool the server registers, with the server's
-  privileges. Do not expose it through a proxy, tunnel, or port forward, and do
-  not run it on a shared multi-user host. If authentication is added later, it
-  will be documented here and in docs/security-model.md; until then treat the
-  port like a local shell.
 - Request bodies are capped at 4 MiB, and connection deadlines bound idle,
   read, write, and drain time.
 

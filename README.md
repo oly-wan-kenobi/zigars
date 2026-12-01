@@ -441,6 +441,8 @@ Options:
 --transport stdio|http
 --host 127.0.0.1
 --port 8080
+--http-token-file <path>       (HTTP: read the bearer token from a file)
+--http-no-auth                 (HTTP: no bearer token; local testing only)
 --cache-dir <path>
 --timeout-ms <n>
 --zls-timeout-ms <n>
@@ -460,6 +462,27 @@ filesystem roots are always refused.
 
 Use `--transport stdio` for local agent clients. `--transport http` is available
 only as a loopback endpoint for clients or wrappers that need local HTTP.
+
+Every HTTP request must send `Authorization: Bearer <token>`. By default zigars
+generates a token per launch and writes it, owner-only (mode 0600), to
+`<cache-dir>/http-<port>.token`, which is
+`<workspace>/.zigars-cache/http-8080.token` unless you pass `--cache-dir` or
+`--port`. stderr prints the file's path, never the token, and a clean shutdown
+removes the file. Requests without the token get 401 with
+`WWW-Authenticate: Bearer realm="zigars"`:
+
+```sh
+zigars --transport http --port 8080 --workspace /path/to/zig/project &
+curl -H "Authorization: Bearer $(cat /path/to/zig/project/.zigars-cache/http-8080.token)" \
+  -H 'Content-Type: application/json' http://127.0.0.1:8080/mcp \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
+```
+
+For a client config that needs a stable token, put one (32-512 characters:
+letters, digits, `-._~+/`, trailing `=`) in a private file and start zigars
+with `--http-token-file <path>`. `--http-no-auth` turns the check off for local
+testing only: any local process or user that can reach the port can then call
+every tool. See [docs/security-model.md](docs/security-model.md).
 
 `--timeout-ms` (default 30000) is the default command timeout for quick tools.
 Long-running tools that compile, fetch, or run project code (`zig_build`,

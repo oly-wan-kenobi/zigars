@@ -326,9 +326,19 @@ zigars --transport http --host 127.0.0.1 --port 8080 --workspace /absolute/path/
 The HTTP transport implements MCP Streamable HTTP for both protocol eras
 (2026-07-28 requests and 2025-11-25 sessions) in JSON-response mode at any
 path, for example `http://127.0.0.1:8080/mcp`. zigars supports it as a local
-loopback endpoint; non-loopback bind hosts are rejected instead of being
-treated as an unauthenticated remote mode. Clients should expect the
-following:
+loopback endpoint; non-loopback bind hosts are rejected. Clients should expect
+the following:
+
+- Every request must send `Authorization: Bearer <token>`. zigars generates
+  the token per launch and writes it, owner-only, to
+  `<cache-dir>/http-<port>.token` (by default
+  `<workspace>/.zigars-cache/http-8080.token`); stderr prints that path, never
+  the token. For a client config with a fixed header, start zigars with
+  `--http-token-file <path>` and put the same token in the client's headers,
+  for example `"headers": {"Authorization": "Bearer <token>"}`. A request
+  without the token, or with a wrong one, gets 401 with
+  `WWW-Authenticate: Bearer realm="zigars"`. `--http-no-auth` turns the check
+  off for local testing only.
 
 - A 2026-07-28 request (its `params._meta` carries
   `io.modelcontextprotocol/protocolVersion`) needs no session: zigars ignores

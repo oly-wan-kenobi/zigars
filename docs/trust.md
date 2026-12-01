@@ -24,13 +24,22 @@ enforce them, and the product boundaries that should stay visible.
    workspace file helper.
 5. zigars is not an OS sandbox. `zig build`, `zig test`, profilers, build
    scripts, and optional backends run with the user's local privileges.
-6. HTTP transport is loopback-only and unauthenticated by design. stdio remains
-   the default MCP transport for agent clients. The Streamable HTTP endpoint
-   rejects cross-origin browser traffic. A present `Origin` must be the
-   server's own origin and `Host` must be loopback (403). POST bodies must be
-   `application/json` (415), so a web page cannot use a CORS-simple request.
-   Sessions use random `Mcp-Session-Id` values. They are not an authentication
-   mechanism.
+6. HTTP transport is loopback-only and requires a per-launch bearer token.
+   stdio remains the default MCP transport for agent clients. Every HTTP
+   request must send `Authorization: Bearer <token>`; anything else gets 401
+   with `WWW-Authenticate: Bearer realm="zigars"`. By default zigars generates
+   the token at startup (32 random bytes as 64 hex characters) and writes it
+   to `<cache-dir>/http-<port>.token` with mode 0600, after the port is bound;
+   stderr names that file but never prints the token, and a clean shutdown
+   removes it. `--http-token-file <path>` supplies the token instead, and
+   `--http-no-auth` turns the check off for local testing. The token keeps
+   other local processes and users out; it is not network authentication, so
+   non-loopback binds stay refused. The Streamable HTTP endpoint also rejects
+   cross-origin browser traffic: a present `Origin` must be the server's own
+   origin and `Host` must be loopback (403), checked before the token. POST
+   bodies must be `application/json` (415), so a web page cannot use a
+   CORS-simple request. Sessions use random `Mcp-Session-Id` values. They are
+   not an authentication mechanism.
 
 ## Public Contract Stability
 
@@ -59,7 +68,10 @@ policy, `apply=true` source-write policy, subprocess classes, the child-process
 environment policy (`child_environment`: the allowlisted variable names and
 prefixes, whether `--inherit-env` widened it for zigars-managed commands, and
 that agent-chosen commands stay on the allowlist), output/body limits,
-local-only HTTP posture, configured backend identities, audit-log status
+local-only HTTP posture (`http_transport`: `authentication` is `bearer`,
+`none` with `--http-no-auth`, or `not_applicable` over stdio, and
+`bearer_token` names the token source and token file, never the token),
+configured backend identities, audit-log status
 when projected into the runtime, release checksum posture, and known
 limitations. Backend availability is only evidence-backed after a doctor probe;
 otherwise the manifest points clients to `zigars_doctor`.

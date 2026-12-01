@@ -190,6 +190,8 @@ Common server arguments:
 | `--transport stdio\|http` | Transport. `@zigars/mcp` defaults to `stdio`. |
 | `--host 127.0.0.1` | Host for local HTTP mode. |
 | `--port 8080` | Port for local HTTP mode. |
+| `--http-token-file <path>` | HTTP mode: read the bearer token every request must send (`Authorization: Bearer <token>`) from this file. Without it zigars generates a token per launch and writes it to `<cache-dir>/http-<port>.token` (mode 0600). |
+| `--http-no-auth` | HTTP mode: serve without the bearer-token check. For local testing only. |
 | `--cache-dir <path>` | zigars server cache directory. Different from the package launcher cache. |
 | `--timeout-ms <n>` | Default command timeout (30000). Long-running build/test tools default to 300000, or to this value when it is larger. |
 | `--zls-timeout-ms <n>` | ZLS request timeout. |
