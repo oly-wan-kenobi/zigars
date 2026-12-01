@@ -544,13 +544,14 @@ test "parser-backed static analysis result releases temporary JSON tree" {
     defer summary.deinit(allocator);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    const value = try mcp_static_source_summary.astDeclSummaryValue(arena.allocator(), "fixture.zig", summary);
+    const value = try mcp_static_source_summary.astDeclSummaryValue(arena.allocator(), "fixture.zig", summary, false);
     const result = try zigars.adapters.mcp.result.structured(allocator, value);
     defer json_result.deinitToolResult(allocator, result);
 
     const structured = result.structuredContent.?.object;
     try std.testing.expectEqualStrings("parser_backed", structured.get("capability_tier").?.string);
-    try std.testing.expectEqualStrings("zig_ast_decl_summary", structured.get("kind").?.string);
+    try std.testing.expectEqualStrings("zig_decl_summary", structured.get("kind").?.string);
+    try std.testing.expectEqualStrings("ast", structured.get("engine").?.string);
 }
 
 test "static core handler releases temporary JSON tree" {

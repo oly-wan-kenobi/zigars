@@ -22,7 +22,9 @@ pub fn expectToolListContracts(client: anytype, tools: []const u8) !void {
     // release mismatch, `zig ast-check`; heuristic scans spawn nothing.
     try client.expectToolSchemaPath(tools, "zig_ast_imports", "annotations.readOnlyHint", .{ .bool = false });
     try client.expectToolSchemaPath(tools, "zig_ast_imports", "annotations.idempotentHint", .{ .bool = true });
-    try client.expectToolSchemaPath(tools, "zig_decl_summary", "annotations.readOnlyHint", .{ .bool = true });
+    try client.expectToolSchemaPath(tools, "zig_allocations", "annotations.readOnlyHint", .{ .bool = true });
+    // zig_decl_summary defaults to the parser-backed engine, so it is not read-only either.
+    try client.expectToolSchemaPath(tools, "zig_decl_summary", "annotations.readOnlyHint", .{ .bool = false });
 }
 
 /// Sends a `ping` whose string id holds a quote, a backslash, and a raw

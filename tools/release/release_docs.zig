@@ -38,7 +38,7 @@ pub fn checkStaticAnalysisDocs(allocator: Allocator, io: Io) !bool {
     })) and ok;
     ok = (try checkDocNeedles(allocator, io, "docs/tool-index.generated.md", &.{
         "## Static Analysis Capability Tiers",
-        "zig_ast_decl_summary",
+        "zig_decl_summary",
         "parser_backed",
         "zig_zwanzig",
         "zwanzig_backed",

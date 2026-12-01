@@ -28,6 +28,20 @@ validates its selector argument and rejects unknown values with an
 | `zig_lint_sarif` `{path, rules_do, rules_skip, config, args, timeout_ms}` | `zig_zwanzig` `{"format":"sarif", path, rules_do, rules_skip, config, args, timeout_ms}` | Runs `zwanzig --format sarif` as before. |
 | `zig_lint_rules` `{timeout_ms}` | `zig_zwanzig_rules` `{timeout_ms}` | Renamed only. |
 | `zig_semantic_index_refresh` `{limit}` | `zig_semantic_index_build` `{"refresh":true, limit}` | Same rebuilt parser-backed index; `kind` is `zig_semantic_index_build` and `engine` is `ast`. |
+| `zig_ast_decl_summary` `{file}` | `zig_decl_summary` `{file}` (`engine` defaults to `ast`) | Same parser-backed payload, now with `kind: "zig_decl_summary"`, `engine: "ast"`, and `public_only`. |
+| `zig_public_api` `{file}` | `zig_decl_summary` `{"engine":"heuristic", "public_only":true, file}` | Same text summary of `pub` declaration lines. With the default `engine: "ast"`, `public_only: true` returns the parser-backed `pub` declarations instead. |
 | `zig_public_api_diff` `{file, before, after, baseline_ref}` | `zig_api_check` `{"mode":"git", file, before, after, baseline_ref}` | Same diff payload (`added`, `removed`, `changed`, `breaking_change_risk`), now with `kind: "zig_api_check"` and `mode: "git"`. |
 | `zig_api_diff_baseline` `{file, content, baseline, baseline_path, limit}` | `zig_api_check` `{file, content, baseline, baseline_path, limit}` (`mode` defaults to `baseline`) | It ran the same comparison as `zig_api_check`; only the result `kind` differed. Results now carry `mode: "baseline"`. |
 | `zig_workspace_symbol_cache` `{refresh, query, limit}` | `zig_semantic_index_build` `{"engine":"heuristic", query, limit}` | Same line-scan payload (`files`, `cache`, `matches`), now with `kind: "zig_semantic_index_build"` and `engine: "heuristic"`. The old `refresh` argument was never read; the heuristic scan always reads current files. |
+
+## Surviving tools with changed behavior
+
+These tool ids are still registered, but a call that worked before can now
+return a different result:
+
+- `zig_decl_summary` now defaults to `engine: "ast"` (parser-backed JSON with
+  parse status). Pass `engine: "heuristic"` for the old text summary, or add
+  `output_format: "json"` for the old heuristic JSON list; `output_format` only
+  applies to that engine. Because the default engine runs the configured
+  `zig version` (and `zig ast-check` on a parser/toolchain mismatch), the tool
+  is no longer advertised with `readOnlyHint: true`.

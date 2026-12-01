@@ -75,7 +75,7 @@ test "static analysis product tools expose capability tiers" {
             try std.testing.expect(entry.static_analysis_tier == null);
         }
     }
-    try std.testing.expectEqual(StaticAnalysisTier.parser_backed, staticAnalysisTierFor(.zig_ast_decl_summary).?);
+    try std.testing.expectEqual(StaticAnalysisTier.parser_backed, staticAnalysisTierFor(.zig_decl_summary).?);
     try std.testing.expectEqual(StaticAnalysisTier.zlint_backed, staticAnalysisTierFor(.zig_zlint).?);
     try std.testing.expectEqual(StaticAnalysisTier.zwanzig_backed, staticAnalysisTierFor(.zig_zwanzig).?);
 }
@@ -145,8 +145,8 @@ test "risk metadata distinguishes read-only annotations from code execution" {
     try std.testing.expect(!destructiveHintFor(find("zig_version").?));
 
     // Pure analysis stays read-only.
-    try std.testing.expect(readOnlyHintFor(find("zig_decl_summary").?));
-    try std.testing.expect(idempotentHintFor(find("zig_decl_summary").?));
+    try std.testing.expect(readOnlyHintFor(find("zig_allocations").?));
+    try std.testing.expect(idempotentHintFor(find("zig_allocations").?));
 
     // Parser-backed tools run the configured `zig version` (cached) and, on a
     // parser/toolchain release mismatch, `zig ast-check`: they spawn a backend,

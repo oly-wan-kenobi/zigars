@@ -39,17 +39,22 @@ pub const zig_import_cycles = tool(.{
 });
 /// Return parser-backed import calls for one Zig source file.
 pub const zig_ast_imports = tool(.{ .description = "Return parser-backed @import calls for a Zig file using std.zig.Ast tokens.", .input_schema = schema(&.{.{ "file", "string", true }}), .read_only = true, .group = .static_analysis, .risk = .{ .executes_backend = true }, .plan = .{ .dynamic_command = parser_file_plan }, .static_analysis_tier = .parser_backed });
-/// Heuristically summarize declarations in a Zig file.
+/// Engine selector for `zig_decl_summary`: parser-backed declarations or a line scan.
+const decl_engine_hint = fieldHint("engine", .{ .description = "Declaration engine: \"ast\" (default) parses the file with std.zig.Ast and returns structured declarations with parse status; \"heuristic\" scans declaration-looking lines and returns a text summary, or JSON with output_format=json.", .default_string = "ast", .enum_values = &.{ "ast", "heuristic" } });
+/// Summarize declarations in one Zig file (parser-backed by default, or a heuristic line scan).
 pub const zig_decl_summary = tool(.{
-    .description = "Heuristically summarize declarations in a Zig file. Set output_format=json for the JSON-native declaration summary.",
-    .input_schema = schemaWithHints(&.{ .{ "file", "string", true }, .{ "output_format", "string", false } }, &.{output_format_hint}),
+    .description = "Summarize declarations in a Zig file. engine=ast (default) is parser-backed (std.zig.Ast) with names, kinds, visibility, comptime, depth, and parse status; engine=heuristic is a fast line scan returned as text, or JSON with output_format=json. public_only=true keeps only pub declarations.",
+    .input_schema = schemaWithHints(&.{ .{ "file", "string", true }, .{ "engine", "string", false }, .{ "public_only", "boolean", false }, .{ "output_format", "string", false } }, &.{
+        decl_engine_hint,
+        fieldHint("public_only", .{ .description = "Keep only pub declarations (the public API surface).", .default_bool = false }),
+        fieldHint("output_format", .{ .description = "engine=heuristic result format: \"text\" summary (default) or structured \"json\". engine=ast always returns JSON.", .enum_values = &.{ "text", "json" } }),
+    }),
     .read_only = true,
     .group = .static_analysis,
-    .plan = .{ .pure_analysis = "Static workspace analysis; reads project files and returns deterministic guidance without executing backends." },
-    .static_analysis_tier = .advisory_orientation,
+    .risk = .{ .executes_backend = true },
+    .plan = .{ .dynamic_command = parser_file_plan },
+    .static_analysis_tier = .parser_backed,
 });
-/// Return a parser-backed declaration summary for one Zig source file.
-pub const zig_ast_decl_summary = tool(.{ .description = "Return a parser-backed declaration summary for a Zig file using std.zig.Ast.", .input_schema = schema(&.{.{ "file", "string", true }}), .read_only = true, .group = .static_analysis, .risk = .{ .executes_backend = true }, .plan = .{ .dynamic_command = parser_file_plan }, .static_analysis_tier = .parser_backed });
 /// Find likely allocation-related call sites in a Zig file.
 pub const zig_allocations = tool(.{
     .description = "Find likely allocation-related call sites in a Zig file.",
@@ -62,15 +67,6 @@ pub const zig_allocations = tool(.{
 /// Find likely error-related sites in a Zig file.
 pub const zig_error_sets = tool(.{
     .description = "Find likely error-related sites in a Zig file.",
-    .input_schema = schema(&.{.{ "file", "string", true }}),
-    .read_only = true,
-    .group = .static_analysis,
-    .plan = .{ .pure_analysis = "Static workspace analysis; reads project files and returns deterministic guidance without executing backends." },
-    .static_analysis_tier = .advisory_orientation,
-});
-/// Find likely public API declarations in a Zig file.
-pub const zig_public_api = tool(.{
-    .description = "Find likely public API declarations in a Zig file.",
     .input_schema = schema(&.{.{ "file", "string", true }}),
     .read_only = true,
     .group = .static_analysis,

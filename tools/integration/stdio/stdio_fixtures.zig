@@ -286,7 +286,7 @@ const StdioClient = struct {
         try self.expectTool(tools, "zigars_workspace_map");
         try self.expectTool(tools, "zigars_prompt_pack");
         try self.expectTool(tools, "zig_test_select");
-        try self.expectTool(tools, "zig_ast_decl_summary");
+        try self.expectTool(tools, "zig_decl_summary");
         try self.expectTool(tools, "zig_lang_ref_search");
         try self.expectTool(tools, "zig_import_cycles");
         try self.expectTool(tools, "zig_test_name_resolve");

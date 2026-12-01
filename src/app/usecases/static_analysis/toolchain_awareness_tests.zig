@@ -37,7 +37,7 @@ fn crosscheckResolve(path: []const u8) ports.WorkspaceResolveRequest {
 /// Result object with the metadata a parser-backed tool carries before stamping.
 fn parserResult(allocator: std.mem.Allocator) !std.json.ObjectMap {
     var obj = std.json.ObjectMap.empty;
-    try obj.put(allocator, "kind", .{ .string = "zig_ast_decl_summary" });
+    try obj.put(allocator, "kind", .{ .string = "zig_decl_summary" });
     try obj.put(allocator, "confidence", .{ .string = "high" });
     var limitations = std.json.Array.init(allocator);
     try limitations.append(.{ .string = "parser limitation" });

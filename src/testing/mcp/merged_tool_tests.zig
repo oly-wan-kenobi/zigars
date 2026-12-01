@@ -63,6 +63,26 @@ const cases = [_]Case{
     .{ .id = .zig_api_check, .args = "{\"mode\":\"svn\"}", .expect_error = true, .checks = &.{
         .{ "field", "mode" },
     } },
+    .{ .id = .zig_decl_summary, .args = "{\"file\":\"src/root.zig\"}", .checks = &.{
+        .{ "kind", "zig_decl_summary" },
+        .{ "engine", "ast" },
+        .{ "capability_tier", "parser_backed" },
+        .{ "declarations.1.name", "add" },
+    } },
+    .{ .id = .zig_decl_summary, .args = "{\"file\":\"src/root.zig\",\"engine\":\"heuristic\"}", .checks = &.{
+        .{ "kind", "zig_decl_summary" },
+        .{ "engine", "heuristic" },
+        .{ "analysis_kind", "heuristic_declaration_scan" },
+    } },
+    .{ .id = .zig_decl_summary, .args = "{\"file\":\"src/root.zig\",\"engine\":\"heuristic\",\"public_only\":true,\"output_format\":\"json\"}", .checks = &.{
+        .{ "kind", "zig_decl_summary" },
+        .{ "engine", "heuristic" },
+        .{ "analysis_kind", "heuristic_public_decl_scan" },
+        .{ "declarations.0.text", "pub fn add(a: i32, b: i32) i32 {" },
+    } },
+    .{ .id = .zig_decl_summary, .args = "{\"file\":\"src/root.zig\",\"engine\":\"clang\"}", .expect_error = true, .checks = &.{
+        .{ "field", "engine" },
+    } },
 };
 
 const bound_handlers = blk: {
@@ -113,6 +133,7 @@ test "merged tool selector arguments are advertised enums with a default" {
         .{ .zig_zlint, "format" },
         .{ .zig_zwanzig, "format" },
         .{ .zig_api_check, "mode" },
+        .{ .zig_decl_summary, "engine" },
     };
     for (selectors) |selector| {
         const meta = manifest.entryFor(selector[0]).meta;

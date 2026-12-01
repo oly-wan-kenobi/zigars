@@ -884,7 +884,7 @@ const workflow_defs = [_]WorkflowDef{
     .{ .name = "zigars_test_workflow", .title = "Test Workflow", .prompt = "Discover relevant tests, run the narrowest bounded test command, triage failures, and broaden only after local evidence is clean.", .tools = &.{ "zig_test_map", "zig_test_select", "zigars_run_stream", "zig_test_failure_triage", "zigars_job_result" } },
     .{ .name = "zigars_refactor_workflow", .title = "Refactor Workflow", .prompt = "Map owners, imports, symbols, public API, and changed files before editing; validate with format, check, tests, and patch guard evidence.", .tools = &.{ "zig_file_owner", "zigars_resource_query", "zig_changed_files_plan", "zig_api_check", "zigars_validate_patch" } },
     .{ .name = "zigars_structure_planning_workflow", .title = "Structure Planning Workflow", .prompt = "Inspect cycles, module surfaces, symbol dossiers, safety sites, test candidates, and insertion-site rankings before broad structural edits; keep all findings architecture-neutral and advisory until validation passes.", .tools = &.{ "zig_import_cycles", "zig_module_surface", "zig_symbol_dossier", "zig_change_risk_audit", "zig_insertion_sites", "zig_test_for_symbol", "zig_safety_site_catalog" } },
-    .{ .name = "zigars_api_change_workflow", .title = "API Change Workflow", .prompt = "Snapshot public declarations, compare impact, inspect references/imports, and produce compatibility evidence before claiming an API change is safe.", .tools = &.{ "zig_public_api", "zig_api_check", "zig_references", "zigars_impact", "zigars_run_stream" } },
+    .{ .name = "zigars_api_change_workflow", .title = "API Change Workflow", .prompt = "Snapshot public declarations, compare impact, inspect references/imports, and produce compatibility evidence before claiming an API change is safe.", .tools = &.{ "zig_decl_summary", "zig_api_check", "zig_references", "zigars_impact", "zigars_run_stream" } },
     .{ .name = "zigars_release_workflow", .title = "Release Workflow", .prompt = "Check profile, toolchain, backend conformance, docs drift, release claims, JSON fixtures, smoke fixtures, and final build/test evidence.", .tools = &.{ "zigars_profile_validate", "zig_toolchain_pin_check", "zigars_backend_conformance", "zigars_docs_drift_check", "zigars_release_claim_check" } },
     .{ .name = "zigars_perf_workflow", .title = "Performance Workflow", .prompt = "Plan a reproducible benchmark, run profiling tools with explicit commands, generate flamegraphs, compare captures, and keep profiler availability explicit.", .tools = &.{ "zig_profile_plan", "zig_profile_run", "zig_flamegraph", "zig_flamegraph_diff", "zigars_backend_verify" } },
 };
@@ -977,7 +977,8 @@ fn astDeclSummaryJson(allocator: std.mem.Allocator, file: []const u8, contents: 
     }
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zig_ast_decl_summary" });
+    try obj.put(allocator, "kind", .{ .string = "zig_decl_summary" });
+    try obj.put(allocator, "engine", .{ .string = "ast" });
     try obj.put(allocator, "file", .{ .string = file });
     try putParseMetadata(allocator, &obj, summary.parse);
     try obj.put(allocator, "declarations", .{ .array = declarations });

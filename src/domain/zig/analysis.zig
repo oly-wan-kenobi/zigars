@@ -187,7 +187,7 @@ pub fn declarationSummaryText(allocator: std.mem.Allocator, file: []const u8, co
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
     try out.print(allocator, "# Declaration summary for {s}\n\n", .{file});
-    try out.appendSlice(allocator, "Capability tier: advisory_orientation. Confidence: medium heuristic text scan (orientation_only). Verify with `zig_ast_decl_summary`, ZLS, or `zig ast-check` before making destructive edits.\n\n");
+    try out.appendSlice(allocator, "Capability tier: advisory_orientation. Confidence: medium heuristic text scan (orientation_only). Verify with `zig_decl_summary` (engine=ast), ZLS, or `zig ast-check` before making destructive edits.\n\n");
 
     var lines = std.mem.splitScalar(u8, contents, '\n');
     var line_no: usize = 1;
@@ -237,7 +237,7 @@ pub fn publicApiSummaryText(allocator: std.mem.Allocator, file: []const u8, cont
         "pub fn ",
         "pub extern ",
         "pub export ",
-    }, "Capability tier: advisory_orientation. Confidence: medium heuristic keyword scan (advisory). Comparison basis is public-looking source lines; verify API changes with `zig_ast_decl_summary`, ZLS, compiler checks, and release review.\n\n");
+    }, "Capability tier: advisory_orientation. Confidence: medium heuristic keyword scan (advisory). Comparison basis is public-looking source lines; verify API changes with `zig_decl_summary` (engine=ast), ZLS, compiler checks, and release review.\n\n");
 }
 
 /// Renders private-looking declaration candidates that still need reference checks.

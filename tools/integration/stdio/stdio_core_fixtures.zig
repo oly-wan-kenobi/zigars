@@ -92,7 +92,7 @@ pub fn run(client: anytype, workspace: []const u8) !void {
     try client.expectPathString(build_graph_source, "kind", "argument_error");
     try client.expectPathString(build_graph_source, "field", "source");
 
-    const ast_decls = try client.callTool("zig_ast_decl_summary", "{\"file\":\"src/tests.zig\"}");
+    const ast_decls = try client.callTool("zig_decl_summary", "{\"file\":\"src/tests.zig\"}");
     defer client.allocator.free(ast_decls);
     try client.expectPathString(ast_decls, "capability_tier", "parser_backed");
     if (std.mem.indexOf(u8, ast_decls, "Fixture") == null) return error.AssertionFailed;

@@ -105,7 +105,7 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     try server.addResourceTemplate(.{
         .uriTemplate = "zigars://file/{+path}/symbols",
         .name = "File Symbols",
-        .description = "Use zig_document_symbols or zig_decl_summary (output_format=json) for the given workspace file.",
+        .description = "Use zig_document_symbols or zig_decl_summary for the given workspace file.",
         .mimeType = "application/json",
     });
     try server.addResourceTemplate(.{

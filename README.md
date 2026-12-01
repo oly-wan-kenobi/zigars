@@ -580,9 +580,9 @@ optional-backend support is claimed only from a release evidence artifact.
   `zig_lang_ref_search` for language-reference sections
 - Static analysis: `zig_import_graph`, `zig_import_graph_json`,
   `zig_ast_imports`,
-  `zig_decl_summary`, `zig_decl_summary_json`, `zig_allocations`,
-  `zig_ast_decl_summary`,
-  `zig_error_sets`, `zig_public_api`, `zig_dead_decl_candidates`,
+  `zig_decl_summary` (`engine`: `ast` or `heuristic`; `public_only=true` for
+  the public API), `zig_allocations`,
+  `zig_error_sets`, `zig_dead_decl_candidates`,
   `zig_build_graph`, `zig_build_targets`, `zig_build_options`,
   `zig_file_owner`, `zig_import_resolve`, `zig_test_discover`,
   `zig_ast_tests`,

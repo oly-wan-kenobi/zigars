@@ -22,7 +22,8 @@ prose.
 3. Check examples with `zig_doc_example_check` and `zig_snippet_check`. Parse
    README commands with `zig_readme_command_check`; do not execute extracted
    shell commands automatically.
-4. Compare docs to code with `zig_public_api`, `zig_api_docs_diff`,
+4. Compare docs to code with `zig_decl_summary` (`public_only: true`),
+   `zig_api_docs_diff`,
    `zigars_docs_drift_check`, and `zigars_release_claim_check` when claims are
    public or release-facing.
 5. When docs changes accompany code changes, validate snippets or commands with
