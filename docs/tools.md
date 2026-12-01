@@ -553,6 +553,15 @@ same metadata from the version cache only and never spawn a cross-check.
 reports it as the `parser_toolchain` check (it runs `zig version` only with
 `probe_backends=true`). zigars supports projects on Zig 0.16.x and 0.17.x.
 
+Generated build hints follow the project's Zig release too. Zig 0.17 renamed
+the `-Doptimize` values to `debug`, `safe`, `fast`, and `small`; it still
+accepts the `Debug`, `ReleaseSafe`, `ReleaseFast`, and `ReleaseSmall` spellings
+that Zig 0.16 requires. `zig_build_options` and `zig_io_migration_scan` spell
+the values for the cached project version and fall back to the 0.16 spelling,
+which both releases accept, when the version is unknown. Zig 0.17 also replaced
+`--zig-lib-dir` with `--zig-lib=`; forwarded build and compiler arguments
+reject both because either would swap the configured toolchain's library.
+
 The semantic
 index cache records declarations, imports, tests, source locations, cache hits,
 refreshes, and evidence sources; `zig_code_index_export` and `zig_scip_export`

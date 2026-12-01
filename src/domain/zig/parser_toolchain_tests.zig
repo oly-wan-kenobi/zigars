@@ -138,3 +138,15 @@ test "supported window covers Zig 0.16 and 0.17" {
     try std.testing.expect(!parser_toolchain.inSupportedWindow(.{ 0, 15 }));
     try std.testing.expectEqual(@as(usize, 2), parser_toolchain.supported_window.len);
 }
+
+test "optimize modes are spelled for the project's Zig release" {
+    try std.testing.expectEqualStrings("safe", parser_toolchain.optimizeModeName(.safe, "0.17.1"));
+    try std.testing.expectEqualStrings("fast", parser_toolchain.optimizeModeName(.fast, "0.18.0-dev.1+abc"));
+    try std.testing.expectEqualStrings("small", parser_toolchain.optimizeModeName(.small, "1.0.0"));
+    try std.testing.expectEqualStrings("ReleaseSafe", parser_toolchain.optimizeModeName(.safe, "0.16.0"));
+    try std.testing.expectEqualStrings("Debug", parser_toolchain.optimizeModeName(.debug, null));
+    try std.testing.expectEqualStrings("ReleaseSmall", parser_toolchain.optimizeModeName(.small, "garbage"));
+    try std.testing.expectEqualStrings("debug|safe|fast|small", parser_toolchain.optimizeModeChoices("0.17.0"));
+    try std.testing.expectEqualStrings("Debug|ReleaseSafe|ReleaseFast|ReleaseSmall", parser_toolchain.optimizeModeChoices("0.16.0"));
+    try std.testing.expectEqualStrings("Debug|ReleaseSafe|ReleaseFast|ReleaseSmall", parser_toolchain.optimizeModeChoices(null));
+}

@@ -207,6 +207,35 @@ pub fn agreementNote(allocator: std.mem.Allocator, input: NoteInput) ![]u8 {
     };
 }
 
+/// `zig build -Doptimize=` values for `std.Build.standardOptimizeOption`.
+pub const OptimizeMode = enum { debug, safe, fast, small };
+
+/// Spells an optimize mode for the project's Zig release. Zig 0.17 renamed
+/// the values to debug, safe, fast, and small and still accepts the 0.16
+/// spellings (Debug, ReleaseSafe, ReleaseFast, ReleaseSmall), while Zig 0.16
+/// rejects the new ones; an unknown or pre-0.17 project gets the 0.16
+/// spelling, which both supported releases accept.
+pub fn optimizeModeName(mode: OptimizeMode, project_version: ?[]const u8) []const u8 {
+    if (usesRenamedOptimizeModes(project_version)) return @tagName(mode);
+    return switch (mode) {
+        .debug => "Debug",
+        .safe => "ReleaseSafe",
+        .fast => "ReleaseFast",
+        .small => "ReleaseSmall",
+    };
+}
+
+/// All optimize values joined with `|`, spelled for the project's Zig release.
+pub fn optimizeModeChoices(project_version: ?[]const u8) []const u8 {
+    return if (usesRenamedOptimizeModes(project_version)) "debug|safe|fast|small" else "Debug|ReleaseSafe|ReleaseFast|ReleaseSmall";
+}
+
+/// True when the project's Zig release is 0.17 or newer.
+fn usesRenamedOptimizeModes(project_version: ?[]const u8) bool {
+    const minor = parseMajorMinor(project_version orelse return false) orelse return false;
+    return minor[0] > 0 or minor[1] >= 17;
+}
+
 /// Returns a bounded excerpt of command stderr: at most `max_lines` lines and
 /// `max_bytes` bytes, trimmed. Borrows from `stderr`.
 pub fn stderrExcerpt(stderr: []const u8, max_lines: usize, max_bytes: usize) []const u8 {

@@ -191,6 +191,31 @@ fn readMinimumZigVersion(allocator: std.mem.Allocator, deps: Deps) error{OutOfMe
     return try allocator.dupe(u8, minimum);
 }
 
+/// Spells `-Doptimize=` `mode` for the project's Zig release (Zig 0.17
+/// renamed ReleaseSafe to safe, and so on). Reads the version cache and
+/// build.zig.zon only, never spawns, and returns a static string; unknown
+/// projects get the spelling both supported releases accept.
+pub fn projectOptimizeModeName(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, mode: parser_toolchain.OptimizeMode) error{OutOfMemory}![]const u8 {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    return parser_toolchain.optimizeModeName(mode, try cachedProjectVersion(arena.allocator(), context));
+}
+
+/// All `-Doptimize=` values joined with `|` for the project's Zig release;
+/// see `projectOptimizeModeName`.
+pub fn projectOptimizeModeChoices(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext) error{OutOfMemory}![]const u8 {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    return parser_toolchain.optimizeModeChoices(try cachedProjectVersion(arena.allocator(), context));
+}
+
+/// Project Zig release from the version cache or build.zig.zon, without spawning.
+fn cachedProjectVersion(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext) error{OutOfMemory}!?[]const u8 {
+    var deps = fromStatic(context);
+    deps.allow_spawn = false;
+    return (try detect(allocator, deps)).assessment.project_version;
+}
+
 /// Serializes the `toolchain` metadata object.
 pub fn toolchainValue(allocator: std.mem.Allocator, detection: Detection) error{OutOfMemory}!std.json.Value {
     const assessment = detection.assessment;

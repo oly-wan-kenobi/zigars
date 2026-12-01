@@ -6,6 +6,7 @@ const command_timeouts = @import("../../../domain/command_timeouts.zig");
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
 const layout_probes = @import("layout_probes.zig");
+const toolchain_awareness = @import("toolchain_awareness.zig");
 const workspace_scans = @import("workspace_scans.zig");
 
 /// Default scan limit for Phase 4 parser-backed analyzers.
@@ -104,7 +105,8 @@ pub fn ioMigrationScanValue(allocator: std.mem.Allocator, context: app_context.S
     try obj.put(allocator, "finding_count", .{ .integer = @intCast(findings.items.len) });
     try obj.put(allocator, "confidence_counts", try confidenceCountsValue(allocator, exact_count, likely_count, manual_count));
     try obj.put(allocator, "evidence_basis", .{ .string = "curated std.io/std.Io mapping table plus comment/string-masked source scan" });
-    try obj.put(allocator, "suggested_verification_commands", try stringArrayValue(allocator, &.{ "zig fmt --check .", "zig build test", "zig build -Doptimize=ReleaseSafe" }));
+    const release_safe = try std.fmt.allocPrint(allocator, "zig build -Doptimize={s}", .{try toolchain_awareness.projectOptimizeModeName(allocator, context, .safe)});
+    try obj.put(allocator, "suggested_verification_commands", try stringArrayValue(allocator, &.{ "zig fmt --check .", "zig build test", release_safe }));
     try obj.put(allocator, "limitations", try stringArrayValue(allocator, &.{
         "This is a migration-site catalog, not an automatic rewrite.",
         "Buffer ownership and concrete reader/writer types must be verified with compiler diagnostics.",
@@ -718,6 +720,30 @@ test "io migration scan masks comments and strings" {
     const value = try ioMigrationScanValue(arena.allocator(), ctx, .{ .limit = 10 });
     try std.testing.expectEqual(@as(i64, 1), value.object.get("finding_count").?.integer);
     try std.testing.expectEqualStrings("exact", value.object.get("findings").?.array.items[0].object.get("confidence").?.string);
+    // Unknown project toolchain: the optimize spelling both Zig 0.16 and 0.17 accept.
+    try std.testing.expectEqualStrings("zig build -Doptimize=ReleaseSafe", value.object.get("suggested_verification_commands").?.array.items[2].string);
+}
+
+test "io migration verification command follows the project's Zig optimize spelling" {
+    var fake_scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer fake_scanner.deinit();
+    var fake_workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer fake_workspace.deinit();
+    var zig17: fakes.FakeToolchainVersion = .{ .version = "0.17.1" };
+    try fake_scanner.expectScan(.{ .path_prefix = "", .max_files = 10, .provenance = "static_analysis.io_migration_scan" }, &.{});
+    const ctx = app_context.StaticAnalysisContext{
+        .workspace = .{ .root = "/workspace" },
+        .workspace_store = fake_workspace.port(),
+        .workspace_scanner = fake_scanner.port(),
+        .toolchain_version = zig17.port(),
+    };
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const value = try ioMigrationScanValue(arena.allocator(), ctx, .{ .limit = 10 });
+    try std.testing.expectEqualStrings("zig build -Doptimize=safe", value.object.get("suggested_verification_commands").?.array.items[2].string);
+    // Pure analysis: the version comes from the cache, never a probe.
+    try std.testing.expectEqual(@as(usize, 0), zig17.probe_calls);
 }
 
 test "leak triage groups GPA traces by first Zig frame" {

@@ -4,6 +4,7 @@ const std = @import("std");
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
 const support = @import("../usecase_support.zig");
+const toolchain_awareness = @import("toolchain_awareness.zig");
 const build_flags = @import("../../../domain/zig/build_flags.zig");
 const zig_analysis = @import("../../../domain/zig/analysis.zig");
 const compiler_output = @import("../../../domain/zig/compiler_output.zig");
@@ -374,7 +375,9 @@ pub fn buildOptionsValue(allocator: std.mem.Allocator, context: app_context.Stat
     }
     try commands.append(try ownedString(allocator, "zig build --help"));
     if (has_target) try commands.append(try ownedString(allocator, "zig build -Dtarget=<triple>"));
-    if (has_optimize) try commands.append(try ownedString(allocator, "zig build -Doptimize=Debug|ReleaseSafe|ReleaseFast|ReleaseSmall"));
+    // Zig 0.17 renamed the optimize values (debug|safe|fast|small); spell
+    // them for the project's Zig release.
+    if (has_optimize) try commands.append(.{ .string = try std.fmt.allocPrint(allocator, "zig build -Doptimize={s}", .{try toolchain_awareness.projectOptimizeModeChoices(allocator, context)}) });
 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);

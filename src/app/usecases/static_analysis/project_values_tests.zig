@@ -10,6 +10,7 @@ const command_runner_fake = @import("../../../testing/fakes/command_runner.zig")
 const static_cache_fake = @import("../../../testing/fakes/static_cache.zig");
 const workspace_store_fake = @import("../../../testing/fakes/workspace_store.zig");
 const workspace_scanner_fake = @import("../../../testing/fakes/workspace_scanner.zig");
+const toolchain_version_fake = @import("../../../testing/fakes/toolchain_version.zig");
 
 /// Returns a typed context backed by this fixture or runtime state.
 fn testContext(
@@ -177,6 +178,17 @@ test "typed build graph projections cover targets options owners and import reso
     const options = try project_values.buildOptionsValue(allocator, testContext(&store_fake, &scanner_fake));
     try std.testing.expectEqualStrings("zig_build_options", options.object.get("kind").?.string);
     try std.testing.expect(options.object.get("options").?.array.items.len >= 3);
+    // An unknown project toolchain gets the spelling Zig 0.16 and 0.17 both accept.
+    try std.testing.expect(hasString(options.object.get("commands").?.array.items, "zig build -Doptimize=Debug|ReleaseSafe|ReleaseFast|ReleaseSmall"));
+
+    // A project on Zig 0.17 gets the renamed optimize values.
+    var zig17: toolchain_version_fake.FakeToolchainVersion = .{ .version = "0.17.1" };
+    var context17 = testContext(&store_fake, &scanner_fake);
+    context17.toolchain_version = zig17.port();
+    try store_fake.expectRead(.{ .path = "build.zig", .max_bytes = project_values.default_build_read_limit, .provenance = "static_analysis.build_options" }, build_zig);
+    const options17 = try project_values.buildOptionsValue(allocator, context17);
+    try std.testing.expect(hasString(options17.object.get("commands").?.array.items, "zig build -Doptimize=debug|safe|fast|small"));
+    try std.testing.expectEqual(@as(usize, 0), zig17.probe_calls);
 
     try store_fake.expectResolve(.{ .path = "src/root.zig", .provenance = "static_analysis.file_owner" }, "/workspace/src/root.zig");
     try expectBuildGraphReads(&store_fake, build_zig, build_zon);
@@ -733,4 +745,10 @@ test "typed static project value builders release partial objects on allocation 
 fn expectBuildGraphReads(store_fake: *workspace_store_fake.FakeWorkspaceStore, build_zig: []const u8, build_zon: []const u8) !void {
     try store_fake.expectRead(.{ .path = "build.zig", .max_bytes = project_values.default_build_read_limit, .provenance = "static_analysis.build_graph" }, build_zig);
     try store_fake.expectRead(.{ .path = "build.zig.zon", .max_bytes = project_values.default_build_read_limit, .provenance = "static_analysis.build_graph" }, build_zon);
+}
+
+/// Test helper: true when a JSON string array contains `expected`.
+fn hasString(items: []const std.json.Value, expected: []const u8) bool {
+    for (items) |item| if (item == .string and std.mem.eql(u8, item.string, expected)) return true;
+    return false;
 }

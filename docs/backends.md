@@ -405,7 +405,9 @@ The current graph mapping is:
 zflame powers `zig_flamegraph`. diff-folded powers the first stage of
 `zig_flamegraph_diff`. zigars treats capture and rendering separately:
 
-1. Build the target with symbols, usually `zig build -Doptimize=ReleaseFast`.
+1. Build the target with symbols, usually `zig build -Doptimize=ReleaseFast`
+   (Zig 0.17 also spells it `-Doptimize=fast`; Zig 0.16 accepts only
+   `ReleaseFast`).
 2. Call `zig_profile_plan` for structured capture guidance. It lists external
    plans for Linux `perf`, macOS `sample`, macOS `xctrace`, DTrace, VTune, and
    already-folded recursive inputs. The plan names the external command,
