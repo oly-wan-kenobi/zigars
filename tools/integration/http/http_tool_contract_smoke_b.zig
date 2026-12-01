@@ -51,7 +51,9 @@ pub fn runStaticAnalysisAssertions(
     try assertToolPaths(allocator, io, port, 7, "zig_target_matrix_plan", "{\"targets\":\"native wasm32-freestanding\",\"steps\":\"build\"}", expected, "target_matrix_paths", scenarios);
     try assertToolPaths(allocator, io, port, 8, "zig_toolchain_resolve", "{\"probe_managers\":false}", expected, "toolchain_paths", scenarios);
     try assertToolPaths(allocator, io, port, 9, "zig_dependency_inspect", "{}", expected, "dependency_paths", scenarios);
-    try assertToolPaths(allocator, io, port, 10, "zig_build_options", "{}", expected, "build_options_paths", scenarios);
+    // source=heuristic keeps this fixture from running the workspace build.zig
+    // (the zigars checkout, mid-build) through `zig build --print-configuration`.
+    try assertToolPaths(allocator, io, port, 10, "zig_build_options", "{\"source\":\"heuristic\"}", expected, "build_options_paths", scenarios);
     try assertToolPaths(allocator, io, port, 11, "zig_changed_files_plan", "{}", expected, "changed_files_plan_paths", scenarios);
     try assertToolPaths(allocator, io, port, 12, "zig_test_failure_triage", "{\"text\":\"1/1 test.foo...FAIL (TestExpectedEqual)\\nexpected 1, found 2\\n\"}", expected, "test_failure_triage_paths", scenarios);
     try assertToolPaths(allocator, io, port, 13, "zig_workspace_symbol_cache", "{\"query\":\"main\",\"limit\":20}", expected, "workspace_symbol_cache_paths", scenarios);

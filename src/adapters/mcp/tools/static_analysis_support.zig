@@ -338,14 +338,67 @@ const contracts = [_]Contract{
     .{ .tool = "zig_analysis_graphs", .analysis_kind = "optional_zwanzig_analysis_graph", .capability_tier = "zwanzig_backed", .confidence = "high", .confidence_class = "advisory", .source_coverage = zwanzig_output_coverage, .limitations = zwanzig_limits, .verify_with = &.{"configured zwanzig graph mode"} },
 };
 
+/// Limitations shared by every compiler-backed build-graph result.
+const compiler_build_limits = &.{
+    "Produced by running `zig build --print-configuration`, which executed the project's build.zig with default options; steps and options that only exist under other -D values are not shown.",
+    "The compiler configuration has no module table: modules, imports, and source-file owners still come from the heuristic build.zig scan.",
+};
+
+/// Contracts for build-graph results read from the compiler configuration
+/// (`evidence_source: compiler_backed`); heuristic results use `contracts`.
+const compiler_build_contracts = [_]Contract{
+    .{ .tool = "zig_build_graph", .analysis_kind = "compiler_backed_build_configuration", .capability_tier = "compiler_backed", .confidence = "high", .confidence_class = "advisory", .source_coverage = "Build configuration resolved by the project's Zig compiler (`zig build --print-configuration`, Zig 0.17+): every step with owner and dependency edges, top-level step descriptions, compile artifacts, tests, and -D options. build_zig and build_zig_zon remain heuristic text summaries.", .limitations = compiler_build_limits, .verify_with = &.{ "zig build --help", "zig build -l" } },
+    .{ .tool = "zig_build_targets", .analysis_kind = "compiler_backed_build_targets", .capability_tier = "compiler_backed", .confidence = "high", .confidence_class = "advisory", .source_coverage = "Top-level steps, compile artifacts, tests, and zig build commands from the compiler-resolved build configuration (`zig build --print-configuration`, Zig 0.17+); modules and named_artifacts remain heuristic.", .limitations = compiler_build_limits, .verify_with = &.{ "zig build -l", "zig build --help" } },
+    .{ .tool = "zig_build_options", .analysis_kind = "compiler_backed_build_options", .capability_tier = "compiler_backed", .confidence = "high", .confidence_class = "advisory", .source_coverage = "-D options registered during the compiler-resolved build configuration (`zig build --print-configuration`, Zig 0.17+), with build.zig line references merged from the text scan by name.", .limitations = compiler_build_limits, .verify_with = &.{"zig build --help"} },
+};
+
+/// Finds the compiler-backed contract for a build-graph tool.
+pub fn compilerBuildContractFor(tool_name: []const u8) ?Contract {
+    for (compiler_build_contracts) |contract| if (std.mem.eql(u8, contract.tool, tool_name)) return contract;
+    return null;
+}
+
+/// Stamps the build-graph contract that matches the result's
+/// `evidence_source`. A heuristic result also gets the reason the compiler
+/// configuration was not used as a limitation.
+pub fn putBuildGraphMetadata(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, tool_name: []const u8) !void {
+    const compiler_backed = if (obj.get("evidence_source")) |source|
+        source == .string and std.mem.eql(u8, source.string, "compiler_backed")
+    else
+        false;
+    if (compiler_backed) {
+        try putContract(allocator, obj, compilerBuildContractFor(tool_name) orelse unreachable);
+        return;
+    }
+    try putContract(allocator, obj, contractFor(tool_name) orelse unreachable);
+    const probe = obj.get("compiler_probe") orelse return;
+    if (probe != .object) return;
+    const reason = objectString(probe.object, "reason") orelse return;
+    const note: std.json.Value = .{ .string = try std.fmt.allocPrint(allocator, "Compiler-backed build configuration not used: {s}", .{reason}) };
+    try appendToArrayField(obj, "limitations", note);
+    if (obj.getPtr("evidence_basis")) |basis| {
+        if (basis.* == .object) try appendToArrayField(&basis.object, "limitations", note);
+    }
+}
+
+/// Appends `item` to the array field `name` when the field is an array.
+fn appendToArrayField(obj: *std.json.ObjectMap, name: []const u8, item: std.json.Value) !void {
+    const slot = obj.getPtr(name) orelse return;
+    if (slot.* == .array) try slot.array.append(item);
+}
+
 /// Stamps the tool's evidence-contract fields (analysis kind, capability tier,
 /// confidence, limitations, cross-checks) onto a result object so every static
 /// result self-describes how much to trust it. Invariant: every tool routed
 /// through this adapter must have a `contracts` entry, hence the `unreachable`
 /// when one is missing -- a registration/contract drift bug, not a user error.
 pub fn putMetadata(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, tool_name: []const u8) !void {
+    try putContract(allocator, obj, contractFor(tool_name) orelse unreachable);
+}
+
+/// Stamps one evidence contract's fields onto a result object.
+fn putContract(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, contract: Contract) !void {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const contract = contractFor(tool_name) orelse unreachable;
     try obj.put(allocator, "analysis_kind", .{ .string = contract.analysis_kind });
     try obj.put(allocator, "capability_tier", .{ .string = contract.capability_tier });
     try obj.put(allocator, "confidence", .{ .string = contract.confidence });

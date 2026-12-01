@@ -86,32 +86,42 @@ pub const zig_dead_decl_candidates = tool(.{
     .plan = .{ .pure_analysis = "Static workspace analysis; reads project files and returns deterministic guidance without executing backends." },
     .static_analysis_tier = .advisory_orientation,
 });
-/// Parse build files into modules, dependencies, steps, and artifacts.
+/// Inputs shared by the build-graph tools: which evidence to allow and the
+/// configure-run timeout.
+const build_graph_input = schemaWithHints(&.{ .{ "source", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
+    fieldHint("source", .{ .description = "Evidence source. \"auto\" (default): on Zig 0.17+ run `zig build --print-configuration`, which executes the project's build.zig, and fall back to the heuristic scan otherwise. \"heuristic\": scan build.zig text only and never run it.", .default_string = "auto", .enum_values = &.{ "auto", "heuristic" } }),
+});
+/// Plan shared by the build-graph tools (src/app/usecases/static_analysis/compiler_build_graph.zig).
+const build_graph_plan = "Runs the configured `zig version` (cached per zig path and PATH); on Zig 0.17+ then runs exactly `zig build --print-configuration` in the workspace root, which executes the project's build.zig, can fetch missing build.zig.zon dependencies, and writes .zig-cache. On older or unknown Zig, when that run fails, or with source=heuristic it scans build.zig/build.zig.zon text without running anything. Results report evidence_source and compiler_probe.";
+/// Return the build step graph, artifacts, tests, and options.
 pub const zig_build_graph = tool(.{
-    .description = "Parse build.zig/build.zig.zon heuristically into modules, dependencies, build steps, and artifacts.",
-    .input_schema = schema(&.{}),
+    .description = "Return the build graph. On Zig 0.17+ it is the compiler-resolved configuration from `zig build --print-configuration` (runs build.zig): steps with dependency edges, top-level step descriptions, artifacts, tests, and -D options. Otherwise, or with source=heuristic, a heuristic build.zig/build.zig.zon scan. evidence_source says which.",
+    .input_schema = build_graph_input,
     .read_only = true,
     .group = .static_analysis,
-    .plan = .{ .pure_analysis = "Static workspace analysis; reads project files and returns deterministic guidance without executing backends." },
-    .static_analysis_tier = .advisory_orientation,
+    .risk = .{ .executes_project_code = true, .executes_backend = true },
+    .plan = .{ .dynamic_command = build_graph_plan },
+    .static_analysis_tier = .compiler_backed,
 });
-/// Return likely build steps, artifacts, modules, and suggested zig build commands.
+/// Return build steps, artifacts, tests, modules, and zig build commands.
 pub const zig_build_targets = tool(.{
-    .description = "Return likely build steps, artifacts, modules, and suggested zig build commands.",
-    .input_schema = schema(&.{}),
+    .description = "Return top-level build steps, artifacts, tests, modules, and zig build commands. On Zig 0.17+ steps, artifacts, and tests come from `zig build --print-configuration` (runs build.zig); otherwise, or with source=heuristic, from a heuristic build.zig scan. evidence_source says which.",
+    .input_schema = build_graph_input,
     .read_only = true,
     .group = .static_analysis,
-    .plan = .{ .pure_analysis = "Static workspace analysis; reads project files and returns deterministic guidance without executing backends." },
-    .static_analysis_tier = .advisory_orientation,
+    .risk = .{ .executes_project_code = true, .executes_backend = true },
+    .plan = .{ .dynamic_command = build_graph_plan },
+    .static_analysis_tier = .compiler_backed,
 });
-/// Heuristically discover available `zig build -D...` options.
+/// Discover available `zig build -D...` options.
 pub const zig_build_options = tool(.{
-    .description = "Heuristically discover available `zig build -D...` options from build.zig and standard Zig build knobs.",
-    .input_schema = schema(&.{}),
+    .description = "Discover available `zig build -D...` options. On Zig 0.17+ they are the options the build script registered under `zig build --print-configuration` (runs build.zig), with types and descriptions; otherwise, or with source=heuristic, a heuristic build.zig scan. evidence_source says which.",
+    .input_schema = build_graph_input,
     .read_only = true,
     .group = .static_analysis,
-    .plan = .{ .pure_analysis = "Static workspace analysis; reads project files and returns deterministic guidance without executing backends." },
-    .static_analysis_tier = .advisory_orientation,
+    .risk = .{ .executes_project_code = true, .executes_backend = true },
+    .plan = .{ .dynamic_command = build_graph_plan },
+    .static_analysis_tier = .compiler_backed,
 });
 /// Map a workspace Zig file to likely build module/artifact/test commands.
 pub const zig_file_owner = tool(.{

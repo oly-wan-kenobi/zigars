@@ -488,7 +488,11 @@
   },
   "build_options_paths": {
     "kind": "zig_build_options",
-    "analysis_kind": "heuristic_build_option_scan"
+    "analysis_kind": "heuristic_build_option_scan",
+    "capability_tier": "advisory_orientation",
+    "evidence_source": "heuristic",
+    "compiler_probe.status": "skipped",
+    "compiler_probe.executed_build_script": false
   },
   "changed_files_plan_paths": {
     "kind": "zig_changed_files_plan"

@@ -129,6 +129,17 @@ The primary boundary is the configured workspace:
   resolved inside the sandbox, with a 10 s cap per file and at most six files
   per call. Neither command runs `build.zig`, tests, or project code. Resource
   reads and snippet checks never spawn either command.
+- `zig_build_graph`, `zig_build_targets`, and `zig_build_options` run
+  `zig version` and, when it reports Zig 0.17 or newer, exactly
+  `zig build --print-configuration` in the workspace root, with no caller
+  arguments, the managed allowlisted environment, the tool timeout, and capped
+  output (16 MiB of configuration, 1 MiB of stderr). That command executes the
+  project's `build.zig`, can fetch missing build.zig.zon dependencies, and
+  writes the project's `.zig-cache`, so these tools declare
+  `executes_project_code`: they are advertised with `destructiveHint` and
+  without `readOnlyHint`, and default to the long-running timeout.
+  `source: "heuristic"` scans build.zig text only and runs nothing; Zig 0.16
+  projects always get the text scan.
 - argv is handed to the operating system verbatim. zigars never reads a
   script's `#!` line to choose an interpreter, so a configured backend or tool
   path must be a file the OS itself will execute (on POSIX: it must have an

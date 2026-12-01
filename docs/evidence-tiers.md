@@ -13,7 +13,13 @@ trust boundary, see [trust.md](trust.md).
   command, without a shell and returned captured command metadata. This proves
   what the command reported for that workspace, toolchain, arguments, timeout,
   and process environment. It does not prove behavior outside that command's
-  scope, and commands can still run project code or build scripts.
+  scope, and commands can still run project code or build scripts. On Zig
+  0.17+, `zig_build_graph`, `zig_build_targets`, and `zig_build_options` are
+  command-backed by `zig build --print-configuration` and report
+  `capability_tier: compiler_backed` with `evidence_source: compiler_backed`;
+  that command executes `build.zig` with default options. Their heuristic
+  fallback reports `evidence_source: heuristic` and the reason in
+  `compiler_probe`.
 - LSP/ZLS-backed: the configured ZLS session provided the result for that call.
   This proves the result came from ZLS with the observed document/session state.
   It does not prove compiler semantic completeness, and unsupported or missing

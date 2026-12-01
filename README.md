@@ -587,7 +587,11 @@ optional-backend support is claimed only from a release evidence artifact.
   `zig_code_index_export`, `zig_scip_export`
   (results carry capability tiers, confidence, limitations, and verification
   guidance; fast heuristic tools are `advisory_orientation`, AST variants are
-  `parser_backed`; semantic index exports are preview-first workspace artifacts)
+  `parser_backed`; on Zig 0.17+ the build graph, targets, and options tools
+  are `compiler_backed` because they run `zig build --print-configuration`,
+  which executes `build.zig`, and they fall back to the heuristic scan
+  otherwise or with `source: "heuristic"`; semantic index exports are
+  preview-first workspace artifacts)
 - CI/test artifacts: `zig_ci_annotations`, `zig_junit`, `zig_matrix_check`
   (annotations expose parser confidence and raw output; JUnit is explicitly
   command-level; matrix entries expose direct status fields)

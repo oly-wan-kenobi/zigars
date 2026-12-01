@@ -24,6 +24,11 @@ Public feature claims use this vocabulary:
   target measurements, and reports the argv, target, Zig version, cache path,
   output limits, and whether project imports, build.zig, or target binaries were
   executed.
+- Compiler-backed build configuration: on Zig 0.17+ the build graph, targets,
+  and options tools read the step graph and `-D` options that
+  `zig build --print-configuration` resolved. That command executes the
+  project's build.zig with default options; results say so in
+  `compiler_probe` and fall back to the heuristic scan otherwise.
 - LSP-backed: ZLS provided the result for that call; unsupported capabilities
   and missing sessions are structured results.
 - Parser-backed: zigars parsed Zig source with `std.zig.Ast`; this is syntactic,
@@ -552,6 +557,32 @@ same metadata from the version cache only and never spawn a cross-check.
 `zigars_workspace_info` shows the cached comparison, and `zigars_doctor`
 reports it as the `parser_toolchain` check (it runs `zig version` only with
 `probe_backends=true`). zigars supports projects on Zig 0.16.x and 0.17.x.
+
+`zig_build_graph`, `zig_build_targets`, and `zig_build_options` are
+compiler-backed on Zig 0.17+. When `zig version` reports 0.17 or newer they
+run exactly `zig build --print-configuration` in the workspace root and read
+the configuration the compiler resolved: every step with its owner (`root` or
+a dependency package) and dependency edges, top-level step descriptions and
+the default step, compile artifacts (kind, root name, whether and how they are
+installed, which top-level steps reach them), tests and the run steps that
+execute them, and the registered `-D` options with types and descriptions.
+Those results report `evidence_source: compiler_backed` and
+`capability_tier: compiler_backed`. Running that command executes the
+project's `build.zig`, can fetch missing build.zig.zon dependencies, and
+writes `.zig-cache`, so the three tools declare `executes_project_code` and
+take `timeout_ms` (default 300000). The configuration has no module table, so
+modules, imports, and source-file owners still come from the build.zig text
+scan (`heuristic_fields` lists them). On Zig 0.16 or an unknown version, when
+the configure run fails or times out, or with `source: "heuristic"`, the tools
+return the heuristic text scan (`evidence_source: heuristic`,
+`capability_tier: advisory_orientation`) and `compiler_probe` says why:
+`status` (`used`, `skipped`, `failed`), `reason`, `project_zig_version`,
+`print_configuration_support`, `executed_build_script`, `exit_code`, and a
+bounded `stderr_excerpt` (for example a build.zig compile error). The reason
+is also appended to `limitations`. `zig_build_options` merges build.zig line
+references into compiler-backed options by name and lists options the text
+scan found that the configure run did not register under
+`unregistered_scanned_options`.
 
 Generated build hints follow the project's Zig release too. Zig 0.17 renamed
 the `-Doptimize` values to `debug`, `safe`, `fast`, and `small`; it still

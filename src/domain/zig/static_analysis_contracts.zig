@@ -73,6 +73,15 @@ const build_scan_limits = &.{
     "Custom helper functions, loops, or comptime build logic can hide modules, artifacts, and options.",
 };
 
+// Coverage and limitation text for the build-graph tools that read the
+// compiler-resolved configuration on Zig 0.17+ and fall back to the text scan.
+const build_configuration_coverage = "Compiler-resolved build configuration from `zig build --print-configuration` on Zig 0.17+ (executes build.zig); a heuristic build.zig/build.zig.zon text scan on older or unknown Zig, when that run fails, or with source=heuristic.";
+const build_configuration_limits = &.{
+    "Compiler-backed results execute the project's build.zig with default options; steps and options that exist only under other -D values are not shown.",
+    "Falls back to the heuristic text scan (evidence_source heuristic, capability_tier advisory_orientation in the result) when the project Zig predates 0.17, its version is unknown, the compiler configuration run fails, or source=heuristic.",
+    "The compiler configuration has no module table; modules and imports always come from the heuristic scan.",
+};
+
 // Shared limitation text for heuristic test-discovery tools.
 const test_scan_limits = &.{
     "Advisory text scan for test declarations and likely symbol names.",
@@ -155,9 +164,9 @@ pub const contracts = [_]Contract{
     .{ .tool = "zig_error_sets", .analysis_kind = "heuristic_keyword_scan", .tier = .advisory_orientation, .confidence = .low, .classification = .orientation_only, .source_coverage = single_file_text_coverage, .limitations = text_scan_limits, .verify_with = &.{ "zig ast-check", "ZLS diagnostics" } },
     .{ .tool = "zig_public_api", .analysis_kind = "heuristic_public_decl_scan", .tier = .advisory_orientation, .confidence = .medium, .classification = .advisory, .source_coverage = single_file_text_coverage, .limitations = text_scan_limits, .verify_with = &.{ "zig_ast_decl_summary", "ZLS symbols", "release review" } },
     .{ .tool = "zig_dead_decl_candidates", .analysis_kind = "heuristic_private_decl_scan", .tier = .advisory_orientation, .confidence = .low, .classification = .orientation_only, .source_coverage = single_file_text_coverage, .limitations = text_scan_limits, .verify_with = &.{ "ZLS references", "workspace search", "zig build test" } },
-    .{ .tool = "zig_build_graph", .analysis_kind = "heuristic_build_file_scan", .tier = .advisory_orientation, .confidence = .medium, .classification = .advisory, .source_coverage = build_text_coverage, .limitations = build_scan_limits, .verify_with = &.{ "zig build --help", "zig build test" } },
-    .{ .tool = "zig_build_targets", .analysis_kind = "heuristic_build_file_scan", .tier = .advisory_orientation, .confidence = .medium, .classification = .advisory, .source_coverage = build_text_coverage, .limitations = build_scan_limits, .verify_with = &.{ "zig build --help", "zig build test" } },
-    .{ .tool = "zig_build_options", .analysis_kind = "heuristic_build_option_scan", .tier = .advisory_orientation, .confidence = .medium, .classification = .advisory, .source_coverage = build_text_coverage, .limitations = build_scan_limits, .verify_with = &.{"zig build --help"} },
+    .{ .tool = "zig_build_graph", .analysis_kind = "compiler_backed_build_configuration_with_heuristic_fallback", .tier = .compiler_backed, .confidence = .high, .classification = .advisory, .source_coverage = build_configuration_coverage, .limitations = build_configuration_limits, .verify_with = &.{ "zig build --help", "zig build -l" } },
+    .{ .tool = "zig_build_targets", .analysis_kind = "compiler_backed_build_targets_with_heuristic_fallback", .tier = .compiler_backed, .confidence = .high, .classification = .advisory, .source_coverage = build_configuration_coverage, .limitations = build_configuration_limits, .verify_with = &.{ "zig build -l", "zig build test" } },
+    .{ .tool = "zig_build_options", .analysis_kind = "compiler_backed_build_options_with_heuristic_fallback", .tier = .compiler_backed, .confidence = .high, .classification = .advisory, .source_coverage = build_configuration_coverage, .limitations = build_configuration_limits, .verify_with = &.{"zig build --help"} },
     .{ .tool = "zig_file_owner", .analysis_kind = "heuristic_build_owner_scan", .tier = .advisory_orientation, .confidence = .medium, .classification = .advisory, .source_coverage = build_text_coverage, .limitations = build_scan_limits, .verify_with = &.{ "zig build test", "zig test <file>" } },
     .{ .tool = "zig_import_resolve", .analysis_kind = "heuristic_import_resolution", .tier = .advisory_orientation, .confidence = .medium, .classification = .advisory, .source_coverage = build_text_coverage, .limitations = build_scan_limits, .verify_with = &.{ "zig build test", "ZLS definition" } },
     .{ .tool = "zig_test_discover", .analysis_kind = "heuristic_test_scan", .tier = .advisory_orientation, .confidence = .medium, .classification = .orientation_only, .source_coverage = workspace_text_coverage, .limitations = test_scan_limits, .verify_with = &.{ "zig_ast_tests", "zig test <file>", "zig build test" } },

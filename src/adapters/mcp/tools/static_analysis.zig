@@ -12,6 +12,7 @@ const agent_ergonomics = @import("../../../app/usecases/static_analysis/agent_er
 const developer_pain = @import("../../../app/usecases/static_analysis/developer_pain.zig");
 const lint_intelligence = @import("../../../app/usecases/static_analysis/lint_intelligence.zig");
 const project_values = @import("../../../app/usecases/static_analysis/project_values.zig");
+const compiler_build_graph = @import("../../../app/usecases/static_analysis/compiler_build_graph.zig");
 const semantic_index = @import("../../../app/usecases/static_analysis/semantic_index.zig");
 const toolchain_awareness = @import("../../../app/usecases/static_analysis/toolchain_awareness.zig");
 const workspace_scans = @import("../../../app/usecases/static_analysis/workspace_scans.zig");
@@ -76,31 +77,71 @@ pub fn zigImportCycles(
     }));
 }
 
-/// Handles MCP `zig_build_graph` requests by delegating to app logic and shaping owned results/errors.
+/// Handles MCP `zig_build_graph` requests: the compiler-resolved build
+/// configuration on Zig 0.17+ (runs build.zig), else the heuristic scan.
 pub fn zigBuildGraph(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
-    _: ?std.json.Value,
+    args: ?std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return staticValueResult(allocator, context, "zig_build_graph", project_values.buildWorkspaceValue(allocator, context));
+    return buildGraphToolResult(allocator, context, args, "zig_build_graph", compiler_build_graph.graphValue);
 }
 
-/// Handles MCP `zig_build_targets` requests by delegating to app logic and shaping owned results/errors.
+/// Handles MCP `zig_build_targets` requests: compiler-resolved steps,
+/// artifacts, and tests on Zig 0.17+ (runs build.zig), else the heuristic scan.
 pub fn zigBuildTargets(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
-    _: ?std.json.Value,
+    args: ?std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return staticValueResult(allocator, context, "zig_build_targets", project_values.buildTargetsValue(allocator, context));
+    return buildGraphToolResult(allocator, context, args, "zig_build_targets", compiler_build_graph.targetsValue);
 }
 
-/// Handles MCP `zig_build_options` requests by delegating to app logic and shaping owned results/errors.
+/// Handles MCP `zig_build_options` requests: the `-D` options the configure
+/// run registered on Zig 0.17+ (runs build.zig), else the heuristic scan.
 pub fn zigBuildOptions(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
-    _: ?std.json.Value,
+    args: ?std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return staticValueResult(allocator, context, "zig_build_options", project_values.buildOptionsValue(allocator, context));
+    return buildGraphToolResult(allocator, context, args, "zig_build_options", compiler_build_graph.optionsValue);
+}
+
+/// Value builder shared by the three build-graph tools.
+const BuildGraphBuilder = fn (std.mem.Allocator, app_context.StaticAnalysisContext, compiler_build_graph.Request) compiler_build_graph.Error!std.json.Value;
+
+/// Parses `source`/`timeout_ms`, builds the value in a call arena, and stamps
+/// the evidence contract that matches the result's `evidence_source`.
+fn buildGraphToolResult(
+    allocator: std.mem.Allocator,
+    context: app_context.StaticAnalysisContext,
+    args: ?std.json.Value,
+    comptime tool_name: []const u8,
+    comptime builder: BuildGraphBuilder,
+) mcp.tools.ToolError!mcp.tools.ToolResult {
+    const source: compiler_build_graph.Source = if (argString(args, "source")) |raw|
+        compiler_build_graph.Source.parse(raw) orelse return mcp_errors.invalidArgument(
+            allocator,
+            tool_name,
+            "source",
+            "one of auto, heuristic",
+            raw,
+            "Pass source \"auto\" (compiler-backed on Zig 0.17+, which runs build.zig) or \"heuristic\" (build.zig text scan only), or omit it.",
+        )
+    else
+        .auto;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    var value = builder(scratch, context, .{ .source = source, .timeout_ms = timeoutMs(context, args) }) catch |err| return staticToolError(allocator, tool_name, "run_static_analysis", "static_analysis", err);
+    switch (value) {
+        .object => |*obj| {
+            if (obj.get("kind") == null) try obj.put(scratch, "kind", .{ .string = tool_name });
+            try sa_support.putBuildGraphMetadata(scratch, obj, tool_name);
+        },
+        else => {},
+    }
+    return mcp_result.structured(allocator, value);
 }
 
 /// Handles MCP `zig_file_owner` requests by delegating to app logic and shaping owned results/errors.
@@ -1651,6 +1692,68 @@ test "parser-backed static results carry toolchain metadata and other tiers do n
     try std.testing.expect(advisory_value.object.get("toolchain") == null);
     try std.testing.expectEqual(@as(usize, 1), version.probe_calls);
     try commands.verify();
+}
+
+test "build graph adapters stamp the contract that matches evidence_source" {
+    const backing_allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(backing_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var commands = command_runner_fake.FakeCommandRunner.init(backing_allocator);
+    defer commands.deinit();
+    var store = workspace_store_fake.FakeWorkspaceStore.init(backing_allocator);
+    defer store.deinit();
+    var scanner = workspace_scanner_fake.FakeWorkspaceScanner.init(backing_allocator);
+    defer scanner.deinit();
+    var cache = static_cache_fake.FakeStaticCache.init(backing_allocator);
+    defer cache.deinit();
+    var version: toolchain_version_fake.FakeToolchainVersion = .{ .version = "0.17.1" };
+    var context = testStaticAdapterContext(&commands, &store, &scanner, &cache);
+    context.toolchain_version = version.port();
+
+    // Zig 0.17: compiler-backed contract, fixed argv, per-call timeout.
+    try expectBuildGraphReads(&store);
+    try commands.expectRun(.{
+        .argv = &.{ "zig-test", "build", "--print-configuration" },
+        .cwd = "/workspace",
+        .timeout_ms = 7_000,
+        .max_stdout_bytes = compiler_build_graph.max_configuration_bytes,
+        .max_stderr_bytes = compiler_build_graph.max_configure_stderr_bytes,
+        .provenance = compiler_build_graph.provenance,
+    }, .{ .stdout = @embedFile("../../../domain/zig/fixtures/build_configuration_017.fixture") });
+    const compiler = try zigBuildTargets(allocator, context, try testArgs(allocator, "{\"timeout_ms\":7000}"));
+    defer mcp_result.deinitToolResult(allocator, compiler);
+    const compiler_obj = compiler.structuredContent.?.object;
+    try expectResultObjectKind(compiler, "zig_build_targets");
+    try std.testing.expectEqualStrings("compiler_backed", compiler_obj.get("evidence_source").?.string);
+    try std.testing.expectEqualStrings("compiler_backed", compiler_obj.get("capability_tier").?.string);
+    try std.testing.expectEqualStrings("compiler_backed_build_targets", compiler_obj.get("analysis_kind").?.string);
+    try std.testing.expectEqualStrings("high", compiler_obj.get("confidence").?.string);
+    try std.testing.expectEqualStrings("compiler_backed", compiler_obj.get("evidence_basis").?.object.get("capability_tier").?.string);
+
+    // source=heuristic: heuristic contract plus the reason as a limitation.
+    try expectBuildOptionsRead(&store);
+    const heuristic = try zigBuildOptions(allocator, context, try testArgs(allocator, "{\"source\":\"heuristic\"}"));
+    defer mcp_result.deinitToolResult(allocator, heuristic);
+    const heuristic_obj = heuristic.structuredContent.?.object;
+    try std.testing.expectEqualStrings("heuristic", heuristic_obj.get("evidence_source").?.string);
+    try std.testing.expectEqualStrings("advisory_orientation", heuristic_obj.get("capability_tier").?.string);
+    try std.testing.expectEqualStrings("heuristic_build_option_scan", heuristic_obj.get("analysis_kind").?.string);
+    const limitations = heuristic_obj.get("limitations").?.array.items;
+    try std.testing.expect(std.mem.startsWith(u8, limitations[limitations.len - 1].string, "Compiler-backed build configuration not used: source=heuristic"));
+    const basis_limitations = heuristic_obj.get("evidence_basis").?.object.get("limitations").?.array.items;
+    try std.testing.expect(std.mem.startsWith(u8, basis_limitations[basis_limitations.len - 1].string, "Compiler-backed build configuration not used"));
+
+    // Unknown source values are argument errors before anything runs.
+    const invalid = try zigBuildGraph(allocator, context, try testArgs(allocator, "{\"source\":\"compiler\"}"));
+    defer mcp_result.deinitToolResult(allocator, invalid);
+    try std.testing.expect(invalid.is_error);
+    try std.testing.expectEqualStrings("argument_error", invalid.structuredContent.?.object.get("kind").?.string);
+    try std.testing.expectEqualStrings("source", invalid.structuredContent.?.object.get("field").?.string);
+
+    try std.testing.expectEqual(@as(usize, 1), version.probe_calls);
+    try commands.verify();
+    try store.verify();
 }
 
 test "static lint adapters exercise argument parsing metadata and backend errors" {

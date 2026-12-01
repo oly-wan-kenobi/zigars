@@ -79,6 +79,19 @@ pub fn run(client: anytype, workspace: []const u8) !void {
     try client.expectPathJson(api_diff, "breaking_change_risk", .{ .bool = true });
     try client.expectPathString(api_diff, "capability_tier", "advisory_orientation");
 
+    // The fixture workspace has no build.zig, so the build graph falls back to
+    // the heuristic scan without running `zig build --print-configuration`.
+    const build_graph = try client.callTool("zig_build_graph", "{\"source\":\"auto\"}");
+    defer client.allocator.free(build_graph);
+    try client.expectPathString(build_graph, "evidence_source", "heuristic");
+    try client.expectPathString(build_graph, "capability_tier", "advisory_orientation");
+    try client.expectPathString(build_graph, "compiler_probe.status", "skipped");
+    try client.expectPathJson(build_graph, "compiler_probe.executed_build_script", .{ .bool = false });
+    const build_graph_source = try client.callTool("zig_build_graph", "{\"source\":\"compiler\"}");
+    defer client.allocator.free(build_graph_source);
+    try client.expectPathString(build_graph_source, "kind", "argument_error");
+    try client.expectPathString(build_graph_source, "field", "source");
+
     const ast_decls = try client.callTool("zig_ast_decl_summary", "{\"file\":\"src/tests.zig\"}");
     defer client.allocator.free(ast_decls);
     try client.expectPathString(ast_decls, "capability_tier", "parser_backed");

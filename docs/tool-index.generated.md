@@ -177,6 +177,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - plan checks for dirty files: prefer `zig_changed_files_plan`
 - select focused tests: prefer `zig_test_select`
 - detect public API changes: prefer `zig_public_api_diff`
+- inspect the build step graph, artifacts, and -D options: prefer `zig_build_graph, zig_build_targets, zig_build_options`
 - inspect build dependencies: prefer `zig_dependency_inspect`
 - ingest CI failure evidence: prefer `zig_ci_ingest, zig_ci_repro_plan, zig_ci_failure_map`
 - plan release readiness: prefer `zig_release_plan, zig_semver_suggest, zig_release_notes_draft, zig_release_evidence_pack`
@@ -233,6 +234,9 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_board_profile`: optional `board: string`, `target: string`, `image: string`, `flash_tool: string`, `probe_backend: boolean`, `timeout_ms: integer`, `limit: integer`
 - `zig_build`: optional `args: string`, `timeout_ms: integer`
 - `zig_build_events`: optional `text: string`, `command: string`, `file: string`, `args: string`, `timeout_ms: integer`
+- `zig_build_graph`: optional `source: string`, `timeout_ms: integer`
+- `zig_build_options`: optional `source: string`, `timeout_ms: integer`
+- `zig_build_targets`: optional `source: string`, `timeout_ms: integer`
 - `zig_builtin_doc`: required `query: string`; optional `limit: integer`, `output_format: string`
 - `zig_builtin_list`: optional `output_format: string`
 - `zig_callgrind_report`: optional `command: string`, `text: string`, `content: string`, `path: string`, `output: string`, `apply: boolean`, `timeout_ms: integer`, `valgrind_path: string`
@@ -519,9 +523,9 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_board_profile`: `pure_analysis` read-only analysis
 - `zig_build`: `exact_command` exact argv
 - `zig_build_events`: `dynamic_command` runtime-dependent backend plan
-- `zig_build_graph`: `pure_analysis` read-only analysis
-- `zig_build_options`: `pure_analysis` read-only analysis
-- `zig_build_targets`: `pure_analysis` read-only analysis
+- `zig_build_graph`: `dynamic_command` runtime-dependent backend plan
+- `zig_build_options`: `dynamic_command` runtime-dependent backend plan
+- `zig_build_targets`: `dynamic_command` runtime-dependent backend plan
 - `zig_builtin_doc`: `pure_analysis` read-only analysis
 - `zig_builtin_list`: `pure_analysis` read-only analysis
 - `zig_callgrind_report`: `apply_gated_mutation` preview/apply mutation
@@ -809,9 +813,9 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_ast_decl_summary`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_declaration_scan`; cross-check `zig ast-check <file>`
 - `zig_ast_imports`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_import_scan`; cross-check `zig ast-check <file>`
 - `zig_ast_tests`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_test_scan`; cross-check `zig ast-check <file>`
-- `zig_build_graph`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `heuristic_build_file_scan`; cross-check `zig build --help`
-- `zig_build_options`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `heuristic_build_option_scan`; cross-check `zig build --help`
-- `zig_build_targets`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `heuristic_build_file_scan`; cross-check `zig build --help`
+- `zig_build_graph`: tier `compiler_backed`, confidence `high`, class `advisory`, kind `compiler_backed_build_configuration_with_heuristic_fallback`; cross-check `zig build --help`
+- `zig_build_options`: tier `compiler_backed`, confidence `high`, class `advisory`, kind `compiler_backed_build_options_with_heuristic_fallback`; cross-check `zig build --help`
+- `zig_build_targets`: tier `compiler_backed`, confidence `high`, class `advisory`, kind `compiler_backed_build_targets_with_heuristic_fallback`; cross-check `zig build -l`
 - `zig_change_risk_audit`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `architecture_neutral_change_risk_audit`; cross-check `zig_changed_files_plan`
 - `zig_changed_files_plan`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `git_status_command_planner`; cross-check `zig build test`
 - `zig_code_index_export`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_code_index_export`; cross-check `zig ast-check`
