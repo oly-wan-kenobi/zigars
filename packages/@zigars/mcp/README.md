@@ -111,8 +111,13 @@ sampling is unavailable.
 | Trust and release drift | `zigars_trust_report`, `zigars_command_provenance`, `zigars_clean_tree_gate`, `zigars_docs_drift_check`, `zigars_release_claim_check` |
 | Public adoption | `zigars_client_config_generate`, `zigars_adoption_pack`, `zigars_smoke_plan`, `zigars_conformance_report` |
 
-The full tool list and schemas are available from MCP `tools/list` and
-`zigars_schema`.
+The server registers the `core` profile by default (discovery, agent workflow,
+core Zig, formatting and edits, ZLS, and docs groups). Pass `--profile standard`
+to add static analysis, linting, and trust tools, or `--profile full` for every
+group above. From any profile, `zigars_tool_search` finds every tool with its
+schema and `zigars_tool_call` runs the read-only ones. The registered tool list
+and schemas are available from MCP `tools/list`; `zigars_schema` covers every
+tool.
 
 </details>
 
@@ -187,7 +192,7 @@ Common server arguments:
 | `--cache-dir <path>` | zigars server cache directory. Different from the package launcher cache. |
 | `--timeout-ms <n>` | Default command timeout (30000). Long-running build/test tools default to 300000, or to this value when it is larger. |
 | `--zls-timeout-ms <n>` | ZLS request timeout. |
-| `--profile full\|core` | Tool surface: `full` (default) registers every tool, `core` the everyday subset. |
+| `--profile core\|standard\|full` | Tool surface: `core` (default, 89 tools) is the everyday build, test, format, ZLS, docs, and agent workflow subset; `standard` (172) adds static analysis, lint, API, CI-report, and trust tools; `full` (306) registers every tool. `zigars_tool_search` and `zigars_tool_call` reach the rest from any profile. |
 | `--inherit-env` | Pass the full environment to zigars-managed commands instead of the default allowlist (`PATH`, `HOME`, locale, temp/cache dirs, `ZIG_*`, ...). |
 | `--allow-broad-workspace` | Serve a workspace that is the home directory or contains it. Without it the server refuses to start there; filesystem roots are always refused. |
 | `--backend-path <name>=<path>` | Repeatable. Executable for an optional per-call backend (`zvm`, `lldb`, `samply`, `tracy-capture`, `qemu-<arch>`, ...). Per-call path arguments must equal it. |

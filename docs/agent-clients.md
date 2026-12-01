@@ -26,6 +26,29 @@ Use a pinned `--workspace` for one-project configs. For current-workspace
 configs, omit `--workspace` only when the client starts the MCP server with the
 active project as its process working directory.
 
+## Tool Profiles
+
+zigars registers the `core` tool profile unless you pass `--profile`. Pick
+the profile by how many tools you want the client to see in `tools/list`:
+
+| `--profile` | Tools | `tools/list` size | Adds |
+|---|---|---|---|
+| `core` (default) | 89 | about 61 KB | discovery, build/test/check, formatting and edits, ZLS, docs, agent workflows |
+| `standard` | 172 | about 148 KB | static analysis, ZLint/zwanzig lint, public API lifecycle, CI reports, trust/safety |
+| `full` | 306 | about 273 KB | toolchain/environment, dependencies, releases, profiling and performance, runtime diagnostics, artifacts, observability, rollout |
+
+Add the flag to the server `args`, for example
+`"--profile", "standard"`. The tool list is fixed at startup, so restart the
+client's server after changing it. In every profile, `zigars_tool_search`
+finds any zigars tool (with its `inputSchema`, annotations, and the smallest
+profile that registers it) and `zigars_tool_call` runs a read-only one by
+name. `zigars_tool_call` refuses tools that write, change ZLS state, or run
+project code, user commands, or backends, returning a `tool_requires_profile`
+error with the `--profile` to restart with; those tools are only reachable
+through `tools/call` under a profile that registers them, so the client's
+permission prompt keeps applying. Clients with a small tool budget (for
+example opencode or Claude Desktop) should keep `core`.
+
 `zigars_client_config_generate` can preview client config content before you
 write it. Use `apply=false` to inspect the generated MCP JSON, Codex TOML,
 Claude JSON, Gemini JSON, or Markdown notes; use `apply=true` only after the
@@ -42,20 +65,24 @@ check, test, formatting, ZLS diagnostics, symbols, references, docs, static
 analysis, and profiling before falling back to direct shell commands. Source
 writes require apply=true. Use tools/list schemas for arguments; query
 zigars_schema when you need grouping, risk, planning, backend setup, or discovery
-keywords.
+keywords. When a zigars tool you need is not listed, find it with
+zigars_tool_search and run it with zigars_tool_call if it is read-only.
 ```
 
-After connection, useful first calls are:
+After connection, useful first calls are (the last three are `full`-profile
+tools; call them directly when the server runs with `--profile full`):
 
 ```text
 zigars_context_pack {"mode":"standard"}
-zigars_agent_guide_v2 {"client":"generic"}
 zigars_next_action {"goal":"orient in this Zig repository"}
-zigars_workspace_map {}
-zigars_prompt_pack {}
+zigars_tool_call {"name":"zigars_agent_guide_v2","arguments":{"client":"generic"}}
+zigars_tool_call {"name":"zigars_workspace_map","arguments":{}}
+zigars_tool_call {"name":"zigars_prompt_pack","arguments":{}}
 ```
 
-`zigars_agent_guide_v2` and `zigars_client_guide` accept client labels such as
+`zigars_agent_guide_v2` and `zigars_client_guide` are read-only `full`-profile
+tools, so the per-client examples below run them through `zigars_tool_call`;
+with `--profile full`, call them directly. They accept client labels such as
 `codex`, `claude`, `gemini`, and `generic`. Clients that support completions can
 use `completion/complete` for workflow names, resource URIs, command names, and
 client names.
@@ -88,8 +115,8 @@ Codex uses TOML config. Keep using the focused setup guide and examples:
 Use:
 
 ```text
-zigars_agent_guide_v2 {"client":"codex"}
-zigars_client_guide {"client":"codex"}
+zigars_tool_call {"name":"zigars_agent_guide_v2","arguments":{"client":"codex"}}
+zigars_tool_call {"name":"zigars_client_guide","arguments":{"client":"codex"}}
 ```
 
 ## Claude Code And Claude Desktop
@@ -130,8 +157,8 @@ Use absolute executable paths when the desktop app does not inherit the shell
 Use:
 
 ```text
-zigars_agent_guide_v2 {"client":"claude"}
-zigars_client_guide {"client":"claude"}
+zigars_tool_call {"name":"zigars_agent_guide_v2","arguments":{"client":"claude"}}
+zigars_tool_call {"name":"zigars_client_guide","arguments":{"client":"claude"}}
 ```
 
 ## Gemini CLI
@@ -163,8 +190,8 @@ Template: [examples/gemini-settings.json](../examples/gemini-settings.json).
 Use:
 
 ```text
-zigars_agent_guide_v2 {"client":"gemini"}
-zigars_client_guide {"client":"gemini"}
+zigars_tool_call {"name":"zigars_agent_guide_v2","arguments":{"client":"gemini"}}
+zigars_tool_call {"name":"zigars_client_guide","arguments":{"client":"gemini"}}
 ```
 
 ## Hermes And Skill-Based Agents
@@ -206,8 +233,8 @@ unauthenticated remote mode. Clients should expect the following:
 Use:
 
 ```text
-zigars_agent_guide_v2 {"client":"generic"}
-zigars_client_guide {"client":"generic"}
+zigars_tool_call {"name":"zigars_agent_guide_v2","arguments":{"client":"generic"}}
+zigars_tool_call {"name":"zigars_client_guide","arguments":{"client":"generic"}}
 ```
 
 If an agent can only run shell commands and cannot speak MCP, zigars currently

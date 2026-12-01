@@ -13,6 +13,36 @@ and zigars path hints. `zigars_schema` and the `zigars://tools/schema` resource
 remain compact catalog views for grouping, risk, planning, and discovery
 keywords.
 
+## Tool Profiles And Meta-Tools
+
+The `--profile` startup flag decides which tools are registered: `core`
+(default, 89 tools), `standard` (172), or `full` (306). Profiles nest, and the
+registered list never changes while the server runs, so `initialize`
+advertises `tools.listChanged: false`. The catalog views above, and the
+generated [tool index](tool-index.generated.md), cover every tool in every
+profile and name the profile of each group.
+
+Two discovery tools are registered in every profile:
+
+- `zigars_tool_search` searches all tools by keyword (`query`), `group`, and
+  `limit`. Every keyword must match the tool name, description, group, or group
+  keywords; name matches rank first. Each hit carries the same `name`, `title`,
+  `description`, `inputSchema`, and `annotations` a registered tool has in
+  `tools/list`, plus `group`, `registered`, `profile` (the smallest profile
+  that registers it), and `callable_via_tool_call`.
+- `zigars_tool_call` takes `name` and an `arguments` object and runs that tool
+  through its own argument validation, timeout defaults, and error envelopes,
+  returning its result unchanged. It only runs tools whose `readOnlyHint` is
+  true, that is, tools that write nothing, leave ZLS state alone, and run no
+  project code, user command, or backend. Any other tool is refused before it
+  runs with `code: "tool_requires_profile"` (or `tool_requires_direct_call` when
+  this server already registers it), `required_profile`, `restart_argument`
+  such as `--profile full`, and the `blocking_capabilities` that ruled it out.
+  Those tools stay behind a direct `tools/call`, where the client's permission
+  prompt applies.
+
+Both meta-tools are advertised read-only, idempotent, and non-destructive.
+
 ## Evidence Labels
 
 Public feature claims use this vocabulary:

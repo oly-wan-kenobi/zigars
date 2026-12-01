@@ -28,13 +28,16 @@ workspace-relative Zig file.
 ```text
 zigars_workspace_info
 zigars_doctor {"probe_backends":false}
-zig_ast_imports {"file":"src/main.zig"}
+zig_check {"file":"src/main.zig"}
 zig_format {"file":"src/main.zig","apply":false}
-zigars_trust_report
+zigars_tool_search {"query":"import graph","limit":3}
 ```
 
 This sequence verifies the served workspace, basic health without optional
-backend probes, one parser-backed read-only insight, the preview-first
-source-write gate, and the process trust posture. After that, use
-[docs/tool-index.generated.md](../docs/tool-index.generated.md) for the full
-tool catalog.
+backend probes, a compiler-backed syntax check, the preview-first source-write
+gate, and a search of every zigars tool, including those the default `core`
+profile does not register. The configs here use the default profile; add
+`"--profile", "standard"` or `"--profile", "full"` to their arguments to
+register more tools (see [Tool Profiles](../README.md#tool-profiles)). After
+that, use [docs/tool-index.generated.md](../docs/tool-index.generated.md) for
+the full tool catalog.

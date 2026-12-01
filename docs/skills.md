@@ -15,6 +15,20 @@ Each skill carries portable metadata so the same directory works with Codex
 (OpenAI), Claude Code (plugin), and Gemini CLI (extension). See
 [docs/agent-clients.md](agent-clients.md) for per-client wiring.
 
+## Tool profiles
+
+Skills name tools from every zigars tool group, but the server registers only
+the `core` profile (89 tools) by default. When a skill names a tool the client
+does not list, find it with `zigars_tool_search` and run it with
+`zigars_tool_call` if it is read-only; otherwise restart zigars with the
+`--profile` that `zigars_tool_search` reports (`standard` for static analysis,
+lint, API, CI-report, and trust tools; `full` for toolchain, dependency,
+release, profiling, performance, and runtime-diagnostics tools). Skills that
+lean on those groups (`zigars-dependency-steward`,
+`zigars-performance-regression-investigator`, `zigars-runtime-crash-forensics`,
+`zigars-memory-fuzz-forensics`, `zigars-release-claim-auditor`,
+`zigars-cross-target-artifact-auditor`) work best with `--profile full`.
+
 ## Shipped skills
 
 The package ships 19 domain-specific skills. Each is advisory workflow guidance;

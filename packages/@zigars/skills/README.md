@@ -70,6 +70,16 @@ gemini extensions link "$(npx -y @zigars/skills@0.2.0 root)"
 Those commands are examples for clients that support local plugin or extension
 directories. They are not run by this package automatically.
 
+## Tool Profiles
+
+Skills name tools from every zigars tool group, but the zigars server registers
+only its `core` tool profile unless it is started with `--profile standard` or
+`--profile full`. When a skill names a tool your client does not list, find it
+with `zigars_tool_search`, run it with `zigars_tool_call` when it is read-only,
+or restart zigars with the `--profile` the search reports. Dependency,
+performance, crash, memory/fuzz, release, and cross-target skills work best
+with `--profile full`.
+
 ## Shipped Skills
 
 - `zigars-compile-error-triage`: route a failing Zig build to its primary error

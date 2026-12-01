@@ -170,8 +170,8 @@ Each MCPB manifest should:
 - offer an optional `zig_path` file setting, passed as `--zig-path`, because a
   Claude Desktop launched from the Dock, Finder, or Start menu usually does not
   inherit the shell `PATH`;
-- offer an optional `profile` setting (`core`, the default, or `full`), passed
-  as `--profile`;
+- offer an optional `profile` setting (`core`, the default, `standard`, or
+  `full`), passed as `--profile`;
 - give every optional setting the args reference a non-empty default. An MCPB
   host passes an unset `${user_config.<key>}` through as that literal text, and
   zigars refuses empty flag values and unsubstituted `${user_config.` values at
@@ -189,7 +189,7 @@ The bundle's `user_config` and the arguments it produces:
 |---|---|---|---|---|
 | `workspace` | directory | yes | none | `--workspace <dir>` |
 | `zig_path` | file | no | `zig` (looked up on `PATH`) | `--zig-path <file>` |
-| `profile` | string (`core` or `full`) | no | `core` | `--profile <name>` |
+| `profile` | string (`core`, `standard`, or `full`) | no | `core` | `--profile <name>` |
 
 The build script enforces these rules before it writes a manifest: it fails if
 the workspace has a default or is not required, if an argument references an
@@ -231,7 +231,7 @@ writes `zigars-mcpb-checksums.txt` with SHA-256 hashes for registry
 | Windsurf | generated `mcp_config.json` using npm shim | marketplace or deeplink when available | Tool limits and workspace policies can vary by installation. |
 | Antigravity | generated MCP config using npm shim | direct binary config | Treat config paths and UI behavior as verification-required because the client is evolving. |
 | Gemini CLI | generated `settings.json` using npm shim | direct binary config | Keep trust/workspace settings explicit. |
-| opencode | generated `opencode.jsonc` using npm shim | direct binary config | MCP tool count affects context and UX; recommend zigars tool discovery flows. |
+| opencode | generated `opencode.jsonc` using npm shim | direct binary config | MCP tool count affects context and UX; keep the default `core` profile (89 tools) and use `zigars_tool_search` / `zigars_tool_call` for the rest. |
 | Kimi Code | CLI or VS Code MCP config using npm shim | direct binary config | Keep CLI and VS Code guidance separate until both are smoke-tested. |
 | Generic MCP clients | standard `mcpServers` JSON using npm shim | direct binary config | Use absolute workspace paths unless the client reliably starts servers in the project root. |
 
