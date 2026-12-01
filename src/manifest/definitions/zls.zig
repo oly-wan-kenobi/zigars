@@ -135,7 +135,9 @@ pub const zig_document_symbols = tool(.{
 pub const zig_workspace_symbols = tool(.{
     .title = "Workspace Symbols",
     .description = "Search ZLS workspace symbols matching a query.",
-    .input_schema = schema(&.{ .{ "query", "string", true }, .{ "limit", "integer", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "query", "string", true }, .{ "limit", "integer", false } }, &.{
+        types.fieldHint("query", .{ .description = "Symbol name or prefix to search across the workspace." }),
+    }),
     .read_only = true,
     .group = .zls,
     .risk = .{ .executes_backend = true },

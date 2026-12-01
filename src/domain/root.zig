@@ -14,6 +14,8 @@ pub const workspace_scope = @import("workspace_scope.zig");
 pub const process_env = @import("process_env.zig");
 pub const backend_paths = @import("backend_paths.zig");
 pub const command_timeouts = @import("command_timeouts.zig");
+/// Upper bounds for caller-chosen result sizes (limit, max_bytes).
+pub const result_limits = @import("result_limits.zig");
 pub const shell_words = @import("shell_words.zig");
 pub const cancellation = @import("cancellation");
 

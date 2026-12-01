@@ -16,6 +16,7 @@ pub const zigars_context_pack = tool(.{
     .description = "Return a compact deterministic Zig project context pack for agent orientation.",
     .input_schema = schemaWithHints(&.{ .{ "mode", "string", false }, .{ "token_budget", "integer", false } }, &.{
         fieldHint("mode", .{ .description = "Context-pack depth.", .default_string = "standard", .enum_values = &.{ "tiny", "standard", "deep" } }),
+        fieldHint("token_budget", .{ .description = "Approximate output token budget for the pack; the pack clamps it to 500..50000.", .default_int = 4000, .minimum = 500, .maximum = 50_000 }),
     }),
     .read_only = true,
     .group = .agent_workflows,
@@ -31,7 +32,7 @@ pub const zigars_next_action = tool(.{
         fieldHint("mode", .{ .description = "Routing: \"route\" (default) next tool steps; \"match\" ranked tool matches; \"sequence\" ordered tool sequence with stop condition.", .default_string = "route", .enum_values = &.{ "route", "match", "sequence" } }),
         fieldHint("goal", .{ .description = "Task, failure, or diff text to route." }),
         fieldHint("last_error", .{ .description = "mode=route: last error text; it steers routing toward compile-error tools." }),
-        fieldHint("limit", .{ .description = "mode=match: maximum ranked matches.", .default_int = 8 }),
+        fieldHint("limit", .{ .description = "mode=match: maximum ranked matches.", .default_int = 8, .minimum = 1, .maximum = 100 }),
     }),
     .read_only = true,
     .group = .agent_workflows,
@@ -45,7 +46,8 @@ pub const zigars_agent_guide = tool(.{
     .description = "Return compact Codex/Claude/Gemini/Hermes/generic guidance for using zigars efficiently. topic=tools (default): rules, workflow hints, and tool aliases for the task; topic=runtime: principles, core tool sequences, and next tools for runtime, setup, analysis, and release work; topic=mcp: the MCP surfaces zigars supports (resources, prompts, completion, tasks, roots) with recommended startup calls and runtime notes.",
     .input_schema = schemaWithHints(&.{ .{ "topic", "string", false }, .{ "client", "string", false }, .{ "task", "string", false } }, &.{
         fieldHint("topic", .{ .description = "Guidance: \"tools\" (default) rules, workflow hints, and tool aliases; \"runtime\" principles and core tool sequences; \"mcp\" MCP surfaces, startup calls, and runtime notes.", .default_string = "tools", .enum_values = &.{ "tools", "runtime", "mcp" } }),
-        fieldHint("client", .{ .description = "Agent/client profile.", .default_string = "generic", .enum_values = &.{ "codex", "claude", "gemini", "hermes", "generic" } }),
+        fieldHint("client", .{ .description = "Agent/client profile.", .default_string = "generic", .enum_values = &types.tooling.client_names }),
+        types.fieldHint("task", .{ .description = "Free-text description of the task; topic=tools adds API-change hints when it mentions api and profiling hints when it mentions profile." }),
     }),
     .read_only = true,
     .group = .agent_workflows,
@@ -72,6 +74,8 @@ pub const zigars_failure_fusion = tool(.{
     .input_schema = schemaWithHints(&.{ .{ "text", "string", false }, .{ "command", "string", false }, .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false }, .{ "summarize", "boolean", false } }, &.{
         fieldHint("command", .{ .description = "Focused Zig command mode.", .enum_values = &.{ "check", "test", "build", "build-test", "fmt-check" } }),
         fieldHint("summarize", .{ .description = "When true and the client supports MCP sampling, request a client-generated summary alongside deterministic evidence.", .default_bool = false }),
+        types.fieldHint("text", .{ .description = "Captured compiler or test output to fuse instead of running command." }),
+        types.fieldHint("filter", .{ .description = "command=test: test name filter passed as --test-filter." }),
     }),
     .read_only = true,
     .group = .agent_workflows,

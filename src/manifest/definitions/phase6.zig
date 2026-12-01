@@ -79,7 +79,16 @@ pub const zig_ci_failure_map = tool(.{
 /// Combine observed validation, CI, API, docs, dependency, security, changelog, and clean-tree evidence into a release plan.
 pub const zig_release_plan = tool(.{
     .description = "Combine observed validation, CI, API, docs, dependency, security, changelog, and clean-tree evidence into a release plan.",
-    .input_schema = schema(&.{ .{ "goal", "string", false }, .{ "validation", "string", false }, .{ "ci", "string", false }, .{ "api", "string", false }, .{ "docs", "string", false }, .{ "dependencies", "string", false }, .{ "security", "string", false }, .{ "changelog", "string", false }, .{ "changed_files", "array", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "goal", "string", false }, .{ "validation", "string", false }, .{ "ci", "string", false }, .{ "api", "string", false }, .{ "docs", "string", false }, .{ "dependencies", "string", false }, .{ "security", "string", false }, .{ "changelog", "string", false }, .{ "changed_files", "array", false } }, &.{
+        types.fieldHint("goal", .{ .description = "Release goal or version target to record with the plan." }),
+        types.fieldHint("validation", .{ .description = "Validation evidence text, such as a zigars_validation_run result; missing evidence is reported, never assumed passing." }),
+        types.fieldHint("ci", .{ .description = "CI evidence text, such as a zig_ci_ingest result or CI log summary." }),
+        types.fieldHint("api", .{ .description = "API compatibility evidence, such as a zig_api_check result." }),
+        types.fieldHint("docs", .{ .description = "Documentation evidence, such as docs-check or snippet-check output." }),
+        types.fieldHint("dependencies", .{ .description = "Dependency evidence, such as zig_dependency_fetch_check or lock audit output." }),
+        types.fieldHint("security", .{ .description = "Security evidence, such as a zig_dependency_security_report result." }),
+        types.fieldHint("changelog", .{ .description = "Changelog text for the release." }),
+    }),
     .read_only = true,
     .group = .release_intelligence,
     .plan = .{ .pure_analysis = release_plan },
@@ -88,7 +97,12 @@ pub const zig_release_plan = tool(.{
 /// Suggest a conservative semver bump from API diff, changelog, and release evidence.
 pub const zig_semver_suggest = tool(.{
     .description = "Suggest a conservative semver bump from API diff, changelog, and release evidence.",
-    .input_schema = schema(&.{ .{ "api_diff", "string", false }, .{ "changelog", "string", false }, .{ "current_version", "string", false }, .{ "release_notes", "string", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "api_diff", "string", false }, .{ "changelog", "string", false }, .{ "current_version", "string", false }, .{ "release_notes", "string", false } }, &.{
+        types.fieldHint("api_diff", .{ .description = "API diff text or a zig_api_check result; removals and signature changes suggest a major bump." }),
+        types.fieldHint("changelog", .{ .description = "Changelog text for the release." }),
+        types.fieldHint("current_version", .{ .description = "Current released version, such as 1.4.2." }),
+        types.fieldHint("release_notes", .{ .description = "Draft release notes text." }),
+    }),
     .read_only = true,
     .group = .release_intelligence,
     .plan = .{ .pure_analysis = release_plan },
@@ -97,7 +111,15 @@ pub const zig_semver_suggest = tool(.{
 /// Draft structured release notes from observed changes, API diff, validation, CI, dependency, and security evidence.
 pub const zig_release_notes_draft = tool(.{
     .description = "Draft structured release notes from observed changes, API diff, validation, CI, dependency, and security evidence.",
-    .input_schema = schema(&.{ .{ "changes", "string", false }, .{ "api_diff", "string", false }, .{ "validation", "string", false }, .{ "ci", "string", false }, .{ "dependencies", "string", false }, .{ "security", "string", false }, .{ "version", "string", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "changes", "string", false }, .{ "api_diff", "string", false }, .{ "validation", "string", false }, .{ "ci", "string", false }, .{ "dependencies", "string", false }, .{ "security", "string", false }, .{ "version", "string", false } }, &.{
+        types.fieldHint("changes", .{ .description = "Summary of the changes in the release." }),
+        types.fieldHint("api_diff", .{ .description = "API diff text or a zig_api_check result; removals and signature changes suggest a major bump." }),
+        types.fieldHint("validation", .{ .description = "Validation evidence text, such as a zigars_validation_run result; missing evidence is reported, never assumed passing." }),
+        types.fieldHint("ci", .{ .description = "CI evidence text, such as a zig_ci_ingest result or CI log summary." }),
+        types.fieldHint("dependencies", .{ .description = "Dependency evidence, such as zig_dependency_fetch_check or lock audit output." }),
+        types.fieldHint("security", .{ .description = "Security evidence, such as a zig_dependency_security_report result." }),
+        types.fieldHint("version", .{ .description = "Version the notes are for." }),
+    }),
     .read_only = true,
     .group = .release_intelligence,
     .plan = .{ .pure_analysis = release_plan },
@@ -106,7 +128,15 @@ pub const zig_release_notes_draft = tool(.{
 /// Package release evidence pointers, skipped checks, limitations, and verification commands for release review.
 pub const zig_release_evidence_pack = tool(.{
     .description = "Package release evidence pointers, skipped checks, limitations, and verification commands for release review.",
-    .input_schema = schema(&.{ .{ "validation", "string", false }, .{ "ci", "string", false }, .{ "api", "string", false }, .{ "docs", "string", false }, .{ "dependencies", "string", false }, .{ "security", "string", false }, .{ "artifacts", "string", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "validation", "string", false }, .{ "ci", "string", false }, .{ "api", "string", false }, .{ "docs", "string", false }, .{ "dependencies", "string", false }, .{ "security", "string", false }, .{ "artifacts", "string", false } }, &.{
+        types.fieldHint("validation", .{ .description = "Validation evidence text, such as a zigars_validation_run result; missing evidence is reported, never assumed passing." }),
+        types.fieldHint("ci", .{ .description = "CI evidence text, such as a zig_ci_ingest result or CI log summary." }),
+        types.fieldHint("api", .{ .description = "API compatibility evidence, such as a zig_api_check result." }),
+        types.fieldHint("docs", .{ .description = "Documentation evidence, such as docs-check or snippet-check output." }),
+        types.fieldHint("dependencies", .{ .description = "Dependency evidence, such as zig_dependency_fetch_check or lock audit output." }),
+        types.fieldHint("security", .{ .description = "Security evidence, such as a zig_dependency_security_report result." }),
+        types.fieldHint("artifacts", .{ .description = "Release artifact evidence, such as checksums or a build manifest." }),
+    }),
     .read_only = true,
     .group = .release_intelligence,
     .plan = .{ .pure_analysis = release_plan },
@@ -136,6 +166,7 @@ pub const zig_api_check = tool(.{
         fieldHint("before", .{ .description = "mode=git: baseline public API source text. Omit this and pass file/baseline_ref to read from git." }),
         fieldHint("after", .{ .description = "mode=git: current public API source text. Omit this and pass file to read from the workspace." }),
         fieldHint("baseline_ref", .{ .description = "mode=git: git revision holding the baseline file.", .default_string = "HEAD" }),
+        types.fieldHint("baseline_path", .{ .description = "mode=baseline: workspace-relative API baseline written by zig_api_baseline_init.", .default_string = ".zigars-cache/api/baseline.json", .path_kind = "input_file" }),
     }),
     .read_only = true,
     .group = .api_lifecycle,
@@ -146,7 +177,10 @@ pub const zig_api_check = tool(.{
 /// Compare public API declarations with project docs/autodoc text and report undocumented or stale entries.
 pub const zig_api_docs_diff = tool(.{
     .description = "Compare public API declarations with project docs/autodoc text and report undocumented or stale entries.",
-    .input_schema = schema(&.{ .{ "file", "string", false }, .{ "content", "string", false }, .{ "docs_path", "string", false }, .{ "docs_content", "string", false }, .{ "limit", "integer", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "file", "string", false }, .{ "content", "string", false }, .{ "docs_path", "string", false }, .{ "docs_content", "string", false }, .{ "limit", "integer", false } }, &.{
+        types.fieldHint("docs_path", .{ .description = "Workspace-relative documentation file to compare with the public API.", .path_kind = "input_file" }),
+        types.fieldHint("docs_content", .{ .description = "Inline documentation text to compare instead of docs_path." }),
+    }),
     .read_only = true,
     .group = .api_lifecycle,
     .plan = .{ .pure_analysis = api_plan },
@@ -166,7 +200,11 @@ pub const zig_docs_index_build = tool(.{
 pub const zig_docs_query = tool(.{
     .title = "Query Docs",
     .description = "Query workspace README, docs files, and source comments (scope workspace, docs, src, or all), plus optional inline autodoc text, with provenance and confidence fields. For stdlib or language-reference lookups use zig_std_item or zig_lang_ref_search.",
-    .input_schema = schemaWithHints(&.{ .{ "query", "string", true }, .{ "scope", "string", false }, .{ "autodoc", "string", false }, .{ "limit", "integer", false } }, &.{docs_scope_hint}),
+    .input_schema = schemaWithHints(&.{ .{ "query", "string", true }, .{ "scope", "string", false }, .{ "autodoc", "string", false }, .{ "limit", "integer", false } }, &.{
+        docs_scope_hint,
+        types.fieldHint("query", .{ .description = "Text to search for in the docs index." }),
+        types.fieldHint("autodoc", .{ .description = "Autodoc JSON to search as well (inline, as produced by zig_autodoc_ingest)." }),
+    }),
     .read_only = true,
     .group = .docs,
     .plan = .{ .pure_analysis = docs_plan },
@@ -215,7 +253,11 @@ pub const zig_readme_command_check = tool(.{
 /// Plan dependency updates from build.zig.zon with verification commands and risk notes.
 pub const zig_dependency_update_plan = tool(.{
     .description = "Plan dependency updates from build.zig.zon with verification commands and risk notes.",
-    .input_schema = schema(&.{ .{ "dependency", "string", false }, .{ "target_version", "string", false }, .{ "manifest", "string", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "dependency", "string", false }, .{ "target_version", "string", false }, .{ "manifest", "string", false } }, &.{
+        types.fieldHint("manifest", .{ .description = "Inline build.zig.zon text to analyze instead of the workspace build.zig.zon." }),
+        types.fieldHint("dependency", .{ .description = "Only plan this dependency (its build.zig.zon name)." }),
+        types.fieldHint("target_version", .{ .description = "Version or ref the update should target." }),
+    }),
     .read_only = true,
     .group = .dependency_security,
     .plan = .{ .pure_analysis = dependency_plan },
@@ -224,7 +266,9 @@ pub const zig_dependency_update_plan = tool(.{
 /// Check dependency fetch readiness from manifest metadata and name the explicit fetch verification command.
 pub const zig_dependency_fetch_check = tool(.{
     .description = "Check dependency fetch readiness from manifest metadata and name the explicit fetch verification command.",
-    .input_schema = schema(&.{.{ "manifest", "string", false }}),
+    .input_schema = types.schemaWithHints(&.{.{ "manifest", "string", false }}, &.{
+        types.fieldHint("manifest", .{ .description = "Inline build.zig.zon text to analyze instead of the workspace build.zig.zon." }),
+    }),
     .read_only = true,
     .group = .dependency_security,
     .plan = .{ .pure_analysis = dependency_plan },
@@ -233,7 +277,10 @@ pub const zig_dependency_fetch_check = tool(.{
 /// Audit dependency manifest and lock/cache state for drift, missing hashes, and explicit verification gaps.
 pub const zig_dependency_lock_audit = tool(.{
     .description = "Audit dependency manifest and lock/cache state for drift, missing hashes, and explicit verification gaps.",
-    .input_schema = schema(&.{ .{ "manifest", "string", false }, .{ "lockfile", "string", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "manifest", "string", false }, .{ "lockfile", "string", false } }, &.{
+        types.fieldHint("manifest", .{ .description = "Inline build.zig.zon text to analyze instead of the workspace build.zig.zon." }),
+        types.fieldHint("lockfile", .{ .description = "Inline lock or fetch evidence text to audit against the manifest." }),
+    }),
     .read_only = true,
     .group = .dependency_security,
     .plan = .{ .pure_analysis = dependency_plan },
@@ -242,7 +289,9 @@ pub const zig_dependency_lock_audit = tool(.{
 /// Map dependency manifest changes to likely build, import, validation, and release impacts.
 pub const zig_dependency_impact = tool(.{
     .description = "Map dependency manifest changes to likely build, import, validation, and release impacts.",
-    .input_schema = schema(&.{ .{ "dependency", "string", false }, .{ "before", "string", false }, .{ "after", "string", false }, .{ "changed_files", "array", false }, .{ "limit", "integer", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "dependency", "string", false }, .{ "before", "string", false }, .{ "after", "string", false }, .{ "changed_files", "array", false }, .{ "limit", "integer", false } }, &.{
+        types.fieldHint("dependency", .{ .description = "Dependency name whose imports to trace through the workspace." }),
+    }),
     .read_only = true,
     .group = .dependency_security,
     .plan = .{ .pure_analysis = dependency_plan },
@@ -251,7 +300,10 @@ pub const zig_dependency_impact = tool(.{
 /// Preview or write a CycloneDX-style SBOM from Zig dependency metadata with provenance and limitations.
 pub const zig_sbom = tool(.{
     .description = "Preview or write a CycloneDX-style SBOM from Zig dependency metadata with provenance and limitations.",
-    .input_schema = schemaWithHints(&.{ .{ "manifest", "string", false }, .{ "output", "string", false }, .{ "apply", "boolean", false } }, &.{apply_hint}),
+    .input_schema = schemaWithHints(&.{ .{ "manifest", "string", false }, .{ "output", "string", false }, .{ "apply", "boolean", false } }, &.{
+        apply_hint,
+        types.fieldHint("manifest", .{ .description = "Inline build.zig.zon text to analyze instead of the workspace build.zig.zon." }),
+    }),
     .read_only = false,
     .group = .dependency_security,
     .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .overwrites_files = true },
@@ -280,7 +332,12 @@ pub const zig_osv_scan = tool(.{
 /// Summarize dependency security risk from manifest, SBOM, ZAT, OSV, and local policy evidence.
 pub const zig_dependency_security_report = tool(.{
     .description = "Summarize dependency security risk from manifest, SBOM, ZAT, OSV, and local policy evidence.",
-    .input_schema = schema(&.{ .{ "manifest", "string", false }, .{ "sbom", "string", false }, .{ "zat", "string", false }, .{ "osv", "string", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "manifest", "string", false }, .{ "sbom", "string", false }, .{ "zat", "string", false }, .{ "osv", "string", false } }, &.{
+        types.fieldHint("manifest", .{ .description = "Inline build.zig.zon text to analyze instead of the workspace build.zig.zon." }),
+        types.fieldHint("sbom", .{ .description = "SBOM evidence text, such as a zig_sbom result." }),
+        types.fieldHint("zat", .{ .description = "ZAT scanner report text." }),
+        types.fieldHint("osv", .{ .description = "OSV scanner report text." }),
+    }),
     .read_only = true,
     .group = .dependency_security,
     .plan = .{ .pure_analysis = dependency_plan },
@@ -289,7 +346,9 @@ pub const zig_dependency_security_report = tool(.{
 /// Report dependency origins, hashes, local paths, and provenance confidence from build.zig.zon.
 pub const zig_dependency_provenance = tool(.{
     .description = "Report dependency origins, hashes, local paths, and provenance confidence from build.zig.zon.",
-    .input_schema = schema(&.{.{ "manifest", "string", false }}),
+    .input_schema = types.schemaWithHints(&.{.{ "manifest", "string", false }}, &.{
+        types.fieldHint("manifest", .{ .description = "Inline build.zig.zon text to analyze instead of the workspace build.zig.zon." }),
+    }),
     .read_only = true,
     .group = .dependency_security,
     .plan = .{ .pure_analysis = dependency_plan },
@@ -298,7 +357,10 @@ pub const zig_dependency_provenance = tool(.{
 /// Summarize dependency license evidence and unknowns from manifest origins and workspace license files.
 pub const zig_dependency_license_summary = tool(.{
     .description = "Summarize dependency license evidence and unknowns from manifest origins and workspace license files.",
-    .input_schema = schema(&.{ .{ "manifest", "string", false }, .{ "license_text", "string", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "manifest", "string", false }, .{ "license_text", "string", false } }, &.{
+        types.fieldHint("manifest", .{ .description = "Inline build.zig.zon text to analyze instead of the workspace build.zig.zon." }),
+        types.fieldHint("license_text", .{ .description = "License text to classify; defaults to the workspace root LICENSE file." }),
+    }),
     .read_only = true,
     .group = .dependency_security,
     .plan = .{ .pure_analysis = dependency_plan },
@@ -307,7 +369,12 @@ pub const zig_dependency_license_summary = tool(.{
 /// Build a GitHub dependency submission payload plan without submitting or requiring credentials.
 pub const zig_github_dependency_submit_plan = tool(.{
     .description = "Build a GitHub dependency submission payload plan without submitting or requiring credentials.",
-    .input_schema = schema(&.{ .{ "manifest", "string", false }, .{ "job", "string", false }, .{ "ref", "string", false }, .{ "sha", "string", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "manifest", "string", false }, .{ "job", "string", false }, .{ "ref", "string", false }, .{ "sha", "string", false } }, &.{
+        types.fieldHint("manifest", .{ .description = "Inline build.zig.zon text to analyze instead of the workspace build.zig.zon." }),
+        types.fieldHint("job", .{ .description = "GitHub Actions job id for the submission payload." }),
+        types.fieldHint("ref", .{ .description = "Git ref the snapshot describes, such as refs/heads/main." }),
+        types.fieldHint("sha", .{ .description = "Commit SHA the snapshot describes." }),
+    }),
     .read_only = true,
     .group = .dependency_security,
     .plan = .{ .pure_analysis = dependency_plan },
@@ -317,7 +384,12 @@ pub const zig_github_dependency_submit_plan = tool(.{
 /// with apply=true run it and replace the hash through a patch session.
 pub const zig_zon_dep_sync = tool(.{
     .description = "Sync a build.zig.zon dependency hash. The preview runs nothing and returns the planned zig fetch argv; apply=true runs the fetch (network) and replaces the hash behind patch-session preimages. Accepts https, http, git+https, and file URLs.",
-    .input_schema = schemaWithHints(&.{ .{ "dependency", "string", true }, .{ "manifest_path", "string", false }, .{ "manifest", "string", false }, .{ "url", "string", false }, .{ "apply", "boolean", false }, .{ "expected_preimage_sha256", "string", false }, .{ "expected_preimage_bytes", "integer", false }, .{ "timeout_ms", "integer", false } }, &.{ manifest_path_hint, apply_hint }),
+    .input_schema = schemaWithHints(&.{ .{ "dependency", "string", true }, .{ "manifest_path", "string", false }, .{ "manifest", "string", false }, .{ "url", "string", false }, .{ "apply", "boolean", false }, .{ "expected_preimage_sha256", "string", false }, .{ "expected_preimage_bytes", "integer", false }, .{ "timeout_ms", "integer", false } }, &.{
+        manifest_path_hint,                                                                                                                                                   apply_hint,
+        types.fieldHint("dependency", .{ .description = "Dependency name in build.zig.zon .dependencies." }),                                                                 types.fieldHint("manifest", .{ .description = "Inline build.zig.zon text, or a workspace-relative path to it when manifest_path is omitted." }),
+        types.fieldHint("expected_preimage_sha256", .{ .description = "Hex SHA-256 of build.zig.zon as reviewed in the preview; apply refuses if the file changed since." }), types.fieldHint("expected_preimage_bytes", .{ .description = "Byte size of build.zig.zon as reviewed in the preview; checked together with expected_preimage_sha256.", .minimum = 0, .maximum = 2 * 1024 * 1024 }),
+        types.fieldHint("url", .{ .description = "URL to fetch (https, http, or git+https); omit to fetch the dependency's current url." }),
+    }),
     .output_schema = outputSchema(.patch_session),
     .read_only = false,
     .group = .dependency_security,
@@ -336,7 +408,11 @@ pub const zig_zon_dep_sync = tool(.{
 /// Preview or apply adding a direct URL/hash or local path dependency to build.zig.zon.
 pub const zig_deps_add = tool(.{
     .description = "Preview or apply adding a direct URL/hash or local path dependency to build.zig.zon.",
-    .input_schema = schemaWithHints(&.{ .{ "dependency", "string", true }, .{ "manifest_path", "string", false }, .{ "manifest", "string", false }, .{ "url", "string", false }, .{ "hash", "string", false }, .{ "path", "string", false }, .{ "apply", "boolean", false }, .{ "expected_preimage_sha256", "string", false }, .{ "expected_preimage_bytes", "integer", false } }, &.{ manifest_path_hint, apply_hint, deps_add_hash_hint }),
+    .input_schema = schemaWithHints(&.{ .{ "dependency", "string", true }, .{ "manifest_path", "string", false }, .{ "manifest", "string", false }, .{ "url", "string", false }, .{ "hash", "string", false }, .{ "path", "string", false }, .{ "apply", "boolean", false }, .{ "expected_preimage_sha256", "string", false }, .{ "expected_preimage_bytes", "integer", false } }, &.{
+        manifest_path_hint,                                                                                                                                                                                                 apply_hint,                                                                                                                                      deps_add_hash_hint,
+        types.fieldHint("dependency", .{ .description = "Dependency name in build.zig.zon .dependencies." }),                                                                                                               types.fieldHint("manifest", .{ .description = "Inline build.zig.zon text, or a workspace-relative path to it when manifest_path is omitted." }), types.fieldHint("expected_preimage_sha256", .{ .description = "Hex SHA-256 of build.zig.zon as reviewed in the preview; apply refuses if the file changed since." }),
+        types.fieldHint("expected_preimage_bytes", .{ .description = "Byte size of build.zig.zon as reviewed in the preview; checked together with expected_preimage_sha256.", .minimum = 0, .maximum = 2 * 1024 * 1024 }), types.fieldHint("url", .{ .description = "URL of a URL dependency (https, http, or git+https); give path instead for a local dependency." }),
+    }),
     .output_schema = outputSchema(.patch_session),
     .read_only = false,
     .group = .dependency_security,
@@ -349,7 +425,11 @@ pub const zig_deps_add = tool(.{
 /// Preview or apply removing one dependency entry from build.zig.zon.
 pub const zig_deps_remove = tool(.{
     .description = "Preview or apply removing one dependency entry from build.zig.zon.",
-    .input_schema = schemaWithHints(&.{ .{ "dependency", "string", true }, .{ "manifest_path", "string", false }, .{ "manifest", "string", false }, .{ "apply", "boolean", false }, .{ "expected_preimage_sha256", "string", false }, .{ "expected_preimage_bytes", "integer", false } }, &.{ manifest_path_hint, apply_hint }),
+    .input_schema = schemaWithHints(&.{ .{ "dependency", "string", true }, .{ "manifest_path", "string", false }, .{ "manifest", "string", false }, .{ "apply", "boolean", false }, .{ "expected_preimage_sha256", "string", false }, .{ "expected_preimage_bytes", "integer", false } }, &.{
+        manifest_path_hint,                                                                                                                                                   apply_hint,
+        types.fieldHint("dependency", .{ .description = "Dependency name in build.zig.zon .dependencies." }),                                                                 types.fieldHint("manifest", .{ .description = "Inline build.zig.zon text, or a workspace-relative path to it when manifest_path is omitted." }),
+        types.fieldHint("expected_preimage_sha256", .{ .description = "Hex SHA-256 of build.zig.zon as reviewed in the preview; apply refuses if the file changed since." }), types.fieldHint("expected_preimage_bytes", .{ .description = "Byte size of build.zig.zon as reviewed in the preview; checked together with expected_preimage_sha256.", .minimum = 0, .maximum = 2 * 1024 * 1024 }),
+    }),
     .output_schema = outputSchema(.patch_session),
     .read_only = false,
     .group = .dependency_security,
@@ -361,7 +441,11 @@ pub const zig_deps_remove = tool(.{
 /// Preview or apply upgrading a direct URL dependency in build.zig.zon.
 pub const zig_deps_upgrade = tool(.{
     .description = "Preview or apply upgrading a direct URL dependency in build.zig.zon.",
-    .input_schema = schemaWithHints(&.{ .{ "dependency", "string", true }, .{ "manifest_path", "string", false }, .{ "manifest", "string", false }, .{ "url", "string", true }, .{ "hash", "string", false }, .{ "apply", "boolean", false }, .{ "expected_preimage_sha256", "string", false }, .{ "expected_preimage_bytes", "integer", false } }, &.{ manifest_path_hint, apply_hint, deps_upgrade_hash_hint }),
+    .input_schema = schemaWithHints(&.{ .{ "dependency", "string", true }, .{ "manifest_path", "string", false }, .{ "manifest", "string", false }, .{ "url", "string", true }, .{ "hash", "string", false }, .{ "apply", "boolean", false }, .{ "expected_preimage_sha256", "string", false }, .{ "expected_preimage_bytes", "integer", false } }, &.{
+        manifest_path_hint,                                                                                                                                                                                                 apply_hint,                                                                                                                                      deps_upgrade_hash_hint,
+        types.fieldHint("dependency", .{ .description = "Dependency name in build.zig.zon .dependencies." }),                                                                                                               types.fieldHint("manifest", .{ .description = "Inline build.zig.zon text, or a workspace-relative path to it when manifest_path is omitted." }), types.fieldHint("expected_preimage_sha256", .{ .description = "Hex SHA-256 of build.zig.zon as reviewed in the preview; apply refuses if the file changed since." }),
+        types.fieldHint("expected_preimage_bytes", .{ .description = "Byte size of build.zig.zon as reviewed in the preview; checked together with expected_preimage_sha256.", .minimum = 0, .maximum = 2 * 1024 * 1024 }), types.fieldHint("url", .{ .description = "New URL for the dependency (https, http, or git+https)." }),
+    }),
     .output_schema = outputSchema(.patch_session),
     .read_only = false,
     .group = .dependency_security,
@@ -373,7 +457,11 @@ pub const zig_deps_upgrade = tool(.{
 /// Plan, persist, inspect, or resume a dependency migration session envelope.
 pub const zig_dependency_migrate = tool(.{
     .description = "Plan, persist, inspect, or resume a dependency migration session envelope over dependency update and validation steps.",
-    .input_schema = schemaWithHints(&.{ .{ "mode", "string", false }, .{ "migration_session_id", "string", false }, .{ "dependency", "string", false }, .{ "name", "string", false }, .{ "target_url", "string", false }, .{ "manifest_path", "string", false }, .{ "manifest", "string", false }, .{ "goal", "string", false }, .{ "apply", "boolean", false } }, &.{ migration_mode_hint, manifest_path_hint, apply_hint }),
+    .input_schema = schemaWithHints(&.{ .{ "mode", "string", false }, .{ "migration_session_id", "string", false }, .{ "dependency", "string", false }, .{ "name", "string", false }, .{ "target_url", "string", false }, .{ "manifest_path", "string", false }, .{ "manifest", "string", false }, .{ "goal", "string", false }, .{ "apply", "boolean", false } }, &.{
+        migration_mode_hint,                                                                                                                manifest_path_hint,                                                                                                                              apply_hint,
+        types.fieldHint("migration_session_id", .{ .description = "Migration session id to inspect or resume (mode=inspect or resume)." }), types.fieldHint("dependency", .{ .description = "Dependency name in build.zig.zon to migrate." }),                                               types.fieldHint("name", .{ .description = "Alternative to dependency: the dependency name." }),
+        types.fieldHint("target_url", .{ .description = "URL the dependency should move to." }),                                            types.fieldHint("manifest", .{ .description = "Inline build.zig.zon text, or a workspace-relative path to it when manifest_path is omitted." }), types.fieldHint("goal", .{ .description = "Short statement of the migration; it seeds the derived session id." }),
+    }),
     .output_schema = outputSchema(.patch_session),
     .read_only = false,
     .group = .dependency_security,

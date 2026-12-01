@@ -3,6 +3,7 @@
 //! Entry points return allocator-owned JSON summaries and route command
 //! execution through app ports.
 const std = @import("std");
+const result_limits = @import("../../../domain/result_limits.zig");
 
 const app_context = @import("../../context.zig");
 const support = @import("../usecase_support.zig");
@@ -151,7 +152,7 @@ fn frameSummary(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !R
     var summary = try crash_evidence.summarizeFrames(scratch, .{
         .bytes = input.bytes,
         .source_kind = input.source_kind,
-        .limit = @intCast(@max(1, argInt(args, "limit", 40))),
+        .limit = @intCast(result_limits.clampLimit(argInt(args, "limit", 40))),
     });
     defer summary.deinit(scratch);
     try obj.put(scratch, "source_kind", .{ .string = input.source_kind });
@@ -176,7 +177,7 @@ fn sanitizerFusion(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value)
     var fusion = try crash_evidence.fuseSanitizer(scratch, .{
         .bytes = input.bytes,
         .source_kind = input.source_kind,
-        .limit = @intCast(@max(1, argInt(args, "limit", 40))),
+        .limit = @intCast(result_limits.clampLimit(argInt(args, "limit", 40))),
     });
     defer fusion.deinit(scratch);
     try obj.put(scratch, "source_kind", .{ .string = input.source_kind });
@@ -205,7 +206,7 @@ fn panicTrace(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Res
     var panic = try crash_evidence.analyzePanicTrace(scratch, .{
         .bytes = input.bytes,
         .source_kind = input.source_kind,
-        .limit = @intCast(@max(1, argInt(args, "limit", 40))),
+        .limit = @intCast(result_limits.clampLimit(argInt(args, "limit", 40))),
     });
     defer panic.deinit(scratch);
     try obj.put(scratch, "panic_message", .{ .string = panic.panic_message });
@@ -437,7 +438,7 @@ pub fn zigFuzzCorpusSummary(a: *App, allocator: std.mem.Allocator, args: ?std.js
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const value = corpusSummaryValue(scratch, a, path, @intCast(@max(1, argInt(args, "limit", 50)))) catch |err| return workspacePathErrorResult(a, allocator, "zig_fuzz_corpus_summary", path, err);
+    const value = corpusSummaryValue(scratch, a, path, @intCast(result_limits.clampLimit(argInt(args, "limit", 50)))) catch |err| return workspacePathErrorResult(a, allocator, "zig_fuzz_corpus_summary", path, err);
     return structured(allocator, value);
 }
 
@@ -568,7 +569,7 @@ pub fn zigEmbeddedDetect(a: *App, allocator: std.mem.Allocator, args: ?std.json.
     // Keep this logic centralized so callers observe one consistent behavior path.
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    const value = embeddedDetectValue(arena.allocator(), a, @intCast(@max(1, argInt(args, "limit", 80)))) catch |err| return toolErrorFromError(allocator, .{
+    const value = embeddedDetectValue(arena.allocator(), a, @intCast(result_limits.clampLimit(argInt(args, "limit", 80)))) catch |err| return toolErrorFromError(allocator, .{
         .tool = "zig_embedded_detect",
         .operation = "scan_workspace",
         .phase = "embedded_detect",
@@ -698,7 +699,7 @@ fn lldbCapture(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value, too
     try obj.put(scratch, "backend_status", try backendStatusValue(scratch, "lldb", true, "ok", "LLDB command completed.", lldb_path));
     try obj.put(scratch, "command_argv", try argvValue(scratch, argv));
     try obj.put(scratch, "command_result", try commandResultValue(scratch, "lldb debug capture", argv, a.workspace.root, toolTimeout(a, args), result));
-    var frames = try diagnostic_stack.parseFrames(scratch, result.stdout, @intCast(@max(1, argInt(args, "limit", 40))));
+    var frames = try diagnostic_stack.parseFrames(scratch, result.stdout, @intCast(result_limits.clampLimit(argInt(args, "limit", 40))));
     defer frames.deinit(scratch);
     try obj.put(scratch, "frames", try frameArrayValue(scratch, frames.frames));
     try obj.put(scratch, "frame_count", .{ .integer = @intCast(frames.count) });

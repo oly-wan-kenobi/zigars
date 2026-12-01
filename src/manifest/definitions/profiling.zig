@@ -27,6 +27,7 @@ pub const zig_profile_plan = tool(.{
     .input_schema = schemaWithHints(&.{ .{ "binary", "string", false }, .{ "platform", "string", false }, .{ "output_prefix", "string", false } }, &.{
         fieldHint("platform", .{ .description = "Requested platform override; omitted means use zigars' detected host platform." }),
         fieldHint("output_prefix", .{ .description = "Workspace-relative prefix used in suggested capture/render artifact paths.", .path_kind = "output_path" }),
+        types.fieldHint("binary", .{ .description = "Workspace-relative executable to profile.", .path_kind = "input_file" }),
     }),
     .read_only = true,
     .group = .profiling,
@@ -38,7 +39,9 @@ pub const zig_profile_plan = tool(.{
 /// secrets in the server's environment never reach the agent-chosen command.
 pub const zig_profile_run = tool(.{
     .description = "Run an explicit user-provided profiler command in the workspace after splitting argv without a shell. Previews unless apply=true; the child environment is scrubbed to a minimal allowlist.",
-    .input_schema = schema(&.{ .{ "command", "string", true }, .{ "apply", "boolean", false }, .{ "timeout_ms", "integer", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "command", "string", true }, .{ "apply", "boolean", false }, .{ "timeout_ms", "integer", false } }, &.{
+        types.fieldHint("command", .{ .description = "Profiler command line to run with apply=true, split into argv without a shell." }),
+    }),
     .read_only = false,
     .group = .profiling,
     .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_user_command = true, .writes_require_apply = true, .preview_by_default = true, .open_world = true },
@@ -58,6 +61,8 @@ pub const zig_flamegraph = tool(.{
         fieldHint("colors", .{ .description = "zflame color palette passed as --colors=<palette>." }),
         fieldHint("width", .{ .description = "SVG width passed as --width=<pixels>.", .minimum = 1 }),
         fieldHint("min_width", .{ .description = "Minimum frame width passed as --min-width=<pixels>.", .minimum = 1 }),
+        types.fieldHint("title", .{ .description = "Title rendered at the top of the flamegraph." }),
+        types.fieldHint("subtitle", .{ .description = "Subtitle rendered under the title." }),
     }),
     .read_only = false,
     .group = .profiling,
@@ -78,6 +83,8 @@ pub const zig_flamegraph_diff = tool(.{
         fieldHint("colors", .{ .description = "zflame color palette passed as --colors=<palette>." }),
         fieldHint("width", .{ .description = "SVG width passed as --width=<pixels>.", .minimum = 1 }),
         fieldHint("min_width", .{ .description = "Minimum frame width passed as --min-width=<pixels>.", .minimum = 1 }),
+        types.fieldHint("title", .{ .description = "Title rendered at the top of the flamegraph." }),
+        types.fieldHint("subtitle", .{ .description = "Subtitle rendered under the title." }),
     }),
     .read_only = false,
     .group = .profiling,

@@ -488,3 +488,68 @@ test "real list arguments reach handlers in the string form they parse" {
     const select_args = (try args.normalizeListArgs(allocator, select_spec, .{ .object = select })).?;
     try std.testing.expectEqualStrings("src/a.zig\nsrc/b.zig", select_args.object.get("files").?.string);
 }
+
+/// Validates a one-field call and returns the error code for that field, or
+/// null when the field itself is accepted (a missing *other* required field
+/// does not count against it).
+fn singleArgCode(allocator: std.mem.Allocator, tool_name: []const u8, field: []const u8, value: std.json.Value) !?[]const u8 {
+    var obj = std.json.ObjectMap.empty;
+    try obj.put(allocator, field, value);
+    const result = (try args.validateToolArgs(allocator, manifest.find(tool_name).?, .{ .object = obj })) orelse return null;
+    const err = result.structuredContent.?.object;
+    const code = err.get("code").?.string;
+    if (std.mem.eql(u8, code, "missing_required_argument") and !std.mem.eql(u8, err.get("field").?.string, field)) return null;
+    return code;
+}
+
+test "enumeration-like arguments reject values outside their set" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const cases = [_]struct { []const u8, []const u8, []const u8 }{
+        .{ "zig_lint_profile", "profile", "strict" },
+        .{ "zig_lint_gate", "profile", "advisory" },
+        .{ "zig_semantic_query", "kind", "test" },
+        .{ "zig_coverage", "format", "zigars-json" },
+        .{ "zig_coverage_baseline", "format", "lcov" },
+        .{ "zig_profile_regression", "backend", "tracy" },
+        .{ "zigars_backend_install_plan", "manager", "mise" },
+        .{ "zigars_agent_guide", "client", "hermes" },
+        .{ "zigars_smoke_plan", "client", "hermes" },
+        .{ "zigars_adoption_pack", "backend", "diff-folded" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}.{s}\n", .{ case[0], case[1] });
+        try std.testing.expect((try singleArgCode(allocator, case[0], case[1], .{ .string = case[2] })) == null);
+        try std.testing.expectEqualStrings("invalid_enum_value", (try singleArgCode(allocator, case[0], case[1], .{ .string = "bogus" })).?);
+    }
+    // Older spellings stay accepted without being advertised.
+    try std.testing.expect((try singleArgCode(allocator, "zigars_backend_verify", "backend", .{ .string = "diff_folded" })) == null);
+    try std.testing.expect((try singleArgCode(allocator, "zig_coverage", "format", .{ .string = "json" })) == null);
+    const spec = manifest.find("zigars_backend_verify").?;
+    const hint = tooling.hintFor(spec.input_schema, args.findSchemaField(spec.input_schema, "backend").?);
+    for (hint.enum_values) |value| try std.testing.expect(!std.mem.eql(u8, value, "diff_folded"));
+}
+
+test "bounded integer arguments reject out-of-range values" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const cases = [_]struct { []const u8, []const u8, i64, []const u8 }{
+        .{ "zig_tracy_capture", "port", 0, "below_minimum" },
+        .{ "zig_tracy_capture", "port", 65536, "above_maximum" },
+        .{ "zig_tracy_capture", "seconds", 3601, "above_maximum" },
+        .{ "zigars_artifact_read", "max_bytes", 4 * 1024 * 1024 + 1, "above_maximum" },
+        .{ "zig_std_search", "limit", tooling.max_result_limit + 1, "above_maximum" },
+        .{ "zig_bench_compare", "threshold_pct", -1, "below_minimum" },
+        .{ "zig_lint_gate", "max_warnings", -1, "below_minimum" },
+        .{ "zig_code_action_preview", "action_index", -1, "below_minimum" },
+        .{ "zig_zon_dep_sync", "expected_preimage_bytes", -1, "below_minimum" },
+        .{ "zig_coverage", "min_line_rate_bp", 10_001, "above_maximum" },
+        .{ "zig_build", "timeout_ms", 3_600_001, "above_maximum" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}.{s}={d}\n", .{ case[0], case[1], case[2] });
+        try std.testing.expectEqualStrings(case[3], (try singleArgCode(allocator, case[0], case[1], .{ .integer = case[2] })).?);
+    }
+}

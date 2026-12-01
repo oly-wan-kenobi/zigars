@@ -59,8 +59,9 @@
       "inputSchema.properties.include_configured_paths.default": true
     },
     "zigars_agent_guide": {
-      "inputSchema.properties.client.enum.2": "gemini",
-      "inputSchema.properties.client.enum.3": "hermes"
+      "inputSchema.properties.client.enum.0": "generic",
+      "inputSchema.properties.client.enum.3": "gemini",
+      "inputSchema.properties.client.enum.4": "hermes"
     },
     "zig_builtin_doc": {
       "inputSchema.properties.query.type": "string",
@@ -130,7 +131,9 @@
       "inputSchema.required.0": "version"
     },
     "zigars_backend_conformance": {
-      "inputSchema.properties.backend.enum.4": "zflame",
+      "inputSchema.properties.backend.enum.3": "zlint",
+      "inputSchema.properties.backend.enum.5": "zflame",
+      "inputSchema.properties.backend.enum.6": "diff-folded",
       "inputSchema.properties.probe_backends.type": "boolean"
     },
     "zigars_job_start": {

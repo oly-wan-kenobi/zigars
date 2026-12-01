@@ -21,9 +21,15 @@ const output_format_hint = fieldHint("output_format", .{ .description = "Result 
 /// List the Zig builtins of the project toolchain (installed names or the bundled release catalog).
 pub const zig_builtin_list = tool(.{ .title = "List Builtins", .description = "List the Zig builtins of the project toolchain: names from the installed std/zig/BuiltinFn.zig when readable, else the bundled catalog of the project Zig release (0.16 or 0.17), with curated signatures, renames, and deprecations. Set output_format=json for source, release selection, drift, count, and ranking metadata.", .input_schema = schemaWithHints(&.{.{ "output_format", "string", false }}, &.{output_format_hint}), .read_only = true, .group = .docs, .plan = .{ .pure_analysis = docs_plan } });
 /// Search the Zig builtins of the project toolchain by name, with release-aware renames.
-pub const zig_builtin_doc = tool(.{ .title = "Builtin Docs", .description = "Search the Zig builtins of the project toolchain (installed BuiltinFn.zig names or the bundled 0.16/0.17 catalog) by name; reports renames such as @intFromEnum to @backingInt and builtins that exist only in another Zig release. Set output_format=json for source, release selection, query, limit, result-count, no-result, and ranking metadata.", .input_schema = schemaWithHints(&.{ .{ "query", "string", true }, .{ "limit", "integer", false }, .{ "output_format", "string", false } }, &.{output_format_hint}), .read_only = true, .group = .docs, .plan = .{ .pure_analysis = docs_plan } });
+pub const zig_builtin_doc = tool(.{ .title = "Builtin Docs", .description = "Search the Zig builtins of the project toolchain (installed BuiltinFn.zig names or the bundled 0.16/0.17 catalog) by name; reports renames such as @intFromEnum to @backingInt and builtins that exist only in another Zig release. Set output_format=json for source, release selection, query, limit, result-count, no-result, and ranking metadata.", .input_schema = schemaWithHints(&.{ .{ "query", "string", true }, .{ "limit", "integer", false }, .{ "output_format", "string", false } }, &.{
+    output_format_hint,
+    types.fieldHint("query", .{ .description = "Builtin function name, with or without the @ prefix (for example @memcpy)." }),
+}), .read_only = true, .group = .docs, .plan = .{ .pure_analysis = docs_plan } });
 /// Search local Zig stdlib .zig source files; results note that this is source scanning, not rendered stdlib docs.
-pub const zig_std_search = tool(.{ .title = "Search Standard Library", .description = "Search local Zig stdlib .zig source files; this is source scanning, not rendered stdlib documentation. Set output_format=json for source-scan provenance, query, limit, result-count, no-result, and ranking metadata.", .input_schema = schemaWithHints(&.{ .{ "query", "string", true }, .{ "limit", "integer", false }, .{ "output_format", "string", false } }, &.{output_format_hint}), .read_only = true, .group = .docs, .plan = .{ .pure_analysis = docs_plan } });
+pub const zig_std_search = tool(.{ .title = "Search Standard Library", .description = "Search local Zig stdlib .zig source files; this is source scanning, not rendered stdlib documentation. Set output_format=json for source-scan provenance, query, limit, result-count, no-result, and ranking metadata.", .input_schema = schemaWithHints(&.{ .{ "query", "string", true }, .{ "limit", "integer", false }, .{ "output_format", "string", false } }, &.{
+    output_format_hint,
+    types.fieldHint("query", .{ .description = "Standard library declaration name or substring, such as ArrayList or mem.eql." }),
+}), .read_only = true, .group = .docs, .plan = .{ .pure_analysis = docs_plan } });
 /// Look up exact Zig stdlib declaration-name matches in local .zig source
 /// (mode=matches), or the first match as a signature evidence envelope
 /// (mode=signature); not rendered stdlib documentation.
@@ -33,6 +39,7 @@ pub const zig_std_item = tool(.{
     .input_schema = schemaWithHints(&.{ .{ "name", "string", true }, .{ "mode", "string", false }, .{ "limit", "integer", false }, .{ "output_format", "string", false } }, &.{
         fieldHint("mode", .{ .description = "Lookup: \"matches\" (default) declaration-name matches; \"signature\" the first match's signature with evidence and limitations (always JSON).", .default_string = "matches", .enum_values = &.{ "matches", "signature" } }),
         output_format_hint,
+        types.fieldHint("name", .{ .description = "Fully qualified standard library declaration, such as std.ArrayList or std.mem.eql." }),
     }),
     .read_only = true,
     .group = .docs,
@@ -47,6 +54,7 @@ pub const zig_lang_ref_search = tool(.{
     .input_schema = schemaWithHints(&.{ .{ "query", "string", true }, .{ "mode", "string", false }, .{ "limit", "integer", false }, .{ "output_format", "string", false } }, &.{
         fieldHint("mode", .{ .description = "Lookup: \"search\" (default) ranked langref search; \"item\" language-reference item evidence envelope (always JSON, fewer matches by default).", .default_string = "search", .enum_values = &.{ "search", "item" } }),
         output_format_hint,
+        types.fieldHint("query", .{ .description = "Language reference topic or keyword, such as comptime or error union." }),
     }),
     .read_only = true,
     .group = .docs,

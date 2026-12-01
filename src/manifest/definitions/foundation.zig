@@ -96,7 +96,9 @@ pub const zigars_trust_report = tool(.{
 /// Report manifest-backed command, backend, ZLS, artifact, and mutation provenance for one tool or all tools.
 pub const zigars_command_provenance = tool(.{
     .description = "Report manifest-backed command, backend, ZLS, artifact, and mutation provenance for one tool or all tools.",
-    .input_schema = schema(&.{.{ "tool", "string", false }}),
+    .input_schema = types.schemaWithHints(&.{.{ "tool", "string", false }}, &.{
+        types.fieldHint("tool", .{ .description = "Registered tool id to report; omit to report every tool." }),
+    }),
     .read_only = true,
     .group = .trust_safety,
     .plan = .{ .pure_analysis = "Reads compiled tool manifest planning and risk metadata." },
@@ -130,7 +132,10 @@ pub const zigars_result_shape = tool(.{
 /// Plan a result-shape output budget for a tool, including stable field and omission priorities.
 pub const zigars_output_budget_plan = tool(.{
     .description = "Plan a result-shape output budget for a tool, including stable field and omission priorities.",
-    .input_schema = schemaWithHints(&.{ .{ "mode", "string", false }, .{ "token_budget", "integer", false }, .{ "tool", "string", false } }, &.{mode_hint}),
+    .input_schema = schemaWithHints(&.{ .{ "mode", "string", false }, .{ "token_budget", "integer", false }, .{ "tool", "string", false } }, &.{
+        mode_hint,
+        types.fieldHint("tool", .{ .description = "Registered tool id whose result shape to budget; omit for the generic plan." }),
+    }),
     .read_only = true,
     .group = .result_contracts,
     .plan = .{ .pure_analysis = "Returns static output-budget policy; token counts are planning estimates." },

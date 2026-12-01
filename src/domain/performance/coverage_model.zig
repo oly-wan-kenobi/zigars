@@ -33,12 +33,14 @@ pub const ChangedCoverage = struct {
 };
 
 /// Parses coverage evidence, using format hints and content sniffing.
-/// When format is "lcov", or the content looks like LCOV (starts with TN:/SF:
-/// or contains a newline-SF: marker), LCOV parsing is used. Otherwise JSON is
-/// attempted. Returns error.InvalidCoverageEvidence for empty or unrecognized input.
+/// "zigars-json" always parses zigars coverage JSON. When format is "lcov", or
+/// the content looks like LCOV (starts with TN:/SF: or contains a newline-SF:
+/// marker), LCOV parsing is used. Otherwise JSON is attempted. Returns
+/// error.InvalidCoverageEvidence for empty or unrecognized input.
 pub fn parse(allocator: std.mem.Allocator, bytes: []const u8, source_kind: []const u8, format: []const u8) !CoverageSet {
     const trimmed = std.mem.trim(u8, bytes, " \t\r\n");
     if (trimmed.len == 0) return error.InvalidCoverageEvidence;
+    if (std.mem.eql(u8, format, "zigars-json")) return parseJson(allocator, trimmed, source_kind);
     if (std.mem.eql(u8, format, "lcov") or std.mem.startsWith(u8, trimmed, "TN:") or std.mem.indexOf(u8, trimmed, "\nSF:") != null or std.mem.startsWith(u8, trimmed, "SF:")) {
         return parseLcov(allocator, trimmed, source_kind);
     }

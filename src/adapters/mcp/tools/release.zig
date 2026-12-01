@@ -1,5 +1,6 @@
 //! Release and documentation MCP adapters over release workflow use cases.
 const std = @import("std");
+const result_limits = @import("../../../domain/result_limits.zig");
 const mcp = @import("mcp");
 
 const app_context = @import("../../../app/context.zig");
@@ -1182,7 +1183,7 @@ fn argInt(args: ?std.json.Value, name: []const u8, default: i64) i64 {
 /// Reads a result limit, applying the per-tool default and flooring at 1 so a
 /// zero or negative request never yields an empty or panicking scan.
 fn normalizedLimit(args: ?std.json.Value, name: []const u8, default: usize) usize {
-    return @intCast(@max(1, argInt(args, name, @intCast(default))));
+    return result_limits.clampLimit(argInt(args, name, @intCast(default)));
 }
 
 /// Maps docs error failures to structured MCP errors.

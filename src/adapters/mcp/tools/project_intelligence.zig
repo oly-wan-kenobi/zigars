@@ -6,6 +6,7 @@
 //! unavailable the deterministic evidence is returned and the result records
 //! why no sampled summary was produced.
 const std = @import("std");
+const result_limits = @import("../../../domain/result_limits.zig");
 const command_timeouts = @import("../../../domain/command_timeouts.zig");
 const mcp = @import("mcp");
 
@@ -42,7 +43,7 @@ pub fn zigarsNextAction(allocator: std.mem.Allocator, _: app_context.ProjectInte
     if (std.mem.eql(u8, mode, "match")) {
         const entries = capabilityEntries(allocator) catch return error.OutOfMemory;
         defer allocator.free(entries);
-        return structured(allocator, "zigars_next_action", "capability_match", pi.capabilityMatchValue(allocator, goal, @intCast(@max(1, argInt(args, "limit", 8))), entries));
+        return structured(allocator, "zigars_next_action", "capability_match", pi.capabilityMatchValue(allocator, goal, @intCast(result_limits.clampLimit(argInt(args, "limit", 8))), entries));
     }
     if (std.mem.eql(u8, mode, "sequence")) return structured(allocator, "zigars_next_action", "sequence_plan", pi.toolSequencePlanValue(allocator, goal, argString(args, "changed_files")));
     return mcp_errors.invalidArgument(allocator, "zigars_next_action", "mode", "one of route, match, sequence", mode, "Set mode to route (next tool steps), match (ranked tool matches), or sequence (ordered tool sequence), or omit it.");
@@ -100,7 +101,7 @@ pub fn zigarsImpact(allocator: std.mem.Allocator, context: app_context.ProjectIn
     if (std.mem.eql(u8, mode, "heuristic")) return structured(allocator, "zigars_impact", "impact", pi.impactValue(allocator, context, .{
         .files = argString(args, "files"),
         .symbols = argString(args, "symbols"),
-        .limit = @intCast(@max(1, argInt(args, "limit", 300))),
+        .limit = @intCast(result_limits.clampLimit(argInt(args, "limit", 300))),
     }));
     if (std.mem.eql(u8, mode, "risk")) return static_analysis_tools.zigarsImpactRisk(allocator, context.staticAnalysis(), args);
     return mcp_errors.invalidArgument(allocator, "zigars_impact", "mode", "one of semantic, heuristic, risk", mode, "Set mode to semantic (parser-backed impact, default), heuristic (text and import scan), or risk (static risk ranking), or omit it.");
@@ -133,7 +134,7 @@ fn semanticTool(allocator: std.mem.Allocator, context: app_context.ProjectIntell
         .files = argString(args, "files"),
         .diff = argString(args, "diff"),
         .symbols = argString(args, "symbols"),
-        .limit = @intCast(@max(1, argInt(args, "limit", pi.semantic_limit_default))),
+        .limit = @intCast(result_limits.clampLimit(argInt(args, "limit", pi.semantic_limit_default))),
     };
     const result = if (select)
         pi.testSelectSemanticValue(allocator, context, request)
@@ -228,7 +229,7 @@ fn historyTool(allocator: std.mem.Allocator, context: app_context.ProjectIntelli
         .view = view,
         .history_text = argString(args, "history"),
         .path = argString(args, "path") orelse workflows.history_path_default,
-        .limit = @intCast(@max(1, argInt(args, "limit", 50))),
+        .limit = @intCast(result_limits.clampLimit(argInt(args, "limit", 50))),
     }) catch |err| return workflowError(allocator, tool_name, "parse_history", err);
     defer outcome.deinit(allocator);
     return switch (outcome) {
@@ -287,7 +288,7 @@ fn projectMemoryTool(allocator: std.mem.Allocator, context: app_context.ProjectI
         .path = argString(args, "path") orelse pi.memory_path_default,
         .query = argString(args, "query"),
         .category = argString(args, "category"),
-        .limit = @intCast(@max(1, argInt(args, "limit", 100))),
+        .limit = @intCast(result_limits.clampLimit(argInt(args, "limit", 100))),
         .include_builtins = include_builtins,
         .tool_name = tool_name,
     }));

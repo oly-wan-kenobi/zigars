@@ -30,7 +30,11 @@ const validation_command_hint = fieldHint("command", .{ .description = "Bounded 
 pub const zigars_validation_plan = tool(.{
     .title = "Validation Plan",
     .description = "Plan risk-aware validation phases from changed files, diff text, goal, mode, and semantic impact needs without mutating the environment.",
-    .input_schema = schemaWithHints(&.{ .{ "changed_files", "array", false }, .{ "diff", "string", false }, .{ "goal", "string", false }, .{ "mode", "string", false }, .{ "include_semantic", "boolean", false } }, &.{mode_hint}),
+    .input_schema = schemaWithHints(&.{ .{ "changed_files", "array", false }, .{ "diff", "string", false }, .{ "goal", "string", false }, .{ "mode", "string", false }, .{ "include_semantic", "boolean", false } }, &.{
+        mode_hint,
+        types.fieldHint("goal", .{ .description = "Short statement of the change being validated; recorded with the plan." }),
+        types.fieldHint("include_semantic", .{ .description = "Add the semantic impact phase to the plan.", .default_bool = true }),
+    }),
     .read_only = true,
     .group = .agent_workflows,
     .plan = .{ .pure_analysis = validation_plan },
@@ -40,7 +44,11 @@ pub const zigars_validation_plan = tool(.{
 pub const zigars_validation_run = tool(.{
     .title = "Run Validation",
     .description = "Execute a validation plan's allow-listed Zig command phases and return phase results, events, skipped reasons, history preview, and next action.",
-    .input_schema = schemaWithHints(&.{ .{ "changed_files", "array", false }, .{ "diff", "string", false }, .{ "goal", "string", false }, .{ "mode", "string", false }, .{ "include_semantic", "boolean", false }, .{ "stop_on_failure", "boolean", false }, .{ "apply", "boolean", false }, .{ "output", "string", false }, .{ "timeout_ms", "integer", false } }, &.{mode_hint}),
+    .input_schema = schemaWithHints(&.{ .{ "changed_files", "array", false }, .{ "diff", "string", false }, .{ "goal", "string", false }, .{ "mode", "string", false }, .{ "include_semantic", "boolean", false }, .{ "stop_on_failure", "boolean", false }, .{ "apply", "boolean", false }, .{ "output", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
+        mode_hint,
+        types.fieldHint("goal", .{ .description = "Short statement of the change being validated; recorded with the plan." }),
+        types.fieldHint("include_semantic", .{ .description = "Add the semantic impact phase to the plan.", .default_bool = true }),
+    }),
     .read_only = false,
     .group = .agent_workflows,
     .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_project_code = true, .executes_backend = true, .overwrites_files = true, .open_world = true },
@@ -53,7 +61,10 @@ pub const zigars_validation_run = tool(.{
 pub const zig_build_events = tool(.{
     .title = "Build Events",
     .description = "Parse captured Zig build output or run a bounded Zig build command and return structured build/test/diagnostic event records.",
-    .input_schema = schemaWithHints(&.{ .{ "text", "string", false }, .{ "command", "string", false }, .{ "file", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{validation_command_hint}),
+    .input_schema = schemaWithHints(&.{ .{ "text", "string", false }, .{ "command", "string", false }, .{ "file", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
+        validation_command_hint,
+        types.fieldHint("text", .{ .description = "Captured zig build output to parse instead of running the build." }),
+    }),
     .read_only = false,
     .group = .agent_workflows,
     .risk = .{ .executes_project_code = true, .executes_backend = true, .open_world = true },
@@ -66,7 +77,11 @@ pub const zig_build_events = tool(.{
 pub const zig_test_events = tool(.{
     .title = "Test Events",
     .description = "Parse captured Zig test output or run a bounded Zig test command and return structured test, failure, diagnostic, and timing records.",
-    .input_schema = schemaWithHints(&.{ .{ "text", "string", false }, .{ "command", "string", false }, .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{validation_command_hint}),
+    .input_schema = schemaWithHints(&.{ .{ "text", "string", false }, .{ "command", "string", false }, .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
+        validation_command_hint,
+        types.fieldHint("text", .{ .description = "Captured zig test output to parse instead of running the tests." }),
+        types.fieldHint("filter", .{ .description = "Test name filter for the test run." }),
+    }),
     .read_only = false,
     .group = .agent_workflows,
     .risk = .{ .executes_project_code = true, .executes_backend = true, .open_world = true },
@@ -79,7 +94,9 @@ pub const zig_test_events = tool(.{
 pub const zig_test_timing = tool(.{
     .title = "Test Timing",
     .description = "Extract best-effort test timing records from captured Zig test output.",
-    .input_schema = schema(&.{.{ "text", "string", true }}),
+    .input_schema = types.schemaWithHints(&.{.{ "text", "string", true }}, &.{
+        types.fieldHint("text", .{ .description = "Captured test output with per-test timing lines to summarize." }),
+    }),
     .read_only = true,
     .group = .agent_workflows,
     .plan = .{ .pure_analysis = validation_parse },
@@ -108,6 +125,10 @@ pub const zigars_session_snapshot = tool(.{
     .description = "Capture current goal, changed files, validation status, profile state, workspace metadata, and recommended next action. handoff=true wraps the snapshot in a portable handoff pack with recommended next zigars workflow steps and limitations.",
     .input_schema = schemaWithHints(&.{ .{ "goal", "string", false }, .{ "changed_files", "array", false }, .{ "diff", "string", false }, .{ "validation", "string", false }, .{ "last_error", "string", false }, .{ "handoff", "boolean", false } }, &.{
         fieldHint("handoff", .{ .description = "Return a portable handoff pack: the snapshot under `snapshot` plus recommended next steps.", .default_bool = false }),
+        types.fieldHint("goal", .{ .description = "Current task goal to record in the snapshot." }),
+        types.fieldHint("diff", .{ .description = "Unified diff of the work in progress; changed files are taken from its file headers." }),
+        types.fieldHint("validation", .{ .description = "Latest validation evidence, such as a zigars_validation_run result." }),
+        types.fieldHint("last_error", .{ .description = "Most recent error text to carry into the snapshot." }),
     }),
     .read_only = true,
     .group = .agent_workflows,
@@ -118,7 +139,12 @@ pub const zigars_session_snapshot = tool(.{
 pub const zigars_decision_record = tool(.{
     .title = "Record Decision",
     .description = "Preview or append a workspace-local structured decision record for project memory under an explicit apply gate.",
-    .input_schema = schema(&.{ .{ "title", "string", true }, .{ "decision", "string", true }, .{ "rationale", "string", false }, .{ "category", "string", false }, .{ "path", "string", false }, .{ "apply", "boolean", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "title", "string", true }, .{ "decision", "string", true }, .{ "rationale", "string", false }, .{ "category", "string", false }, .{ "path", "string", false }, .{ "apply", "boolean", false } }, &.{
+        types.fieldHint("title", .{ .description = "Short decision title." }),
+        types.fieldHint("decision", .{ .description = "The decision that was made." }),
+        types.fieldHint("rationale", .{ .description = "Why the decision was made." }),
+        types.fieldHint("category", .{ .description = "Free-form category label, such as architecture or testing.", .default_string = "architecture" }),
+    }),
     .read_only = false,
     .group = .agent_workflows,
     .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
@@ -134,6 +160,8 @@ pub const zigars_project_memory = tool(.{
     .description = "Read workspace-local structured project notes (decision records) with optional query/category filtering, plus built-in zigars project policies such as generated-path, validation, and apply-gate rules. include_builtins=false returns the notes only.",
     .input_schema = schemaWithHints(&.{ .{ "content", "string", false }, .{ "path", "string", false }, .{ "query", "string", false }, .{ "category", "string", false }, .{ "limit", "integer", false }, .{ "include_builtins", "boolean", false } }, &.{
         fieldHint("include_builtins", .{ .description = "Also return the built-in zigars project policies under built_in_project_policies.", .default_bool = true }),
+        types.fieldHint("query", .{ .description = "Text to match against recorded decisions and notes; omit to list recent entries." }),
+        types.fieldHint("category", .{ .description = "Only return entries with this category label." }),
     }),
     .read_only = true,
     .group = .agent_workflows,

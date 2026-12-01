@@ -84,6 +84,7 @@ pub const zig_tool_plan = tool(.{
         fieldHint("file", .{ .description = "Workspace file operand for command-backed tools that take one (resolved inside the workspace)." }),
         fieldHint("path", .{ .description = "Workspace path operand for command-backed tools that take one (resolved inside the workspace)." }),
         fieldHint("args", .{ .description = "Extra arguments the planned command would forward to zig; the plan reports the build-flag policy verdict under args_policy." }),
+        types.fieldHint("tool", .{ .description = "Registered tool id to plan, such as zig_build." }),
     }),
     .read_only = true,
     .group = .discovery,

@@ -6,6 +6,7 @@
 //! error), reads are byte-bounded, and prune only rewrites stale registry
 //! records when apply=true — it never deletes artifact files.
 const std = @import("std");
+const result_limits = @import("../../../domain/result_limits.zig");
 const mcp = @import("mcp");
 
 const app_context = @import("../../../app/context.zig");
@@ -74,7 +75,7 @@ pub fn zigarsArtifactRead(
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
     const mode = parseModeArg(args) catch return modeError(allocator, "zigars_artifact_read", args, "Choose compact, standard, or deep.");
     const path = argString(args, "path") orelse return mcp_errors.missingArgument(allocator, "zigars_artifact_read", "path", "workspace-relative artifact path");
-    const max_bytes: usize = @intCast(@max(1, @min(argInt(args, "max_bytes", artifact_registry.default_read_limit), 4 * 1024 * 1024)));
+    const max_bytes: usize = @intCast(std.math.clamp(argInt(args, "max_bytes", artifact_registry.default_read_limit), 1, result_limits.max_read_bytes));
 
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();

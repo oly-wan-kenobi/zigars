@@ -148,7 +148,7 @@ pub const zig_test_discover = tool(.{
     .input_schema = schemaWithHints(&.{ .{ "engine", "string", false }, .{ "file", "string", false }, .{ "limit", "integer", false } }, &.{
         test_discover_engine_hint,
         fieldHint("file", .{ .description = "engine=ast: workspace-relative Zig file whose test declarations to parse.", .path_kind = "input_file" }),
-        fieldHint("limit", .{ .description = "engine=heuristic: maximum number of test declarations to return.", .default_int = 500, .minimum = 1 }),
+        fieldHint("limit", .{ .description = "engine=heuristic: maximum number of test declarations to return.", .default_int = 500, .minimum = 1, .maximum = types.tooling.max_result_limit }),
     }),
     .read_only = true,
     .group = .static_analysis,
@@ -204,7 +204,9 @@ pub const zig_module_surface = tool(.{
 /// Build a symbol-scoped static dossier.
 pub const zig_symbol_dossier = tool(.{
     .description = "Build a symbol-scoped dossier with declarations, public API membership, callers, tests, module hints, omitted sections, confidence, and limitations.",
-    .input_schema = schema(&.{ .{ "symbol", "string", true }, .{ "limit", "integer", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "symbol", "string", true }, .{ "limit", "integer", false } }, &.{
+        types.fieldHint("symbol", .{ .description = "Declaration name to describe." }),
+    }),
     .output_schema = outputSchema(.analysis_result),
     .read_only = true,
     .group = .static_analysis,
@@ -253,6 +255,7 @@ pub const zig_comptime_diagnose = tool(.{
     .description = "Diagnose likely comptime failures from source snippets and compiler diagnostic text, labeling parser-only evidence and limitations.",
     .input_schema = schemaWithHints(&.{ .{ "text", "string", false }, .{ "path", "string", false }, .{ "diagnostic", "string", false }, .{ "limit", "integer", false } }, &.{
         fieldHint("diagnostic", .{ .description = "Compiler diagnostic text to mine for comptime-known/runtime-known failure clues." }),
+        types.fieldHint("text", .{ .description = "Captured compiler output with comptime errors (for example \"evaluation exceeded\" or \"unable to evaluate\")." }),
     }),
     .output_schema = outputSchema(.analysis_result),
     .read_only = true,
@@ -323,7 +326,10 @@ pub const zig_dependency_inspect = tool(.{
 /// Plan cross-target Zig build/test matrix commands without running them.
 pub const zig_target_matrix_plan = tool(.{
     .description = "Plan cross-target Zig build/test matrix commands without running them.",
-    .input_schema = schema(&.{ .{ "targets", "string", false }, .{ "steps", "string", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "targets", "string", false }, .{ "steps", "string", false } }, &.{
+        types.fieldHint("targets", .{ .description = "Space- or comma-separated Zig target triples; defaults to native plus common Linux, macOS, Windows, and wasm targets." }),
+        types.fieldHint("steps", .{ .description = "Space-separated zig build steps to plan per target.", .default_string = "build test" }),
+    }),
     .read_only = true,
     .group = .static_analysis,
     .plan = .{ .pure_analysis = "Command matrix planner; returns candidate build/test commands without running them." },
@@ -332,7 +338,10 @@ pub const zig_target_matrix_plan = tool(.{
 /// Parse Zig test output or run tests and return failing tests, panic clues, and rerun commands.
 pub const zig_test_failure_triage = tool(.{
     .description = "Parse Zig test output or run tests and return failing tests, panic clues, and rerun commands.",
-    .input_schema = schema(&.{ .{ "text", "string", false }, .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "text", "string", false }, .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
+        types.fieldHint("text", .{ .description = "Captured test output to triage instead of running the tests." }),
+        types.fieldHint("filter", .{ .description = "Test name filter for the test run." }),
+    }),
     .read_only = true,
     .group = .static_analysis,
     .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true, .open_world = true },

@@ -16,7 +16,7 @@ const fieldHint = types.fieldHint;
 /// Shared field hint for result-shape depth or setup workflow mode.
 const mode_hint = fieldHint("mode", .{ .description = "Result shape depth or setup workflow mode.", .default_string = "standard", .enum_values = &.{ "compact", "standard", "deep" } });
 /// Shared field hint for selecting a backend; "all" covers all configured backends.
-const backend_hint = fieldHint("backend", .{ .description = "Backend selector.", .default_string = "all", .enum_values = &.{ "all", "zig", "zls", "zwanzig", "zflame", "diff-folded", "diff_folded" } });
+const backend_hint = fieldHint("backend", .{ .description = "Optional backend to plan, verify, or check, or all.", .default_string = "all", .enum_values = &types.tooling.backend_selector_names, .accepted_aliases = &.{"diff_folded"} });
 /// Shared field hint for the generated dev-environment artifact format.
 const dev_env_kind_hint = fieldHint("kind", .{ .description = "Generated development-environment artifact kind.", .default_string = "mise", .enum_values = &.{ "mise", "asdf", "nix", "devcontainer", "github-actions" } });
 
@@ -111,6 +111,7 @@ pub const zigars_zvm_install_plan = tool(.{
     .description = "Return exact ZVM commands to install the requested Zig version without executing them.",
     .input_schema = schemaWithHints(&.{ .{ "version", "string", true }, .{ "zvm_path", "string", false } }, &.{
         fieldHint("zvm_path", .{ .description = "ZVM path written into the returned plan; nothing runs. Defaults to the server-configured ZVM." }),
+        types.fieldHint("version", .{ .description = "Zig version to install with ZVM, such as 0.17.1." }),
     }),
     .read_only = true,
     .group = .environment_profiles,
@@ -122,6 +123,7 @@ pub const zigars_zvm_switch_plan = tool(.{
     .description = "Return exact ZVM commands to select the requested Zig version without executing them.",
     .input_schema = schemaWithHints(&.{ .{ "version", "string", true }, .{ "zvm_path", "string", false } }, &.{
         fieldHint("zvm_path", .{ .description = "ZVM path written into the returned plan; nothing runs. Defaults to the server-configured ZVM." }),
+        types.fieldHint("version", .{ .description = "Zig version ZVM should switch to, such as 0.17.1." }),
     }),
     .read_only = true,
     .group = .environment_profiles,
@@ -141,7 +143,14 @@ pub const zig_zls_match_check = tool(.{
 /// Preview or apply a deterministic toolchain pin file.
 pub const zig_toolchain_pin = tool(.{
     .description = "Preview or apply a deterministic .zigars/toolchain.json pin file for Zig, ZLS, and optional backend versions.",
-    .input_schema = schema(&.{ .{ "apply", "boolean", false }, .{ "output", "string", false }, .{ "zig_version", "string", false }, .{ "zls_version", "string", false }, .{ "zlint_version", "string", false }, .{ "zwanzig_version", "string", false }, .{ "zflame_version", "string", false }, .{ "diff_folded_version", "string", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "apply", "boolean", false }, .{ "output", "string", false }, .{ "zig_version", "string", false }, .{ "zls_version", "string", false }, .{ "zlint_version", "string", false }, .{ "zwanzig_version", "string", false }, .{ "zflame_version", "string", false }, .{ "diff_folded_version", "string", false } }, &.{
+        types.fieldHint("zig_version", .{ .description = "Zig version to record in the pin file; omit to record the probed or catalog version." }),
+        types.fieldHint("zls_version", .{ .description = "ZLS version to record in the pin file; omit to record the probed or catalog version." }),
+        types.fieldHint("zlint_version", .{ .description = "ZLint version to record in the pin file; omit to record the probed or catalog version." }),
+        types.fieldHint("zwanzig_version", .{ .description = "zwanzig version to record in the pin file; omit to record the probed or catalog version." }),
+        types.fieldHint("zflame_version", .{ .description = "zflame version to record in the pin file; omit to record the probed or catalog version." }),
+        types.fieldHint("diff_folded_version", .{ .description = "diff-folded version to record in the pin file; omit to record the probed or catalog version." }),
+    }),
     .read_only = false,
     .group = .environment_profiles,
     .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true, .overwrites_files = true },
@@ -162,7 +171,10 @@ pub const zig_toolchain_pin_check = tool(.{
 /// Return explicit setup commands and verification steps for optional backends without installing anything.
 pub const zigars_backend_install_plan = tool(.{
     .description = "Return explicit setup commands and verification steps for optional backends without installing anything.",
-    .input_schema = schemaWithHints(&.{ .{ "backend", "string", false }, .{ "manager", "string", false } }, &.{backend_hint}),
+    .input_schema = schemaWithHints(&.{ .{ "backend", "string", false }, .{ "manager", "string", false } }, &.{
+        backend_hint,
+        types.fieldHint("manager", .{ .description = "Version manager the install commands target: manual (default), zvm, mise, or asdf.", .enum_values = &.{ "manual", "zvm", "mise", "asdf" }, .default_string = "manual" }),
+    }),
     .read_only = true,
     .group = .environment_profiles,
     .plan = .{ .pure_analysis = "Backend setup plan only; commands are suggestions and are never executed by this tool." },

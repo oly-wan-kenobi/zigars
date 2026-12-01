@@ -23,7 +23,9 @@ pub const zig_ci_annotations = tool(.{
 /// Run Zig tests and return a command-level JUnit XML artifact with raw output metadata.
 pub const zig_junit = tool(.{
     .description = "Run Zig tests and return a command-level JUnit XML artifact with raw output metadata.",
-    .input_schema = schema(&.{ .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
+        types.fieldHint("filter", .{ .description = "file only: test name filter passed as --test-filter." }),
+    }),
     .read_only = true,
     .group = .ci_artifacts,
     .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true, .open_world = true },

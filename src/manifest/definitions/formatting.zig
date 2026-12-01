@@ -46,7 +46,9 @@ pub const zig_patch_preview = tool(.{
 pub const zig_rename = tool(.{
     .title = "Preview Rename",
     .description = "Preview the ZLS workspace edit for a symbol rename. Does not write source files.",
-    .input_schema = schema(&.{ .{ "file", "string", true }, .{ "content", "string", false }, .{ "line", "integer", true }, .{ "character", "integer", true }, .{ "new_name", "string", true } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "file", "string", true }, .{ "content", "string", false }, .{ "line", "integer", true }, .{ "character", "integer", true }, .{ "new_name", "string", true } }, &.{
+        types.fieldHint("new_name", .{ .description = "New identifier for the symbol at line and character." }),
+    }),
     .read_only = true,
     .group = .formatting_and_edits,
     .risk = .{ .mutates_lsp_state = true, .executes_backend = true },
@@ -66,7 +68,9 @@ pub const zig_code_actions = tool(.{
 pub const zig_code_action_preview = tool(.{
     .title = "Preview Code Action",
     .description = "Preview one ZLS code action by index. Does not write source files.",
-    .input_schema = schema(&.{ .{ "file", "string", true }, .{ "content", "string", false }, .{ "start_line", "integer", true }, .{ "start_char", "integer", true }, .{ "end_line", "integer", true }, .{ "end_char", "integer", true }, .{ "action_index", "integer", true } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "file", "string", true }, .{ "content", "string", false }, .{ "start_line", "integer", true }, .{ "start_char", "integer", true }, .{ "end_line", "integer", true }, .{ "end_char", "integer", true }, .{ "action_index", "integer", true } }, &.{
+        types.fieldHint("action_index", .{ .description = "Zero-based index of the code action to preview, from zig_code_actions.", .minimum = 0, .maximum = 1000 }),
+    }),
     .read_only = true,
     .group = .formatting_and_edits,
     .risk = .{ .mutates_lsp_state = true, .executes_backend = true },

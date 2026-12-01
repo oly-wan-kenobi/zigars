@@ -217,3 +217,29 @@ The tool ids above are unchanged by these, but the advertised metadata is:
   existing calls keep working; a non-string, non-array value, or an array
   element of the wrong type, now fails argument validation with
   `invalid_type` (naming `field[index]` for an element).
+- Every argument now has a real description; the generic "Tool argument."
+  fallback is gone and the manifest rejects a field without a description at
+  compile time.
+- Enumeration-like arguments advertise and enforce their value sets:
+  `zig_lint_profile` and `zig_lint_gate` `profile` (`advisory`, `standard`,
+  `strict`; unknown names used to fall back to `standard`),
+  `zig_semantic_query` `kind` (`any`, `declaration`, `import`, `test`),
+  `zig_coverage` and `zig_coverage_baseline` `format` (`auto`, `lcov`,
+  `zigars-json`; `json` is still accepted as auto-detection, and
+  `zigars-json` now forces the JSON parser), `zig_profile_regression`
+  `backend` (`samply`, `tracy`), and `zigars_backend_install_plan` `manager`
+  (`manual`, `zvm`, `mise`, `asdf`). Every `client` argument accepts
+  `generic`, `codex`, `claude`, `gemini`, and `hermes`; every backend scope
+  accepts `all`, `zig`, `zls`, `zlint`, `zwanzig`, `zflame`, and
+  `diff-folded` (`zlint` is new for the backend plan, verify, and
+  conformance tools; the `diff_folded` spelling is still accepted but no
+  longer advertised).
+- Size arguments advertise and enforce bounds: `limit` 1 to 5000 (handlers
+  also clamp to that range), `max_bytes` up to 4 MiB, `port` 1 to 65535,
+  `seconds` 1 to 3600, `threshold_pct` and `max_regression_pct` 0 to 1000,
+  coverage rates 0 to 10000 basis points, plus non-negative
+  `expected_preimage_bytes`, `action_index`, and `max_warnings`.
+  `zigars_context_pack` `token_budget` advertises the 500 to 50000 range it
+  always clamped to. A value outside a bound fails argument validation with
+  `below_minimum` or `above_maximum`.
+- `zigars_resource_unsubscribe` requires `subscription_id` or `uri`.

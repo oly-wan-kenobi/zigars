@@ -1,5 +1,6 @@
 //! Top-level release workflow handlers composing CI, API, docs, and policy evidence.
 const std = @import("std");
+const result_limits = @import("../../../domain/result_limits.zig");
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
 const support = @import("../usecase_support.zig");
@@ -39,7 +40,7 @@ pub fn zigCiIngest(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value)
     defer input.deinit(allocator);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    const value = ciIngestValue(arena.allocator(), input, support.argString(args, "format") orelse "auto", @intCast(@max(1, support.argInt(args, "limit", 100)))) catch return error.OutOfMemory;
+    const value = ciIngestValue(arena.allocator(), input, support.argString(args, "format") orelse "auto", @intCast(result_limits.clampLimit(support.argInt(args, "limit", 100)))) catch return error.OutOfMemory;
     return support.structured(allocator, value);
 }
 
@@ -51,7 +52,7 @@ pub fn zigCiReproPlan(a: *App, allocator: std.mem.Allocator, args: ?std.json.Val
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const ingest = ciIngestValue(scratch, input, support.argString(args, "format") orelse "auto", @intCast(@max(1, support.argInt(args, "limit", 100)))) catch return error.OutOfMemory;
+    const ingest = ciIngestValue(scratch, input, support.argString(args, "format") orelse "auto", @intCast(result_limits.clampLimit(support.argInt(args, "limit", 100)))) catch return error.OutOfMemory;
     const ingest_obj = objectValue(ingest) orelse std.json.ObjectMap.empty;
     var commands = std.json.Array.init(scratch);
     var steps = std.json.Array.init(scratch);
@@ -85,7 +86,7 @@ pub fn zigCiFailureMap(a: *App, allocator: std.mem.Allocator, args: ?std.json.Va
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const ingest = ciIngestValue(scratch, input, support.argString(args, "format") orelse "auto", @intCast(@max(1, support.argInt(args, "limit", 100)))) catch return error.OutOfMemory;
+    const ingest = ciIngestValue(scratch, input, support.argString(args, "format") orelse "auto", @intCast(result_limits.clampLimit(support.argInt(args, "limit", 100)))) catch return error.OutOfMemory;
     const ingest_obj = objectValue(ingest) orelse std.json.ObjectMap.empty;
     const failures = ingest_obj.get("failures") orelse .null;
     var by_file = std.json.Array.init(scratch);
@@ -779,7 +780,7 @@ fn apiBaselineValue(allocator: std.mem.Allocator, a: *App, args: ?std.json.Value
         const snapshot = try publicDeclSnapshotValue(allocator, file, bytes);
         try declarations.appendSlice(snapshot.array.items);
     } else {
-        try collectWorkspacePublicDecls(allocator, a, &declarations, @intCast(@max(1, support.argInt(args, "limit", 500))));
+        try collectWorkspacePublicDecls(allocator, a, &declarations, @intCast(result_limits.clampLimit(support.argInt(args, "limit", 500))));
     }
     var obj = std.json.ObjectMap.empty;
     try putBase(allocator, &obj, kind, "Heuristic public declaration snapshot", "medium", &.{
@@ -1045,7 +1046,7 @@ fn dependencyImpactValue(allocator: std.mem.Allocator, a: *App, args: ?std.json.
     // Keep this logic centralized so callers observe one consistent behavior path.
     var impacted = std.json.Array.init(allocator);
     const dependency = support.argString(args, "dependency");
-    if (dependency) |dep| try collectDependencyImportMatches(allocator, a, dep, &impacted, @intCast(@max(1, support.argInt(args, "limit", 200))));
+    if (dependency) |dep| try collectDependencyImportMatches(allocator, a, dep, &impacted, @intCast(result_limits.clampLimit(support.argInt(args, "limit", 200))));
     var commands = std.json.Array.init(allocator);
     try commands.append(.{ .string = "zig build --fetch" });
     try commands.append(.{ .string = "zig build test" });

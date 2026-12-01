@@ -60,7 +60,9 @@ pub const zigars_job_result = tool(.{
 /// Request cancellation for a zigars-managed job and record the cancellation state.
 pub const zigars_job_cancel = tool(.{
     .description = "Request cancellation for a zigars-managed job and record the cancellation state.",
-    .input_schema = schema(&.{ .{ "job_id", "string", true }, .{ "reason", "string", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "job_id", "string", true }, .{ "reason", "string", false } }, &.{
+        types.fieldHint("reason", .{ .description = "Reason recorded with the cancellation.", .default_string = "client requested cancellation" }),
+    }),
     .read_only = false,
     .group = .runtime_ux,
     .risk = .{ .mutates_session_state = true },
@@ -110,7 +112,10 @@ pub const zigars_resource_subscribe = tool(.{
 /// Deactivate a process-local zigars resource subscription by subscription id or URI.
 pub const zigars_resource_unsubscribe = tool(.{
     .description = "Deactivate a process-local zigars resource subscription by subscription id or URI.",
-    .input_schema = schemaWithHints(&.{ .{ "subscription_id", "string", false }, .{ "uri", "string", false } }, &.{resource_uri_hint}),
+    .input_schema = types.withRequireAny(schemaWithHints(&.{ .{ "subscription_id", "string", false }, .{ "uri", "string", false } }, &.{
+        resource_uri_hint,
+        types.fieldHint("subscription_id", .{ .description = "Subscription id returned by zigars_resource_subscribe." }),
+    }), &.{&.{ "subscription_id", "uri" }}),
     .read_only = false,
     .group = .runtime_ux,
     .risk = .{ .mutates_session_state = true },
@@ -121,7 +126,9 @@ pub const zigars_resource_unsubscribe = tool(.{
 /// Preview or apply client workspace roots to process-local zigars runtime state.
 pub const zigars_roots_sync = tool(.{
     .description = "Preview or apply client workspace roots to process-local zigars runtime state.",
-    .input_schema = schema(&.{ .{ "roots", "string", false }, .{ "apply", "boolean", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "roots", "string", false }, .{ "apply", "boolean", false } }, &.{
+        types.fieldHint("roots", .{ .description = "Client workspace roots as newline-separated paths or file:// URIs; defaults to the server workspace." }),
+    }),
     .read_only = false,
     .group = .runtime_ux,
     .risk = .{ .writes_require_apply = true, .preview_by_default = true, .mutates_session_state = true },
@@ -141,7 +148,9 @@ pub const zigars_workspace_map = tool(.{
 /// Preview or apply selected workspace root for process-local runtime guidance.
 pub const zigars_workspace_select = tool(.{
     .description = "Preview or apply selected workspace root for process-local runtime guidance.",
-    .input_schema = schema(&.{ .{ "workspace_id", "string", true }, .{ "apply", "boolean", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "workspace_id", "string", true }, .{ "apply", "boolean", false } }, &.{
+        types.fieldHint("workspace_id", .{ .description = "Root id or path from zigars_workspace_map to select." }),
+    }),
     .read_only = false,
     .group = .runtime_ux,
     .risk = .{ .writes_require_apply = true, .preview_by_default = true, .mutates_session_state = true },

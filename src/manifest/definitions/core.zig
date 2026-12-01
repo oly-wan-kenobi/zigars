@@ -55,7 +55,9 @@ pub const zig_build = tool(.{
 pub const zig_test = tool(.{
     .title = "Zig Test",
     .description = "Run Zig tests. Uses `zig test <file>` when file is provided, otherwise `zig build test`.",
-    .input_schema = schema(&.{ .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
+        types.fieldHint("filter", .{ .description = "Test name filter passed as --test-filter (file tests) or forwarded to zig build test." }),
+    }),
     .read_only = true,
     .group = .core_zig,
     .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true, .open_world = true },
@@ -79,6 +81,7 @@ pub const zig_compile_error_index = tool(.{
     .description = "Parse compiler output or run a focused Zig command and return grouped compile diagnostics.",
     .input_schema = schemaWithHints(&.{ .{ "text", "string", false }, .{ "command", "string", false }, .{ "file", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
         fieldHint("command", .{ .description = "Focused Zig command mode.", .enum_values = &.{ "check", "test", "build", "build-test", "fmt-check" } }),
+        types.fieldHint("text", .{ .description = "Captured compiler output to index instead of running a command." }),
     }),
     .read_only = true,
     .group = .core_zig,

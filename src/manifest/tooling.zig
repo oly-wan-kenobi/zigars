@@ -4,6 +4,7 @@
 const std = @import("std");
 
 const command_timeouts = @import("../domain/command_timeouts.zig");
+const result_limits = @import("../domain/result_limits.zig");
 
 /// Static catalog JSON that is enriched with generated manifest metadata.
 pub const catalog_json = @embedFile("tool_catalog.json");
@@ -130,11 +131,23 @@ pub const FieldHint = struct {
     path_kind: ?[]const u8 = null,
     minimum: ?i64 = null,
     maximum: ?i64 = null,
+    /// Further values argument validation accepts for an enum field without
+    /// advertising them: older spellings kept for compatibility.
+    accepted_aliases: []const []const u8 = &.{},
     /// Element schema; required for (and only valid on) `array` fields.
     items: ?ItemSpec = null,
     /// Legacy string form still accepted for an `array` field (see `ListEncoding`).
     list_encoding: ?ListEncoding = null,
 };
+
+/// Largest `limit` any tool accepts; handlers clamp to the same bound.
+pub const max_result_limit = result_limits.max_result_limit;
+/// Largest `max_bytes` an artifact read accepts (4 MiB).
+pub const max_read_bytes = result_limits.max_read_bytes;
+/// Agent/client profiles every `client` argument accepts.
+pub const client_names = [_][]const u8{ "generic", "codex", "claude", "gemini", "hermes" };
+/// Optional backend selectors every `backend` scope argument accepts.
+pub const backend_selector_names = [_][]const u8{ "all", "zig", "zls", "zlint", "zwanzig", "zflame", "diff-folded" };
 
 /// `timeout_ms` hint for tools in the standard timeout class.
 pub const standard_timeout_hint: FieldHint = .{
@@ -225,6 +238,9 @@ fn defaultHintFor(field: SchemaField) FieldHint {
     if (std.mem.eql(u8, name, "after")) return .{ .description = "Workspace-relative comparison input path.", .path_kind = "input_file" };
     if (std.mem.eql(u8, name, "from")) return .{ .description = "Workspace-relative source file used to resolve a relative import.", .path_kind = "input_file" };
     if (std.mem.eql(u8, name, "content")) return .{ .description = "Complete source text to preview, analyze, or sync in memory." };
+    if (std.mem.eql(u8, name, "job_id")) return .{ .description = "Job id returned by zigars_job_start." };
+    if (std.mem.eql(u8, name, "cursor")) return .{ .description = "Pagination cursor: the cursor value from the previous page; omit for the first page." };
+    if (std.mem.eql(u8, name, "diff")) return .{ .description = "Unified diff text; changed files are taken from its +++/--- file headers." };
     if (std.mem.eql(u8, name, "changed_files")) return .{ .description = "Changed workspace-relative file paths.", .items = string_items, .list_encoding = .separated_text };
     if (std.mem.eql(u8, name, "edits")) return .{ .description = "Whole-file replacements, one {file, content} object per file.", .items = edit_items, .list_encoding = .json_text };
     if (std.mem.eql(u8, name, "expected_preimages")) return .{ .description = "File identities returned by zigars_patch_session_create or zigars_patch_session_preview; apply refuses a file whose current identity differs.", .items = preimage_items, .list_encoding = .json_text };
@@ -233,18 +249,16 @@ fn defaultHintFor(field: SchemaField) FieldHint {
     if (std.mem.eql(u8, name, "findings")) return .{ .description = "Normalized lint findings, as returned by zig_zlint or zig_zwanzig.", .items = lint_finding_items, .list_encoding = .json_text };
     if (std.mem.eql(u8, name, "apply")) return .{ .description = "Must be true before a tool writes source or workspace artifacts.", .default_bool = false };
     if (std.mem.eql(u8, name, "timeout_ms")) return standard_timeout_hint;
-    if (std.mem.eql(u8, name, "max_bytes")) return .{ .description = "Maximum bytes to read from a bounded artifact or document.", .default_int = 65536, .minimum = 1 };
+    if (std.mem.eql(u8, name, "max_bytes")) return .{ .description = "Maximum bytes to read from a bounded artifact or document (at most 4 MiB).", .default_int = 65536, .minimum = 1, .maximum = max_read_bytes };
     if (std.mem.eql(u8, name, "token_budget")) return .{ .description = "Approximate output token budget for result-shape planning.", .minimum = 1 };
     if (std.mem.eql(u8, name, "wait_ms")) return .{ .description = "How long to wait for asynchronous ZLS diagnostics.", .default_int = 500, .minimum = 0 };
-    if (std.mem.eql(u8, name, "limit")) return .{ .description = "Maximum number of records to return.", .minimum = 1 };
+    if (std.mem.eql(u8, name, "limit")) return .{ .description = "Maximum number of records to return.", .minimum = 1, .maximum = max_result_limit };
     if (std.mem.eql(u8, name, "line") or std.mem.eql(u8, name, "start_line") or std.mem.eql(u8, name, "end_line")) return .{ .description = "Zero-based line number.", .minimum = 0 };
     if (std.mem.eql(u8, name, "character") or std.mem.eql(u8, name, "start_char") or std.mem.eql(u8, name, "end_char")) return .{ .description = "Zero-based UTF-16 character offset.", .minimum = 0 };
     if (std.mem.eql(u8, name, "args")) return .{ .description = "Extra whitespace-split argv fragments. zigars does not invoke a shell." };
-    if (std.mem.eql(u8, name, "command")) return .{ .description = "Command name or argv text accepted by the specific tool." };
-    if (std.mem.eql(u8, name, "query")) return .{ .description = "Search query." };
-    if (std.mem.eql(u8, name, "mode")) return .{ .description = "Tool-specific mode selector." };
-    if (std.mem.eql(u8, name, "client")) return .{ .description = "Agent/client profile.", .enum_values = &.{ "codex", "claude", "gemini", "generic" } };
-    if (std.mem.eql(u8, name, "format")) return .{ .description = "Tool-specific format selector." };
+
+    if (std.mem.eql(u8, name, "client")) return .{ .description = "Agent/client profile.", .default_string = "generic", .enum_values = &client_names };
+
     if (std.mem.eql(u8, name, "probe_backends") or std.mem.eql(u8, name, "probe_managers")) return .{ .description = "Run extra backend probes instead of using cheap static checks.", .default_bool = false };
     if (std.mem.eql(u8, name, "include_hashes")) return .{ .description = "Include bounded artifact hashes where practical.", .default_bool = true };
     if (std.mem.eql(u8, name, "include_clean_tree")) return .{ .description = "Run a bounded git clean-tree check as part of the report.", .default_bool = false };
@@ -256,7 +270,10 @@ fn defaultHintFor(field: SchemaField) FieldHint {
     // Only the zflame renderers take a boolean `hash`; a string `hash` (a
     // package hash) must declare its own hint instead of inheriting this one.
     if (std.mem.eql(u8, name, "hash") and std.mem.eql(u8, field[1], "boolean")) return .{ .description = "Enable zflame hash coloring when supported.", .default_bool = false };
-    return .{ .description = "Tool argument." };
+    // No generic fallback: a field without an explicit or conventional hint
+    // gets an empty description, which the manifest aggregate rejects at
+    // compile time ("needs a description").
+    return .{ .description = "" };
 }
 
 /// Returns the declared boolean default for a field, or the caller fallback.

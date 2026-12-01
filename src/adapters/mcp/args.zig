@@ -201,7 +201,7 @@ fn validateFieldHint(
     const hint = tooling.hintFor(input_schema, field);
     switch (value) {
         .string => |actual| {
-            if (hint.enum_values.len > 0 and !containsString(hint.enum_values, actual)) {
+            if (hint.enum_values.len > 0 and !containsString(hint.enum_values, actual) and !containsString(hint.accepted_aliases, actual)) {
                 const expected = enumExpectedString(allocator, hint.enum_values) catch return error.OutOfMemory;
                 defer allocator.free(expected);
                 return try argumentErrorResult(allocator, tool_name, "invalid_enum_value", field[0], expected, actual);

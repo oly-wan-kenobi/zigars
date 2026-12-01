@@ -326,3 +326,69 @@ test "every tool has a unique display title that differs from its id" {
     try std.testing.expectEqualStrings("Zig I/O Migration Scan", comptime types.generatedTitle("zig_io_migration_scan"));
     try std.testing.expectEqualStrings("Zig SBOM", comptime types.generatedTitle("zig_sbom"));
 }
+
+test "every input field has a real description" {
+    // The former name-based fallback ("Tool argument.") and generic selector
+    // texts are gone; validateInputFields also rejects an empty description
+    // at compile time.
+    const generic = [_][]const u8{ "", "Tool argument.", "Tool-specific mode selector.", "Tool-specific format selector.", "Command name or argv text accepted by the specific tool." };
+    for (manifest.entries) |entry| {
+        for (entry.meta.input_schema.fields) |field| {
+            const description = tooling.hintFor(entry.meta.input_schema, field).description;
+            errdefer std.debug.print("{s}.{s} has a generic description\n", .{ entry.name, field[0] });
+            for (generic) |text| try std.testing.expect(!std.mem.eql(u8, description, text));
+        }
+    }
+}
+
+test "bounded integer arguments advertise their documented bounds" {
+    for (manifest.entries) |entry| {
+        for (entry.meta.input_schema.fields) |field| {
+            const hint = tooling.hintFor(entry.meta.input_schema, field);
+            errdefer std.debug.print("{s}.{s} has wrong bounds\n", .{ entry.name, field[0] });
+            const name = field[0];
+            if (std.mem.eql(u8, name, "limit")) {
+                try std.testing.expect(hint.minimum.? >= 1);
+                try std.testing.expect(hint.maximum.? <= tooling.max_result_limit);
+            }
+            if (std.mem.eql(u8, name, "timeout_ms")) try std.testing.expectEqual(@as(?i64, 3_600_000), hint.maximum);
+            if (std.mem.eql(u8, name, "max_bytes")) try std.testing.expectEqual(@as(?i64, tooling.max_read_bytes), hint.maximum);
+            if (std.mem.eql(u8, name, "port")) {
+                try std.testing.expectEqual(@as(?i64, 1), hint.minimum);
+                try std.testing.expectEqual(@as(?i64, 65535), hint.maximum);
+            }
+            for ([_][]const u8{ "seconds", "threshold_pct", "expected_preimage_bytes", "action_index", "max_warnings", "max_regression_pct", "min_line_rate_bp", "min_changed_line_rate_bp" }) |bounded| {
+                if (!std.mem.eql(u8, name, bounded)) continue;
+                try std.testing.expect(hint.minimum != null);
+                try std.testing.expect(hint.maximum != null);
+            }
+            // Advertised defaults sit inside the advertised bounds and enums.
+            if (hint.default_int) |value| {
+                if (hint.minimum) |minimum| try std.testing.expect(value >= minimum);
+                if (hint.maximum) |maximum| try std.testing.expect(value <= maximum);
+            }
+            if (hint.default_string) |value| if (hint.enum_values.len > 0) {
+                var found = false;
+                for (hint.enum_values) |candidate| found = found or std.mem.eql(u8, candidate, value);
+                try std.testing.expect(found);
+            };
+        }
+    }
+}
+
+test "client and backend selectors share one value set" {
+    for (manifest.entries) |entry| {
+        for (entry.meta.input_schema.fields) |field| {
+            const hint = tooling.hintFor(entry.meta.input_schema, field);
+            errdefer std.debug.print("{s}.{s} uses a divergent value set\n", .{ entry.name, field[0] });
+            if (std.mem.eql(u8, field[0], "client")) {
+                try std.testing.expectEqual(tooling.client_names.len, hint.enum_values.len);
+                for (tooling.client_names, hint.enum_values) |want, got| try std.testing.expectEqualStrings(want, got);
+            }
+            if (std.mem.eql(u8, field[0], "backend") and hint.enum_values.len > 0 and std.mem.eql(u8, hint.enum_values[0], "all")) {
+                try std.testing.expectEqual(tooling.backend_selector_names.len, hint.enum_values.len);
+                for (hint.enum_values) |value| try std.testing.expect(!std.mem.eql(u8, value, "diff_folded"));
+            }
+        }
+    }
+}

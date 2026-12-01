@@ -18,7 +18,12 @@ const lint_format_hint = fieldHint("format", .{ .description = "Output format: \
 /// Run the optional zwanzig static-analysis backend; `format` selects JSON or SARIF output.
 pub const zig_zwanzig = tool(.{
     .description = "Run the optional zwanzig static-analysis backend on a workspace path. format=json (default) returns zwanzig JSON output; format=sarif returns zwanzig SARIF output.",
-    .input_schema = schemaWithHints(&.{ .{ "path", "string", false }, .{ "format", "string", false }, .{ "rules_do", "string", false }, .{ "rules_skip", "string", false }, .{ "config", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{lint_format_hint}),
+    .input_schema = schemaWithHints(&.{ .{ "path", "string", false }, .{ "format", "string", false }, .{ "rules_do", "string", false }, .{ "rules_skip", "string", false }, .{ "config", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
+        lint_format_hint,
+        types.fieldHint("rules_do", .{ .description = "zwanzig rules to run, passed as --do." }),
+        types.fieldHint("rules_skip", .{ .description = "zwanzig rules to skip, passed as --skip." }),
+        types.fieldHint("config", .{ .description = "zwanzig configuration file passed as --config." }),
+    }),
     .read_only = true,
     .group = .zwanzig,
     .risk = .{ .executes_backend = true },

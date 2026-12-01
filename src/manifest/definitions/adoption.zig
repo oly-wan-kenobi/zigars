@@ -23,9 +23,9 @@ const adoption_schema = schemaWithHints(&.{
     .{ "backend", "string", false },
     .{ "mode", "string", false },
 }, &.{
-    fieldHint("client", .{ .description = "Client identity.", .default_string = "generic", .enum_values = &.{ "generic", "codex", "claude", "gemini", "hermes" } }),
+    fieldHint("client", .{ .description = "MCP client the result is tailored to.", .default_string = "generic", .enum_values = &types.tooling.client_names }),
     fieldHint("transport", .{ .description = "Transport identity.", .default_string = "stdio", .enum_values = &.{ "stdio", "http" } }),
-    fieldHint("backend", .{ .description = "Backend scope.", .default_string = "all", .enum_values = &.{ "all", "zig", "zls", "zlint", "zwanzig", "zflame", "diff-folded", "diff_folded" } }),
+    fieldHint("backend", .{ .description = "Optional backend to scope the result to, or all.", .default_string = "all", .enum_values = &types.tooling.backend_selector_names, .accepted_aliases = &.{"diff_folded"} }),
     fieldHint("mode", .{ .description = "Pack depth.", .default_string = "standard", .enum_values = &.{ "compact", "standard", "deep" } }),
 });
 
@@ -40,7 +40,7 @@ const config_schema = schemaWithHints(&.{
     .{ "server_path", "string", false },
     .{ "apply", "boolean", false },
 }, &.{
-    fieldHint("client", .{ .description = "Client identity.", .default_string = "generic", .enum_values = &.{ "generic", "codex", "claude", "gemini", "hermes" } }),
+    fieldHint("client", .{ .description = "MCP client the result is tailored to.", .default_string = "generic", .enum_values = &types.tooling.client_names }),
     fieldHint("transport", .{ .description = "Transport identity.", .default_string = "stdio", .enum_values = &.{ "stdio", "http" } }),
     fieldHint("kind", .{ .description = "Generated config kind.", .default_string = "mcp-json", .enum_values = &.{ "mcp-json", "codex-toml", "claude-json", "gemini-json", "markdown" } }),
     fieldHint("output", .{ .description = "Workspace-relative generated config path.", .path_kind = "output_path" }),
@@ -58,9 +58,9 @@ const smoke_schema = schemaWithHints(&.{
     .{ "platform", "string", false },
     .{ "timeout_ms", "integer", false },
 }, &.{
-    fieldHint("client", .{ .description = "Client identity.", .default_string = "generic", .enum_values = &.{ "generic", "codex", "claude", "gemini", "hermes" } }),
+    fieldHint("client", .{ .description = "MCP client the result is tailored to.", .default_string = "generic", .enum_values = &types.tooling.client_names }),
     fieldHint("transport", .{ .description = "Transport identity.", .default_string = "stdio", .enum_values = &.{ "stdio", "http" } }),
-    fieldHint("backend", .{ .description = "Backend scope.", .default_string = "all", .enum_values = &.{ "all", "zig", "zls", "zlint", "zwanzig", "zflame", "diff-folded", "diff_folded" } }),
+    fieldHint("backend", .{ .description = "Optional backend to scope the result to, or all.", .default_string = "all", .enum_values = &types.tooling.backend_selector_names, .accepted_aliases = &.{"diff_folded"} }),
     fieldHint("platform", .{ .description = "Smoke target platform such as native, linux, wasm, or cross-target.", .default_string = "native" }),
     fieldHint("timeout_ms", .{ .description = "Caller smoke timeout budget in milliseconds.", .minimum = 1, .maximum = types.max_timeout_ms }),
 });
@@ -77,7 +77,7 @@ const report_schema = schemaWithHints(&.{
 }, &.{
     fieldHint("input", .{ .description = "Workspace-relative conformance evidence JSON path.", .path_kind = "input_file" }),
     fieldHint("content", .{ .description = "Inline conformance evidence JSON." }),
-    fieldHint("backend", .{ .description = "Backend scope.", .default_string = "all", .enum_values = &.{ "all", "zig", "zls", "zlint", "zwanzig", "zflame", "diff-folded", "diff_folded" } }),
+    fieldHint("backend", .{ .description = "Optional backend to scope the result to, or all.", .default_string = "all", .enum_values = &types.tooling.backend_selector_names, .accepted_aliases = &.{"diff_folded"} }),
     fieldHint("output", .{ .description = "Workspace-relative report artifact path.", .path_kind = "output_path" }),
     fieldHint("apply", .{ .description = "Write and register the generated conformance report artifact.", .default_bool = false }),
 });

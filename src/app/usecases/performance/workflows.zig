@@ -1,5 +1,6 @@
 //! CLI-facing workflow handlers for performance evidence capture and analysis tools.
 const std = @import("std");
+const result_limits = @import("../../../domain/result_limits.zig");
 
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
@@ -231,7 +232,7 @@ pub fn zigCoverageBudgetCheck(a: *App, allocator: std.mem.Allocator, args: ?std.
 pub fn zigBenchDiscover(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    const value = benchDiscoverValue(arena.allocator(), a, @intCast(@max(1, argInt(args, "limit", 50)))) catch |err| return performanceToolError(allocator, "zig_bench_discover", "scan_workspace", err);
+    const value = benchDiscoverValue(arena.allocator(), a, @intCast(result_limits.clampLimit(argInt(args, "limit", 50)))) catch |err| return performanceToolError(allocator, "zig_bench_discover", "scan_workspace", err);
     return structured(allocator, value);
 }
 
@@ -504,7 +505,7 @@ pub fn zigSamplySummary(a: *App, allocator: std.mem.Allocator, args: ?std.json.V
     defer input.deinit(allocator);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    const value = profileSummaryValue(arena.allocator(), a, "zig_samply_summary", input.bytes, "Samply or Firefox profile summary", @intCast(@max(1, argInt(args, "limit", 20)))) catch |err| return performanceToolError(allocator, "zig_samply_summary", "summarize_profile", err);
+    const value = profileSummaryValue(arena.allocator(), a, "zig_samply_summary", input.bytes, "Samply or Firefox profile summary", @intCast(result_limits.clampLimit(argInt(args, "limit", 20)))) catch |err| return performanceToolError(allocator, "zig_samply_summary", "summarize_profile", err);
     return structured(allocator, value);
 }
 
@@ -554,7 +555,7 @@ pub fn zigProfileOpen(a: *App, allocator: std.mem.Allocator, args: ?std.json.Val
 pub fn zigTracyPlan(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    const value = tracyPlanValue(arena.allocator(), a, @intCast(@max(1, argInt(args, "limit", 50)))) catch |err| return performanceToolError(allocator, "zig_tracy_plan", "scan_workspace", err);
+    const value = tracyPlanValue(arena.allocator(), a, @intCast(result_limits.clampLimit(argInt(args, "limit", 50)))) catch |err| return performanceToolError(allocator, "zig_tracy_plan", "scan_workspace", err);
     return structured(allocator, value);
 }
 
@@ -589,7 +590,7 @@ pub fn zigTracyCapture(a: *App, allocator: std.mem.Allocator, args: ?std.json.Va
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const argv = try tracyCaptureArgv(scratch, tracy_path, output_abs, argString(args, "address") orelse "127.0.0.1", @intCast(argInt(args, "port", 8086)), @intCast(argInt(args, "seconds", 5)));
+    const argv = try tracyCaptureArgv(scratch, tracy_path, output_abs, argString(args, "address") orelse "127.0.0.1", std.math.clamp(argInt(args, "port", 8086), 1, 65535), std.math.clamp(argInt(args, "seconds", 5), 1, 3600));
     if (!argBool(args, "apply", false)) return backendPreviewResult(a, allocator, scratch, "zig_tracy_capture", "tracy-capture", "capture", argv, output, "Tracy capture preview");
     const probe = checkBackend(a, scratch, "tracy-capture", &.{ tracy_path, "--help" }, @min(toolTimeout(a, args), 5000));
     if (!probe.ok) return backendUnavailableResult(allocator, "tracy-capture", "capture", tracy_path, probe.status, "Install Tracy capture tooling separately and put it on PATH, or restart zigars with --backend-path tracy-capture=<path>.");
