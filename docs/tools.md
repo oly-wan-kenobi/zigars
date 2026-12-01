@@ -529,7 +529,7 @@ returns recommendations unless a stronger dependency model validates them. Use
 `parser_backed` tools such as `zig_decl_summary`, `zig_imports` (`mode: "file"`),
 `zig_test_discover` (`engine: "ast"`), `zig_semantic_index_build`, `zig_semantic_query`,
 `zig_semantic_decl`, `zig_impact_semantic`, and
-`zig_test_select_semantic` when syntactic precision matters. Parser-backed results
+`zig_test_select` (`mode: "semantic"`) when syntactic precision matters. Parser-backed results
 expose `parse_status`, `partial_result`, `result_complete`, and
 `parse_error_count` so malformed source cannot look complete.
 

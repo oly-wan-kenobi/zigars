@@ -127,6 +127,27 @@ const cases = [_]Case{
     .{ .id = .zig_test_discover, .args = "{\"engine\":\"zls\"}", .expect_error = true, .checks = &.{
         .{ "field", "engine" },
     } },
+    .{ .id = .zig_test_select, .args = "{\"files\":\"src/root.zig\",\"symbols\":\"add\"}", .checks = &.{
+        .{ "kind", "zig_test_select" },
+        .{ "mode", "semantic" },
+        .{ "capability_tier", "parser_backed" },
+        .{ "fallback", "zig build test" },
+    } },
+    .{ .id = .zig_test_select, .args = "{\"mode\":\"heuristic\",\"files\":\"src/root.zig\",\"symbols\":\"add\"}", .checks = &.{
+        .{ "kind", "zig_test_select" },
+        .{ "mode", "heuristic" },
+        .{ "analysis_kind", "heuristic_test_selection" },
+        .{ "commands.0", "zig test src/root.zig" },
+    } },
+    .{ .id = .zig_test_select, .args = "{\"symbol\":\"add\"}", .checks = &.{
+        .{ "kind", "zig_test_select" },
+        .{ "mode", "symbol" },
+        .{ "symbol", "add" },
+        .{ "analysis_kind", "symbol_to_test_candidate_map" },
+    } },
+    .{ .id = .zig_test_select, .args = "{\"mode\":\"coverage\"}", .expect_error = true, .checks = &.{
+        .{ "field", "mode" },
+    } },
 };
 
 const bound_handlers = blk: {
@@ -182,6 +203,7 @@ test "merged tool selector arguments are advertised enums" {
         .{ .zig_decl_summary, "engine", "ast" },
         .{ .zig_imports, "mode", null },
         .{ .zig_test_discover, "engine", null },
+        .{ .zig_test_select, "mode", null },
     };
     for (selectors) |selector| {
         const meta = manifest.entryFor(selector[0]).meta;

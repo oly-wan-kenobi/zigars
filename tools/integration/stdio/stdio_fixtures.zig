@@ -292,7 +292,6 @@ const StdioClient = struct {
         try self.expectTool(tools, "zig_test_name_resolve");
         try self.expectTool(tools, "zig_test_fixture_inventory");
         try self.expectTool(tools, "zig_safety_site_catalog");
-        try self.expectTool(tools, "zig_test_for_symbol");
         try self.expectTool(tools, "zig_module_surface");
         try self.expectTool(tools, "zig_symbol_dossier");
         try self.expectTool(tools, "zig_change_risk_audit");
@@ -423,9 +422,10 @@ const StdioClient = struct {
         const safety_sites = try self.callTool("zig_safety_site_catalog", "{\"limit\":20}");
         defer self.allocator.free(safety_sites);
         try self.expectPathString(safety_sites, "kind", "zig_safety_site_catalog");
-        const test_for_symbol = try self.callTool("zig_test_for_symbol", "{\"symbol\":\"Fixture\",\"limit\":20}");
+        const test_for_symbol = try self.callTool("zig_test_select", "{\"symbol\":\"Fixture\",\"limit\":20}");
         defer self.allocator.free(test_for_symbol);
-        try self.expectPathString(test_for_symbol, "kind", "zig_test_for_symbol");
+        try self.expectPathString(test_for_symbol, "kind", "zig_test_select");
+        try self.expectPathString(test_for_symbol, "mode", "symbol");
         const module_surface = try self.callTool("zig_module_surface", "{\"path\":\"src\",\"limit\":20}");
         defer self.allocator.free(module_surface);
         try self.expectPathString(module_surface, "kind", "zig_module_surface");

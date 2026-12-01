@@ -13,9 +13,10 @@ pub fn run(client: anytype) !void {
     try client.expectPathString(semantic_impact, "kind", "zig_impact_semantic");
     try client.expectPathString(semantic_impact, "capability_tier", "parser_backed");
 
-    const semantic_select = try client.callTool("zig_test_select_semantic", "{\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":10}");
+    const semantic_select = try client.callTool("zig_test_select", "{\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":10}");
     defer client.allocator.free(semantic_select);
-    try client.expectPathString(semantic_select, "kind", "zig_test_select_semantic");
+    try client.expectPathString(semantic_select, "kind", "zig_test_select");
+    try client.expectPathString(semantic_select, "mode", "semantic");
     try client.expectPathString(semantic_select, "selection_basis", "parser-backed semantic impact plus conservative fallback");
 
     const validation_plan = try client.callTool("zigars_validation_plan", "{\"mode\":\"quick\",\"changed_files\":\"notes.txt\"}");

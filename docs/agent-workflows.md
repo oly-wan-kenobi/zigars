@@ -105,12 +105,13 @@ dependency proof.
 Use `zig_impact_semantic` when parser-backed semantic-index evidence is
 available. It maps changed files, symbols, or diff paths to touched files,
 importers, declarations, tests, public API, recommended checks, unknowns, and
-skipped validation. `zig_test_select_semantic` turns that evidence into focused
-test commands with an explicit `zig build test` fallback. These tools improve
+skipped validation. `zig_test_select` (default `mode: "semantic"`) turns that
+evidence into focused test commands with an explicit `zig build test` fallback. These tools improve
 routing, but release decisions still need compiler-backed validation or CI.
 
-Use `zig_test_discover` to inspect discovered test declarations and `zig_test_select`
-to choose heuristic focused test commands for changed files or symbols.
+Use `zig_test_discover` to inspect discovered test declarations and
+`zig_test_select` with `mode: "heuristic"` to choose line-scan focused test
+commands for changed files or symbols.
 
 Use `zig_import_cycles`, `zig_module_surface`, `zig_symbol_dossier`,
 `zig_change_risk_audit`, and `zig_insertion_sites` when planning structural
@@ -120,7 +121,7 @@ rankings without applying zigars' internal architecture policy to arbitrary Zig
 projects.
 
 Use `zig_test_name_resolve`, `zig_test_fixture_inventory`,
-`zig_safety_site_catalog`, and `zig_test_for_symbol` when test filters, fixture
+`zig_safety_site_catalog`, and `zig_test_select` (`mode: "symbol"`) when test filters, fixture
 helpers, safety review sites, or symbol-specific test candidates would otherwise
 require broad grep. Treat the outputs as bounded evidence and keep
 `zig build test` or CI as the correctness proof.
@@ -202,7 +203,7 @@ evidence reproducible.
   zigars_run_stream -> zig_compile_error_index -> zigars_failure_fusion ->
   zigars_validate_patch`.
 - Changed Zig file validation: `zigars_patch_guard -> zig_impact_semantic ->
-  zig_test_select_semantic -> zigars_validation_plan -> zigars_validation_run`.
+  zig_test_select -> zigars_validation_plan -> zigars_validation_run`.
 - Transactional refactor: `zigars_patch_session_create ->
   zigars_patch_session_preview -> zigars_patch_session_apply ->
   zigars_patch_session_validate`.

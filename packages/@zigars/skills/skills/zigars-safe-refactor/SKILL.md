@@ -19,7 +19,7 @@ leaving deterministic checks to zigars MCP tools.
 2. Map ownership and structure before editing:
    `zig_file_owner`, `zig_import_cycles`, `zig_module_surface`,
    `zig_symbol_dossier`, `zig_insertion_sites`, `zig_impact_semantic`,
-   and `zig_test_select_semantic` when supported.
+   and `zig_test_select` when supported.
 3. Check edit boundaries with `zig_generated_file_trace`,
    `zigars_edit_policy_check`, or `zigars_generated_route` before touching
    generated, cache, artifact, vendored, or output paths.

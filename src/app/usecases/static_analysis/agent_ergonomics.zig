@@ -343,7 +343,8 @@ pub fn testForSymbolValue(allocator: std.mem.Allocator, context: app_context.Sta
     try appendUniqueStringValue(allocator, &commands, "zig build test");
 
     var obj = std.json.ObjectMap.empty;
-    try obj.put(allocator, "kind", .{ .string = "zig_test_for_symbol" });
+    try obj.put(allocator, "kind", .{ .string = "zig_test_select" });
+    try obj.put(allocator, "mode", .{ .string = "symbol" });
     try obj.put(allocator, "symbol", try ownedString(allocator, request.symbol));
     try obj.put(allocator, "candidate_tests", .{ .array = tests });
     try obj.put(allocator, "commands", .{ .array = commands });

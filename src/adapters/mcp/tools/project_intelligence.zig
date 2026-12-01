@@ -17,6 +17,7 @@ const toolchain_awareness = @import("../../../app/usecases/static_analysis/toolc
 const workflows = @import("../../../app/usecases/validation/workflows.zig");
 const mcp_errors = @import("../errors.zig");
 const mcp_result = @import("../result.zig");
+const static_analysis_tools = @import("static_analysis.zig");
 
 const pi = project_intelligence;
 const sampling_failure_fusion_reason = "MCP sampling was not requested or was unavailable; compiler, test, and command evidence summaries are returned directly.";
@@ -100,9 +101,16 @@ pub fn zigImpactSemantic(allocator: std.mem.Allocator, context: app_context.Proj
     return semanticTool(allocator, context, args, "zig_impact_semantic", false);
 }
 
-/// Handles MCP `zig_test_select_semantic` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigTestSelectSemantic(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return semanticTool(allocator, context, args, "zig_test_select_semantic", true);
+/// Handles MCP `zig_test_select` requests. mode=semantic selects tests from
+/// parser-backed semantic impact; mode=heuristic matches a line-scanned test
+/// map; mode=symbol ranks tests for one symbol. An omitted mode follows the
+/// arguments: `symbol` selects symbol, otherwise semantic.
+pub fn zigTestSelect(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
+    const mode = argString(args, "mode") orelse (if (argString(args, "symbol") != null) "symbol" else "semantic");
+    if (std.mem.eql(u8, mode, "semantic")) return semanticTool(allocator, context, args, "zig_test_select", true);
+    if (std.mem.eql(u8, mode, "heuristic")) return static_analysis_tools.zigTestSelectHeuristic(allocator, context.staticAnalysis(), args);
+    if (std.mem.eql(u8, mode, "symbol")) return static_analysis_tools.zigTestSelectSymbol(allocator, context.staticAnalysis(), args);
+    return mcp_errors.invalidArgument(allocator, "zig_test_select", "mode", "one of semantic, heuristic, symbol", mode, "Set mode to semantic (parser-backed impact), heuristic (line-scanned test map), or symbol (one symbol), or omit it.");
 }
 
 /// Invokes the project-intelligence semantic workflow.

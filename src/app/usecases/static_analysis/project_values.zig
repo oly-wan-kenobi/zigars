@@ -1195,6 +1195,7 @@ pub fn testSelectValue(allocator: std.mem.Allocator, context: app_context.Static
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = "zig_test_select" });
+    try obj.put(allocator, "mode", .{ .string = "heuristic" });
     try obj.put(allocator, "commands", .{ .array = commands });
     try obj.put(allocator, "reasons", .{ .array = reasons });
     try obj.put(allocator, "fallback", .{ .string = "zig build test" });

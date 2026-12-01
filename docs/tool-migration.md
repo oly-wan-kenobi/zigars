@@ -33,6 +33,8 @@ validates its selector argument and rejects unknown values with an
 | `zig_import_resolve` `{import, from}` | `zig_imports` `{"mode":"resolve", import, from}` (`mode` may be omitted when `import` is set) | The classification (`stdlib`, `compiler_builtin`, `build_module`, `package_dependency`, `workspace_file`, `unresolved`) moved from `kind` to `import_kind`; `kind` is now `zig_imports` and `mode` is `resolve`. |
 | `zig_ast_tests` `{file}` | `zig_test_discover` `{"engine":"ast", file}` (`engine` may be omitted when `file` is set) | Same parser-backed payload, now with `kind: "zig_test_discover"` and `engine: "ast"`. |
 | `zig_test_map` `{limit}` | `zig_test_discover` `{limit}` (`engine` resolves to `heuristic` without `file`) | Same test map (`tests` with names and `likely_symbols`, `test_files`, `commands`, `count`), now with `kind: "zig_test_discover"` and `engine: "heuristic"`. |
+| `zig_test_select_semantic` `{files, symbols, diff, limit, refresh}` | `zig_test_select` `{files, symbols, diff, limit}` (`mode` resolves to `semantic` without `symbol`) | Same semantic selection, now with `kind: "zig_test_select"` and `mode: "semantic"`. The old `refresh` argument was never read and is gone. |
+| `zig_test_for_symbol` `{symbol, limit}` | `zig_test_select` `{"mode":"symbol", symbol, limit}` (`mode` may be omitted when `symbol` is set) | Same candidate-test ranking, now with `kind: "zig_test_select"` and `mode: "symbol"`. |
 | `zig_ast_decl_summary` `{file}` | `zig_decl_summary` `{file}` (`engine` defaults to `ast`) | Same parser-backed payload, now with `kind: "zig_decl_summary"`, `engine: "ast"`, and `public_only`. |
 | `zig_public_api` `{file}` | `zig_decl_summary` `{"engine":"heuristic", "public_only":true, file}` | Same text summary of `pub` declaration lines. With the default `engine: "ast"`, `public_only: true` returns the parser-backed `pub` declarations instead. |
 | `zig_public_api_diff` `{file, before, after, baseline_ref}` | `zig_api_check` `{"mode":"git", file, before, after, baseline_ref}` | Same diff payload (`added`, `removed`, `changed`, `breaking_change_risk`), now with `kind: "zig_api_check"` and `mode: "git"`. |
@@ -56,3 +58,9 @@ return a different result:
   and `commands`. `skipped_files` is now a count instead of a list of
   `{path, error}` objects, and `limit` caps returned tests instead of scanned
   files.
+- `zig_test_select` now defaults to `mode: "semantic"` (the former
+  `zig_test_select_semantic`). Pass `mode: "heuristic"` for the former
+  `zig_test_select` line-scan matching; its result adds `mode` and the
+  heuristic evidence contract. Because the semantic mode runs the toolchain
+  cross-check, the tool now declares a backend and an `analysis_result`
+  output schema.

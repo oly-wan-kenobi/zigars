@@ -317,7 +317,8 @@ test "project intelligence derives semantic impact and focused tests from source
         .symbols = "run",
         .limit = 20,
     })).object;
-    try std.testing.expectEqualStrings("zig_test_select_semantic", selected.get("kind").?.string);
+    try std.testing.expectEqualStrings("zig_test_select", selected.get("kind").?.string);
+    try std.testing.expectEqualStrings("semantic", selected.get("mode").?.string);
     try std.testing.expect(selected.get("commands").?.array.items.len >= 1);
 }
 

@@ -261,15 +261,16 @@ pub fn zigSafetySiteCatalog(
     }));
 }
 
-/// Handles MCP `zig_test_for_symbol` requests.
-pub fn zigTestForSymbol(
+/// Runs `zig_test_select` mode=symbol: ranks likely tests for one symbol.
+/// Called by the project-intelligence adapter's `zigTestSelect`.
+pub fn zigTestSelectSymbol(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
     args: ?std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const symbol = argString(args, "symbol") orelse return mcp_errors.missingArgument(allocator, "zig_test_for_symbol", "symbol", "symbol name");
-    return staticValueResult(allocator, context, "zig_test_for_symbol", agent_ergonomics.testForSymbolValue(allocator, context, .{
+    const symbol = argString(args, "symbol") orelse return mcp_errors.missingArgument(allocator, "zig_test_select", "symbol", "symbol name (mode=symbol)");
+    return variantValueResult(allocator, context, "zig_test_select", "mode", "symbol", agent_ergonomics.testForSymbolValue(allocator, context, .{
         .symbol = symbol,
         .limit = argInt(args, "limit") orelse agent_ergonomics.default_limit,
     }));
@@ -510,13 +511,14 @@ pub fn zigPackageCacheDoctor(
     return staticValueResult(allocator, context, "zig_package_cache_doctor", project_values.packageCacheDoctorValue(allocator, context, timeoutMs(context, args)));
 }
 
-/// Handles MCP `zig_test_select` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigTestSelect(
+/// Runs `zig_test_select` mode=heuristic: matches files and symbols against
+/// the line-scanned test map. Called by the project-intelligence adapter.
+pub fn zigTestSelectHeuristic(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
     args: ?std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return staticValueResult(allocator, context, "zig_test_select", project_values.testSelectValue(allocator, context, argString(args, "files"), argString(args, "symbols"), argInt(args, "limit") orelse 500));
+    return variantValueResult(allocator, context, "zig_test_select", "mode", "heuristic", project_values.testSelectValue(allocator, context, argString(args, "files"), argString(args, "symbols"), argInt(args, "limit") orelse 500));
 }
 
 /// Runs `zig_api_check` with mode=git: diffs one file's public declarations

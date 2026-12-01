@@ -3,7 +3,6 @@
 const std = @import("std");
 const subject = @import("validation_workflows.zig");
 const zig_impact_semantic = subject.zig_impact_semantic;
-const zig_test_select_semantic = subject.zig_test_select_semantic;
 const zigars_validation_plan = subject.zigars_validation_plan;
 const zigars_validation_run = subject.zigars_validation_run;
 const zig_build_events = subject.zig_build_events;

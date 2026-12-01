@@ -487,7 +487,7 @@ pub fn plan(allocator: std.mem.Allocator, context: app_context.ValidationContext
         try appendPhase(allocator, &phases, .{
             .id = "semantic_test_select",
             .kind = .tool_only,
-            .tool = "zig_test_select_semantic",
+            .tool = "zig_test_select",
             .reason = "Select focused tests from semantic index evidence.",
             .required = true,
             .risk = "none",

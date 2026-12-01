@@ -91,12 +91,21 @@ const cases = [_]Case{
     .{ .id = .zig_safety_site_catalog, .args =
     \\{"path":"src/unsafe.zig"}
     },
-    .{ .id = .zig_test_for_symbol, .args =
+    .{ .id = .zig_test_select, .args =
     \\{"symbol":"add"}
     },
-    .{ .id = .zig_test_for_symbol, .args =
-    \\{}
+    .{ .id = .zig_test_select, .args =
+    \\{"mode":"symbol"}
     , .expect = .tool_error },
+    .{ .id = .zig_test_select, .args =
+    \\{"files":"src/root.zig","symbols":"add"}
+    },
+    .{ .id = .zig_test_select, .args =
+    \\{"mode":"heuristic","files":"src/root.zig","symbols":"add"}
+    },
+    .{ .id = .zig_test_select, .args =
+    \\{"mode":"semantic","diff":"--- a/src/root.zig\n+++ b/src/root.zig\n"}
+    },
     .{ .id = .zig_module_surface, .args =
     \\{"path":"src/root.zig"}
     },

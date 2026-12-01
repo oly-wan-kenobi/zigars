@@ -16,7 +16,6 @@ const zig_test_discover = subject.zig_test_discover;
 const zig_test_name_resolve = subject.zig_test_name_resolve;
 const zig_test_fixture_inventory = subject.zig_test_fixture_inventory;
 const zig_safety_site_catalog = subject.zig_safety_site_catalog;
-const zig_test_for_symbol = subject.zig_test_for_symbol;
 const zig_module_surface = subject.zig_module_surface;
 const zig_symbol_dossier = subject.zig_symbol_dossier;
 const zig_change_risk_audit = subject.zig_change_risk_audit;

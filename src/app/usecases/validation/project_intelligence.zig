@@ -587,7 +587,7 @@ pub fn testSelectSemanticValue(
     request: SemanticImpactRequest,
 ) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const impact = try semanticImpactValue(allocator, context, request, "zig_test_select_semantic");
+    const impact = try semanticImpactValue(allocator, context, request, "zig_impact_semantic");
     const impact_obj = switch (impact) {
         .object => |o| o,
         else => std.json.ObjectMap.empty,
@@ -604,8 +604,9 @@ pub fn testSelectSemanticValue(
     try skipped.append(try skippedStepValue(allocator, "performance", "No benchmark/profile evidence is collected by this selector."));
 
     var obj = std.json.ObjectMap.empty;
-    try obj.put(allocator, "kind", .{ .string = "zig_test_select_semantic" });
-    try putSemanticMetadata(allocator, &obj, "zig_test_select_semantic");
+    try obj.put(allocator, "kind", .{ .string = "zig_test_select" });
+    try obj.put(allocator, "mode", .{ .string = "semantic" });
+    try putSemanticMetadata(allocator, &obj, "zig_test_select");
     try obj.put(allocator, "schema_version", .{ .integer = schema_version });
     try obj.put(allocator, "impact", impact);
     try obj.put(allocator, "commands", .{ .array = commands });
@@ -924,7 +925,7 @@ pub fn toolSequencePlanValue(allocator: std.mem.Allocator, goal: []const u8, cha
         try steps.append(try sequenceStepValue(allocator, "zigars_validation_run", "Execute selected command phases.", true));
     } else if (std.mem.indexOf(u8, lower, "impact") != null or changed_files != null) {
         try steps.append(try sequenceStepValue(allocator, "zig_impact_semantic", "Map changed files to semantic impact.", false));
-        try steps.append(try sequenceStepValue(allocator, "zig_test_select_semantic", "Choose focused tests from semantic evidence.", false));
+        try steps.append(try sequenceStepValue(allocator, "zig_test_select", "Choose focused tests from semantic evidence.", false));
         try steps.append(try sequenceStepValue(allocator, "zigars_validation_plan", "Escalate to risk-aware validation.", false));
     } else if (std.mem.indexOf(u8, lower, "handoff") != null or std.mem.indexOf(u8, lower, "resume") != null) {
         try steps.append(try sequenceStepValue(allocator, "zigars_session_snapshot", "Capture current workspace and validation state.", false));

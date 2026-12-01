@@ -16,7 +16,7 @@ const valueAt = smoke.valueAt;
 pub fn run(allocator: std.mem.Allocator, io: Io, port: u16, expected: JsonValue, scenario_count: *usize) !void {
     // Keep this logic centralized so callers observe one consistent behavior path.
     try assertToolPaths(allocator, io, port, 101, "zig_impact_semantic", "{\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":20}", expected, "semantic_impact_paths", scenario_count);
-    try assertToolPaths(allocator, io, port, 102, "zig_test_select_semantic", "{\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":20}", expected, "semantic_test_select_paths", scenario_count);
+    try assertToolPaths(allocator, io, port, 102, "zig_test_select", "{\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":20}", expected, "semantic_test_select_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 103, "zigars_validation_plan", "{\"mode\":\"quick\",\"changed_files\":\"notes.txt\"}", expected, "validation_plan_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 104, "zigars_validation_run", "{\"mode\":\"quick\",\"changed_files\":\"notes.txt\",\"apply\":false}", expected, "validation_run_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 105, "zig_build_events", "{\"text\":\"src/main.zig:1:1: error: fixture failure\\n\"}", expected, "build_events_paths", scenario_count);

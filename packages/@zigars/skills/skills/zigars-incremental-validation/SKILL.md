@@ -22,7 +22,8 @@ skipped phases visible so downstream claims stay honest.
 3. Get the validation shape with `zigars_validation_plan` for the changed
    files: required command phases, read-only phases, `skipped_phases` with
    reasons, unknowns, and stop condition.
-4. Use `zig_test_select_semantic` (or `zig_test_select`) to derive focused
+4. Use `zig_test_select` (semantic by default, `mode: "heuristic"` without a
+   semantic index) to derive focused
    `zig build test` commands; otherwise the plan falls back to a broad
    `zig build test`.
 5. Execute in risk order with `zigars_validation_run`: format and `ast-check`

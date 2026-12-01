@@ -1119,7 +1119,7 @@ pub fn sequenceStepValue(allocator: std.mem.Allocator, tool: []const u8, reason:
 /// these results honest: parser-backed yet advisory, never a skip-tests proof.
 pub fn putSemanticMetadata(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, tool_name: []const u8) !void {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const select = std.mem.eql(u8, tool_name, "zig_test_select_semantic");
+    const select = std.mem.eql(u8, tool_name, "zig_test_select");
     const analysis_kind = if (select) "parser_backed_semantic_test_selection" else "parser_backed_semantic_impact";
     try obj.put(allocator, "analysis_kind", .{ .string = analysis_kind });
     try obj.put(allocator, "capability_tier", .{ .string = "parser_backed" });
@@ -1140,7 +1140,7 @@ const semantic_impact_limits = &.{
     "Import matching uses parser-backed import declarations plus path/basename matching and can miss generated, aliased, or comptime-selected dependencies.",
     "Release decisions still require compiler-backed validation such as zig build test or project CI.",
 };
-const semantic_impact_verify_with = &.{ "zig ast-check on impacted files", "zig_test_select_semantic", "zigars_validation_plan", "zig build test" };
+const semantic_impact_verify_with = &.{ "zig ast-check on impacted files", "zig_test_select", "zigars_validation_plan", "zig build test" };
 const semantic_select_verify_with = &.{ "zig ast-check on selected test files", "zigars_validation_run", "zig build test", "project CI" };
 
 /// Serializes semantic evidence basis fields into an allocator-owned JSON value; allocation failures propagate.

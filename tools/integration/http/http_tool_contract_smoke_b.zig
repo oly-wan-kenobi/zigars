@@ -71,7 +71,7 @@ pub fn runStaticAnalysisAssertions(
     try assertToolPaths(allocator, io, port, 102, "zig_test_name_resolve", "{\"filters\":\"fixture\",\"limit\":20}", expected, "test_name_resolve_paths", scenarios);
     try assertToolPaths(allocator, io, port, 103, "zig_test_fixture_inventory", "{\"limit\":20}", expected, "test_fixture_inventory_paths", scenarios);
     try assertToolPaths(allocator, io, port, 104, "zig_safety_site_catalog", "{\"limit\":20}", expected, "safety_site_catalog_paths", scenarios);
-    try assertToolPaths(allocator, io, port, 105, "zig_test_for_symbol", "{\"symbol\":\"main\",\"limit\":20}", expected, "test_for_symbol_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 105, "zig_test_select", "{\"symbol\":\"main\",\"limit\":20}", expected, "test_for_symbol_paths", scenarios);
     try assertToolPaths(allocator, io, port, 106, "zig_module_surface", "{\"path\":\"src\",\"limit\":20}", expected, "module_surface_paths", scenarios);
     try assertToolPaths(allocator, io, port, 107, "zig_symbol_dossier", "{\"symbol\":\"main\",\"limit\":20}", expected, "symbol_dossier_paths", scenarios);
     try assertToolPaths(allocator, io, port, 108, "zig_change_risk_audit", "{\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":20}", expected, "change_risk_audit_paths", scenarios);

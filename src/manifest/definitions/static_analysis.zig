@@ -184,16 +184,6 @@ pub const zig_safety_site_catalog = tool(.{
     .plan = .{ .pure_analysis = "Line-level static source scan; masks obvious comments and strings and returns review prompts without executing code." },
     .static_analysis_tier = .advisory_orientation,
 });
-/// Map a symbol to likely relevant tests.
-pub const zig_test_for_symbol = tool(.{
-    .description = "Map a symbol to likely relevant tests using test names, declarations, and source proximity.",
-    .input_schema = schema(&.{ .{ "symbol", "string", true }, .{ "limit", "integer", false } }),
-    .output_schema = outputSchema(.analysis_result),
-    .read_only = true,
-    .group = .static_analysis,
-    .plan = .{ .pure_analysis = "Advisory symbol-to-test analysis over workspace source; does not run tests or prove coverage." },
-    .static_analysis_tier = .advisory_orientation,
-});
 /// Aggregate a directory-level Zig module surface.
 pub const zig_module_surface = tool(.{
     .description = "Aggregate a directory-level Zig module surface with public exports, re-exports, consumers, unused-export candidates, and role hints.",
@@ -363,12 +353,23 @@ pub const zig_package_cache_doctor = tool(.{
     .plan = .{ .dynamic_command = "Backend-backed workflow whose exact argv depends on runtime arguments, workspace state, or configured helper paths." },
     .static_analysis_tier = .advisory_orientation,
 });
-/// Recommend focused Zig test commands for changed files or symbols.
+/// Mode selector for `zig_test_select`. It has no fixed default: an omitted
+/// mode follows the arguments (symbol -> symbol, otherwise semantic).
+const test_select_mode_hint = fieldHint("mode", .{ .description = "Selection basis: \"semantic\" maps files, symbols, or diff text through the parser-backed semantic index; \"heuristic\" matches files and symbols against a line-scanned test map; \"symbol\" ranks likely tests for one symbol by test names, declarations, and source proximity. When omitted: symbol if symbol is set, otherwise semantic.", .enum_values = &.{ "semantic", "heuristic", "symbol" } });
+/// Recommend focused Zig test commands from semantic, heuristic, or single-symbol evidence.
 pub const zig_test_select = tool(.{
-    .description = "Recommend focused Zig test commands for changed files or symbols.",
-    .input_schema = schema(&.{ .{ "files", "string", false }, .{ "symbols", "string", false }, .{ "limit", "integer", false } }),
+    .description = "Recommend focused Zig test commands for a change, with an explicit zig build test fallback. mode=semantic uses the parser-backed semantic index over files, symbols, or diff text; mode=heuristic matches files and symbols against a line-scanned test map; mode=symbol ranks likely tests for one symbol. An omitted mode follows the arguments: symbol selects symbol, otherwise semantic. Recommendations do not prove that unselected tests can be skipped.",
+    .input_schema = schemaWithHints(&.{ .{ "mode", "string", false }, .{ "files", "string", false }, .{ "symbols", "string", false }, .{ "diff", "string", false }, .{ "symbol", "string", false }, .{ "limit", "integer", false } }, &.{
+        test_select_mode_hint,
+        fieldHint("files", .{ .description = "mode=semantic or heuristic: comma, whitespace, or newline separated changed workspace files." }),
+        fieldHint("symbols", .{ .description = "mode=semantic or heuristic: comma, whitespace, or newline separated changed symbols." }),
+        fieldHint("diff", .{ .description = "mode=semantic: unified diff text whose touched paths are treated as changed files." }),
+        fieldHint("symbol", .{ .description = "mode=symbol: the one symbol whose likely tests to rank." }),
+    }),
+    .output_schema = outputSchema(.analysis_result),
     .read_only = true,
     .group = .static_analysis,
-    .plan = .{ .pure_analysis = "Static workspace analysis; reads project files and returns deterministic guidance without executing backends." },
-    .static_analysis_tier = .advisory_orientation,
+    .risk = .{ .executes_backend = true },
+    .plan = .{ .dynamic_command = "mode=semantic reads parser-backed semantic index evidence; mode=heuristic and mode=symbol scan workspace source. All modes recommend commands without running tests." ++ types.parser_toolchain_plan_note },
+    .static_analysis_tier = .parser_backed,
 });
