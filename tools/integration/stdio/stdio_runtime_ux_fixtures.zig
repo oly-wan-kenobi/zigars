@@ -5,6 +5,7 @@
 //! and output-schema presence assertions over the shared `StdioClient` transport.
 
 const std = @import("std");
+const smoke = @import("../smoke_support.zig");
 
 /// Exercises runtime UX, MCP protocol ergonomics, and job/task tool paths.
 /// Requires a live server with the fixture workspace already configured.
@@ -16,10 +17,15 @@ pub fn run(client: anytype) !void {
     const resource_templates = try client.request("resources/templates/list", null);
     defer client.allocator.free(resource_templates);
     if (std.mem.indexOf(u8, resource_templates, "zigars://artifacts/{sha}") == null) return error.AssertionFailed;
+    if (std.mem.indexOf(u8, resource_templates, "zigars://file/{+path}/symbols") == null) return error.AssertionFailed;
 
     const dynamic_resource = try client.request("resources/read", "{\"uri\":\"zigars://file/src/tests.zig/symbols\"}");
     defer client.allocator.free(dynamic_resource);
     if (std.mem.indexOf(u8, dynamic_resource, "zigars_dynamic_file_resource") == null) return error.AssertionFailed;
+    // The RFC 6570 {path} percent-encoded spelling reads the same file.
+    const encoded_resource = try client.request("resources/read", "{\"uri\":\"zigars://file/src%2Ftests.zig/symbols\"}");
+    defer client.allocator.free(encoded_resource);
+    if (std.mem.indexOf(u8, encoded_resource, "zigars_dynamic_file_resource") == null) return error.AssertionFailed;
     const subscribed = try client.request("resources/subscribe", "{\"uri\":\"zigars://jobs\"}");
     defer client.allocator.free(subscribed);
     if (std.mem.indexOf(u8, subscribed, "{}") == null) return error.AssertionFailed;
@@ -79,6 +85,12 @@ pub fn run(client: anytype) !void {
     const task = try client.request("tasks/get", "{\"taskId\":\"job-1\"}");
     defer client.allocator.free(task);
     if (std.mem.indexOf(u8, task, "\"taskId\":\"job-1\"") == null) return error.AssertionFailed;
+    {
+        const parsed = try std.json.parseFromSlice(std.json.Value, client.allocator, task, .{});
+        defer parsed.deinit();
+        try smoke.expectRfc3339Utc(client.io, parsed.value.object.get("createdAt").?.string, "stdio tasks/get createdAt");
+        try smoke.expectRfc3339Utc(client.io, parsed.value.object.get("lastUpdatedAt").?.string, "stdio tasks/get lastUpdatedAt");
+    }
     const task_result = try client.request("tasks/result", "{\"taskId\":\"job-1\"}");
     defer client.allocator.free(task_result);
     if (std.mem.indexOf(u8, task_result, "\"job_id\":\"job-1\"") == null) return error.AssertionFailed;

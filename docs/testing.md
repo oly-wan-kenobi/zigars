@@ -98,6 +98,12 @@ metadata. The fake backends are intentionally strict about supported argv shapes
 so stale flags or option syntax fail before release. The fixture enforces the
 configured minimum `tools/call` count before it reports success.
 
+Both drivers send the server's stderr to a capture file under `.zig-cache/`
+(never an unread pipe) and fail when it contains DebugAllocator leak reports
+(`memory address 0x… leaked:`). A Debug zigars build logs those reports at exit
+without changing its exit code, so a clean exit alone would hide per-request
+leaks. On any failure the captured stderr tail is echoed into the smoke output.
+
 ## Real Backend Conformance
 
 Default CI does not require real optional backend binaries. Before claiming real

@@ -75,6 +75,27 @@ pub fn expectStringEq(io: Io, actual: []const u8, expected: []const u8, label: [
     }
 }
 
+/// Asserts `text` is an RFC 3339 UTC timestamp with millisecond precision
+/// (`YYYY-MM-DDTHH:MM:SS.mmmZ`), the ISO 8601 shape zigars emits for MCP task
+/// `createdAt`/`lastUpdatedAt`. `label` is printed on failure.
+pub fn expectRfc3339Utc(io: Io, text: []const u8, label: []const u8) !void {
+    if (isRfc3339UtcMillis(text)) return;
+    try stderrPrint(io, "{s}: expected an RFC 3339 UTC timestamp, got `{s}`\n", .{ label, text });
+    return error.AssertionFailed;
+}
+
+/// Reports whether `text` matches `YYYY-MM-DDTHH:MM:SS.mmmZ` exactly.
+pub fn isRfc3339UtcMillis(text: []const u8) bool {
+    const shape = "dddd-dd-ddTdd:dd:dd.dddZ";
+    if (text.len != shape.len) return false;
+    for (shape, text) |expected, actual| {
+        if (expected == 'd') {
+            if (!std.ascii.isDigit(actual)) return false;
+        } else if (expected != actual) return false;
+    }
+    return true;
+}
+
 /// Fails with `error.AssertionFailed` when `actual` is below the minimum
 /// `expected` count, printing `label` and both values to stderr. Used to
 /// enforce that coverage thresholds are met across fixture runs.
@@ -92,6 +113,13 @@ pub fn stderrPrint(io: Io, comptime fmt: []const u8, args: anytype) !void {
     var writer = Io.File.stderr().writer(io, &buffer);
     try writer.interface.print(fmt, args);
     try writer.interface.flush();
+}
+
+test "RFC 3339 UTC shape check accepts task timestamps only" {
+    try std.testing.expect(isRfc3339UtcMillis("2026-12-01T08:05:51.015Z"));
+    try std.testing.expect(!isRfc3339UtcMillis("process-sequence-1"));
+    try std.testing.expect(!isRfc3339UtcMillis("2026-12-01T08:05:51Z"));
+    try std.testing.expect(!isRfc3339UtcMillis("2026-12-01 08:05:51.015Z"));
 }
 
 test "findTool locates JSON tool entries by name" {

@@ -23,6 +23,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, port: u16, expected: JsonValue,
     try assertToolPaths(allocator, io, port, 77, "zigars_job_status", "{\"job_id\":\"job-1\"}", expected, "job_status_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 78, "zigars_job_result", "{\"job_id\":\"job-1\",\"limit\":5}", expected, "job_result_paths", scenario_count);
     try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":95,\"method\":\"tasks/get\",\"params\":{\"taskId\":\"job-1\"}}", "\"taskId\":\"job-1\"", scenario_count);
+    try assertTaskTimestamps(allocator, io, port, scenario_count);
     try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":96,\"method\":\"tasks/result\",\"params\":{\"taskId\":\"job-1\"}}", "\"job_id\":\"job-1\"", scenario_count);
     try assertToolPaths(allocator, io, port, 79, "zigars_run_events", "{\"job_id\":\"job-1\",\"limit\":5}", expected, "run_events_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 80, "zigars_job_cancel", "{\"job_id\":\"job-1\",\"reason\":\"fixture\"}", expected, "job_cancel_paths", scenario_count);
@@ -30,11 +31,28 @@ pub fn run(allocator: std.mem.Allocator, io: Io, port: u16, expected: JsonValue,
     try assertToolPaths(allocator, io, port, 81, "zigars_cancel_status", "{\"job_id\":\"job-1\"}", expected, "cancel_status_paths", scenario_count);
     try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":90,\"method\":\"resources/read\",\"params\":{\"uri\":\"zigars://workspace/roots\"}}", "zigars_workspace_roots_resource", scenario_count);
     try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":91,\"method\":\"resources/read\",\"params\":{\"uri\":\"zigars://file/src/main.zig/imports\"}}", "zigars_dynamic_file_resource", scenario_count);
+    // RFC 6570: the {path} percent-encoded spelling must read the same file.
+    try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":86,\"method\":\"resources/read\",\"params\":{\"uri\":\"zigars://file/src%2Fmain.zig/imports\"}}", "zigars_dynamic_file_resource", scenario_count);
     try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":98,\"method\":\"resources/templates/list\"}", "zigars://artifacts/{sha}", scenario_count);
+    try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":87,\"method\":\"resources/templates/list\"}", "zigars://file/{+path}/imports", scenario_count);
     try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":92,\"method\":\"prompts/get\",\"params\":{\"name\":\"zigars_compile_error_workflow\",\"arguments\":{}}}", "zig_compile_error_index", scenario_count);
     try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":93,\"method\":\"completion/complete\",\"params\":{\"argument\":{\"name\":\"command\",\"value\":\"b\"}}}", "build-test", scenario_count);
     try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"completion/complete\",\"params\":{\"argument\":{\"name\":\"uri\",\"value\":\"zigars://art\"}}}", "zigars://artifacts/{sha}", scenario_count);
     try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":94,\"method\":\"tasks/list\",\"params\":{\"limit\":5}}", "job-1", scenario_count);
+}
+
+/// Asserts tasks/get reports ISO 8601 (RFC 3339 UTC) `createdAt` and
+/// `lastUpdatedAt` for the retained fixture job, as the MCP Task schema requires.
+fn assertTaskTimestamps(allocator: std.mem.Allocator, io: Io, port: u16, scenario_count: *usize) !void {
+    const response = try smoke.rpc(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":88,\"method\":\"tasks/get\",\"params\":{\"taskId\":\"job-1\"}}");
+    defer allocator.free(response);
+    const parsed = try std.json.parseFromSlice(JsonValue, allocator, response, .{});
+    defer parsed.deinit();
+    const created = valueAt(parsed.value, "result.createdAt") orelse return error.AssertionFailed;
+    const updated = valueAt(parsed.value, "result.lastUpdatedAt") orelse return error.AssertionFailed;
+    try smoke.expectRfc3339Utc(io, created.string, "tasks/get createdAt");
+    try smoke.expectRfc3339Utc(io, updated.string, "tasks/get lastUpdatedAt");
+    scenario_count.* += 1;
 }
 
 /// Invokes `tool_name` via HTTP JSON-RPC and asserts every JSON path in the

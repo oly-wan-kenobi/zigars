@@ -65,6 +65,10 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     var child = started.child;
     var child_done = false;
     defer if (!child_done) child.kill(io);
+    var stderr_capture = started.stderr;
+    defer stderr_capture.deinit(allocator, io);
+    // Any failed assertion still surfaces what the server wrote to stderr.
+    errdefer stderr_capture.echo(allocator, io, "http-smoke");
     try http_smoke_tools_list.assertRequiredTools(allocator, io, port, expected.value);
     scenarios += 1;
     try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"resources/read\",\"params\":{\"uri\":\"zigars://trust/manifest\"}}", "zigars_trust_manifest", &scenarios);
@@ -157,6 +161,9 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
 
     try smoke.assertMinimumCount(io, "http-smoke scenarios", scenarios, coverage_config.min_http_smoke_scenarios);
     try shutdownHttpServer(allocator, io, port, &child, &child_done);
+    // A Debug server reports DebugAllocator leaks on stderr at exit without
+    // changing its exit code, so the clean exit above is not enough.
+    try stderr_capture.expectNoLeaks(allocator, io, "http-smoke");
     try stdoutWrite(io, "http smoke ok\n");
 }
 
@@ -223,10 +230,12 @@ fn termOk(term: std.process.Child.Term) bool {
         else => false,
     };
 }
-/// A spawned HTTP server bound to a verified-free loopback port.
+/// A spawned HTTP server bound to a verified-free loopback port, with its
+/// stderr captured to a file for leak scanning.
 const StartedServer = struct {
     child: std.process.Child,
     port: u16,
+    stderr: smoke.StderrCapture,
 };
 
 /// Spawns the HTTP server on a verified-free loopback port (LOW-9). The port is
@@ -247,55 +256,49 @@ fn startHttpServer(allocator: std.mem.Allocator, io: Io, options: HttpSmokeOptio
         const port_text = try std.fmt.bufPrint(&port_buf, "{d}", .{port});
         var server_argv = try httpServerArgv(allocator, options, port_text);
         defer server_argv.deinit(allocator);
-        // stderr is inherited so a server that dies at startup prints its
-        // failure directly into the smoke output (a piped stderr would stay
-        // unread on the success path and could block a chatty child).
+        // stderr goes to a capture file rather than a pipe: a file never fills,
+        // so a chatty child cannot block on an unread pipe, and the smoke can
+        // scan it for DebugAllocator leak reports once the server has exited.
+        // Failure paths echo the captured tail so startup errors stay visible.
+        var capture = try smoke.StderrCapture.create(allocator, io, "http-smoke");
+        var capture_owned = true;
+        defer if (capture_owned) capture.deinit(allocator, io);
         var child = try std.process.spawn(io, .{
             .argv = server_argv.items,
             .stdout = .ignore,
-            .stderr = .inherit,
+            .stderr = capture.stdio(),
         });
+        capture.releaseParentHandle(io);
         // Run the full initialize handshake + assertions (serverInfo, trust
         // manifest URI). On a non-terminal attempt a startup failure (e.g. the
         // child lost the rebind race) is absorbed by retrying on a new port; the
         // terminal attempt propagates the diagnostic error.
-        if (waitForInitialize(allocator, io, port, &child)) |_| {
-            return .{ .child = child, .port = port };
+        if (waitForInitialize(allocator, io, port)) |_| {
+            capture_owned = false;
+            return .{ .child = child, .port = port, .stderr = capture };
         } else |err| {
             child.kill(io);
-            if (last_attempt) return err;
+            if (last_attempt) {
+                capture.echo(allocator, io, "http-smoke startup");
+                return err;
+            }
         }
     }
 }
 
 /// Polls the server with an initialize request until it responds or the 30-second
-/// deadline expires. On timeout it kills the child, drains stderr (up to 64 KiB),
-/// and logs it before returning the original connection error. A retry sleep
-/// failure is also logged and propagated; the sleep error is intentionally visible
+/// deadline expires. On timeout it logs the connection error and returns it; the
+/// caller kills the child and echoes the captured stderr. A retry sleep failure
+/// is also logged and propagated; the sleep error is intentionally visible
 /// rather than silently discarded.
-fn waitForInitialize(allocator: std.mem.Allocator, io: Io, port: u16, child: *std.process.Child) !void {
+fn waitForInitialize(allocator: std.mem.Allocator, io: Io, port: u16) !void {
     const deadline = smoke.nowNs(io) + 30 * std.time.ns_per_s;
     while (true) {
         const init_response = smoke.rpc(allocator, io, port,
             \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"zigars-smoke","version":"0"}}}
         ) catch |err| {
             if (smoke.nowNs(io) > deadline) {
-                const stderr_file = child.stderr;
-                child.stderr = null;
-                child.kill(io);
-                if (stderr_file) |stderr| {
-                    defer stderr.close(io);
-                    var reader_buffer: [4096]u8 = undefined;
-                    var reader = stderr.reader(io, &reader_buffer);
-                    const stderr_text = reader.interface.allocRemaining(allocator, .limited(64 * 1024)) catch |read_err| {
-                        try stderrPrint(io, "initialize timed out after 30s ({s}); stderr could not be read after terminating child: {s}\n", .{ @errorName(err), @errorName(read_err) });
-                        return err;
-                    };
-                    defer allocator.free(stderr_text);
-                    try stderrPrint(io, "initialize timed out after 30s ({s}); stderr:\n{s}\n", .{ @errorName(err), stderr_text });
-                } else {
-                    try stderrPrint(io, "initialize timed out after 30s ({s}); child was terminated before returning the failure\n", .{@errorName(err)});
-                }
+                try stderrPrint(io, "initialize timed out after 30s ({s})\n", .{@errorName(err)});
                 return err;
             }
             Io.Timeout.sleep(.{ .duration = .{ .raw = Io.Duration.fromMilliseconds(100), .clock = .awake } }, io) catch |sleep_err| {
@@ -311,6 +314,13 @@ fn waitForInitialize(allocator: std.mem.Allocator, io: Io, port: u16, child: *st
         try smoke.expectStringEq(io, name, "zigars", "initialize serverInfo.name");
         const trust_uri = valueAt(parsed.value, "result.zigars.trust_manifest.uri").?.string;
         try smoke.expectStringEq(io, trust_uri, "zigars://trust/manifest", "initialize trust manifest URI");
+        // tasks/list and tasks/cancel are advertised; task-augmented tools/call
+        // is not, because no tool declares execution.taskSupport.
+        if (valueAt(parsed.value, "result.capabilities.tasks.list") == null) return error.AssertionFailed;
+        if (valueAt(parsed.value, "result.capabilities.tasks.requests") != null) {
+            try stderrPrint(io, "initialize must not advertise capabilities.tasks.requests\n", .{});
+            return error.AssertionFailed;
+        }
         return;
     }
 }

@@ -7,6 +7,7 @@ const json_query = @import("../common/json_query.zig");
 const smoke_assert = @import("common/smoke_assert.zig");
 const smoke_http = @import("common/smoke_http.zig");
 const smoke_port = @import("common/smoke_port.zig");
+const smoke_stderr = @import("common/smoke_stderr.zig");
 
 /// JSON path lookup shared with the contract fixtures.
 pub const valueAt = json_query.valueAt;
@@ -51,13 +52,21 @@ pub const expectJsonEq = smoke_assert.expectJsonEq;
 pub const expectFileAbsent = smoke_assert.expectFileAbsent;
 /// Compares strings with a labeled diagnostic on mismatch.
 pub const expectStringEq = smoke_assert.expectStringEq;
+/// Asserts an RFC 3339 UTC millisecond timestamp (MCP task times).
+pub const expectRfc3339Utc = smoke_assert.expectRfc3339Utc;
 /// Enforces scenario-count floors for broad smoke coverage.
 pub const assertMinimumCount = smoke_assert.assertMinimumCount;
 /// Shared stderr diagnostic helper for fixture assertions.
 pub const stderrPrint = smoke_assert.stderrPrint;
 
+/// File-backed capture of a spawned server's stderr, scanned for leak reports.
+pub const StderrCapture = smoke_stderr.StderrCapture;
+/// Counts DebugAllocator leak report lines in captured stderr text.
+pub const leakReportCount = smoke_stderr.leakReportCount;
+
 test {
     _ = smoke_assert;
     _ = smoke_http;
     _ = smoke_port;
+    _ = smoke_stderr;
 }

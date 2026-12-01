@@ -77,14 +77,20 @@ pub fn run(allocator: std.mem.Allocator, io: Io, self_arg0: []const u8, args: []
 
     var server_argv = try stdioServerArgv(allocator, options, workspace, fake_zlint, fake_zwanzig, fake_zflame, fake_diff);
     defer server_argv.deinit(allocator);
+    // stderr goes to a capture file (never a pipe that could fill and block the
+    // child) so the run can fail on DebugAllocator leak reports after exit.
+    var stderr_capture = try smoke.StderrCapture.create(allocator, io, "stdio-fixtures");
+    defer stderr_capture.deinit(allocator, io);
     var child = try std.process.spawn(io, .{
         .argv = server_argv.items,
         .stdin = .pipe,
         .stdout = .pipe,
-        .stderr = .ignore,
+        .stderr = stderr_capture.stdio(),
     });
+    stderr_capture.releaseParentHandle(io);
     var child_done = false;
     defer if (!child_done) child.kill(io);
+    errdefer stderr_capture.echo(allocator, io, "stdio-fixtures");
 
     var client = StdioClient{
         .allocator = allocator,
@@ -99,6 +105,8 @@ pub fn run(allocator: std.mem.Allocator, io: Io, self_arg0: []const u8, args: []
     const term = try child.wait(io);
     child_done = true;
     if (!termOk(term)) return error.AssertionFailed;
+    // Leak reports never change a Debug server's exit code; scan for them.
+    try stderr_capture.expectNoLeaks(allocator, io, "stdio-fixtures");
     try stdoutWrite(io, "stdio fixtures ok\n");
 }
 
@@ -249,6 +257,9 @@ const StdioClient = struct {
             defer parsed.deinit();
             try smoke.expectStringEq(self.io, valueAt(parsed.value, "serverInfo.name").?.string, "zigars", "stdio initialize serverInfo.name");
             try smoke.expectStringEq(self.io, valueAt(parsed.value, "zigars.trust_manifest.uri").?.string, "zigars://trust/manifest", "stdio initialize trust manifest URI");
+            // Task management is advertised; task-augmented tools/call is not.
+            if (valueAt(parsed.value, "capabilities.tasks.cancel") == null) return error.AssertionFailed;
+            if (valueAt(parsed.value, "capabilities.tasks.requests") != null) return error.AssertionFailed;
         }
         try self.notify("notifications/initialized", null);
         try self.notify("notifications/cancelled", "{\"requestId\":999999,\"reason\":\"stdio smoke unknown request\"}");
