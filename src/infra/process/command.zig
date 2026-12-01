@@ -1,6 +1,13 @@
 //! Runs subprocesses with bounded output capture and timeout enforcement.
+//! Every command runs in its own process tree (see process_tree.zig): on
+//! timeout, cancellation, or output-limit truncation the whole tree is
+//! terminated, not just the direct child.
 const std = @import("std");
 const cancellation = @import("cancellation");
+const process_tree = @import("process_tree.zig");
+
+/// Grace period between SIGTERM and SIGKILL when a command tree is terminated.
+pub const termination_grace_ms = process_tree.termination_grace_ms;
 
 /// Default byte cap for stdout and stderr capture.
 pub const output_limit: usize = 1024 * 1024;
@@ -109,7 +116,7 @@ pub fn runWithOutputLimitCancellableEnv(
     // argv is passed to the OS verbatim: zigars never reads a script to pick an
     // interpreter, so a file runs only if the OS itself would execute it (it is
     // executable, and any `#!` line is honored by the kernel, not by zigars).
-    var child = try std.process.spawn(io, .{
+    var tree = try process_tree.ProcessTree.spawn(io, .{
         .argv = argv,
         .cwd = .{ .path = cwd },
         .environ_map = environ_map,
@@ -118,11 +125,13 @@ pub fn runWithOutputLimitCancellableEnv(
         .stderr = .pipe,
     });
     var child_active = true;
-    defer if (child_active) child.kill(io);
+    // Error paths (deadline, read errors, OOM) tear down the whole tree; the
+    // multi-reader deinit below runs first and cancels pending pipe reads.
+    defer if (child_active) tree.terminate(io);
 
     var multi_reader_buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
     var multi_reader: std.Io.File.MultiReader = undefined;
-    multi_reader.init(allocator, io, multi_reader_buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
+    multi_reader.init(allocator, io, multi_reader_buffer.toStreams(), &.{ tree.child.stdout.?, tree.child.stderr.? });
     defer multi_reader.deinit();
 
     const stdout_reader = multi_reader.reader(0);
@@ -135,7 +144,7 @@ pub fn runWithOutputLimitCancellableEnv(
     while (true) {
         if (isCancelled(token)) {
             multi_reader.batch.cancel(io);
-            child.kill(io);
+            tree.terminate(io);
             child_active = false;
             return error.Cancelled;
         }
@@ -155,9 +164,9 @@ pub fn runWithOutputLimitCancellableEnv(
         if (stdout_reader.buffered().len > stdout_limit) stdout_truncated = true;
         if (stderr_reader.buffered().len > stderr_limit) stderr_truncated = true;
         if (stdout_truncated or stderr_truncated) {
-            // Stop background reads before killing the child to avoid hanging batch waiters.
+            // Stop background reads before terminating the tree to avoid hanging batch waiters.
             multi_reader.batch.cancel(io);
-            child.kill(io);
+            tree.terminate(io);
             child_active = false;
             break;
         }
@@ -165,7 +174,7 @@ pub fn runWithOutputLimitCancellableEnv(
 
     if (!stdout_truncated and !stderr_truncated) {
         try multi_reader.checkAnyError();
-        term = try child.wait(io);
+        term = try tree.wait(io);
         child_active = false;
     }
 

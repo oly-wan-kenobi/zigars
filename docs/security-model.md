@@ -24,7 +24,22 @@ The primary boundary is the configured workspace:
 - Tool arguments are validated against typed metadata before handlers run.
 - Free-form `args` are split into argv vectors and are not passed through a
   shell.
+- argv is handed to the operating system verbatim. zigars never reads a
+  script's `#!` line to choose an interpreter, so a configured backend or tool
+  path must be a file the OS itself will execute (on POSIX: it must have an
+  execute bit).
 - Command timeouts are total wall-clock deadlines, not per-read idle timers.
+- A command that times out, is cancelled, or exceeds its output limit is
+  stopped together with everything it started. On POSIX each command leads its
+  own process group; zigars sends the group SIGTERM, waits up to 2 seconds for
+  the command to exit, then sends the group SIGKILL and reaps the command. On
+  Windows each command runs in a Job Object with kill-on-close, which is
+  terminated on timeout or cancellation and closed when the command finishes,
+  so descendants still running at that point also end. Limitation: a POSIX
+  descendant that moves itself into another process group or session (for
+  example with `setsid` or a daemonizing double fork) is no longer in the
+  command's group and is not signalled. If the Windows job cannot be created,
+  only the direct child is terminated.
 
 Command-backed tools run with the user's privileges. Running `zig build`,
 `zig test`, profilers, or project build scripts can execute local code.
@@ -54,7 +69,7 @@ cleanup of owned tool, resource, and prompt results.
 | Workspace paths | Canonical path checks reject symlink escapes and writes outside `--workspace`. | Choose the intended workspace and inspect generated artifacts before trusting them. |
 | Source writes | Mutating tools are preview-first and require `apply=true`; patch sessions also check preimage hashes. | Agents and users decide whether a preview is correct before applying it, and rerun previews after unrelated edits. |
 | Generated/vendor paths | Policy tools classify generated, cache, artifact, and vendored paths and route them to source or regeneration steps. | Maintainers still own generator behavior, dependency policy, and review of regenerated diffs. |
-| Command execution | Commands use argv vectors without shell expansion and bounded output/timeouts. | `zig build`, profilers, and user-provided commands still execute local project code. |
+| Command execution | Commands use argv vectors without shell expansion and bounded output/timeouts; timeouts, cancellation, and output limits terminate the whole process tree. | `zig build`, profilers, and user-provided commands still execute local project code. |
 | MCP transport | stdio is local-process only; HTTP binds only loopback hosts. | Do not place the unauthenticated HTTP endpoint behind a remote proxy. |
 | Optional backends | Backend absence and unsupported capabilities are structured results. | Pin and validate backend versions when release or CI decisions depend on them. |
 
