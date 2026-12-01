@@ -662,6 +662,7 @@ pub const Server = struct {
         // `initialize` always selects legacy semantics, whatever `_meta` it carries.
         const detection: era.Detection = if (std.mem.eql(u8, request.method, "initialize")) .handshake else era.detect(request.params);
         var request_correlation = self.nextCorrelation(correlation.RequestId.from(request.id), request.method, null);
+        self.adoptRequestTrace(io, &request_correlation, request.params);
         const correlation_restore = self.installCorrelation(&request_correlation);
         defer correlation_restore.restore();
 
@@ -1992,6 +1993,25 @@ pub const Server = struct {
     }
 
     /// Allocates the next process-local request correlation context.
+    /// Joins the W3C trace a request declared in `params._meta` (`traceparent`,
+    /// `tracestate`, `baggage`; either era). The request's own span id is
+    /// random so spans of separate zigars processes in one trace stay
+    /// distinct. Malformed values are ignored, with a stderr note.
+    fn adoptRequestTrace(self: *Self, io: std.Io, context: *correlation.Context, params: ?std.json.Value) void {
+        const trace = correlation.traceFromParams(params);
+        if (trace.ignored_malformed) self.logWithCorrelation(io, context, "Ignored malformed W3C trace context in request _meta");
+        var span_id = context.span_id;
+        if (trace.traceparent != null) {
+            for (0..4) |_| {
+                var bytes: [correlation.span_id_len / 2]u8 = undefined;
+                io.random(&bytes);
+                span_id = correlation.spanIdFromBytes(bytes) orelse continue;
+                break;
+            }
+        }
+        context.adoptTrace(trace, span_id);
+    }
+
     fn nextCorrelation(self: *Self, request_id: correlation.RequestId, method: []const u8, tool_name: ?[]const u8) correlation.Context {
         return self.correlation_generator.next(request_id, method, tool_name);
     }

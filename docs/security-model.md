@@ -190,7 +190,13 @@ The primary boundary is the configured workspace:
   zigars-managed commands, for example when `zig fetch` needs `HTTPS_PROXY` or
   a version manager needs its own variables. Agent-chosen commands
   (`zig_profile_run`) always use the allowlist, even under `--inherit-env`. The
-  trust manifest reports the active policy under `child_environment`.
+  trust manifest reports the active policy under `child_environment`. When an
+  MCP request carries a valid W3C `traceparent` in `params._meta`, the commands
+  its tool call spawns get that trace instead of an inherited one:
+  `TRACEPARENT` names the request's span, and `TRACESTATE` is the request's
+  `tracestate` (removed when it sent none, or when it is over 512 bytes). No
+  other request value reaches a child environment; `_meta.baggage` is
+  validated but never passed on.
 - A command that times out, is cancelled, or exceeds its output limit is
   stopped together with everything it started. On POSIX each command leads its
   own process group; zigars sends the group SIGTERM, waits up to 2 seconds for

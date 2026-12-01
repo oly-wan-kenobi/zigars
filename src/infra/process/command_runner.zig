@@ -27,6 +27,9 @@ pub const Options = struct {
     /// environment): `.managed` commands inherit the test process environment
     /// and `.untrusted` commands get an empty environment (fail-closed).
     child_env: ?*const child_env_mod.ChildEnv = null,
+    /// Trace context of the MCP request this runner serves; spawned commands
+    /// get it as `TRACEPARENT`/`TRACESTATE` (see `child_env.withTrace`).
+    trace: ?ports.TraceEnvironment = null,
 };
 
 /// CommandRunner port implementation backed by real child processes.
@@ -43,6 +46,7 @@ pub const Runner = struct {
     non_exited_exit_code: i32 = -1,
     record_observability: bool = false,
     child_env: ?*const child_env_mod.ChildEnv = null,
+    trace: ?ports.TraceEnvironment = null,
 
     const Self = @This();
 
@@ -61,6 +65,7 @@ pub const Runner = struct {
             .non_exited_exit_code = options.non_exited_exit_code,
             .record_observability = options.record_observability,
             .child_env = options.child_env,
+            .trace = options.trace,
         };
     }
 
@@ -123,14 +128,24 @@ pub const Runner = struct {
     }
 
     /// Returns the environment for a request's policy: null means "inherit the
-    /// parent environment". When bootstrap supplied no child environments, an
-    /// `.untrusted` request gets an empty map allocated into `fallback`, which
-    /// the caller must deinit (fail-closed rather than inheriting secrets).
+    /// parent environment". With a request trace, the chosen environment is
+    /// copied into `fallback` with that trace's `TRACEPARENT`/`TRACESTATE`.
+    /// When bootstrap supplied no child environments, an `.untrusted` request
+    /// gets an empty map allocated into `fallback` (fail-closed rather than
+    /// inheriting secrets). The caller must deinit `fallback`.
     fn environFor(self: *Self, policy: ports.EnvPolicy, allocator: std.mem.Allocator, fallback: *?child_env_mod.Map) !?*const child_env_mod.Map {
-        if (self.child_env) |env| return switch (policy) {
-            .managed => env.forManagedCommands(),
-            .untrusted => env.forUntrustedCommands(),
-        };
+        if (self.child_env) |env| {
+            const base: ?*const child_env_mod.Map = switch (policy) {
+                .managed => env.forManagedCommands(),
+                .untrusted => env.forUntrustedCommands(),
+            };
+            const trace = if (self.trace) |*value| value else return base;
+            // A request trace overrides the inherited one; inheriting the full
+            // parent environment then needs an explicit copy of it.
+            const source = base orelse env.parent orelse return null;
+            fallback.* = try child_env_mod.withTrace(allocator, source, trace);
+            return &fallback.*.?;
+        }
         return switch (policy) {
             .managed => null,
             .untrusted => blk: {
@@ -232,6 +247,33 @@ test "environFor applies the bootstrap child environments by policy" {
     var inherit_runner = Runner.init(.{ .io = std.testing.io, .default_cwd = ".", .default_timeout_ms = 1000, .child_env = &inherit_env });
     try std.testing.expect((try inherit_runner.environFor(.managed, allocator, &fallback)) == null);
     try std.testing.expect((try inherit_runner.environFor(.untrusted, allocator, &fallback)).?.get("SECRET") == null);
+
+    // A request trace replaces the inherited trace context for both policies;
+    // under --inherit-env the managed command gets the full parent plus the trace.
+    try parent.put("TRACEPARENT", "00-11111111111111111111111111111111-2222222222222222-01");
+    try parent.put("TRACESTATE", "server=inherited");
+    const traceparent = "00-0af7651916cd43dd8448eb211c80319c-0102030405060708-01".*;
+    var traced_allowlist = try child_env_mod.ChildEnv.init(allocator, &parent, .allowlist);
+    defer traced_allowlist.deinit();
+    var traced = Runner.init(.{ .io = std.testing.io, .default_cwd = ".", .default_timeout_ms = 1000, .child_env = &traced_allowlist, .trace = .init(traceparent, null) });
+    {
+        var traced_fallback: ?child_env_mod.Map = null;
+        defer if (traced_fallback) |*map| map.deinit();
+        const traced_env = (try traced.environFor(.untrusted, allocator, &traced_fallback)).?;
+        try std.testing.expectEqualStrings(&traceparent, traced_env.get("TRACEPARENT").?);
+        try std.testing.expect(traced_env.get("TRACESTATE") == null);
+        try std.testing.expect(traced_env.get("SECRET") == null);
+        try std.testing.expectEqualStrings("/usr/bin", traced_env.get("PATH").?);
+    }
+    var traced_inherit = Runner.init(.{ .io = std.testing.io, .default_cwd = ".", .default_timeout_ms = 1000, .child_env = &inherit_env, .trace = .init(traceparent, "congo=t61rcWkgMzE") });
+    {
+        var traced_fallback: ?child_env_mod.Map = null;
+        defer if (traced_fallback) |*map| map.deinit();
+        const traced_env = (try traced_inherit.environFor(.managed, allocator, &traced_fallback)).?;
+        try std.testing.expectEqualStrings("leak-me", traced_env.get("SECRET").?);
+        try std.testing.expectEqualStrings(&traceparent, traced_env.get("TRACEPARENT").?);
+        try std.testing.expectEqualStrings("congo=t61rcWkgMzE", traced_env.get("TRACESTATE").?);
+    }
 
     // No bootstrap environments: managed inherits, untrusted fails closed to empty.
     var bare = Runner.init(.{ .io = std.testing.io, .default_cwd = ".", .default_timeout_ms = 1000 });

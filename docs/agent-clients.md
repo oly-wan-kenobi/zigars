@@ -158,6 +158,19 @@ same process set. Logging is deprecated in 2026-07-28 and zigars always
 writes its diagnostics to stderr, so this is a convenience, not the place to
 look for errors.
 
+Requests in either era may carry W3C trace context in `params._meta`:
+`traceparent`, `tracestate`, and `baggage` (reserved for OpenTelemetry in
+2026-07-28). With a valid `traceparent`, the request joins the caller's
+trace: `_meta["dev.zigars/correlation"]` on its result carries the caller's
+trace id, the caller's span as `parent_span_id`, a fresh random `span_id`,
+and `trace_source: "traceparent"` (`"zigars"` when the server minted the
+trace), and the commands the call spawns (Zig, optional backends, project
+build and test runs, but not the long-lived ZLS process) get `TRACEPARENT`
+with that span as parent plus the request's `tracestate` as `TRACESTATE`. Malformed values are ignored rather than
+rejected, as W3C Trace Context asks: an invalid `traceparent` also voids its
+`tracestate`, and an invalid `tracestate` alone is dropped. `baggage` is
+validated and kept with the request but never passed to a process.
+
 zigars does not implement the `io.modelcontextprotocol/tasks` extension:
 `server/discover` lists no extensions and `tasks/*` is method-not-found for a
 2026-07-28 request. Long-running commands are ordinary `tools/call` requests

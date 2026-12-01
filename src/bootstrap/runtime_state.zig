@@ -49,6 +49,10 @@ pub const App = struct {
     runtime_ux: runtime_ux.State = .{},
     protocol_client: ?app_ports.ProtocolClient = null,
     active_cancellation: ?app_ports.CancellationToken = null,
+    /// Trace context of the MCP request being served (set per call by the MCP
+    /// adapter when the request carried a valid `_meta.traceparent`); command
+    /// runners hand it to spawned commands as `TRACEPARENT`/`TRACESTATE`.
+    active_trace: ?app_ports.TraceEnvironment = null,
     /// Owned child-process environments built at startup from the parent
     /// environment and the shared allowlist (see src/domain/process_env.zig).
     /// Null in tests that do not wire it: managed commands then inherit the

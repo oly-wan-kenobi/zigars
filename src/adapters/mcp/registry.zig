@@ -125,6 +125,14 @@ fn mcpHandler(
             defer if (comptime runtimeHasActiveCancellation(RuntimePtr)) {
                 runtime.active_cancellation = null;
             };
+            // Commands this call spawns join the request's W3C trace, when it
+            // declared one in `_meta.traceparent`.
+            if (comptime runtimeHasField(RuntimePtr, "active_trace")) {
+                runtime.active_trace = if (server.currentCorrelation()) |context| context.traceEnvironment() else null;
+            }
+            defer if (comptime runtimeHasField(RuntimePtr, "active_trace")) {
+                runtime.active_trace = null;
+            };
             const result = handler(runtime, allocator, call_args) catch |err| {
                 record_call(runtime, spec.name, elapsedMs(io, started_ns), true, server.currentCorrelation());
                 return err;
@@ -149,6 +157,14 @@ fn runtimeHasActiveCancellation(comptime RuntimePtr: type) bool {
     const info = @typeInfo(RuntimePtr);
     if (info != .pointer) return false;
     return @hasField(info.pointer.child, "active_cancellation");
+}
+
+/// Returns true when the registered runtime has a per-call field `name`.
+/// Duck-typed so test runtimes can opt out by omitting it.
+fn runtimeHasField(comptime RuntimePtr: type, comptime name: []const u8) bool {
+    const info = @typeInfo(RuntimePtr);
+    if (info != .pointer) return false;
+    return @hasField(info.pointer.child, name);
 }
 
 /// Returns non-negative elapsed wall time in milliseconds. The real clock is not
@@ -184,4 +200,37 @@ test "mcp handler records thrown handler failures" {
     try std.testing.expectError(error.ExecutionFailed, handler(&runtime, &server, std.testing.io, std.testing.allocator, null));
     try std.testing.expectEqual(@as(usize, 1), runtime.calls);
     try std.testing.expect(runtime.last_error);
+}
+
+test "mcp handler exposes the request trace to the runtime for the call only" {
+    const app_ports = @import("../../app/ports.zig");
+    const Runtime = struct {
+        active_trace: ?app_ports.TraceEnvironment = null,
+        seen: ?[55]u8 = null,
+    };
+    const Stub = struct {
+        fn handler(runtime: *Runtime, _: std.mem.Allocator, _: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
+            runtime.seen = if (runtime.active_trace) |trace| trace.traceparent_buf else null;
+            const content = comptime [_]mcp.types.ContentBlock{.{ .text = .{ .text = "ok" } }};
+            return .{ .content = &content };
+        }
+
+        fn record(_: *Runtime, _: []const u8, _: u64, _: bool, _: anytype) void {}
+    };
+
+    var runtime = Runtime{};
+    const spec = manifest.entries[0].meta;
+    var server = mcp_server.Server.init(std.testing.allocator, .{ .name = "test", .version = "1" });
+    defer server.deinit();
+    try server.addTool(.{ .name = spec.name, .handler = mcpHandler(*Runtime, spec, Stub.handler, Stub.record), .user_data = &runtime });
+    const frame = try std.fmt.allocPrint(std.testing.allocator, "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"{s}\",\"_meta\":{{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{{}},\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}}}}}}", .{spec.name});
+    defer std.testing.allocator.free(frame);
+    try server.handleMessage(std.testing.io, std.testing.allocator, frame);
+
+    const seen = runtime.seen orelse return error.TestExpectedEqual;
+    try std.testing.expectEqualStrings("00-0af7651916cd43dd8448eb211c80319c-", seen[0..36]);
+    try std.testing.expect(!std.mem.eql(u8, "b7ad6b7169203331", seen[36..52]));
+    try std.testing.expectEqualStrings("-01", seen[52..55]);
+    // Cleared once the call returns, so the next call cannot inherit it.
+    try std.testing.expect(runtime.active_trace == null);
 }

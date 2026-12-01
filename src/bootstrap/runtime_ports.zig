@@ -73,6 +73,7 @@ pub const RuntimePorts = struct {
                 .non_exited_exit_code = options.non_exited_exit_code,
                 .record_observability = options.record_command_observability,
                 .child_env = app.childEnv(),
+                .trace = app.active_trace,
             }),
             .workspace_store = infra.workspace.filesystem.Store.init(&app.workspace, app.io, .{
                 .default_read_limit = options.default_read_limit,

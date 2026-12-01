@@ -223,6 +223,15 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   2026-07-28 requests. Long-running commands remain tool calls with progress
   and cancellation, plus the `zigars_job_*` tools; 2025-era sessions keep the
   experimental `tasks/*` methods.
+- W3C trace context in request `_meta` (either era): a valid `traceparent`
+  makes the request join the caller's trace. Its `dev.zigars/correlation`
+  carries the caller's trace id, the caller's span as `parent_span_id`, a
+  random span id, and the new `trace_source: "traceparent"` (otherwise
+  `"zigars"`), and commands the call spawns get `TRACEPARENT` (this request's
+  span as parent) and the request's `tracestate` as `TRACESTATE`, replacing
+  any inherited values. Malformed values are ignored as W3C Trace Context
+  asks: a bad `traceparent` voids its `tracestate`, a bad `tracestate` alone
+  is dropped. `baggage` is validated and passed to no process.
 - 2026-07-28 results carry `resultType: "complete"` and
   `_meta["io.modelcontextprotocol/serverInfo"]`; `tools/list` drops
   `execution`; `tools/list`, `prompts/list`, and `resources/templates/list`

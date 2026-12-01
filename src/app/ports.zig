@@ -2,6 +2,7 @@
 //! adapters. Owned buffers are explicitly tracked with `owns_*` flags.
 const std = @import("std");
 const cancellation = @import("cancellation");
+const trace_context = @import("../domain/trace_context.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -137,6 +138,40 @@ pub const EnvPolicy = enum {
     /// Agent-chosen command (zig_profile_run): always the allowlisted
     /// environment, even under --inherit-env.
     untrusted,
+};
+
+/// W3C trace context a spawned command joins: its environment gets these
+/// `TRACEPARENT` and `TRACESTATE` values in place of any inherited ones
+/// (`TRACESTATE` is removed when there is none). The MCP adapter sets one
+/// per tool call when the request carried a valid `_meta.traceparent`.
+/// Values are copied, so the struct outlives the request params.
+pub const TraceEnvironment = struct {
+    traceparent_buf: [trace_context.traceparent_len]u8,
+    tracestate_buf: [trace_context.max_propagated_tracestate]u8 = undefined,
+    tracestate_len: usize = 0,
+
+    /// Copies `traceparent` and, when it fits the propagation bound,
+    /// `tracestate`; a longer `tracestate` is not propagated.
+    pub fn init(traceparent_value: [trace_context.traceparent_len]u8, tracestate_value: ?[]const u8) TraceEnvironment {
+        var out: TraceEnvironment = .{ .traceparent_buf = traceparent_value };
+        if (tracestate_value) |value| {
+            if (value.len > 0 and value.len <= out.tracestate_buf.len) {
+                @memcpy(out.tracestate_buf[0..value.len], value);
+                out.tracestate_len = value.len;
+            }
+        }
+        return out;
+    }
+
+    /// The `TRACEPARENT` value.
+    pub fn traceparent(self: *const TraceEnvironment) []const u8 {
+        return &self.traceparent_buf;
+    }
+
+    /// The `TRACESTATE` value, or null when the command gets none.
+    pub fn tracestate(self: *const TraceEnvironment) ?[]const u8 {
+        return if (self.tracestate_len == 0) null else self.tracestate_buf[0..self.tracestate_len];
+    }
 };
 
 /// Command invocation requested by app use cases.

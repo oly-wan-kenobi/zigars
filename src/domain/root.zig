@@ -12,6 +12,8 @@ pub const artifact_paths = @import("artifact_paths.zig");
 pub const workspace_paths = @import("workspace_paths.zig");
 pub const workspace_scope = @import("workspace_scope.zig");
 pub const process_env = @import("process_env.zig");
+/// W3C Trace Context and Baggage rules for the reserved request `_meta` keys.
+pub const trace_context = @import("trace_context.zig");
 pub const backend_paths = @import("backend_paths.zig");
 pub const command_timeouts = @import("command_timeouts.zig");
 /// Upper bounds for caller-chosen result sizes (limit, max_bytes).
@@ -33,6 +35,7 @@ test {
     _ = workspace_paths;
     _ = workspace_scope;
     _ = process_env;
+    _ = trace_context;
     _ = backend_paths;
     _ = command_timeouts;
     _ = shell_words;
@@ -47,4 +50,5 @@ test {
     _ = @import("workspace_scope_tests.zig");
     _ = @import("shell_words_tests.zig");
     _ = @import("tool_search_tests.zig");
+    _ = @import("trace_context_tests.zig");
 }

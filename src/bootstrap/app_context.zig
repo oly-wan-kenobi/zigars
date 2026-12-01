@@ -41,6 +41,7 @@ pub const runtime_field_inventory = [_]RuntimeFieldRecord{
     .{ .name = "runtime_ux", .concern = .bootstrap, .migration_note = "server task/job state remains runtime/bootstrap state" },
     .{ .name = "protocol_client", .concern = .bootstrap, .migration_note = "per-call MCP protocol helper port injected by the server adapter and projected into app context" },
     .{ .name = "active_cancellation", .concern = .bootstrap, .migration_note = "per-call cooperative cancellation token projected into infra ports during active MCP dispatch" },
+    .{ .name = "active_trace", .concern = .bootstrap, .migration_note = "per-call W3C trace context from the MCP request _meta, projected into command runners as TRACEPARENT/TRACESTATE" },
     .{ .name = "child_env", .concern = .bootstrap, .migration_note = "allowlisted child-process environments built at startup from the parent environment; command runners and backend spawns borrow them" },
     .{ .name = "temp_counter", .concern = .infra_state, .migration_note = "temporary id state; app code should use ClockAndIds" },
 };

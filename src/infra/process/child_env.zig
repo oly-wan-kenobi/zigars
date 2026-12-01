@@ -5,6 +5,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
+const ports = @import("../../app/ports.zig");
 const process_env = @import("../../domain/process_env.zig");
 
 /// Environment names compare case-insensitively on Windows.
@@ -26,16 +27,51 @@ pub fn allowlisted(allocator: std.mem.Allocator, parent: ?*const Map) !Map {
     return map;
 }
 
+/// Returns an owned copy of `base` whose `TRACEPARENT` and `TRACESTATE` are
+/// the request's trace context (`TRACESTATE` removed when it has none), so a
+/// spawned command joins the caller's trace instead of a trace inherited from
+/// the server environment. A null `base` yields only the two trace variables.
+/// Caller must `deinit` it.
+pub fn withTrace(allocator: std.mem.Allocator, base: ?*const Map, trace: *const ports.TraceEnvironment) !Map {
+    var map = Map.init(allocator);
+    errdefer map.deinit();
+    if (base) |source| {
+        var it = source.iterator();
+        while (it.next()) |entry| {
+            if (isTraceName(entry.key_ptr.*)) continue;
+            try map.put(entry.key_ptr.*, entry.value_ptr.*);
+        }
+    }
+    try map.put("TRACEPARENT", trace.traceparent());
+    if (trace.tracestate()) |value| try map.put("TRACESTATE", value);
+    return map;
+}
+
+/// `TRACEPARENT` or `TRACESTATE`, by the platform's name rule.
+fn isTraceName(name: []const u8) bool {
+    const eql = if (names_case_insensitive) &std.ascii.eqlIgnoreCase else &stringsEqual;
+    return eql(name, "TRACEPARENT") or eql(name, "TRACESTATE");
+}
+
+fn stringsEqual(a: []const u8, b: []const u8) bool {
+    return std.mem.eql(u8, a, b);
+}
+
 /// Child environments precomputed for one server lifetime.
 pub const ChildEnv = struct {
     mode: process_env.Mode,
     /// Owned allowlist-only copy of the parent environment.
     allowlist_map: Map,
+    /// The parent environment itself, borrowed for the server lifetime, so a
+    /// command that inherits it (`--inherit-env`) can still get a request's
+    /// trace context.
+    parent: ?*const Map = null,
 
     /// Builds the allowlisted map from `parent`; `mode` decides what
-    /// zigars-managed commands receive (see `forManagedCommands`).
+    /// zigars-managed commands receive (see `forManagedCommands`). `parent`
+    /// must outlive the returned value.
     pub fn init(allocator: std.mem.Allocator, parent: ?*const Map, mode: process_env.Mode) !ChildEnv {
-        return .{ .mode = mode, .allowlist_map = try allowlisted(allocator, parent) };
+        return .{ .mode = mode, .allowlist_map = try allowlisted(allocator, parent), .parent = parent };
     }
 
     /// Frees the owned allowlist map.
@@ -112,6 +148,34 @@ test "child env modes select managed and untrusted environments" {
     // Agent-chosen commands stay scrubbed even under --inherit-env.
     try std.testing.expect(inherited.forUntrustedCommands().get("API_KEY") == null);
     try std.testing.expectEqualStrings("/usr/bin", inherited.forUntrustedCommands().get("PATH").?);
+}
+
+test "withTrace replaces inherited trace variables with the request trace" {
+    const allocator = std.testing.allocator;
+    var base = Map.init(allocator);
+    defer base.deinit();
+    try base.put("PATH", "/usr/bin");
+    try base.put("TRACEPARENT", "00-11111111111111111111111111111111-2222222222222222-01");
+    try base.put("TRACESTATE", "server=inherited");
+
+    const traceparent = "00-0af7651916cd43dd8448eb211c80319c-0102030405060708-01".*;
+    var with_state = try withTrace(allocator, &base, &ports.TraceEnvironment.init(traceparent, "congo=t61rcWkgMzE"));
+    defer with_state.deinit();
+    try std.testing.expectEqualStrings("/usr/bin", with_state.get("PATH").?);
+    try std.testing.expectEqualStrings(&traceparent, with_state.get("TRACEPARENT").?);
+    try std.testing.expectEqualStrings("congo=t61rcWkgMzE", with_state.get("TRACESTATE").?);
+
+    // Without a request tracestate the inherited one belongs to another trace.
+    var without_state = try withTrace(allocator, &base, &ports.TraceEnvironment.init(traceparent, null));
+    defer without_state.deinit();
+    try std.testing.expectEqualStrings(&traceparent, without_state.get("TRACEPARENT").?);
+    try std.testing.expect(without_state.get("TRACESTATE") == null);
+    // The source map is untouched.
+    try std.testing.expectEqualStrings("server=inherited", base.get("TRACESTATE").?);
+
+    var bare = try withTrace(allocator, null, &ports.TraceEnvironment.init(traceparent, null));
+    defer bare.deinit();
+    try std.testing.expectEqual(@as(usize, 1), bare.count());
 }
 
 test "allowlisted propagates allocation failures without leaking" {
