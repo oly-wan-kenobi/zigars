@@ -143,6 +143,10 @@ pub const PlanPolicy = union(enum) {
 /// Fields must remain consistent with the corresponding entry in tool_catalog.json
 /// and the aggregate module that derives ToolEntry from this shape.
 pub const ToolDefinition = struct {
+    /// Human-readable display name surfaced as the tools/list `title`. Null
+    /// derives a reviewed title from the tool id (`generatedTitle`); the
+    /// core-profile tools declare a hand-written one.
+    title: ?[]const u8 = null,
     /// Human-readable tool description surfaced in tools/list responses.
     description: []const u8,
     /// MCP input schema; defaults to an empty schema (no arguments).
@@ -199,6 +203,43 @@ pub fn hasSideEffects(definition: ToolDefinition) bool {
         risk.executes_user_command or
         risk.mutates_session_state or
         (risk.mutates_lsp_state and !isZlsReadRequest(definition.plan));
+}
+
+/// Id words rendered in a fixed spelling by `generatedTitle`.
+const title_words = [_]struct { []const u8, []const u8 }{
+    .{ "abi", "ABI" },           .{ "afl", "AFL" },             .{ "api", "API" },
+    .{ "ast", "AST" },           .{ "c", "C" },                 .{ "ci", "CI" },
+    .{ "deps", "Dependencies" }, .{ "dev", "Dev" },             .{ "env", "Environment" },
+    .{ "github", "GitHub" },     .{ "http", "HTTP" },           .{ "io", "I/O" },
+    .{ "junit", "JUnit" },       .{ "libfuzzer", "libFuzzer" }, .{ "lldb", "LLDB" },
+    .{ "mcp", "MCP" },           .{ "microzig", "MicroZig" },   .{ "osv", "OSV" },
+    .{ "qemu", "QEMU" },         .{ "readme", "README" },       .{ "sbom", "SBOM" },
+    .{ "scip", "SCIP" },         .{ "semver", "SemVer" },       .{ "std", "Std" },
+    .{ "zat", "ZAT" },           .{ "zigars", "Zigars" },       .{ "zlint", "ZLint" },
+    .{ "zls", "ZLS" },           .{ "zon", "ZON" },             .{ "zvm", "ZVM" },
+};
+
+/// Derives a display title from a tool id: words split on `_`, known
+/// acronyms and product names spelled as in `title_words`, every other word
+/// capitalized (`zig_build_graph` -> "Zig Build Graph").
+pub fn generatedTitle(comptime id: []const u8) []const u8 {
+    comptime {
+        var title: []const u8 = "";
+        var words = std.mem.splitScalar(u8, id, '_');
+        while (words.next()) |word| {
+            if (word.len == 0) continue;
+            const rendered = for (title_words) |pair| {
+                if (std.mem.eql(u8, pair[0], word)) break pair[1];
+            } else [_]u8{std.ascii.toUpper(word[0])} ++ word[1..];
+            title = if (title.len == 0) rendered else title ++ " " ++ rendered;
+        }
+        return title;
+    }
+}
+
+/// Resolves a definition's display title (see `ToolDefinition.title`).
+pub fn titleOf(comptime id: []const u8, comptime definition: ToolDefinition) []const u8 {
+    return definition.title orelse generatedTitle(id);
 }
 
 /// Resolves a definition's idempotency (see `ToolDefinition.idempotent`).

@@ -231,6 +231,7 @@ test "rejects integer arguments above schema maximum" {
     const spec = manifest.ToolMeta{
         .id = base.id,
         .name = "bounded_tool",
+        .title = "Bounded Tool",
         .description = "bounded fixture",
         .input_schema = tooling.schemaWithHints(&.{.{ "count", "integer", true }}, &.{
             .{ .field_name = "count", .hint = .{ .description = "Bounded count.", .minimum = 1, .maximum = 3 } },
@@ -255,6 +256,7 @@ fn listFixtureSpec() manifest.ToolMeta {
     return .{
         .id = base.id,
         .name = "list_tool",
+        .title = "List Tool",
         .description = "list fixture",
         .input_schema = tooling.schemaWithHints(&.{
             .{ "files", "array", false },

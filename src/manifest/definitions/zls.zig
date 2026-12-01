@@ -14,6 +14,7 @@ const fieldHint = types.fieldHint;
 
 /// Open or replace an in-memory Zig document in the ZLS session.
 pub const zig_document_open = tool(.{
+    .title = "Open Document in ZLS",
     .description = "Open or replace an in-memory Zig document in the ZLS session.",
     .input_schema = schema(&.{ .{ "file", "string", true }, .{ "content", "string", true } }),
     .read_only = false,
@@ -24,6 +25,7 @@ pub const zig_document_open = tool(.{
 });
 /// Replace an already-open in-memory Zig document in the ZLS session.
 pub const zig_document_change = tool(.{
+    .title = "Change Document in ZLS",
     .description = "Replace an already-open in-memory Zig document in the ZLS session.",
     .input_schema = schema(&.{ .{ "file", "string", true }, .{ "content", "string", true } }),
     .read_only = false,
@@ -34,6 +36,7 @@ pub const zig_document_change = tool(.{
 });
 /// Report a Zig document close in stateless gateway mode.
 pub const zig_document_close = tool(.{
+    .title = "Close Document",
     .description = "Report a Zig document close in stateless gateway mode. This is an idempotent no-op; later ZLS requests resync documents as needed.",
     .input_schema = schema(&.{.{ "file", "string", true }}),
     .read_only = true,
@@ -42,6 +45,7 @@ pub const zig_document_close = tool(.{
 });
 /// Return tracked ZLS document version/hash/dirty metadata.
 pub const zig_document_status = tool(.{
+    .title = "Document Status",
     .description = "Return tracked ZLS document version/hash/dirty metadata.",
     .input_schema = schema(&.{.{ "file", "string", true }}),
     .read_only = true,
@@ -50,6 +54,7 @@ pub const zig_document_status = tool(.{
 });
 /// Open a Zig file in ZLS and return the latest publishDiagnostics notification when available, with ast-check fallback.
 pub const zig_diagnostics = tool(.{
+    .title = "File Diagnostics",
     .description = "Open a Zig file in ZLS and return the latest publishDiagnostics notification when available, with ast-check fallback.",
     .input_schema = schema(&.{ .{ "file", "string", true }, .{ "content", "string", false } }),
     .read_only = true,
@@ -59,6 +64,7 @@ pub const zig_diagnostics = tool(.{
 });
 /// Return cached workspace diagnostics grouped by file and severity.
 pub const zig_diagnostics_workspace = tool(.{
+    .title = "Workspace Diagnostics",
     .description = "Return cached workspace diagnostics grouped by file and severity.",
     .input_schema = schema(&.{}),
     .read_only = true,
@@ -67,6 +73,7 @@ pub const zig_diagnostics_workspace = tool(.{
 });
 /// Get ZLS hover information for a Zig symbol.
 pub const zig_hover = tool(.{
+    .title = "Hover Info",
     .description = "Get ZLS hover information for a Zig symbol.",
     .input_schema = schema(&.{ .{ "file", "string", true }, .{ "content", "string", false }, .{ "line", "integer", true }, .{ "character", "integer", true } }),
     .read_only = true,
@@ -76,6 +83,7 @@ pub const zig_hover = tool(.{
 });
 /// Get ZLS definition location for a Zig symbol.
 pub const zig_definition = tool(.{
+    .title = "Go to Definition",
     .description = "Get ZLS definition location for a Zig symbol.",
     .input_schema = schema(&.{ .{ "file", "string", true }, .{ "content", "string", false }, .{ "line", "integer", true }, .{ "character", "integer", true } }),
     .read_only = true,
@@ -85,6 +93,7 @@ pub const zig_definition = tool(.{
 });
 /// Find ZLS references for a Zig symbol.
 pub const zig_references = tool(.{
+    .title = "Find References",
     .description = "Find ZLS references for a Zig symbol.",
     .input_schema = schema(&.{ .{ "file", "string", true }, .{ "content", "string", false }, .{ "line", "integer", true }, .{ "character", "integer", true }, .{ "include_declaration", "boolean", false } }),
     .read_only = true,
@@ -94,6 +103,7 @@ pub const zig_references = tool(.{
 });
 /// Get ZLS completions at a Zig source position.
 pub const zig_completion = tool(.{
+    .title = "Code Completion",
     .description = "Get ZLS completions at a Zig source position.",
     .input_schema = schema(&.{ .{ "file", "string", true }, .{ "content", "string", false }, .{ "line", "integer", true }, .{ "character", "integer", true } }),
     .read_only = true,
@@ -103,6 +113,7 @@ pub const zig_completion = tool(.{
 });
 /// Get ZLS signature help at a Zig source position.
 pub const zig_signature_help = tool(.{
+    .title = "Signature Help",
     .description = "Get ZLS signature help at a Zig source position.",
     .input_schema = schema(&.{ .{ "file", "string", true }, .{ "content", "string", false }, .{ "line", "integer", true }, .{ "character", "integer", true } }),
     .read_only = true,
@@ -112,6 +123,7 @@ pub const zig_signature_help = tool(.{
 });
 /// List ZLS document symbols for a Zig source file.
 pub const zig_document_symbols = tool(.{
+    .title = "Document Symbols",
     .description = "List ZLS document symbols for a Zig source file.",
     .input_schema = schema(&.{ .{ "file", "string", true }, .{ "content", "string", false } }),
     .read_only = true,
@@ -121,6 +133,7 @@ pub const zig_document_symbols = tool(.{
 });
 /// Search ZLS workspace symbols matching a query.
 pub const zig_workspace_symbols = tool(.{
+    .title = "Workspace Symbols",
     .description = "Search ZLS workspace symbols matching a query.",
     .input_schema = schema(&.{ .{ "query", "string", true }, .{ "limit", "integer", false } }),
     .read_only = true,

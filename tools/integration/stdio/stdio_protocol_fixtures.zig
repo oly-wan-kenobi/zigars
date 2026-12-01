@@ -14,6 +14,9 @@ pub fn expectToolListContracts(client: anytype, tools: []const u8) !void {
     try client.expectToolSchemaPath(tools, "zig_build", "inputSchema.properties.timeout_ms.maximum", .{ .integer = 3_600_000 });
     try client.expectToolSchemaPath(tools, "zig_translate_c", "inputSchema.properties.timeout_ms.default", .{ .integer = 300_000 });
     try client.expectToolSchemaPath(tools, "zig_check", "inputSchema.properties.timeout_ms.maximum", .{ .integer = 3_600_000 });
+    // Every tool has a human-readable title distinct from its id.
+    try client.expectToolSchemaPath(tools, "zig_build", "title", .{ .string = "Zig Build" });
+    try client.expectToolSchemaPath(tools, "zig_build_graph", "title", .{ .string = "Zig Build Graph" });
     // Input schemas are closed: undeclared arguments fail with unknown_argument.
     try client.expectToolSchemaPath(tools, "zig_check", "inputSchema.additionalProperties", .{ .bool = false });
     try client.expectToolSchemaPath(tools, "zig_version", "inputSchema.additionalProperties", .{ .bool = false });

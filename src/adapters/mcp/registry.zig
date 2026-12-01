@@ -39,7 +39,7 @@ pub fn addTool(
     try server.addTool(.{
         .name = spec.name,
         .description = spec.description,
-        .title = spec.name,
+        .title = spec.title,
         .inputSchema = schema_value,
         .outputSchema = output_schema_value,
         .schema_allocator = allocator,

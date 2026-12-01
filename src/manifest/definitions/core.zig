@@ -11,6 +11,7 @@ const fieldHint = types.fieldHint;
 
 /// Return Zig and ZLS version information.
 pub const zig_version = tool(.{
+    .title = "Zig Version",
     .description = "Return Zig and ZLS version information.",
     .input_schema = schema(&.{}),
     .read_only = true,
@@ -20,6 +21,7 @@ pub const zig_version = tool(.{
 });
 /// Run `zig env`.
 pub const zig_env = tool(.{
+    .title = "Zig Environment",
     .description = "Run `zig env`.",
     .input_schema = schema(&.{}),
     .read_only = true,
@@ -29,6 +31,7 @@ pub const zig_env = tool(.{
 });
 /// Run `zig targets`.
 pub const zig_targets = tool(.{
+    .title = "Zig Targets",
     .description = "Run `zig targets`.",
     .input_schema = schema(&.{}),
     .read_only = true,
@@ -38,6 +41,7 @@ pub const zig_targets = tool(.{
 });
 /// Run `zig build` in the workspace.
 pub const zig_build = tool(.{
+    .title = "Zig Build",
     .description = "Run `zig build` in the workspace.",
     .input_schema = schema(&.{ .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }),
     .read_only = true,
@@ -49,6 +53,7 @@ pub const zig_build = tool(.{
 });
 /// Run Zig tests.
 pub const zig_test = tool(.{
+    .title = "Zig Test",
     .description = "Run Zig tests. Uses `zig test <file>` when file is provided, otherwise `zig build test`.",
     .input_schema = schema(&.{ .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }),
     .read_only = true,
@@ -60,6 +65,7 @@ pub const zig_test = tool(.{
 });
 /// Run `zig ast-check` on a workspace Zig file.
 pub const zig_check = tool(.{
+    .title = "Zig AST Check",
     .description = "Run `zig ast-check` on a workspace Zig file.",
     .input_schema = schema(&.{ .{ "file", "string", true }, .{ "timeout_ms", "integer", false } }),
     .read_only = true,
@@ -69,6 +75,7 @@ pub const zig_check = tool(.{
 });
 /// Parse compiler output or run a focused Zig command and return grouped compile diagnostics.
 pub const zig_compile_error_index = tool(.{
+    .title = "Compile Error Index",
     .description = "Parse compiler output or run a focused Zig command and return grouped compile diagnostics.",
     .input_schema = schemaWithHints(&.{ .{ "text", "string", false }, .{ "command", "string", false }, .{ "file", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
         fieldHint("command", .{ .description = "Focused Zig command mode.", .enum_values = &.{ "check", "test", "build", "build-test", "fmt-check" } }),
@@ -82,6 +89,7 @@ pub const zig_compile_error_index = tool(.{
 });
 /// Run a focused Zig command and return parsed compiler findings plus deterministic next actions.
 pub const zig_explain_errors = tool(.{
+    .title = "Explain Compile Errors",
     .description = "Run a focused Zig command and return parsed compiler findings plus deterministic next actions.",
     .input_schema = schemaWithHints(&.{ .{ "command", "string", false }, .{ "file", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
         fieldHint("command", .{ .description = "Focused Zig command mode.", .enum_values = &.{ "check", "test", "build", "build-test", "fmt-check" } }),
@@ -95,6 +103,7 @@ pub const zig_explain_errors = tool(.{
 });
 /// Run `zig translate-c` on a workspace C header/source file.
 pub const zig_translate_c = tool(.{
+    .title = "Translate C",
     .description = "Run `zig translate-c` on a workspace C header/source file.",
     .input_schema = schema(&.{ .{ "file", "string", true }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }),
     .read_only = true,

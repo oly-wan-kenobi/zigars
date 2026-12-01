@@ -12,6 +12,7 @@ const fieldHint = types.fieldHint;
 
 /// Return a compact deterministic Zig project context pack for agent orientation.
 pub const zigars_context_pack = tool(.{
+    .title = "Context Pack",
     .description = "Return a compact deterministic Zig project context pack for agent orientation.",
     .input_schema = schemaWithHints(&.{ .{ "mode", "string", false }, .{ "token_budget", "integer", false } }, &.{
         fieldHint("mode", .{ .description = "Context-pack depth.", .default_string = "standard", .enum_values = &.{ "tiny", "standard", "deep" } }),
@@ -24,6 +25,7 @@ pub const zigars_context_pack = tool(.{
 /// (mode=route), ranked manifest capability matches (mode=match), or an
 /// ordered tool sequence with stop conditions (mode=sequence).
 pub const zigars_next_action = tool(.{
+    .title = "Next Action",
     .description = "Route a Zig development goal (task, error, or diff text) to zigars tools without executing them. mode=route (default) returns the next deterministic tool steps from goal keywords, changed_files, and last_error; mode=match ranks registered tools by manifest descriptions, groups, keywords, risk, and confidence (limit); mode=sequence returns an ordered tool sequence with execution-risk markers and a stop condition.",
     .input_schema = schemaWithHints(&.{ .{ "mode", "string", false }, .{ "goal", "string", true }, .{ "changed_files", "string", false }, .{ "last_error", "string", false }, .{ "limit", "integer", false } }, &.{
         fieldHint("mode", .{ .description = "Routing: \"route\" (default) next tool steps; \"match\" ranked tool matches; \"sequence\" ordered tool sequence with stop condition.", .default_string = "route", .enum_values = &.{ "route", "match", "sequence" } }),
@@ -39,6 +41,7 @@ pub const zigars_next_action = tool(.{
 /// aliases (topic=tools), runtime principles and core sequences
 /// (topic=runtime), or MCP surface guidance (topic=mcp).
 pub const zigars_agent_guide = tool(.{
+    .title = "Agent Guide",
     .description = "Return compact Codex/Claude/Gemini/Hermes/generic guidance for using zigars efficiently. topic=tools (default): rules, workflow hints, and tool aliases for the task; topic=runtime: principles, core tool sequences, and next tools for runtime, setup, analysis, and release work; topic=mcp: the MCP surfaces zigars supports (resources, prompts, completion, tasks, roots) with recommended startup calls and runtime notes.",
     .input_schema = schemaWithHints(&.{ .{ "topic", "string", false }, .{ "client", "string", false }, .{ "task", "string", false } }, &.{
         fieldHint("topic", .{ .description = "Guidance: \"tools\" (default) rules, workflow hints, and tool aliases; \"runtime\" principles and core tool sequences; \"mcp\" MCP surfaces, startup calls, and runtime notes.", .default_string = "tools", .enum_values = &.{ "tools", "runtime", "mcp" } }),
@@ -50,6 +53,7 @@ pub const zigars_agent_guide = tool(.{
 });
 /// Run an agent-friendly changed-file validation loop and return structured blockers.
 pub const zigars_validate_patch = tool(.{
+    .title = "Validate Patch",
     .description = "Run an agent-friendly changed-file validation loop and return structured blockers.",
     .input_schema = schemaWithHints(&.{ .{ "mode", "string", false }, .{ "changed_files", "string", false }, .{ "stop_on_failure", "boolean", false }, .{ "timeout_ms", "integer", false } }, &.{
         fieldHint("mode", .{ .description = "Validation depth.", .default_string = "standard", .enum_values = &.{ "quick", "standard", "full" } }),
@@ -63,6 +67,7 @@ pub const zigars_validate_patch = tool(.{
 });
 /// Fuse compiler/test output, primary failure data, impact hints, and suggested zigars tools.
 pub const zigars_failure_fusion = tool(.{
+    .title = "Failure Fusion",
     .description = "Fuse compiler/test output, primary failure data, impact hints, and suggested zigars tools.",
     .input_schema = schemaWithHints(&.{ .{ "text", "string", false }, .{ "command", "string", false }, .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false }, .{ "summarize", "boolean", false } }, &.{
         fieldHint("command", .{ .description = "Focused Zig command mode.", .enum_values = &.{ "check", "test", "build", "build-test", "fmt-check" } }),
@@ -77,6 +82,7 @@ pub const zigars_failure_fusion = tool(.{
 });
 /// Analyze the impact or risk of changed files, symbols, or diff text.
 pub const zigars_impact = tool(.{
+    .title = "Change Impact",
     .description = "Analyze what a change affects. mode=semantic (default) maps files, symbols, or diff text through the parser-backed semantic index to touched files, importers, declarations, tests, public API, and recommended checks; mode=heuristic is a fast text and import scan of files and symbols; mode=risk ranks the change with import/reference centrality, public API hints, test proximity, and exposed scoring weights.",
     .input_schema = schemaWithHints(&.{ .{ "mode", "string", false }, .{ "files", "string", false }, .{ "symbols", "string", false }, .{ "diff", "string", false }, .{ "limit", "integer", false } }, &.{
         fieldHint("mode", .{ .description = "Analysis: \"semantic\" (default) parser-backed impact; \"heuristic\" text and import scan (files and symbols only); \"risk\" static risk ranking with scoring weights.", .default_string = "semantic", .enum_values = &.{ "semantic", "heuristic", "risk" } }),
@@ -93,6 +99,7 @@ pub const zigars_impact = tool(.{
 /// Generate (and with apply=true write) the validated project profile v2 at
 /// `.zigars/profile.json`, or read a profile file with validation (mode=read).
 pub const zigars_project_profile = tool(.{
+    .title = "Project Profile",
     .description = "Manage the workspace project profile v2 at .zigars/profile.json. mode=generate (default) previews a deterministic profile generated from the workspace (or from content) with validation findings and preimage identity, and writes it only with apply=true and a valid profile; mode=read reads a profile file (path, default .zigars/profile.json) with validation and preimage identity.",
     .input_schema = schemaWithHints(&.{ .{ "mode", "string", false }, .{ "apply", "boolean", false }, .{ "content", "string", false }, .{ "path", "string", false } }, &.{
         fieldHint("mode", .{ .description = "Action: \"generate\" (default) preview or write the profile; \"read\" read an existing profile file.", .default_string = "generate", .enum_values = &.{ "generate", "read" } }),
@@ -107,6 +114,7 @@ pub const zigars_project_profile = tool(.{
 });
 /// Validate proposed patch/file paths against zigars workspace and generated-path safety rules.
 pub const zigars_patch_guard = tool(.{
+    .title = "Patch Guard",
     .description = "Validate proposed patch/file paths against zigars workspace and generated-path safety rules.",
     .input_schema = schema(&.{ .{ "files", "string", false }, .{ "patch", "string", false } }),
     .read_only = true,

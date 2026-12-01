@@ -22,6 +22,7 @@ const mode_hint = fieldHint("mode", .{ .description = "Validation depth.", .defa
 
 /// Create a patch-session identity with current file preimages, generated-file policy, and next action guidance.
 pub const zigars_patch_session_create = tool(.{
+    .title = "Create Patch Session",
     .description = "Create a patch-session identity with current file preimages, generated-file policy, and next action guidance.",
     .input_schema = schema(&.{ .{ "goal", "string", false }, .{ "files", "string", false }, .{ "patch", "string", false }, .{ "edits", "string", false } }),
     .read_only = true,
@@ -31,6 +32,7 @@ pub const zigars_patch_session_create = tool(.{
 
 /// Preview a multi-file replacement patch session with preimage hashes, generated-file policy, and unified diffs.
 pub const zigars_patch_session_preview = tool(.{
+    .title = "Preview Patch Session",
     .description = "Preview a multi-file replacement patch session with preimage hashes, generated-file policy, and unified diffs.",
     .input_schema = schema(&.{ .{ "goal", "string", false }, .{ "session_id", "string", false }, .{ "edits", "string", true } }),
     .output_schema = outputSchema(.patch_session),
@@ -41,6 +43,7 @@ pub const zigars_patch_session_preview = tool(.{
 
 /// Apply a previewed multi-file patch session only when expected preimages still match.
 pub const zigars_patch_session_apply = tool(.{
+    .title = "Apply Patch Session",
     .description = "Apply a previewed multi-file patch session only when expected preimages still match.",
     .input_schema = schemaWithHints(&.{ .{ "goal", "string", false }, .{ "session_id", "string", false }, .{ "edits", "string", true }, .{ "expected_preimages", "string", false }, .{ "apply", "boolean", false } }, &.{apply_hint}),
     .read_only = false,
@@ -53,6 +56,7 @@ pub const zigars_patch_session_apply = tool(.{
 
 /// Run validation for a patch session or supplied changed files and return explicit skipped/failed phases.
 pub const zigars_patch_session_validate = tool(.{
+    .title = "Validate Patch Session",
     .description = "Run validation for a patch session or supplied changed files and return explicit skipped/failed phases.",
     .input_schema = schemaWithHints(&.{ .{ "session_id", "string", false }, .{ "changed_files", "string", false }, .{ "diff", "string", false }, .{ "edits", "string", false }, .{ "goal", "string", false }, .{ "mode", "string", false }, .{ "include_semantic", "boolean", false }, .{ "stop_on_failure", "boolean", false }, .{ "apply", "boolean", false }, .{ "output", "string", false }, .{ "timeout_ms", "integer", false } }, &.{ mode_hint, apply_hint }),
     .read_only = false,
@@ -65,6 +69,7 @@ pub const zigars_patch_session_validate = tool(.{
 
 /// Preview or revert only files from a recorded zigars patch session whose current hashes still match the session output.
 pub const zigars_patch_session_revert = tool(.{
+    .title = "Revert Patch Session",
     .description = "Preview or revert only files from a recorded zigars patch session whose current hashes still match the session output.",
     .input_schema = schemaWithHints(&.{ .{ "session_id", "string", true }, .{ "history", "string", false }, .{ "history_path", "string", false }, .{ "apply", "boolean", false } }, &.{apply_hint}),
     .read_only = false,
@@ -103,6 +108,7 @@ pub const zigars_generated_route = tool(.{
 
 /// Preview or apply a heuristic top-level declaration move between Zig files with per-file diffs.
 pub const zig_move_decl = tool(.{
+    .title = "Move Declaration",
     .description = "Preview or apply a heuristic top-level declaration move between Zig files with per-file diffs.",
     .input_schema = schemaWithHints(&.{ .{ "source_file", "string", true }, .{ "target_file", "string", true }, .{ "name", "string", true }, .{ "apply", "boolean", false } }, &.{apply_hint}),
     .read_only = false,
@@ -115,6 +121,7 @@ pub const zig_move_decl = tool(.{
 
 /// Preview or apply a text-range declaration extraction from one Zig file to another.
 pub const zig_extract_decl = tool(.{
+    .title = "Extract Declaration",
     .description = "Preview or apply a text-range declaration extraction from one Zig file to another.",
     .input_schema = schemaWithHints(&.{ .{ "file", "string", true }, .{ "target_file", "string", true }, .{ "start_line", "integer", true }, .{ "end_line", "integer", true }, .{ "apply", "boolean", false } }, &.{apply_hint}),
     .read_only = false,
@@ -127,6 +134,7 @@ pub const zig_extract_decl = tool(.{
 
 /// Preview or apply exact @import path replacements across one or more Zig files.
 pub const zig_update_imports = tool(.{
+    .title = "Update Imports",
     .description = "Preview or apply exact @import path replacements across one or more Zig files.",
     .input_schema = schemaWithHints(&.{ .{ "file", "string", false }, .{ "files", "string", false }, .{ "old_import", "string", true }, .{ "new_import", "string", true }, .{ "apply", "boolean", false } }, &.{apply_hint}),
     .read_only = false,
@@ -138,6 +146,7 @@ pub const zig_update_imports = tool(.{
 
 /// Preview or apply sorting and deduplication for top-level Zig @import declarations.
 pub const zig_organize_imports = tool(.{
+    .title = "Organize Imports",
     .description = "Preview or apply sorting and deduplication for top-level Zig @import declarations.",
     .input_schema = schemaWithHints(&.{ .{ "file", "string", true }, .{ "apply", "boolean", false } }, &.{apply_hint}),
     .read_only = false,

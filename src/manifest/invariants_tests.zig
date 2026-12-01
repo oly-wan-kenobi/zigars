@@ -309,3 +309,20 @@ test "retired tool ids stay unregistered and point at registered replacements" {
     try std.testing.expect(manifest.migrations.find("zig_pkg_search") != null);
     try std.testing.expect(manifest.migrations.find("zig_build") == null);
 }
+
+test "every tool has a unique display title that differs from its id" {
+    for (manifest.entries, 0..) |entry, index| {
+        const title = entry.meta.title;
+        errdefer std.debug.print("{s} has title \"{s}\"\n", .{ entry.name, title });
+        try std.testing.expect(title.len > 0);
+        try std.testing.expect(!std.mem.eql(u8, title, entry.name));
+        for (manifest.entries[0..index]) |previous| {
+            try std.testing.expect(!std.mem.eql(u8, previous.meta.title, title));
+        }
+    }
+    // Core-profile tools carry hand-written titles; the rest are generated.
+    try std.testing.expectEqualStrings("Go to Definition", manifest.entryFor(.zig_definition).meta.title);
+    try std.testing.expectEqualStrings("Zig Build Graph", manifest.entryFor(.zig_build_graph).meta.title);
+    try std.testing.expectEqualStrings("Zig I/O Migration Scan", comptime types.generatedTitle("zig_io_migration_scan"));
+    try std.testing.expectEqualStrings("Zig SBOM", comptime types.generatedTitle("zig_sbom"));
+}

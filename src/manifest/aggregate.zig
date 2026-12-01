@@ -28,6 +28,8 @@ pub const ToolId = buildToolId();
 pub const ToolMeta = struct {
     id: ToolId,
     name: []const u8,
+    /// Human-readable display name (`types.titleOf`), never equal to `name`.
+    title: []const u8,
     description: []const u8,
     input_schema: types.tooling.SchemaSpec,
     output_schema: ?types.tooling.OutputSchemaSpec,
@@ -64,7 +66,7 @@ fn buildEntries() [definition_count]ToolEntry {
     // validateDefinition scans each apply-gated schema for an `apply` boolean
     // via comptime string compares; raise the eval branch budget so the
     // cumulative comptime work across every definition stays in bounds.
-    @setEvalBranchQuota(100_000);
+    @setEvalBranchQuota(1_000_000);
     var result: [definition_count]ToolEntry = undefined;
     comptime var index: usize = 0;
     inline for (definition_groups) |group| {
@@ -78,6 +80,7 @@ fn buildEntries() [definition_count]ToolEntry {
             const meta = ToolMeta{
                 .id = id,
                 .name = decl_name,
+                .title = comptime types.titleOf(decl_name, definition),
                 .description = definition.description,
                 // Long-running tools advertise their default timeout in the schema.
                 .input_schema = comptime types.tooling.withTimeoutClass(definition.input_schema, timeout_class),
@@ -184,6 +187,8 @@ fn validateDefinition(comptime name: []const u8, comptime definition: types.Tool
     }
     validateInputFields(name, definition.input_schema);
     validateAnnotationInputs(name, definition);
+    const title = types.titleOf(name, definition);
+    if (title.len == 0 or std.mem.eql(u8, title, name)) @compileError(name ++ ": the display title must differ from the tool id");
     const needs_static_tier = definition.group == .static_analysis or definition.group == .zwanzig;
     if (needs_static_tier and definition.static_analysis_tier == null) {
         @compileError(name ++ ": static-analysis tools must declare a capability tier");

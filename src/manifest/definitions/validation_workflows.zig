@@ -28,6 +28,7 @@ const validation_command_hint = fieldHint("command", .{ .description = "Bounded 
 
 /// Plan risk-aware validation phases from changed files, diff text, goal, mode, and semantic impact needs without mutating the environment.
 pub const zigars_validation_plan = tool(.{
+    .title = "Validation Plan",
     .description = "Plan risk-aware validation phases from changed files, diff text, goal, mode, and semantic impact needs without mutating the environment.",
     .input_schema = schemaWithHints(&.{ .{ "changed_files", "string", false }, .{ "diff", "string", false }, .{ "goal", "string", false }, .{ "mode", "string", false }, .{ "include_semantic", "boolean", false } }, &.{mode_hint}),
     .read_only = true,
@@ -37,6 +38,7 @@ pub const zigars_validation_plan = tool(.{
 
 /// Execute a validation plan's allow-listed Zig command phases and return phase results, events, skipped reasons, history preview, and next action.
 pub const zigars_validation_run = tool(.{
+    .title = "Run Validation",
     .description = "Execute a validation plan's allow-listed Zig command phases and return phase results, events, skipped reasons, history preview, and next action.",
     .input_schema = schemaWithHints(&.{ .{ "changed_files", "string", false }, .{ "diff", "string", false }, .{ "goal", "string", false }, .{ "mode", "string", false }, .{ "include_semantic", "boolean", false }, .{ "stop_on_failure", "boolean", false }, .{ "apply", "boolean", false }, .{ "output", "string", false }, .{ "timeout_ms", "integer", false } }, &.{mode_hint}),
     .read_only = false,
@@ -49,6 +51,7 @@ pub const zigars_validation_run = tool(.{
 
 /// Parse captured Zig build output or run a bounded Zig build command and return structured build/test/diagnostic event records.
 pub const zig_build_events = tool(.{
+    .title = "Build Events",
     .description = "Parse captured Zig build output or run a bounded Zig build command and return structured build/test/diagnostic event records.",
     .input_schema = schemaWithHints(&.{ .{ "text", "string", false }, .{ "command", "string", false }, .{ "file", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{validation_command_hint}),
     .read_only = false,
@@ -61,6 +64,7 @@ pub const zig_build_events = tool(.{
 
 /// Parse captured Zig test output or run a bounded Zig test command and return structured test, failure, diagnostic, and timing records.
 pub const zig_test_events = tool(.{
+    .title = "Test Events",
     .description = "Parse captured Zig test output or run a bounded Zig test command and return structured test, failure, diagnostic, and timing records.",
     .input_schema = schemaWithHints(&.{ .{ "text", "string", false }, .{ "command", "string", false }, .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{validation_command_hint}),
     .read_only = false,
@@ -73,6 +77,7 @@ pub const zig_test_events = tool(.{
 
 /// Extract best-effort test timing records from captured Zig test output.
 pub const zig_test_timing = tool(.{
+    .title = "Test Timing",
     .description = "Extract best-effort test timing records from captured Zig test output.",
     .input_schema = schema(&.{.{ "text", "string", true }}),
     .read_only = true,
@@ -84,6 +89,7 @@ pub const zig_test_timing = tool(.{
 /// and summarize them as one of three views: runs, recurring failures, or
 /// flake candidates.
 pub const zigars_validation_history = tool(.{
+    .title = "Validation History",
     .description = "Read retained validation history records (history text or the workspace JSONL file) and summarize them. view=runs (default): last run, last good run, runs, and a failure summary; view=failures: recurring failure fingerprints grouped for triage; view=flakes: recurring test/failure fingerprints as flake candidates with explicit confidence limits.",
     .input_schema = schemaWithHints(&.{ .{ "view", "string", false }, .{ "history", "string", false }, .{ "path", "string", false }, .{ "limit", "integer", false } }, &.{
         fieldHint("view", .{ .description = "Summary: \"runs\" (default) last/last-good runs and failure summary; \"failures\" recurring failure groups; \"flakes\" recurrence-based flake candidates with confidence.", .default_string = "runs", .enum_values = &.{ "runs", "failures", "flakes" } }),
@@ -97,6 +103,7 @@ pub const zigars_validation_history = tool(.{
 /// workspace metadata, and recommended next action; handoff=true wraps the
 /// snapshot in a portable handoff pack with recommended next workflow steps.
 pub const zigars_session_snapshot = tool(.{
+    .title = "Session Snapshot",
     .description = "Capture current goal, changed files, validation status, profile state, workspace metadata, and recommended next action. handoff=true wraps the snapshot in a portable handoff pack with recommended next zigars workflow steps and limitations.",
     .input_schema = schemaWithHints(&.{ .{ "goal", "string", false }, .{ "changed_files", "string", false }, .{ "diff", "string", false }, .{ "validation", "string", false }, .{ "last_error", "string", false }, .{ "handoff", "boolean", false } }, &.{
         fieldHint("handoff", .{ .description = "Return a portable handoff pack: the snapshot under `snapshot` plus recommended next steps.", .default_bool = false }),
@@ -108,6 +115,7 @@ pub const zigars_session_snapshot = tool(.{
 
 /// Preview or append a workspace-local structured decision record for project memory under an explicit apply gate.
 pub const zigars_decision_record = tool(.{
+    .title = "Record Decision",
     .description = "Preview or append a workspace-local structured decision record for project memory under an explicit apply gate.",
     .input_schema = schema(&.{ .{ "title", "string", true }, .{ "decision", "string", true }, .{ "rationale", "string", false }, .{ "category", "string", false }, .{ "path", "string", false }, .{ "apply", "boolean", false } }),
     .read_only = false,
@@ -121,6 +129,7 @@ pub const zigars_decision_record = tool(.{
 /// Read workspace-local structured project notes with optional query/category
 /// filtering, plus (by default) the built-in zigars project policies.
 pub const zigars_project_memory = tool(.{
+    .title = "Project Memory",
     .description = "Read workspace-local structured project notes (decision records) with optional query/category filtering, plus built-in zigars project policies such as generated-path, validation, and apply-gate rules. include_builtins=false returns the notes only.",
     .input_schema = schemaWithHints(&.{ .{ "content", "string", false }, .{ "path", "string", false }, .{ "query", "string", false }, .{ "category", "string", false }, .{ "limit", "integer", false }, .{ "include_builtins", "boolean", false } }, &.{
         fieldHint("include_builtins", .{ .description = "Also return the built-in zigars project policies under built_in_project_policies.", .default_bool = true }),

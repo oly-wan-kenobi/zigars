@@ -154,6 +154,7 @@ pub const zig_api_docs_diff = tool(.{
 
 /// Build an in-memory local docs index summary with source provenance, completeness, and query guidance.
 pub const zig_docs_index_build = tool(.{
+    .title = "Build Docs Index",
     .description = "Build an in-memory local docs index summary with source provenance, completeness, and query guidance.",
     .input_schema = schemaWithHints(&.{ .{ "scope", "string", false }, .{ "limit", "integer", false } }, &.{docs_scope_hint}),
     .read_only = true,
@@ -163,6 +164,7 @@ pub const zig_docs_index_build = tool(.{
 
 /// Query the local docs index across workspace docs, README, source comments, stdlib, and language-reference evidence.
 pub const zig_docs_query = tool(.{
+    .title = "Query Docs",
     .description = "Query workspace README, docs files, and source comments (scope workspace, docs, src, or all), plus optional inline autodoc text, with provenance and confidence fields. For stdlib or language-reference lookups use zig_std_item or zig_lang_ref_search.",
     .input_schema = schemaWithHints(&.{ .{ "query", "string", true }, .{ "scope", "string", false }, .{ "autodoc", "string", false }, .{ "limit", "integer", false } }, &.{docs_scope_hint}),
     .read_only = true,
@@ -172,6 +174,7 @@ pub const zig_docs_query = tool(.{
 
 /// Ingest a project autodoc artifact or inline JSON/text into searchable project-doc evidence.
 pub const zig_autodoc_ingest = tool(.{
+    .title = "Ingest Autodoc",
     .description = "Ingest a project autodoc artifact or inline JSON/text into searchable project-doc evidence.",
     .input_schema = schema(&.{ .{ "path", "string", false }, .{ "content", "string", false }, .{ "limit", "integer", false } }),
     .read_only = true,
@@ -181,6 +184,7 @@ pub const zig_autodoc_ingest = tool(.{
 
 /// Parse Zig examples from a docs file or inline docs content and report snippet syntax status without executing project code.
 pub const zig_doc_example_check = tool(.{
+    .title = "Check Doc Examples",
     .description = "Parse Zig examples from a docs file or inline docs content and report snippet syntax status without executing project code.",
     .input_schema = schema(&.{ .{ "path", "string", false }, .{ "content", "string", false }, .{ "limit", "integer", false } }),
     .read_only = true,
@@ -190,6 +194,7 @@ pub const zig_doc_example_check = tool(.{
 
 /// Parse one Zig snippet and return syntax status, diagnostics count, confidence, and validation guidance.
 pub const zig_snippet_check = tool(.{
+    .title = "Check Zig Snippet",
     .description = "Parse one Zig snippet and return syntax status, diagnostics count, confidence, and validation guidance.",
     .input_schema = schema(&.{.{ "content", "string", true }}),
     .read_only = true,
@@ -199,6 +204,7 @@ pub const zig_snippet_check = tool(.{
 
 /// Extract README shell commands and classify Zig command examples without executing them.
 pub const zig_readme_command_check = tool(.{
+    .title = "Check README Commands",
     .description = "Extract README shell commands and classify Zig command examples without executing them.",
     .input_schema = schema(&.{ .{ "path", "string", false }, .{ "content", "string", false }, .{ "limit", "integer", false } }),
     .read_only = true,
