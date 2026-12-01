@@ -219,9 +219,9 @@ test "removed and inapplicable arguments are rejected as unknown" {
     try std.testing.expect(try unknownArgRejected("zig_libfuzzer_run", "afl_path", .{ .string = "afl-fuzz" }));
     // zig_build_events has no test filter (a build is not test-filtered).
     try std.testing.expect(try unknownArgRejected("zig_build_events", "filter", .{ .string = "MyTest" }));
-    // zig_rename / zig_code_action_apply are preview-only and never advertised apply.
+    // zig_rename / zig_code_action_preview are preview-only and never advertised apply.
     try std.testing.expect(try unknownArgRejected("zig_rename", "apply", .{ .bool = true }));
-    try std.testing.expect(try unknownArgRejected("zig_code_action_apply", "apply", .{ .bool = true }));
+    try std.testing.expect(try unknownArgRejected("zig_code_action_preview", "apply", .{ .bool = true }));
 }
 
 test "rejects integer arguments above schema maximum" {

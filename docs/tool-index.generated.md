@@ -28,7 +28,7 @@ Keywords: `zig`, `build`, `test`, `check`, `ast-check`, `compiler diagnostics`, 
 
 ### formatting_and_edits
 
-Tools: `zig_format`, `zig_format_check`, `zig_patch_preview`, `zig_rename`, `zig_code_actions`, `zig_code_action_apply`, `zigars_patch_session_preview`, `zigars_patch_session_apply`, `zigars_patch_session_revert`, `zig_move_decl`, `zig_extract_decl`, `zig_update_imports`, `zig_organize_imports`
+Tools: `zig_format`, `zig_format_check`, `zig_patch_preview`, `zig_rename`, `zig_code_actions`, `zig_code_action_preview`, `zigars_patch_session_preview`, `zigars_patch_session_apply`, `zigars_patch_session_revert`, `zig_move_decl`, `zig_extract_decl`, `zig_update_imports`, `zig_organize_imports`
 
 Keywords: `fmt`, `formatter`, `formatting`, `zig fmt`, `patch preview`, `patch session`, `transactional edit`, `rollback`, `unified diff`, `rename`, `refactor`, `move declaration`, `extract declaration`, `imports`, `code action`, `apply=true`, `zlint fix`
 
@@ -241,7 +241,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_ci_failure_map`: optional `path: string`, `content: string`, `format: string`, `limit: integer`
 - `zig_ci_ingest`: optional `path: string`, `content: string`, `format: string`, `limit: integer`
 - `zig_ci_repro_plan`: optional `path: string`, `content: string`, `format: string`, `changed_files: string`, `limit: integer`
-- `zig_code_action_apply`: required `file: string`, `start_line: integer`, `start_char: integer`, `end_line: integer`, `end_char: integer`, `action_index: integer`; optional `content: string`
+- `zig_code_action_preview`: required `file: string`, `start_line: integer`, `start_char: integer`, `end_line: integer`, `end_char: integer`, `action_index: integer`; optional `content: string`
 - `zig_code_actions`: required `file: string`, `start_line: integer`, `start_char: integer`, `end_line: integer`, `end_char: integer`; optional `content: string`
 - `zig_code_index_export`: optional `output: string`, `apply: boolean`, `limit: integer`, `refresh: boolean`
 - `zig_command_plan`: required `tool: string`; optional `file: string`, `path: string`, `args: string`, `timeout_ms: integer`
@@ -509,7 +509,7 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_ci_failure_map`: `pure_analysis` read-only analysis
 - `zig_ci_ingest`: `pure_analysis` read-only analysis
 - `zig_ci_repro_plan`: `pure_analysis` read-only analysis
-- `zig_code_action_apply`: `zls_request` `textDocument/codeAction`
+- `zig_code_action_preview`: `zls_request` `textDocument/codeAction`
 - `zig_code_actions`: `zls_request` `textDocument/codeAction`
 - `zig_code_index_export`: `workspace_artifact` explicit workspace artifact
 - `zig_command_plan`: `pure_analysis` read-only analysis

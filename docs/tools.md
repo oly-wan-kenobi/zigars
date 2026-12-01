@@ -446,7 +446,8 @@ Refactor helpers are intentionally conservative and diff-first.
 `zig_extract_decl` extracts an explicit line range to another file. Each writes
 only with `apply=true` and returns limitations plus validation guidance.
 Batched code actions are not offered: inspect actions with `zig_code_actions`
-and apply them one at a time with `zig_code_action_apply`.
+and preview them one at a time with `zig_code_action_preview`, which returns
+the selected action's edits without writing source.
 
 ## CI, Release, And API Evidence
 
@@ -763,10 +764,11 @@ Source-mutating tools are preview-first and require `apply=true` to write:
 - `zig_extract_decl`
 - `zig_update_imports`
 - `zig_organize_imports`
-- `zig_rename`
-- `zig_code_action_apply`
 - `zig_zlint_fix`
 - `zigars_project_profile`
+
+`zig_rename` and `zig_code_action_preview` return ZLS workspace edits as
+previews and never write source.
 
 Generated output tools such as `zig_code_index_export`, `zig_scip_export`,
 `zig_lint_baseline`, `zig_api_baseline_init`, `zig_sbom`,

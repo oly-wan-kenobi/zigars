@@ -21,7 +21,7 @@ pub const Migration = struct {
 
 /// Every retired tool id, in docs/tool-migration.md order.
 pub const retired_tools = [_]Migration{
-    .{ .old = "zig_code_action_batch", .replacement = null, .note = "Removed: it never applied edits. Inspect actions with zig_code_actions and apply them one at a time with zig_code_action_apply." },
+    .{ .old = "zig_code_action_batch", .replacement = null, .note = "Removed: it never applied edits. Inspect actions with zig_code_actions and preview them one at a time with zig_code_action_preview." },
     .{ .old = "zig_pkg_search", .replacement = null, .note = "Removed: zigars never queries package registries. Preview a known dependency URL with zig_deps_add (no apply)." },
     .{ .old = "zig_pkg_info", .replacement = null, .note = "Removed: zigars never queries package registries. Preview a known dependency URL with zig_deps_add (no apply)." },
     .{ .old = "zig_pkg_versions", .replacement = null, .note = "Removed: zigars never queries package registries. Preview a known dependency URL with zig_deps_add (no apply)." },
@@ -46,6 +46,7 @@ pub const retired_tools = [_]Migration{
     .{ .old = "zig_api_diff_baseline", .replacement = "zig_api_check", .replacement_args = "{\"mode\":\"baseline\"}", .note = "Merged: it was zig_api_check under another name; mode=baseline is the default." },
     .{ .old = "zig_workspace_symbol_cache", .replacement = "zig_semantic_index_build", .replacement_args = "{\"engine\":\"heuristic\"}", .note = "Merged: zig_semantic_index_build with engine=heuristic returns the line-scan declaration/import index; query still filters it." },
     .{ .old = "zig_diagnostics_all", .replacement = "zig_diagnostics", .note = "Merged: it was zig_diagnostics under another name (the same ZLS pull diagnostics with the ast-check fallback)." },
+    .{ .old = "zig_code_action_apply", .replacement = "zig_code_action_preview", .note = "Renamed: it only ever previewed the selected ZLS code action and never wrote source." },
 };
 
 /// Returns the migration record for a retired tool id, or null when `name`

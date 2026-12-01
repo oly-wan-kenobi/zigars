@@ -129,18 +129,18 @@ pub fn zigCodeActions(allocator: std.mem.Allocator, context: app_context.Context
     return rangeTool(allocator, context, args, "zig_code_actions");
 }
 
-/// Handles MCP `zig_code_action_apply` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigCodeActionApply(allocator: std.mem.Allocator, context: app_context.Context, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
+/// Handles MCP `zig_code_action_preview` requests by delegating to app logic and shaping owned results/errors.
+pub fn zigCodeActionPreview(allocator: std.mem.Allocator, context: app_context.Context, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
     // This tool is preview-only and does not register an `apply` argument, so it
     // never writes source. Central validation rejects an `apply` argument before
     // the handler runs, so no apply-gate guard is needed here.
-    const file = argString(args, "file") orelse return mcp_errors.missingArgument(allocator, "zig_code_action_apply", "file", "string");
-    const start_line = argIntRequired(args, "start_line") orelse return mcp_errors.missingArgument(allocator, "zig_code_action_apply", "start_line", "integer");
-    const start_char = argIntRequired(args, "start_char") orelse return mcp_errors.missingArgument(allocator, "zig_code_action_apply", "start_char", "integer");
-    const end_line = argIntRequired(args, "end_line") orelse return mcp_errors.missingArgument(allocator, "zig_code_action_apply", "end_line", "integer");
-    const end_char = argIntRequired(args, "end_char") orelse return mcp_errors.missingArgument(allocator, "zig_code_action_apply", "end_char", "integer");
-    const action_index = argIntRequired(args, "action_index") orelse return mcp_errors.missingArgument(allocator, "zig_code_action_apply", "action_index", "integer");
-    const zls_ctx = context.zls() catch |err| return contextError(allocator, "zig_code_action_apply", "zls_context", err);
+    const file = argString(args, "file") orelse return mcp_errors.missingArgument(allocator, "zig_code_action_preview", "file", "string");
+    const start_line = argIntRequired(args, "start_line") orelse return mcp_errors.missingArgument(allocator, "zig_code_action_preview", "start_line", "integer");
+    const start_char = argIntRequired(args, "start_char") orelse return mcp_errors.missingArgument(allocator, "zig_code_action_preview", "start_char", "integer");
+    const end_line = argIntRequired(args, "end_line") orelse return mcp_errors.missingArgument(allocator, "zig_code_action_preview", "end_line", "integer");
+    const end_char = argIntRequired(args, "end_char") orelse return mcp_errors.missingArgument(allocator, "zig_code_action_preview", "end_char", "integer");
+    const action_index = argIntRequired(args, "action_index") orelse return mcp_errors.missingArgument(allocator, "zig_code_action_preview", "action_index", "integer");
+    const zls_ctx = context.zls() catch |err| return contextError(allocator, "zig_code_action_preview", "zls_context", err);
     var outcome = code_intel.codeActionSelection(allocator, zls_ctx, .{
         .file = file,
         .content = argString(args, "content"),
@@ -153,7 +153,7 @@ pub fn zigCodeActionApply(allocator: std.mem.Allocator, context: app_context.Con
     defer outcome.deinit(allocator);
     return switch (outcome) {
         .ok => |response| lspStructuredTool(allocator, response.method, response.payload),
-        .err => |failure| zlsFailureResult(allocator, context, "zig_code_action_apply", "textDocument/codeAction", file, failure),
+        .err => |failure| zlsFailureResult(allocator, context, "zig_code_action_preview", "textDocument/codeAction", file, failure),
     };
 }
 
@@ -628,7 +628,7 @@ test "zls MCP adapter exercises document workspace and position wrappers" {
     try expectCapability(&gateway, "codeActionProvider", false);
     const code_action_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"file\":\"src/main.zig\",\"start_line\":1,\"start_char\":0,\"end_line\":1,\"end_char\":4,\"action_index\":0}", .{});
     defer code_action_args.deinit();
-    const code_actions = try zigCodeActionApply(allocator, context, code_action_args.value);
+    const code_actions = try zigCodeActionPreview(allocator, context, code_action_args.value);
     defer mcp_result.deinitToolResult(allocator, code_actions);
     try std.testing.expect(!code_actions.structuredContent.?.object.get("ok").?.bool);
 

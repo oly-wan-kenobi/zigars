@@ -572,7 +572,7 @@ optional-backend support is claimed only from a release evidence artifact.
   `zig_hover`, `zig_definition`, `zig_references`, `zig_completion`,
   `zig_signature_help`, `zig_document_symbols`, `zig_workspace_symbols`
 - ZLS edits/session: `zig_rename`, `zig_code_actions`,
-  `zig_code_action_apply`, `zig_document_open`, `zig_document_change`,
+  `zig_code_action_preview`, `zig_document_open`, `zig_document_change`,
   `zig_document_close`, `zig_document_status`
 - Docs: `zig_builtin_list`, `zig_builtin_doc`, `zig_builtin_list_json`,
   `zig_std_search`, `zig_std_search_json`, `zig_std_item`,

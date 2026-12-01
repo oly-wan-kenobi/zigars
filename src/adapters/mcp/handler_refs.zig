@@ -135,7 +135,7 @@ pub fn handlerFor(id: manifest.ToolId) HandlerRef {
         .zig_patch_preview => .{ .module = .edit_zls, .name = "zigPatchPreview" },
         .zig_rename => .{ .module = .edit_zls, .name = "zigRename" },
         .zig_code_actions => .{ .module = .edit_zls, .name = "zigCodeActions" },
-        .zig_code_action_apply => .{ .module = .edit_zls, .name = "zigCodeActionApply" },
+        .zig_code_action_preview => .{ .module = .edit_zls, .name = "zigCodeActionPreview" },
         .zigars_artifact_index => .{ .module = .artifacts, .name = "zigarsArtifactIndex" },
         .zigars_artifact_read => .{ .module = .artifacts, .name = "zigarsArtifactRead" },
         .zigars_session_view => .{ .module = .artifacts, .name = "zigarsSessionView" },

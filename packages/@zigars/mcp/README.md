@@ -99,7 +99,7 @@ sampling is unavailable.
 | Core Zig | `zig_version`, `zig_env`, `zig_targets`, `zig_build`, `zig_test`, `zig_check`, `zig_translate_c` |
 | Formatting and transactional edits | `zig_format`, `zig_format_check`, `zig_patch_preview`, `zigars_patch_session_preview`, `zigars_patch_session_apply` |
 | ZLS code intelligence | `zig_diagnostics`, `zig_hover`, `zig_definition`, `zig_references`, `zig_completion`, `zig_signature_help` |
-| ZLS edits and document state | `zig_rename`, `zig_code_actions`, `zig_code_action_apply`, `zig_document_open`, `zig_document_change`, `zig_document_close` |
+| ZLS edits and document state | `zig_rename`, `zig_code_actions`, `zig_code_action_preview`, `zig_document_open`, `zig_document_change`, `zig_document_close` |
 | Docs | `zig_builtin_list`, `zig_builtin_doc`, `zig_std_search`, `zig_std_item`, `zig_lang_ref_search` |
 | Static analysis | `zig_imports`, `zig_decl_summary`, `zig_error_sets`, `zig_test_discover` |
 | Semantic index | `zig_semantic_index_build`, `zig_semantic_index_status`, `zig_semantic_query`, `zig_semantic_refs`, `zig_scip_export` |

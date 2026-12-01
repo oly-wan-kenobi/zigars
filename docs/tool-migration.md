@@ -40,7 +40,7 @@ arguments.
 
 | Old tool and arguments | Replacement call | Notes |
 | --- | --- | --- |
-| `zig_code_action_batch` `{}` | none (removed) | It always reported an unavailable or unsupported state and never applied edits. Inspect actions with `zig_code_actions` and apply them one at a time with `zig_code_action_apply`. |
+| `zig_code_action_batch` `{}` | none (removed) | It always reported an unavailable or unsupported state and never applied edits. Inspect actions with `zig_code_actions` and preview them one at a time with `zig_code_action_preview`. |
 | `zig_pkg_search` `{query, url, provider, offline, limit}` | none (removed) | zigars never contacted a package registry: the `zigistry` provider always answered `unavailable`, and the `direct` provider only echoed the URL it was given. Take candidate URLs from the project and preview them with `zig_deps_add` (no `apply`). |
 | `zig_pkg_info` `{name, url, query, provider, offline}` | none (removed) | Same as `zig_pkg_search`. |
 | `zig_pkg_versions` `{name, url, query, provider, offline}` | none (removed) | Same as `zig_pkg_search`; the only "version" it returned was the `?ref=` or `#fragment` of the URL you passed. |
@@ -65,6 +65,7 @@ arguments.
 | `zig_api_diff_baseline` `{file, content, baseline, baseline_path, limit}` | `zig_api_check` `{file, content, baseline, baseline_path, limit}` (`mode` defaults to `baseline`) | It ran the same comparison as `zig_api_check`; only the result `kind` differed. Results now carry `mode: "baseline"`. |
 | `zig_workspace_symbol_cache` `{refresh, query, limit}` | `zig_semantic_index_build` `{"engine":"heuristic", query, limit}` | Same line-scan payload (`files`, `cache`, `matches`), now with `kind: "zig_semantic_index_build"` and `engine: "heuristic"`. The old `refresh` argument was never read; the heuristic scan always reads current files. |
 | `zig_diagnostics_all` `{file, content}` | `zig_diagnostics` `{file, content}` | It called the `zig_diagnostics` handler under another name: the same ZLS pull diagnostics with the `zig ast-check` fallback. |
+| `zig_code_action_apply` `{file, content, start_line, start_char, end_line, end_char, action_index}` | `zig_code_action_preview` `{file, content, start_line, start_char, end_line, end_char, action_index}` | Renamed only. It always returned the selected ZLS code action as a preview and never wrote source; the new name says so. |
 
 ## Surviving tools with changed behavior
 

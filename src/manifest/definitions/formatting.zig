@@ -54,8 +54,8 @@ pub const zig_code_actions = tool(.{
     .risk = .{ .mutates_lsp_state = true, .executes_backend = true },
     .plan = .{ .zls_request = .{ .method = "textDocument/codeAction", .requires_document_sync = true, .required_capability = "codeActionProvider" } },
 });
-/// Preview one ZLS code action by index; despite "apply" in the name, does not write source files.
-pub const zig_code_action_apply = tool(.{
+/// Preview one ZLS code action by index; never writes source files.
+pub const zig_code_action_preview = tool(.{
     .description = "Preview one ZLS code action by index. Does not write source files.",
     .input_schema = schema(&.{ .{ "file", "string", true }, .{ "content", "string", false }, .{ "start_line", "integer", true }, .{ "start_char", "integer", true }, .{ "end_line", "integer", true }, .{ "end_char", "integer", true }, .{ "action_index", "integer", true } }),
     .read_only = true,
