@@ -320,6 +320,18 @@ test "2026-07-28 requests are served without a session under the header rules" {
     }
     // A 2026-07-28 notification is accepted without headers or a session.
     try expectPost(io, port, "", "", "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1," ++ modern_meta ++ "}}", 202);
+    // One naming an unsupported version is refused with 400 and an id-less
+    // -32022, not a 500 for the response it never produces.
+    {
+        const future = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1,\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2099-01-01\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
+        const reply = try post(io, port, "", "", future);
+        defer std.testing.allocator.free(reply);
+        try expectStatus(reply, 400);
+        try std.testing.expect(std.mem.indexOf(u8, bodyOf(reply), "\"code\":-32022") != null);
+        try std.testing.expect(std.mem.indexOf(u8, bodyOf(reply), "\"id\":null") != null);
+        try std.testing.expect(std.mem.indexOf(u8, bodyOf(reply), "\"requested\":\"2099-01-01\"") != null);
+        try std.testing.expect(headerValue(reply, "Mcp-Session-Id") == null);
+    }
     // 2025-era requests still need a session, and a session still works.
     try expectPost(io, port, "", "", ping_body, 400);
     const session = try initialize(io, port);

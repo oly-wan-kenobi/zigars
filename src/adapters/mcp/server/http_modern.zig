@@ -27,9 +27,14 @@
 //!
 //! Everything else is dispatched and answered 200, including errors the
 //! handlers produce, which stay in-band. Notifications skip the standard
-//! header check and get 202. Every rejection body is a JSON-RPC error with
-//! the request id, a recognized modern error, so a dual-era client that
-//! probes with a modern request stays modern instead of falling back.
+//! header check and get 202, except one naming a version zigars does not
+//! implement: it produces no response to carry the server's -32022, so it is
+//! refused before dispatch with 400 and an id-less -32022 error listing the
+//! supported versions ("Sending Messages": a notification the server cannot
+//! accept gets an HTTP error status). Every rejection body is a JSON-RPC
+//! error with the request id (null for a notification), a recognized modern
+//! error, so a dual-era client that probes with a modern request stays
+//! modern instead of falling back.
 const std = @import("std");
 const mcp = @import("mcp");
 
@@ -45,6 +50,10 @@ pub const base64_suffix = "?=";
 pub const Rejection = struct {
     code: i32,
     message: []const u8,
+    /// The requested version of an `UnsupportedProtocolVersionError`:
+    /// `rejectionBody` adds its `data` (`supported` and `requested`).
+    /// Borrowed from the body params.
+    requested_version: ?[]const u8 = null,
 };
 
 /// How a POST body is served.
@@ -82,8 +91,16 @@ pub fn decide(body: Body, headers: *const http_policy.RequestHeaders) Decision {
         }
     }
     const detection = era.detect(body.params);
+    if (!body.is_request) {
+        // Dispatching would answer nothing, so refuse it here, without an id.
+        if (detection == .unsupported_version) return .{ .reject = .{
+            .code = era.unsupported_protocol_version_code,
+            .message = era.unsupported_version_message,
+            .requested_version = detection.unsupported_version,
+        } };
+        return .{ .serve = .accepted };
+    }
     if (detection == .unsupported_version) return .{ .serve = .bad_request };
-    if (!body.is_request) return .{ .serve = .accepted };
 
     if (!version_header.present) return reject(era.header_mismatch_code, "Header mismatch: the MCP-Protocol-Version header is required");
     if (!headers.mcp_method.present) return reject(era.header_mismatch_code, "Header mismatch: the Mcp-Method header is required");
@@ -136,7 +153,10 @@ pub fn validHeaderValue(value: []const u8) bool {
 /// The JSON-RPC error body (with `id`, or `null` for a notification) of a
 /// rejection. Owned by `allocator`.
 pub fn rejectionBody(allocator: std.mem.Allocator, id: ?mcp.types.RequestId, rejection: Rejection) ![]u8 {
-    return mcp.jsonrpc.serializeMessage(allocator, .{ .error_response = mcp.jsonrpc.createErrorResponse(id, rejection.code, rejection.message, null) });
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const data: ?std.json.Value = if (rejection.requested_version) |requested| try era.unsupportedVersionData(arena.allocator(), requested) else null;
+    return mcp.jsonrpc.serializeMessage(allocator, .{ .error_response = mcp.jsonrpc.createErrorResponse(id, rejection.code, rejection.message, data) });
 }
 
 const NameProblem = enum { missing, invalid, mismatch };

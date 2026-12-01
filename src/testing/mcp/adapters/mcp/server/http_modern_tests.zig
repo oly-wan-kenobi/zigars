@@ -147,6 +147,22 @@ test "2026-07-28 notifications need no standard headers" {
     try expectServe(try decideJson("notifications/cancelled", body, false, &none), .accepted);
     const mismatched = headersFor(.{ .version = "2025-11-25" });
     try expectReject(try decideJson("notifications/cancelled", body, false, &mismatched), -32020);
+
+    // An unsupported version produces no response to carry the server's
+    // -32022, so it is refused before dispatch (400, id-less), with or
+    // without the version header, and names the requested version.
+    const future = "{\"requestId\":3,\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2099-01-01\",\"io.modelcontextprotocol/clientCapabilities\":{}}}";
+    const future_headers = headersFor(.{ .version = "2099-01-01" });
+    for ([_]*const http_policy.RequestHeaders{ &none, &future_headers }) |headers| {
+        const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, future, .{});
+        defer parsed.deinit();
+        const decision = http_modern.decide(.{ .method = "notifications/cancelled", .params = parsed.value, .is_request = false }, headers);
+        try expectReject(decision, -32022);
+        try std.testing.expectEqualStrings("2099-01-01", decision.reject.requested_version.?);
+    }
+    // A malformed envelope on a notification is still accepted (202).
+    const no_caps = "{\"requestId\":3,\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}}";
+    try expectServe(try decideJson("notifications/cancelled", no_caps, false, &none), .accepted);
 }
 
 test "Base64 Mcp-Name values decode only in the exact sentinel form" {
@@ -173,4 +189,17 @@ test "rejection bodies are JSON-RPC errors with the request id" {
     const no_id = try http_modern.rejectionBody(std.testing.allocator, null, .{ .code = -32020, .message = "x" });
     defer std.testing.allocator.free(no_id);
     try std.testing.expect(std.mem.indexOf(u8, no_id, "\"id\":null") != null);
+    try std.testing.expect(std.mem.indexOf(u8, no_id, "\"data\"") == null);
+
+    // An unsupported-version rejection carries the -32022 data.
+    const unsupported = try http_modern.rejectionBody(std.testing.allocator, null, .{ .code = -32022, .message = "Unsupported protocol version", .requested_version = "2099-01-01" });
+    defer std.testing.allocator.free(unsupported);
+    const unsupported_parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, unsupported, .{});
+    defer unsupported_parsed.deinit();
+    try std.testing.expect(unsupported_parsed.value.object.get("id").? == .null);
+    const err = unsupported_parsed.value.object.get("error").?.object;
+    try std.testing.expectEqual(@as(i64, -32022), err.get("code").?.integer);
+    const data = err.get("data").?.object;
+    try std.testing.expectEqualStrings("2099-01-01", data.get("requested").?.string);
+    try std.testing.expectEqualStrings("2026-07-28", data.get("supported").?.array.items[0].string);
 }

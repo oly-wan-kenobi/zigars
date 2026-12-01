@@ -284,7 +284,9 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   the request id. Unsupported versions and malformed envelopes are 400 and
   methods 2026-07-28 does not serve are 404, each with its modern JSON-RPC
   error, so dual-era clients detect the server on their first request;
-  handler errors stay in-band with 200. 2025-era `initialize` sessions are
+  handler errors stay in-band with 200. A 2026-07-28 notification needs no
+  standard headers and gets 202, or 400 with an id-less -32022 when it
+  names an unsupported version. 2025-era `initialize` sessions are
   unchanged.
 
 ### Code structure

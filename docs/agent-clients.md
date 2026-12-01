@@ -357,7 +357,10 @@ the following:
   404 with -32601; every other answer, including a tool's own errors, is
   200. These modern error bodies let a dual-era client detect zigars on its
   first request. A 2026-07-28 notification needs none of the headers and
-  gets 202. `MCP-Protocol-Version: 2026-07-28` on a body without the `_meta`
+  gets 202, except that one naming an unsupported version gets 400 with
+  -32022, the supported versions, and `"id": null`, and one whose
+  `MCP-Protocol-Version` differs from its `_meta` version gets 400 with
+  -32020. `MCP-Protocol-Version: 2026-07-28` on a body without the `_meta`
   envelope is a malformed request (400, -32602).
 - `initialize` returns an `Mcp-Session-Id` header. Send it on every later
   request: a request without it gets 400, and an unknown or ended session gets
