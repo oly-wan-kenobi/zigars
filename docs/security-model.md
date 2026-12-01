@@ -5,6 +5,15 @@ sandbox.
 
 The primary boundary is the configured workspace:
 
+- The server refuses to start when the workspace (`--workspace`, or the
+  current directory when it is omitted) is a filesystem root (`/`, `C:\`, a
+  UNC share root), the user's home directory (`HOME`, or `USERPROFILE` on
+  Windows, realpathed), or a directory that contains it such as `/home` or
+  `C:\Users`. Every file under the root is inside the sandbox, so such a
+  workspace would expose SSH keys, credentials, shell history, and dotfiles.
+  `--allow-broad-workspace` turns the home-directory refusal into a stderr
+  warning; filesystem roots are refused even then. The check runs in server
+  mode; the read-only `zigars cli` reports are not gated.
 - User-provided paths must resolve under `--workspace`.
 - Existing input paths, existing output paths, and the nearest existing output
   parent are realpathed. Symlinks are supported only when the real target stays

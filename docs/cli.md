@@ -17,7 +17,9 @@ zigars cli doctor --workspace /absolute/path/to/zig/project --probe-backends=fal
 ```
 
 `--workspace` uses the same workspace canonicalization and cache-root policy as
-the MCP server. If it is omitted, the current directory is used.
+the MCP server. If it is omitted, the current directory is used. Unlike server
+mode, the read-only CLI reports do not refuse a home-directory or
+filesystem-root workspace.
 
 Probe commands get the same allowlisted child environment as in server mode.
 `--inherit-env` passes the full environment instead (see

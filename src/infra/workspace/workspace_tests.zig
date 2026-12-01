@@ -8,6 +8,7 @@ const workspace_mod = @import("workspace.zig");
 const Workspace = workspace_mod.Workspace;
 const WorkspaceError = workspace_mod.WorkspaceError;
 const isInside = workspace_mod.isInside;
+const BroadWorkspace = @import("../../domain/workspace_scope.zig").BroadWorkspace;
 
 test "workspace init canonicalizes relative root" {
     var ws = try Workspace.init(std.testing.allocator, std.testing.io, ".", null);
@@ -623,4 +624,70 @@ test "workspace containment is exact on POSIX and case-insensitive on Windows" {
         try std.testing.expect(!isInside("/ws", "/WS/src"));
         try std.testing.expect(!isInside("/ws", "/wsx/src"));
     }
+}
+
+test "canonicalRoot matches the root Workspace.init serves" {
+    var ws = try Workspace.init(std.testing.allocator, std.testing.io, ".", null);
+    defer ws.deinit();
+    const root = try workspace_mod.canonicalRoot(std.testing.allocator, std.testing.io, ".");
+    defer std.testing.allocator.free(root);
+    try std.testing.expectEqualStrings(ws.root, root);
+    try std.testing.expectError(error.FileNotFound, workspace_mod.canonicalRoot(std.testing.allocator, std.testing.io, "definitely-missing-zigars-root"));
+}
+
+test "broadScope flags the home directory, its ancestors, and filesystem roots" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "users/me/proj");
+    const base = try tmp.dir.realPathFileAlloc(io, ".", allocator);
+    defer allocator.free(base);
+    const users = try std.fs.path.join(allocator, &.{ base, "users" });
+    defer allocator.free(users);
+    const home = try std.fs.path.join(allocator, &.{ users, "me" });
+    defer allocator.free(home);
+    const project = try std.fs.path.join(allocator, &.{ home, "proj" });
+    defer allocator.free(project);
+
+    try std.testing.expectEqual(@as(?BroadWorkspace, .home_directory), try workspace_mod.broadScope(allocator, io, home, home));
+    try std.testing.expectEqual(@as(?BroadWorkspace, .contains_home_directory), try workspace_mod.broadScope(allocator, io, users, home));
+    try std.testing.expectEqual(@as(?BroadWorkspace, null), try workspace_mod.broadScope(allocator, io, project, home));
+    try std.testing.expectEqual(@as(?BroadWorkspace, .filesystem_root), try workspace_mod.broadScope(allocator, io, "/", home));
+    // Unknown, empty, or relative home values skip the home checks.
+    try std.testing.expectEqual(@as(?BroadWorkspace, null), try workspace_mod.broadScope(allocator, io, home, null));
+    try std.testing.expectEqual(@as(?BroadWorkspace, null), try workspace_mod.broadScope(allocator, io, home, ""));
+    try std.testing.expectEqual(@as(?BroadWorkspace, null), try workspace_mod.broadScope(allocator, io, home, "users/me"));
+    // A trailing separator or `..` in HOME still names the same directory.
+    const home_slash = try std.fmt.allocPrint(allocator, "{s}/proj/../", .{home});
+    defer allocator.free(home_slash);
+    try std.testing.expectEqual(@as(?BroadWorkspace, .home_directory), try workspace_mod.broadScope(allocator, io, home, home_slash));
+}
+
+test "broadScope canonicalizes a symlinked home directory" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "real/me");
+    const base = try tmp.dir.realPathFileAlloc(io, ".", allocator);
+    defer allocator.free(base);
+    const real_home = try std.fs.path.join(allocator, &.{ base, "real", "me" });
+    defer allocator.free(real_home);
+    const link_home = try std.fs.path.join(allocator, &.{ base, "home-link" });
+    defer allocator.free(link_home);
+    try std.Io.Dir.symLinkAbsolute(io, real_home, link_home, .{ .is_directory = true });
+
+    // HOME points at the symlink; the workspace root is the canonical target.
+    try std.testing.expectEqual(@as(?BroadWorkspace, .home_directory), try workspace_mod.broadScope(allocator, io, real_home, link_home));
+    // A home directory that does not exist still compares lexically.
+    const missing_home = try std.fs.path.join(allocator, &.{ base, "real", "ghost" });
+    defer allocator.free(missing_home);
+    const real_parent = try std.fs.path.join(allocator, &.{ base, "real" });
+    defer allocator.free(real_parent);
+    try std.testing.expectEqual(@as(?BroadWorkspace, .contains_home_directory), try workspace_mod.broadScope(allocator, io, real_parent, missing_home));
 }

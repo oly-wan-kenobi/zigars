@@ -1,5 +1,6 @@
 //! Pins config parsing: defaults, explicit flags, allocation cleanup, HTTP loopback safety,
-//! audit log options, empty flag rejection, and exit-code flags (help/version/unknown).
+//! audit log options, empty flag and launcher-placeholder rejection, the broad
+//! workspace override, and exit-code flags (help/version/unknown).
 const std = @import("std");
 const subject = @import("config.zig");
 const Transport = subject.Transport;
@@ -213,6 +214,44 @@ test "parse rejects empty path-like flag values" {
         "/opt/zig",
     });
     try std.testing.expectEqualStrings("/opt/zig", cfg.zig_path);
+}
+test "parse defaults to refusing broad workspaces and accepts --allow-broad-workspace" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const defaults = try parse(arena.allocator(), std.testing.io, &.{"zigars"});
+    try std.testing.expect(!defaults.allow_broad_workspace);
+    const allowed = try parse(arena.allocator(), std.testing.io, &.{ "zigars", "--workspace", "/tmp/project", "--allow-broad-workspace" });
+    try std.testing.expect(allowed.allow_broad_workspace);
+    try std.testing.expectError(ParseError.UnknownArgument, parse(arena.allocator(), std.testing.io, &.{ "zigars", "--allow-broad-workspace=true" }));
+    try std.testing.expect(std.mem.indexOf(u8, usage(), "--allow-broad-workspace") != null);
+}
+test "parse rejects unsubstituted launcher placeholders in flag values" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const flags = [_][]const u8{ "--workspace", "--zig-path", "--zls-path", "--cache-dir", "--profile", "--timeout-ms", "--extra-zig-path", "--audit-log" };
+    for (flags) |flag| {
+        try std.testing.expectError(ParseError.UnexpandedPlaceholder, parse(arena.allocator(), std.testing.io, &.{ "zigars", flag, "${user_config.value}" }));
+    }
+    try std.testing.expectError(ParseError.UnexpandedPlaceholder, parse(arena.allocator(), std.testing.io, &.{ "zigars", "--backend-path", "zvm=${user_config.zvm}" }));
+    // A placeholder embedded in a longer value is still unsubstituted.
+    try std.testing.expectError(ParseError.UnexpandedPlaceholder, parse(arena.allocator(), std.testing.io, &.{ "zigars", "--zig-path", "/opt/${user_config.zig}/zig" }));
+    // Ordinary `$`-containing values are not placeholders.
+    const cfg = try parse(arena.allocator(), std.testing.io, &.{ "zigars", "--zig-path", "/opt/${HOME}/zig" });
+    try std.testing.expectEqualStrings("/opt/${HOME}/zig", cfg.zig_path);
+    try std.testing.expect(subject.parseErrorHint(ParseError.UnexpandedPlaceholder) != null);
+    try std.testing.expect(std.mem.indexOf(u8, subject.parseErrorHint(ParseError.InvalidProfile).?, "core") != null);
+    try std.testing.expect(subject.parseErrorHint(ParseError.UnknownArgument) == null);
+}
+test "parse rejects unsubstituted placeholders without leaking" {
+    try std.testing.expectError(ParseError.UnexpandedPlaceholder, parse(std.testing.allocator, std.testing.io, &.{
+        "zigars",
+        "--zig-path",
+        "/opt/zig",
+        "--extra-zig-path",
+        "/opt/zig-0.17/zig",
+        "--profile",
+        "${user_config.profile}",
+    }));
 }
 test "parse rejects removed strict workspace flag" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

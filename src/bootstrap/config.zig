@@ -42,6 +42,10 @@ pub const Config = struct {
     /// server environment instead of the allowlist in src/domain/process_env.zig.
     /// Agent-chosen commands (zig_profile_run) stay on the allowlist regardless.
     inherit_env: bool = false,
+    /// When true (`--allow-broad-workspace`), the server serves a workspace
+    /// that is the home directory or contains it instead of refusing to start
+    /// (src/domain/workspace_scope.zig). Filesystem roots are always refused.
+    allow_broad_workspace: bool = false,
     /// Optional backend executables from repeatable `--backend-path name=path`.
     /// Per-call path arguments must equal these (src/domain/backend_paths.zig).
     /// The slice and every name/path are allocator-owned.
@@ -87,7 +91,26 @@ pub const ParseError = error{
     InvalidBackendPath,
     /// `--backend-path` names a backend zigars does not run per call.
     UnknownBackend,
+    /// A flag value still holds a launcher placeholder such as
+    /// `${user_config.zig_path}`: the client (for example an MCPB host) did
+    /// not substitute it because the setting was left unset or empty.
+    UnexpandedPlaceholder,
 };
+
+/// Marker an MCPB host leaves in an argument when it has no value to
+/// substitute for `${user_config.<key>}`.
+const launcher_placeholder_marker = "${user_config.";
+
+/// One-line explanation printed after a startup parse error, when the error
+/// name alone does not say what to change.
+pub fn parseErrorHint(err: anyerror) ?[]const u8 {
+    return switch (err) {
+        error.UnexpandedPlaceholder => "a flag value is an unsubstituted launcher placeholder such as ${user_config.zig_path}; set that option in the client's extension settings (or drop the flag) so it receives a real value",
+        error.EmptyFlagValue => "a flag that takes a path or name was given an empty value; drop the flag to use its default",
+        error.InvalidProfile => "--profile accepts full or core",
+        else => null,
+    };
+}
 
 /// Parses argv-style startup flags into an owned Config.
 /// The returned config owns duplicated strings and must be deinitialized by the caller.
@@ -154,6 +177,8 @@ pub fn parse(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const
             result.audit_log_mode = audit.parseMode(value) orelse return ParseError.InvalidAuditLogMode;
         } else if (std.mem.eql(u8, arg, "--inherit-env")) {
             result.inherit_env = true;
+        } else if (std.mem.eql(u8, arg, "--allow-broad-workspace")) {
+            result.allow_broad_workspace = true;
         } else if (std.mem.eql(u8, arg, backend_paths.flag)) {
             try appendBackendPath(allocator, &backends, raw_args, &i);
         } else if (std.mem.eql(u8, arg, backend_paths.extra_zig_flag)) {
@@ -207,6 +232,7 @@ pub fn parse(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const
 fn appendBackendPath(allocator: std.mem.Allocator, backends: *std.ArrayList(backend_paths.Entry), args: []const []const u8, index: *usize) !void {
     index.* += 1;
     if (index.* >= args.len) return ParseError.MissingValue;
+    if (isLauncherPlaceholder(args[index.*])) return ParseError.UnexpandedPlaceholder;
     const spec = backend_paths.parseSpec(args[index.*]) catch |err| return switch (err) {
         error.InvalidBackendPath => ParseError.InvalidBackendPath,
         error.UnknownBackend => ParseError.UnknownBackend,
@@ -293,10 +319,18 @@ fn replaceOwned(allocator: std.mem.Allocator, field: *[]const u8, args: []const 
 }
 
 /// Duplicates the argv value after index and advances index to that value.
+/// Rejects a value that still carries an unsubstituted launcher placeholder.
 fn dupeNext(allocator: std.mem.Allocator, args: []const []const u8, index: *usize) ![]const u8 {
     index.* += 1;
     if (index.* >= args.len) return ParseError.MissingValue;
+    if (isLauncherPlaceholder(args[index.*])) return ParseError.UnexpandedPlaceholder;
     return allocator.dupe(u8, args[index.*]);
+}
+
+/// True when `value` contains an MCPB `${user_config.<key>}` placeholder the
+/// host left unsubstituted. No real path, name, or number contains one.
+pub fn isLauncherPlaceholder(value: []const u8) bool {
+    return std.mem.indexOf(u8, value, launcher_placeholder_marker) != null;
 }
 
 /// Static CLI help text; stdout remains reserved for MCP JSON-RPC.
@@ -312,7 +346,7 @@ pub fn usage() []const u8 {
     \\        [--transport stdio|http] [--host 127.0.0.1|localhost|::1] [--port 8080]
     \\        [--cache-dir <path>] [--timeout-ms <n>] [--zls-timeout-ms <n>]
     \\        [--audit-log <workspace-path>] [--audit-log-mode metadata|redacted|full]
-    \\        [--profile full|core] [--inherit-env]
+    \\        [--profile full|core] [--inherit-env] [--allow-broad-workspace]
     \\        [--backend-path <name>=<path>]... [--extra-zig-path <path>]...
     \\  zigars cli workspace-info --workspace <path> --json
     \\  zigars cli doctor --workspace <path> --probe-backends=false --json
@@ -331,6 +365,9 @@ pub fn usage() []const u8 {
     \\pyocd, picotool); unset backends run by name from PATH. Per-call path
     \\arguments such as lldb_path must equal the configured path. --extra-zig-path
     \\adds a Zig toolchain that zig_matrix_check may run.
+    \\The server refuses to start when the workspace is a filesystem root, the home
+    \\directory, or a directory containing it; --allow-broad-workspace lifts the
+    \\home-directory refusal. Filesystem roots are always refused.
     \\Audit logging is off by default. Full audit mode records raw MCP payloads and should
     \\only be used intentionally for local forensic debugging.
     \\stdout is reserved for MCP JSON-RPC in server mode. In explicit cli mode,

@@ -398,10 +398,19 @@ Options:
 --cache-dir <path>
 --timeout-ms <n>
 --zls-timeout-ms <n>
+--profile full|core
 --inherit-env
+--allow-broad-workspace
 --backend-path <name>=<path>   (repeatable)
 --extra-zig-path <path>        (repeatable)
 ```
+
+The server refuses to start, with a stderr diagnostic and exit code 3, when the
+workspace (`--workspace`, or the current directory when it is omitted) is a
+filesystem root, your home directory, or a directory that contains your home
+directory: every file under the workspace is inside the sandbox.
+`--allow-broad-workspace` serves the home directory anyway, with a warning;
+filesystem roots are always refused.
 
 Use `--transport stdio` for local agent clients. `--transport http` is available
 only as a loopback endpoint for clients or wrappers that need local HTTP.
@@ -485,7 +494,9 @@ startup_timeout_sec = 10.0
 For a global Codex configuration, omit `--workspace` only if your MCP client
 starts servers with the active project as the process working directory. If a
 tool returns a workspace sandbox error, call `zigars_workspace_info` to confirm
-which project the server is actually serving.
+which project the server is actually serving. If the client starts servers from
+your home directory instead, zigars refuses to start rather than serve it; pin
+`--workspace` in that case.
 
 For a single global Codex entry that serves the current project, keep the
 workspace argument out of the global config and make sure Codex launches the MCP
@@ -662,6 +673,9 @@ The short version is: start with `zigars_context_pack`, ask
 ## Safety Model
 
 - Every input and output path is resolved under the canonical `--workspace`.
+- The server refuses a workspace that is a filesystem root, the home
+  directory, or a directory containing it (`--allow-broad-workspace` lifts the
+  home-directory refusal).
 - Existing input paths, existing output paths, and the nearest existing output
   parent are realpathed. Symlinks are supported only when the real target stays
   inside the workspace; symlink escapes are rejected.

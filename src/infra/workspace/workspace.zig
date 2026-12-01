@@ -7,6 +7,7 @@ const builtin = @import("builtin");
 
 const artifact_paths = @import("../../domain/artifact_paths.zig");
 const workspace_paths = @import("../../domain/workspace_paths.zig");
+const workspace_scope = @import("../../domain/workspace_scope.zig");
 
 /// Errors raised when workspace-relative paths cannot be made safe.
 pub const WorkspaceError = error{
@@ -34,16 +35,7 @@ pub const Workspace = struct {
     /// address. cache_input defaults to ".zigars-cache" inside root_input.
     /// Fails with PathOutsideWorkspace if cache_input resolves outside root.
     pub fn init(allocator: std.mem.Allocator, io: std.Io, root_input: []const u8, cache_input: ?[]const u8) !Workspace {
-        // Capture all required dependencies up front so later calls can stay predictable.
-        var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const cwd_len = try std.process.currentPath(io, &cwd_buf);
-        const cwd = cwd_buf[0..cwd_len];
-        const lexical_root = if (std.fs.path.isAbsolute(root_input))
-            try std.fs.path.resolve(allocator, &.{root_input})
-        else
-            try std.fs.path.resolve(allocator, &.{ cwd, root_input });
-        defer allocator.free(lexical_root);
-        const root = try realPathFileAbsoluteOwned(allocator, io, lexical_root);
+        const root = try canonicalRoot(allocator, io, root_input);
         errdefer allocator.free(root);
 
         const cache_root = if (cache_input) |cache|
@@ -207,6 +199,42 @@ pub const Workspace = struct {
         return abs_path[self.root.len + 1 ..];
     }
 };
+
+/// Canonical absolute form of a workspace root argument: resolved against the
+/// process cwd when relative, then realpath'd. `Workspace.init` uses the same
+/// form, so callers can vet a root (see `broadScope`) before serving it.
+/// Returned slice is allocator-owned.
+pub fn canonicalRoot(allocator: std.mem.Allocator, io: std.Io, root_input: []const u8) ![]u8 {
+    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cwd_len = try std.process.currentPath(io, &cwd_buf);
+    const cwd = cwd_buf[0..cwd_len];
+    const lexical_root = if (std.fs.path.isAbsolute(root_input))
+        try std.fs.path.resolve(allocator, &.{root_input})
+    else
+        try std.fs.path.resolve(allocator, &.{ cwd, root_input });
+    defer allocator.free(lexical_root);
+    return realPathFileAbsoluteOwned(allocator, io, lexical_root);
+}
+
+/// Classifies a canonical workspace root (from `canonicalRoot`) as too broad
+/// to serve: a filesystem root, the home directory, or an ancestor of it (see
+/// domain/workspace_scope.zig). `home` is the raw home directory value
+/// (`HOME`, or `USERPROFILE` on Windows); a null, empty, or relative value
+/// skips the home checks. The home directory is realpath'd so a symlinked
+/// home still matches, falling back to its lexical form when it does not exist.
+pub fn broadScope(allocator: std.mem.Allocator, io: std.Io, canonical_root: []const u8, home: ?[]const u8) !?workspace_scope.BroadWorkspace {
+    const platform: workspace_scope.Platform = if (builtin.os.tag == .windows) .windows else .posix;
+    const home_input = home orelse return workspace_scope.classify(canonical_root, null, platform);
+    if (home_input.len == 0 or !std.fs.path.isAbsolute(home_input)) return workspace_scope.classify(canonical_root, null, platform);
+    const lexical_home = try std.fs.path.resolve(allocator, &.{home_input});
+    defer allocator.free(lexical_home);
+    const real_home = realPathFileAbsoluteOwned(allocator, io, lexical_home) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => null,
+    };
+    defer if (real_home) |owned| allocator.free(owned);
+    return workspace_scope.classify(canonical_root, real_home orelse lexical_home, platform);
+}
 
 /// Resolves an existing input path inside root; returned slice is allocator-owned.
 /// Containment is enforced on the canonical path so symlinks that escape the
