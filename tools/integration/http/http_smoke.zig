@@ -270,6 +270,9 @@ fn waitForInitialize(allocator: std.mem.Allocator, io: Io, port: u16) !void {
         const trust_uri = try smoke.trustManifestUri(valueAt(parsed.value, "result").?);
         try smoke.expectStringEq(io, trust_uri, "zigars://trust/manifest", "initialize trust manifest URI");
         if (valueAt(parsed.value, "result.serverInfo.icons.0.src") == null) return error.AssertionFailed;
+        // HTTP replies are single JSON bodies: no log or resource-update channel.
+        if (valueAt(parsed.value, "result.capabilities.logging") != null) return error.AssertionFailed;
+        try smoke.expectJsonEq(io, valueAt(parsed.value, "result.capabilities.resources.subscribe").?, .{ .bool = false }, "http capabilities.resources.subscribe");
         // tasks/list and tasks/cancel are advertised; task-augmented tools/call
         // is not, because no tool declares execution.taskSupport.
         if (valueAt(parsed.value, "result.capabilities.tasks.list") == null) return error.AssertionFailed;

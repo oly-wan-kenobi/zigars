@@ -258,6 +258,8 @@ pub const StdioClient = struct {
     child: *std.process.Child,
     next_id: i64,
     tool_calls: usize,
+    /// `notifications/resources/updated` frames seen while awaiting replies.
+    resource_updates: usize = 0,
 
     /// Drives initialization, resource/prompt checks, and the full stdio tool
     /// assertion suite against the child server.
@@ -273,6 +275,11 @@ pub const StdioClient = struct {
             // Task management is advertised; task-augmented tools/call is not.
             if (valueAt(parsed.value, "capabilities.tasks.cancel") == null) return error.AssertionFailed;
             if (valueAt(parsed.value, "capabilities.tasks.requests") != null) return error.AssertionFailed;
+            // stdio carries notifications: logging and subscriptions are real; no list changes.
+            if (valueAt(parsed.value, "capabilities.logging") == null) return error.AssertionFailed;
+            try smoke.expectJsonEq(self.io, valueAt(parsed.value, "capabilities.resources.subscribe").?, .{ .bool = true }, "capabilities.resources.subscribe");
+            try smoke.expectJsonEq(self.io, valueAt(parsed.value, "capabilities.resources.listChanged").?, .{ .bool = false }, "capabilities.resources.listChanged");
+            try smoke.expectJsonEq(self.io, valueAt(parsed.value, "capabilities.prompts.listChanged").?, .{ .bool = false }, "capabilities.prompts.listChanged");
         }
         try self.notify("notifications/initialized", null);
         try self.notify("notifications/cancelled", "{\"requestId\":999999,\"reason\":\"stdio smoke unknown request\"}");
@@ -490,6 +497,7 @@ pub const StdioClient = struct {
             defer self.allocator.free(line);
             const parsed = try std.json.parseFromSlice(JsonValue, self.allocator, line, .{});
             defer parsed.deinit();
+            if (valueAt(parsed.value, "method")) |m| self.resource_updates += @intFromBool(std.mem.eql(u8, m.string, "notifications/resources/updated"));
             const response_id = parsed.value.object.get("id") orelse continue;
             if (response_id == .integer and response_id.integer == id) {
                 if (parsed.value.object.get("error")) |_| return error.McpError;

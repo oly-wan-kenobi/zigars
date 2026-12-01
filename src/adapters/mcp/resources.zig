@@ -10,6 +10,11 @@ const ports = @import("../../app/ports.zig");
 const mcp_resource_errors = @import("resource_errors.zig");
 const mcp_result = @import("result.zig");
 
+/// Resources that accept `resources/subscribe`: process-local runtime state
+/// that `tools/call` and `tasks/cancel` change. Files and static documents are
+/// not subscribable because zigars does not watch the filesystem.
+pub const subscribable_resource_uris = [_][]const u8{ "zigars://jobs", "zigars://run/events", "zigars://metrics" };
+
 /// Registers static resource URIs and dynamic file resource templates.
 pub fn registerResources(server: anytype, context_provider: anytype) !void {
     const Provider = @TypeOf(context_provider);
@@ -103,6 +108,9 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
         .handler = jsonResourceHandler(Provider, workspaceRootsResource),
         .user_data = context_provider,
     }, mcp_result.deinitResourceContent);
+    // Runtime state that tool calls change: clients may subscribe and get
+    // `notifications/resources/updated` when it does.
+    for (subscribable_resource_uris) |uri| try server.allowResourceSubscription(uri);
     // File-scoped resources are advertised as templates; the dynamic handler
     // resolves concrete URIs at read time so registrations stay bounded.
     server.setDynamicResourceHandler(dynamicResourceHandler(Provider), context_provider, mcp_result.deinitResourceContent);
@@ -1005,6 +1013,7 @@ test "registered resources use identifier names and display titles" {
         names: [32][]const u8 = undefined,
         titles: [32]?[]const u8 = undefined,
         count: usize = 0,
+        subscribable: usize = 0,
 
         fn record(self: *@This(), name: []const u8, title: ?[]const u8) void {
             self.names[self.count] = name;
@@ -1018,11 +1027,16 @@ test "registered resources use identifier names and display titles" {
             self.record(template.name, template.title);
         }
         pub fn setDynamicResourceHandler(_: *@This(), _: anytype, _: anytype, _: anytype) void {}
+        pub fn allowResourceSubscription(self: *@This(), uri: []const u8) !void {
+            self.subscribable += 1;
+            try std.testing.expect(std.mem.startsWith(u8, uri, "zigars://"));
+        }
     };
     var recorder: Recorder = .{};
     var provider: ResourceTestProvider = undefined;
     try registerResources(&recorder, &provider);
     try std.testing.expectEqual(@as(usize, _resource_contract_tokens.len), recorder.count);
+    try std.testing.expectEqual(subscribable_resource_uris.len, recorder.subscribable);
     for (recorder.names[0..recorder.count], recorder.titles[0..recorder.count]) |name, title| {
         try std.testing.expect(name.len > 0);
         for (name) |c| try std.testing.expect(std.ascii.isLower(c) or std.ascii.isDigit(c) or c == '-');

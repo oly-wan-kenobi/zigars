@@ -399,6 +399,7 @@ test "Server routes JSON-RPC methods and serializes registered surfaces" {
         .size = 12,
         .handler = testResourceHandler,
     }, noopResourceDeinit);
+    try server.allowResourceSubscription("file:///resource");
     server.enableResourceSubscriptions();
     try server.addResourceTemplate(.{
         .uriTemplate = "file:///{name}",
@@ -463,10 +464,7 @@ test "Server routes JSON-RPC methods and serializes registered surfaces" {
 
     try server.sendLogMessage(std.testing.io, allocator, .debug, "debug log");
     try server.sendProgress(std.testing.io, allocator, .{ .string = "tok" }, 0.5, 1.0, "half");
-    try server.notifyToolsChanged(std.testing.io, allocator);
-    try server.notifyResourcesChanged(std.testing.io, allocator);
     try server.notifyResourceUpdated(std.testing.io, allocator, "file:///resource");
-    try server.notifyPromptsChanged(std.testing.io, allocator);
 
     const sent = try joinedSent(allocator, &transport);
     try std.testing.expect(transport.sent.items.len >= 23);
@@ -494,9 +492,11 @@ test "Server routes JSON-RPC methods and serializes registered surfaces" {
     try std.testing.expect(std.mem.indexOf(u8, sent, "zigars_compile_error_workflow") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "compact") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "Method not found") != null);
-    try std.testing.expect(std.mem.indexOf(u8, sent, "notifications/tools/list_changed") != null);
+    // Registries never change after startup, so no list_changed is advertised.
+    try std.testing.expect(std.mem.indexOf(u8, sent, "\"resources\":{\"listChanged\":false,\"subscribe\":true}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sent, "\"prompts\":{\"listChanged\":false}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sent, "list_changed") == null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "notifications/resources/updated") != null);
-    try std.testing.expect(std.mem.indexOf(u8, sent, "notifications/prompts/list_changed") != null);
 }
 
 test "Server rejects repeated initialize requests without leaving ready state" {

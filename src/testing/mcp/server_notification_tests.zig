@@ -129,3 +129,182 @@ test "resources/list carries identifier names and display titles" {
     try std.testing.expectEqualStrings("jobs", resource.get("name").?.string);
     try std.testing.expectEqualStrings("Zigars Jobs", resource.get("title").?.string);
 }
+
+/// Counts sent frames that contain `needle`.
+fn countSent(transport: *ScriptTransport, needle: []const u8) usize {
+    var count: usize = 0;
+    for (transport.sent.items) |frame| {
+        if (std.mem.indexOf(u8, frame, needle) != null) count += 1;
+    }
+    return count;
+}
+
+/// Runtime state a fixture tool mutates and a fixture resource renders.
+var fixture_jobs: usize = 0;
+
+fn jobsResourceHandler(_: ?*anyopaque, _: std.Io, allocator: std.mem.Allocator, uri: []const u8) !mcp.resources.ResourceContent {
+    return .{ .uri = uri, .text = try std.fmt.allocPrint(allocator, "{{\"jobs\":{d}}}", .{fixture_jobs}), .mimeType = "application/json" };
+}
+
+fn startJobTool(_: ?*anyopaque, _: *Server, _: std.Io, _: std.mem.Allocator, _: ?std.json.Value) !mcp.tools.ToolResult {
+    fixture_jobs += 1;
+    return .{ .content = &.{} };
+}
+
+fn readOnlyTool(_: ?*anyopaque, _: *Server, _: std.Io, _: std.mem.Allocator, _: ?std.json.Value) !mcp.tools.ToolResult {
+    return .{ .content = &.{} };
+}
+
+/// Forwards one warning and one debug runtime log line through the server.
+fn loggingTool(_: ?*anyopaque, server: *Server, io: std.Io, _: std.mem.Allocator, _: ?std.json.Value) !mcp.tools.ToolResult {
+    server.forwardLog(io, .warning, "lsp", "zls restarted");
+    server.forwardLog(io, .debug, "lsp", "zls stderr line");
+    return .{ .content = &.{} };
+}
+
+fn emptyPrompt(_: ?*anyopaque, _: std.Io, _: std.mem.Allocator, _: ?std.json.Value) ![]const mcp.prompts.PromptMessage {
+    return &.{};
+}
+
+/// Server with logging, one subscribable resource, one plain resource, and fixture tools.
+fn notificationServer(allocator: std.mem.Allocator) !Server {
+    var server: Server = .init(allocator, .{ .name = "fixture-server", .version = "1.0.0" });
+    errdefer server.deinit();
+    server.enableLogging();
+    try server.addResource(.{ .uri = "zigars://jobs", .name = "jobs", .handler = jobsResourceHandler });
+    try server.addResource(.{ .uri = "zigars://workspace", .name = "workspace", .handler = textResourceHandler });
+    try server.allowResourceSubscription("zigars://jobs");
+    try std.testing.expectError(error.ResourceNotFound, server.allowResourceSubscription("zigars://missing"));
+    server.enableResourceSubscriptions();
+    try server.addPrompt(.{ .name = "prompt", .handler = emptyPrompt });
+    try server.addTool(.{ .name = "start_job", .handler = startJobTool });
+    try server.addTool(.{ .name = "read_only", .handler = readOnlyTool });
+    try server.addTool(.{ .name = "log_lines", .handler = loggingTool });
+    return server;
+}
+
+test "initialize advertises logging and subscriptions only where notifications are delivered" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    // A persistent transport (stdio or custom) carries notifications.
+    var stdio_server = try notificationServer(allocator);
+    defer stdio_server.deinit();
+    const messages = [_][]const u8{initialize_frame};
+    var transport: ScriptTransport = .{ .messages = messages[0..] };
+    defer transport.deinit(allocator);
+    try stdio_server.runWithTransport(std.testing.io, allocator, transport.transport());
+    const stdio_init = try responseFor(allocator, &transport, 1);
+    defer stdio_init.deinit();
+    const caps = stdio_init.value.object.get("result").?.object.get("capabilities").?.object;
+    try std.testing.expect(caps.get("logging") != null);
+    try std.testing.expect(caps.get("resources").?.object.get("subscribe").?.bool);
+    try std.testing.expect(!caps.get("resources").?.object.get("listChanged").?.bool);
+    try std.testing.expect(!caps.get("prompts").?.object.get("listChanged").?.bool);
+    try std.testing.expect(!caps.get("tools").?.object.get("listChanged").?.bool);
+
+    // The HTTP transport answers each POST with one JSON body: no channel.
+    var http_server = try notificationServer(allocator);
+    defer http_server.deinit();
+    var http_transport: ScriptTransport = .{ .messages = &.{} };
+    defer http_transport.deinit(allocator);
+    http_server.transport = http_transport.transport();
+    http_server.transport_name = "http";
+    try http_server.handleMessage(std.testing.io, allocator, initialize_frame);
+    try http_server.handleMessage(std.testing.io, allocator, initialized_frame);
+    try http_server.handleMessage(std.testing.io, allocator, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/subscribe\",\"params\":{\"uri\":\"zigars://jobs\"}}");
+    const http_init = try responseFor(allocator, &http_transport, 1);
+    defer http_init.deinit();
+    const http_caps = http_init.value.object.get("result").?.object.get("capabilities").?.object;
+    try std.testing.expect(http_caps.get("logging") == null);
+    try std.testing.expect(!http_caps.get("resources").?.object.get("subscribe").?.bool);
+    try std.testing.expectEqual(@as(usize, 1), countSent(&http_transport, "Resource subscriptions are not supported"));
+    // No log line is forwarded over HTTP.
+    http_server.forwardLog(std.testing.io, .emergency, "lsp", "never sent");
+    try std.testing.expectEqual(@as(usize, 0), countSent(&http_transport, "notifications/message"));
+}
+
+test "resource subscriptions notify after a tool call changes the resource" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    fixture_jobs = 0;
+
+    var server = try notificationServer(allocator);
+    defer server.deinit();
+    const messages = [_][]const u8{
+        initialize_frame,
+        initialized_frame,
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/subscribe\",\"params\":{\"uri\":\"zigars://workspace\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/subscribe\",\"params\":{\"uri\":\"zigars://jobs\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"read_only\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"start_job\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"read_only\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"resources/unsubscribe\",\"params\":{\"uri\":\"zigars://jobs\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"start_job\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"resources/subscribe\",\"params\":{}}",
+    };
+    var transport: ScriptTransport = .{ .messages = messages[0..] };
+    defer transport.deinit(allocator);
+    try server.runWithTransport(std.testing.io, allocator, transport.transport());
+
+    // A resource zigars cannot watch is refused with the subscribable list.
+    const refused = try responseFor(allocator, &transport, 2);
+    defer refused.deinit();
+    try std.testing.expect(std.mem.indexOf(u8, refused.value.object.get("error").?.object.get("message").?.string, "zigars://jobs") != null);
+    // Exactly one update: the job start, not the read-only calls, and none after unsubscribe.
+    try std.testing.expectEqual(@as(usize, 1), countSent(&transport, "\"method\":\"notifications/resources/updated\""));
+    try std.testing.expectEqual(@as(usize, 1), countSent(&transport, "\"uri\":\"zigars://jobs\""));
+    try std.testing.expectEqual(@as(usize, 2), fixture_jobs);
+    // The update follows the reply of the call that caused it.
+    var reply_index: ?usize = null;
+    var update_index: ?usize = null;
+    for (transport.sent.items, 0..) |frame, index| {
+        if (std.mem.indexOf(u8, frame, "\"id\":5") != null) reply_index = index;
+        if (std.mem.indexOf(u8, frame, "notifications/resources/updated") != null) update_index = index;
+    }
+    try std.testing.expect(reply_index.? < update_index.?);
+    const missing_uri = try responseFor(allocator, &transport, 9);
+    defer missing_uri.deinit();
+    try std.testing.expect(missing_uri.value.object.get("error") != null);
+}
+
+test "runtime log lines reach the client at or above its logging level" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var server = try notificationServer(allocator);
+    defer server.deinit();
+    const messages = [_][]const u8{
+        initialize_frame,
+        initialized_frame,
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"log_lines\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"logging/setLevel\",\"params\":{\"level\":\"debug\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"log_lines\"}}",
+    };
+    var transport: ScriptTransport = .{ .messages = messages[0..] };
+    defer transport.deinit(allocator);
+    // Before the handshake nothing is forwarded.
+    server.forwardLog(std.testing.io, .emergency, "main", "too early");
+    try server.runWithTransport(std.testing.io, allocator, transport.transport());
+
+    // Default level info: the first call forwards only the warning; after
+    // setLevel debug the second call forwards both lines.
+    try std.testing.expectEqual(@as(usize, 2), countSent(&transport, "\"data\":\"zls restarted\""));
+    try std.testing.expectEqual(@as(usize, 1), countSent(&transport, "\"data\":\"zls stderr line\""));
+    try std.testing.expectEqual(@as(usize, 3), countSent(&transport, "\"logger\":\"zigars/lsp\""));
+    try std.testing.expectEqual(@as(usize, 0), countSent(&transport, "too early"));
+    for (transport.sent.items) |frame| {
+        if (std.mem.indexOf(u8, frame, "notifications/message") == null) continue;
+        const parsed = try std.json.parseFromSlice(std.json.Value, allocator, frame, .{});
+        defer parsed.deinit();
+        const level = parsed.value.object.get("params").?.object.get("level").?.string;
+        try std.testing.expect(std.mem.eql(u8, level, "warning") or std.mem.eql(u8, level, "debug"));
+    }
+    // Once the loop ends, forwarding stops.
+    const before = transport.sent.items.len;
+    server.forwardLog(std.testing.io, .emergency, "main", "after shutdown");
+    try std.testing.expectEqual(before, transport.sent.items.len);
+}

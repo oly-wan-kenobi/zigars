@@ -26,12 +26,14 @@ pub fn run(client: anytype) !void {
     const encoded_resource = try client.request("resources/read", "{\"uri\":\"zigars://file/src%2Ftests.zig/symbols\"}");
     defer client.allocator.free(encoded_resource);
     if (std.mem.indexOf(u8, encoded_resource, "zigars_dynamic_file_resource") == null) return error.AssertionFailed;
+    // zigars://jobs is subscribable (runtime state); files and documents are not.
     const subscribed = try client.request("resources/subscribe", "{\"uri\":\"zigars://jobs\"}");
     defer client.allocator.free(subscribed);
     if (std.mem.indexOf(u8, subscribed, "{}") == null) return error.AssertionFailed;
-    const unsubscribed = try client.request("resources/unsubscribe", "{\"uri\":\"zigars://jobs\"}");
-    defer client.allocator.free(unsubscribed);
-    if (std.mem.indexOf(u8, unsubscribed, "{}") == null) return error.AssertionFailed;
+    if (client.request("resources/subscribe", "{\"uri\":\"zigars://workspace\"}")) |unexpected| {
+        client.allocator.free(unexpected);
+        return error.AssertionFailed;
+    } else |err| if (err != error.McpError) return err;
 
     const prompts = try client.request("prompts/list", null);
     defer client.allocator.free(prompts);
@@ -78,6 +80,11 @@ pub fn run(client: anytype) !void {
     try client.expectPathString(run_stream, "status", "completed");
     const job_result = try client.callTool("zigars_job_result", "{\"job_id\":\"job-1\",\"limit\":5}");
     defer client.allocator.free(job_result);
+    // The run_stream job changed zigars://jobs, so the subscription fired.
+    if (client.resource_updates == 0) return error.AssertionFailed;
+    const unsubscribed = try client.request("resources/unsubscribe", "{\"uri\":\"zigars://jobs\"}");
+    defer client.allocator.free(unsubscribed);
+    if (std.mem.indexOf(u8, unsubscribed, "{}") == null) return error.AssertionFailed;
     try client.expectPathString(job_result, "kind", "zigars_job_result");
     const tasks = try client.request("tasks/list", "{\"limit\":5}");
     defer client.allocator.free(tasks);

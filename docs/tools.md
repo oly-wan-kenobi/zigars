@@ -385,10 +385,29 @@ ZLS-backed diagnostics.
 identifier-style `name` (`trust-manifest`, `jobs`, `run-events`, `metrics`,
 `zls-status`, `file-imports`, ...) and a display `title`.
 
-Resource subscriptions are acknowledged through MCP and inspectable through
-`zigars_resource_subscribe` and `zigars_resource_unsubscribe`. They are
-process-local subscription records for client coordination; they do not start a
-filesystem watcher. `zigars_roots_sync`, `zigars_workspace_map`, and
+MCP resource subscriptions cover the runtime-state resources `zigars://jobs`,
+`zigars://run/events`, and `zigars://metrics`. After each `tools/call` or
+`tasks/cancel`, zigars re-reads every resource the client subscribed to and
+sends `notifications/resources/updated` for each one whose content changed,
+after the reply to that request. Subscribing to any other resource is refused
+with an `invalid params` error that lists the subscribable ones: zigars does
+not watch the filesystem, so it could not report changes to files or static
+documents. `zigars_resource_subscribe` and `zigars_resource_unsubscribe` keep
+separate, inspectable process-local subscription records for client
+coordination.
+
+Server capabilities depend on the transport. Over stdio, `initialize`
+advertises `logging` and `resources.subscribe`: runtime log lines (ZLS session
+warnings, ZLS stderr at `debug`, document sync failures) reach the client as
+`notifications/message` with `logger` set to `zigars/<component>`, filtered by
+`logging/setLevel` (default `info`); per-request protocol tracing stays on
+stderr. The built-in HTTP transport answers each POST with one JSON body and
+offers no SSE stream, so it cannot deliver notifications: it omits `logging`,
+reports `resources.subscribe: false`, and refuses `resources/subscribe`
+(`logging/setLevel` is still accepted). Registries never change after
+startup, so every `listChanged` flag is `false`.
+
+`zigars_roots_sync`, `zigars_workspace_map`, and
 `zigars_workspace_select` expose client root guidance while file tools continue
 to resolve paths inside the configured zigars workspace.
 

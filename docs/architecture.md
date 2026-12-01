@@ -213,9 +213,27 @@ process-local state returned by `zigars_job_start`, `zigars_run_stream`, and the
 job result tools. Runtime jobs record wall-clock creation and update times, so
 task `createdAt`/`lastUpdatedAt` are RFC 3339 UTC timestamps. The `tasks`
 capability advertises `list` and `cancel` only; task-augmented `tools/call` is
-not claimed because no tool declares `execution.taskSupport`. Resource subscriptions are acknowledged at the MCP protocol
-boundary and mirrored by inspectable zigars subscription tools; zigars does not
-claim a filesystem watcher.
+not claimed because no tool declares `execution.taskSupport`.
+
+Every advertised capability is one the server honors on that transport
+(`Server.deliversNotifications`). Registries are fixed at startup, so every
+`listChanged` is `false` and no `*/list_changed` notification exists. Over
+stdio, `logging` is real: bootstrap gives every copy of the runtime logger a
+shared `logging.Forwarder` and attaches the server to it, so ZLS and
+document-sync log lines from any thread become `notifications/message` once the
+handshake completes, filtered by `logging/setLevel`. `Server.forwardLog` builds
+the frame in a stack buffer and writes it under the send mutex only while
+forwarding is on; the message loop turns forwarding off under the same mutex
+before its allocators go away. Resource subscriptions
+(`src/adapters/mcp/server/resource_subscriptions.zig`) cover the resources
+bootstrap marks subscribable (`zigars://jobs`, `zigars://run/events`,
+`zigars://metrics`). A subscription stores a digest of the resource content;
+after each `tools/call` and `tasks/cancel` the thread that handled it re-reads
+the subscribed resources under the runtime lock and sends
+`notifications/resources/updated` for changed digests. zigars does not claim a
+filesystem watcher. The HTTP transport answers every POST with one JSON body
+and has no SSE stream, so its `initialize` omits `logging` and reports
+`resources.subscribe: false`.
 
 `tools/call`, `resources/read`, and `prompts/get` are the lifetime-sensitive
 paths. zigars handlers may return owned `mcp.tools.ToolResult`,
@@ -260,8 +278,8 @@ Scheduling rules while a worker runs:
 
 | Request | Handling |
 |---|---|
-| `ping`, `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list`, `prompts/get`, `completion/complete`, `logging/setLevel`, subscriptions, notifications | Answered immediately on the dispatcher. |
-| `resources/read`, `tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel` | Need the runtime lock: answered immediately when it is free, otherwise parked FIFO and answered as soon as the worker releases it. |
+| `ping`, `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list`, `prompts/get`, `completion/complete`, `logging/setLevel`, `resources/unsubscribe`, notifications | Answered immediately on the dispatcher. |
+| `resources/read`, `resources/subscribe`, `tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel` | Need the runtime lock: answered immediately when it is free, otherwise parked FIFO and answered as soon as the worker releases it. |
 | `tools/call`, `shutdown` | Queued FIFO and started when the running call finishes. |
 | `notifications/cancelled` | Flips the running call's token, or drops a still-queued call without a response; a cancel that arrives after completion is recorded as `completed_late`. |
 | Client responses | Routed to the worker awaiting that id (elicitation, sampling, roots), else cleared from pending bookkeeping. |

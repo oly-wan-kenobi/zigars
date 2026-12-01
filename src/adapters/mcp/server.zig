@@ -59,6 +59,9 @@ pub const Tool = struct {
 /// Icon advertised in `serverInfo.icons` (MCP 2025-11-25 `Icon`).
 pub const Icon = types.Icon;
 
+/// MCP log severity (`notifications/message` level, `logging/setLevel`).
+pub const LogLevel = protocol.LogLevel;
+
 /// `_meta` key on the `initialize` result that links the connection-time trust
 /// manifest resource. Vendor data lives under `_meta` with a reverse-DNS
 /// prefix, next to `dev.zigars/correlation` on tool results.
@@ -106,6 +109,8 @@ pub const ClientLifecycle = struct {
     client_info: ?types.Implementation = null,
     client_capabilities: ?types.ClientCapabilities = null,
     log_level: protocol.LogLevel = .info,
+    /// Resources this client subscribed to (`resources/subscribe`).
+    subscriptions: resource_subscriptions.Table = .{},
 
     /// Frees the owned client name/version strings.
     pub fn deinit(self: *ClientLifecycle, allocator: std.mem.Allocator) void {
@@ -185,6 +190,23 @@ pub const Server = struct {
     /// Minimum level for `notifications/message`; read and written atomically
     /// because a tool worker logs while the dispatcher handles logging/setLevel.
     log_level: protocol.LogLevel = .info,
+    /// Registered resources that accept `resources/subscribe`, in marking order.
+    /// Slices borrow the resource map keys.
+    subscribable_uris: [resource_subscriptions.max_subscribable][]const u8 = undefined,
+    subscribable_count: usize = 0,
+    /// Resources the current client subscribed to (swapped per HTTP session).
+    subscriptions: resource_subscriptions.Table = .{},
+    /// True while `messageLoop` serves a persistent transport (stdio or a
+    /// custom one), the only channel that carries notifications between replies.
+    notification_stream: bool = false,
+    /// Runtime log lines go to the client as `notifications/message` only
+    /// while this is set: from `notifications/initialized` on a notification
+    /// stream until the loop ends. Read by any logging thread; cleared under
+    /// the send mutex so no forwarded line is written after the loop ends.
+    log_forwarding: std.atomic.Value(bool) = .init(false),
+    /// Allocator `forwardLog` hands the transport (the message loop's
+    /// thread-safe wrapper); valid while `log_forwarding` is set.
+    log_send_allocator: ?std.mem.Allocator = null,
     /// Maximum accepted JSON-RPC POST body size for the built-in HTTP transport.
     pub const max_http_body_size: usize = http_runner.max_body_size;
 
@@ -320,12 +342,17 @@ pub const Server = struct {
         const level = @atomicLoad(protocol.LogLevel, &self.log_level, .monotonic);
         @atomicStore(protocol.LogLevel, &self.log_level, other.log_level, .monotonic);
         other.log_level = level;
+        dispatch_mod.lockProtocol(self);
+        defer dispatch_mod.unlockProtocol(self);
+        std.mem.swap(resource_subscriptions.Table, &self.subscriptions, &other.subscriptions);
     }
 
-    /// Add a tool to the server. Tools are registered once at startup and the
-    /// list never changes afterwards (the `--profile` is fixed per process and
-    /// nothing emits `notifications/tools/list_changed`), so the capability
-    /// advertises `listChanged: false`.
+    // Tools, resources, templates, and prompts are registered once at startup
+    // and never change afterwards (the `--profile` is fixed per process), so
+    // every `listChanged` capability is false and no `*/list_changed`
+    // notification exists.
+
+    /// Add a tool to the server.
     pub fn addTool(self: *Self, tool: Tool) !void {
         try self.tools.put(self.allocator, tool.name, tool);
         self.capabilities.tools = .{ .listChanged = false };
@@ -335,7 +362,37 @@ pub const Server = struct {
     pub fn addResource(self: *Self, resource: resources_mod.Resource) !void {
         try self.resources.put(self.allocator, resource.uri, resource);
         const subscribe = if (self.capabilities.resources) |cap| cap.subscribe else false;
-        self.capabilities.resources = .{ .listChanged = true, .subscribe = subscribe };
+        self.capabilities.resources = .{ .listChanged = false, .subscribe = subscribe };
+    }
+
+    /// Lets clients subscribe to the registered resource `uri`: after each
+    /// `tools/call` or `tasks/cancel` the server re-reads it and sends
+    /// `notifications/resources/updated` when its content changed.
+    pub fn allowResourceSubscription(self: *Self, uri: []const u8) !void {
+        const key = self.resources.getKey(uri) orelse return error.ResourceNotFound;
+        if (resource_subscriptions.subscribableIndex(self, uri) != null) return;
+        if (self.subscribable_count == resource_subscriptions.max_subscribable) return error.TooManySubscribableResources;
+        self.subscribable_uris[self.subscribable_count] = key;
+        self.subscribable_count += 1;
+    }
+
+    /// Whether the active transport carries notifications between replies.
+    /// The built-in HTTP transport answers each POST with one JSON body and
+    /// offers no SSE stream, so it cannot deliver log messages, progress, or
+    /// resource updates.
+    pub fn deliversNotifications(self: *const Self) bool {
+        return !std.mem.eql(u8, self.transport_name, "http");
+    }
+
+    /// Whether `initialize` advertises (and the server honors) `resources.subscribe`.
+    pub fn resourceSubscriptionsAdvertised(self: *const Self) bool {
+        const enabled = if (self.capabilities.resources) |cap| cap.subscribe else false;
+        return enabled and self.subscribable_count > 0 and self.deliversNotifications();
+    }
+
+    /// Whether `initialize` advertises the `logging` capability.
+    pub fn loggingAdvertised(self: *const Self) bool {
+        return self.capabilities.logging != null and self.deliversNotifications();
     }
 
     /// Add a resource whose returned content follows a zigars-owned cleanup contract.
@@ -349,14 +406,14 @@ pub const Server = struct {
     pub fn addResourceTemplate(self: *Self, template: resources_mod.ResourceTemplate) !void {
         try self.resource_templates.put(self.allocator, template.name, template);
         if (self.capabilities.resources == null) {
-            self.capabilities.resources = .{ .listChanged = true };
+            self.capabilities.resources = .{ .listChanged = false };
         }
     }
 
     /// Add a prompt to the server
     pub fn addPrompt(self: *Self, prompt: prompts_mod.Prompt) !void {
         try self.prompts.put(self.allocator, prompt.name, prompt);
-        self.capabilities.prompts = .{ .listChanged = true };
+        self.capabilities.prompts = .{ .listChanged = false };
     }
 
     /// Add a prompt whose returned messages follow a zigars-owned cleanup contract.
@@ -366,7 +423,8 @@ pub const Server = struct {
         try self.prompt_message_deinits.put(prompt.name, deinit_messages);
     }
 
-    /// Enable logging capability
+    /// Enable the logging capability: runtime log lines reach the client as
+    /// `notifications/message` through `forwardLog`.
     pub fn enableLogging(self: *Self) void {
         self.capabilities.logging = .{};
     }
@@ -376,10 +434,10 @@ pub const Server = struct {
         self.capabilities.completions = .{};
     }
 
-    /// Enable resource subscription acknowledgement.
+    /// Enable `resources/subscribe` for the resources marked with
+    /// `allowResourceSubscription` (see server/resource_subscriptions.zig).
     pub fn enableResourceSubscriptions(self: *Self) void {
-        const list_changed = if (self.capabilities.resources) |cap| cap.listChanged else false;
-        self.capabilities.resources = .{ .listChanged = list_changed, .subscribe = true };
+        self.capabilities.resources = .{ .listChanged = false, .subscribe = true };
     }
 
     /// Enable the MCP tasks surface (`tasks/get`, `tasks/result`, `tasks/list`,
@@ -544,7 +602,19 @@ pub const Server = struct {
     /// this thread routes frames and schedules tool calls (see server/dispatch.zig).
     fn messageLoop(self: *Self, io: std.Io, base_allocator: std.mem.Allocator) !void {
         defer self.state = .stopped;
+        self.notification_stream = true;
+        defer self.notification_stream = false;
         try dispatch_mod.run(self, io, base_allocator);
+    }
+
+    /// Stops forwarding runtime log lines. Called by the message loop before
+    /// its allocators go away; under the send mutex, so a line forwarded from
+    /// another thread is either written before this returns or not at all.
+    pub fn endLogForwarding(self: *Self, io: std.Io) void {
+        self.dispatch.send_mutex.lockUncancelable(io);
+        defer self.dispatch.send_mutex.unlock(io);
+        self.log_forwarding.store(false, .release);
+        self.log_send_allocator = null;
     }
 
     /// Parses one framed JSON-RPC message and routes it by kind. A parse failure
@@ -712,6 +782,8 @@ pub const Server = struct {
             const error_response = jsonrpc.createMethodNotFound(request.id, request.method);
             try self.sendResponse(io, allocator, .{ .error_response = error_response });
         }
+        // After the reply: tell subscribers which runtime resources changed.
+        if (resource_subscriptions.changesRuntimeState(request.method)) resource_subscriptions.publishUpdates(self, io, allocator);
     }
 
     /// Handles the initialize request and sends the JSON-RPC response or error.
@@ -773,6 +845,9 @@ pub const Server = struct {
 
         try result.put(response_allocator, "protocolVersion", .{ .string = negotiated_version });
 
+        // Every advertised capability is one the server honors on this
+        // transport: no `*/list_changed` notification exists, and logging and
+        // resource updates need a notification channel (absent over HTTP).
         var caps: std.json.ObjectMap = .empty;
         if (self.capabilities.tools) |t| {
             var tools_cap: std.json.ObjectMap = .empty;
@@ -782,7 +857,7 @@ pub const Server = struct {
         if (self.capabilities.resources) |r| {
             var res_cap: std.json.ObjectMap = .empty;
             try res_cap.put(response_allocator, "listChanged", .{ .bool = r.listChanged });
-            try res_cap.put(response_allocator, "subscribe", .{ .bool = r.subscribe });
+            try res_cap.put(response_allocator, "subscribe", .{ .bool = self.resourceSubscriptionsAdvertised() });
             try caps.put(response_allocator, "resources", .{ .object = res_cap });
         }
         if (self.capabilities.prompts) |p| {
@@ -790,7 +865,7 @@ pub const Server = struct {
             try prompts_cap.put(response_allocator, "listChanged", .{ .bool = p.listChanged });
             try caps.put(response_allocator, "prompts", .{ .object = prompts_cap });
         }
-        if (self.capabilities.logging != null) {
+        if (self.loggingAdvertised()) {
             try caps.put(response_allocator, "logging", .{ .object = .empty });
         }
         if (self.capabilities.completions != null) {
@@ -1444,6 +1519,7 @@ pub const Server = struct {
             // force the server to .ready with default client_info/capabilities.
             if (self.state == .initializing) {
                 self.state = .ready;
+                if (self.notification_stream and self.loggingAdvertised()) self.log_forwarding.store(true, .release);
                 self.logWithCorrelation(io, &notification_correlation, "Server initialized and ready");
                 // Pull the client's declared roots once the handshake completes so
                 // the runtime snapshot reflects them from the start (advisory only).
@@ -1631,16 +1707,6 @@ pub const Server = struct {
         return buf.toOwnedSlice(allocator);
     }
 
-    /// Emits the tools changed notification through the active transport.
-    pub fn notifyToolsChanged(self: *Self, io: std.Io, allocator: std.mem.Allocator) !void {
-        try self.sendNotification(io, allocator, "notifications/tools/list_changed", null);
-    }
-
-    /// Emits the resources changed notification through the active transport.
-    pub fn notifyResourcesChanged(self: *Self, io: std.Io, allocator: std.mem.Allocator) !void {
-        try self.sendNotification(io, allocator, "notifications/resources/list_changed", null);
-    }
-
     /// Emits the resource updated notification through the active transport.
     pub fn notifyResourceUpdated(self: *Self, io: std.Io, allocator: std.mem.Allocator, uri: []const u8) !void {
         // Keep resource response shaping centralized so capability contracts remain stable.
@@ -1653,9 +1719,46 @@ pub const Server = struct {
         try self.sendNotification(io, allocator, "notifications/resources/updated", .{ .object = params });
     }
 
-    /// Emits the prompts changed notification through the active transport.
-    pub fn notifyPromptsChanged(self: *Self, io: std.Io, allocator: std.mem.Allocator) !void {
-        try self.sendNotification(io, allocator, "notifications/prompts/list_changed", null);
+    /// Longest `data` string a forwarded log line carries.
+    const max_forwarded_log_bytes: usize = 2048;
+
+    /// Whether a log line at `level` passes the client's `logging/setLevel` threshold.
+    pub fn logLevelEnabled(self: *const Self, level: protocol.LogLevel) bool {
+        return @backingInt(level) >= @backingInt(@atomicLoad(protocol.LogLevel, &self.log_level, .monotonic));
+    }
+
+    /// Whether `forwardLog` would send a line at `level` right now.
+    pub fn wantsLog(self: *const Self, level: protocol.LogLevel) bool {
+        return self.log_forwarding.load(.acquire) and self.logLevelEnabled(level);
+    }
+
+    /// Sends one runtime log line (ZLS session, document sync, startup
+    /// warnings) to the client as `notifications/message` with `logger` set to
+    /// `zigars/<component>`. Callable from any thread; a no-op unless the
+    /// handshake completed on a notification stream and the line passes the
+    /// client's level. Builds the frame in a stack buffer, so it never touches
+    /// the request allocators, and writes it under the send mutex only while
+    /// forwarding is still on. Per-request protocol tracing (`log`) is never
+    /// forwarded.
+    pub fn forwardLog(self: *Self, io: std.Io, level: protocol.LogLevel, component: []const u8, message: []const u8) void {
+        if (!self.wantsLog(level)) return;
+        var buffer: [16 * 1024]u8 = undefined;
+        var fixed = std.heap.FixedBufferAllocator.init(&buffer);
+        const allocator = fixed.allocator();
+        var logger_buffer: [96]u8 = undefined;
+        const logger = std.fmt.bufPrint(&logger_buffer, "zigars/{s}", .{component[0..@min(component.len, 64)]}) catch "zigars";
+        var params: std.json.ObjectMap = .empty;
+        params.put(allocator, "level", .{ .string = level.toString() }) catch return;
+        params.put(allocator, "logger", .{ .string = logger }) catch return;
+        params.put(allocator, "data", .{ .string = utf8Prefix(message, max_forwarded_log_bytes) }) catch return;
+        const notification: jsonrpc.Message = .{ .notification = jsonrpc.createNotification("notifications/message", .{ .object = params }) };
+        const json = jsonrpc.serializeMessage(allocator, notification) catch return;
+        self.appendAudit(allocator, self.auditEventForOutboundMessage(notification, json));
+        self.dispatch.send_mutex.lockUncancelable(io);
+        defer self.dispatch.send_mutex.unlock(io);
+        if (!self.log_forwarding.load(.acquire)) return;
+        const t = self.transport orelse return;
+        t.send(io, self.log_send_allocator orelse return, json) catch {};
     }
 
     /// Serializes a JSON-RPC message and writes it through the active transport.
@@ -1908,6 +2011,15 @@ pub const Server = struct {
         self.log(io, formatted);
     }
 };
+
+/// Longest prefix of `text` within `max_len` bytes that does not end inside a
+/// UTF-8 sequence.
+fn utf8Prefix(text: []const u8, max_len: usize) []const u8 {
+    if (text.len <= max_len) return text;
+    var end = max_len;
+    while (end > 0 and (text[end] & 0xC0) == 0x80) end -= 1;
+    return text[0..end];
+}
 
 /// Projects `Icon` values into the MCP JSON shape (`src`, optional `mimeType`,
 /// `sizes`, and `theme`). The containers live in `allocator` (a response arena).

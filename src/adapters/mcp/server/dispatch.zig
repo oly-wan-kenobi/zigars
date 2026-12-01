@@ -257,6 +257,10 @@ pub fn run(server: anytype, io: std.Io, base_allocator: std.mem.Allocator) !void
     const saved_server_allocator = server.allocator;
     server.allocator = if (sameAllocator(base_allocator, saved_server_allocator)) allocator else server_wrapper.allocator();
     defer server.allocator = saved_server_allocator;
+    // Forwarded log lines reach the transport through the wrapper, which
+    // outlives forwarding: it ends before this function returns.
+    server.log_send_allocator = allocator;
+    defer server.endLogForwarding(io);
 
     if (server.dispatch.serial) return runSerial(server, io, allocator);
 
@@ -422,7 +426,8 @@ const Route = enum {
 
 fn routeFor(method: []const u8) Route {
     const tool_methods = [_][]const u8{ "tools/call", "shutdown" };
-    const runtime_methods = [_][]const u8{ "resources/read", "tasks/get", "tasks/result", "tasks/list", "tasks/cancel" };
+    // `resources/subscribe` reads the resource to record its baseline content.
+    const runtime_methods = [_][]const u8{ "resources/read", "resources/subscribe", "tasks/get", "tasks/result", "tasks/list", "tasks/cancel" };
     for (tool_methods) |name| if (std.mem.eql(u8, method, name)) return .tool;
     for (runtime_methods) |name| if (std.mem.eql(u8, method, name)) return .runtime;
     return .inline_request;
