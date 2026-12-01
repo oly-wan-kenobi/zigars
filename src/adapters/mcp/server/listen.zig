@@ -25,8 +25,8 @@
 //! stops, which answers every open stream with the graceful-closure result
 //! (`resultType: "complete"` and the subscription id in `_meta`). Streams need
 //! a transport that carries notifications between replies, so the built-in
-//! HTTP transport, which answers each POST with one JSON body, refuses them;
-//! it serves no 2026-07-28 requests today anyway.
+//! HTTP transport, which serves 2026-07-28 requests but answers each POST
+//! with one JSON body and has no SSE stream, refuses them with -32600.
 //!
 //! Functions take the server as `anytype` (always `*Server`) so this module
 //! never imports server.zig.
