@@ -397,7 +397,6 @@ const migrated_static_analysis = struct {
     pub const zigSafetySiteCatalog = mcp_tools.static_analysis.zigSafetySiteCatalog;
     pub const zigModuleSurface = mcp_tools.static_analysis.zigModuleSurface;
     pub const zigSymbolDossier = mcp_tools.static_analysis.zigSymbolDossier;
-    pub const zigChangeRiskAudit = mcp_tools.static_analysis.zigChangeRiskAudit;
     pub const zigInsertionSites = mcp_tools.static_analysis.zigInsertionSites;
     pub const zigIoMigrationScan = mcp_tools.static_analysis.zigIoMigrationScan;
     pub const zigLeakTriage = mcp_tools.static_analysis.zigLeakTriage;

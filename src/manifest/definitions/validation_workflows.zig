@@ -26,17 +26,6 @@ const project_memory = "Preview-first workspace-local project memory; writes onl
 const mode_hint = fieldHint("mode", .{ .description = "Validation depth.", .default_string = "standard", .enum_values = &.{ "quick", "standard", "full" } });
 const validation_command_hint = fieldHint("command", .{ .description = "Bounded Zig command to run when text is omitted.", .enum_values = &.{ "build", "build-test", "test", "check", "fmt-check" } });
 
-/// Use the semantic index to map changed files, symbols, or diff text to affected importers, declarations, tests, public API, and recommended checks.
-pub const zig_impact_semantic = tool(.{
-    .description = "Use the semantic index to map changed files, symbols, or diff text to affected importers, declarations, tests, public API, and recommended checks.",
-    .input_schema = schema(&.{ .{ "files", "string", false }, .{ "symbols", "string", false }, .{ "diff", "string", false }, .{ "limit", "integer", false }, .{ "refresh", "boolean", false } }),
-    .read_only = true,
-    .group = .static_analysis,
-    .risk = .{ .executes_backend = true },
-    .plan = .{ .dynamic_command = "Reads parser-backed semantic index evidence and returns advisory impact/test guidance without running builds or tests." ++ types.parser_toolchain_plan_note },
-    .static_analysis_tier = .parser_backed,
-});
-
 /// Plan risk-aware validation phases from changed files, diff text, goal, mode, and semantic impact needs without mutating the environment.
 pub const zigars_validation_plan = tool(.{
     .description = "Plan risk-aware validation phases from changed files, diff text, goal, mode, and semantic impact needs without mutating the environment.",

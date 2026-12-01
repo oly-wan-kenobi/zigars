@@ -375,6 +375,7 @@ pub fn impactValue(
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = "zigars_impact" });
+    try obj.put(allocator, "mode", .{ .string = "heuristic" });
     try obj.put(allocator, "analysis_kind", .{ .string = "heuristic_import_symbol_test_scan" });
     try obj.put(allocator, "confidence", .{ .string = "medium" });
     try obj.put(allocator, "direct_importers", .{ .array = importers });
@@ -382,7 +383,7 @@ pub fn impactValue(
     try obj.put(allocator, "likely_tests", .{ .array = likely_tests });
     try obj.put(allocator, "public_api", .{ .array = public_api });
     try obj.put(allocator, "recommended_commands", .{ .array = commands });
-    try obj.put(allocator, "limitations", .{ .string = "heuristic text/import scan; not semantic dependency proof" });
+    try obj.put(allocator, "limitations", try stringArrayValue(allocator, &.{"heuristic text/import scan; not semantic dependency proof"}));
     try obj.put(allocator, "workflow_contract", try workflowContractValue(allocator, "workspace Zig file scan, import text, symbol text, and public declaration lines", "likely affected files/tests and commands", "medium", "heuristic text matches can over- or under-select; verify with compiler-backed commands", "zigars_validate_patch", "stop after focused commands or zigars_validate_patch pass", &.{ "zig_test_select", "zigars_validate_patch" }));
     return .{ .object = obj };
 }
@@ -485,12 +486,13 @@ pub fn patchGuardValue(
     return .{ .object = obj };
 }
 
-/// Serializes semantic impact fields into an allocator-owned JSON value; allocation failures propagate.
+/// `zigars_impact` mode=semantic body: maps changed files, diff paths, and
+/// symbols through the parser-backed semantic index. Returns an
+/// allocator-owned value; allocation failures propagate.
 pub fn semanticImpactValue(
     allocator: std.mem.Allocator,
     context: app_context.ProjectIntelligenceContext,
     request: SemanticImpactRequest,
-    tool_name: []const u8,
 ) !std.json.Value {
     const index = try semantic_usecase.semanticIndexValue(allocator, context.staticAnalysis(), request.limit, "zig_semantic_index_build");
     const root = switch (index) {
@@ -561,8 +563,9 @@ pub fn semanticImpactValue(
 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", try ownedString(allocator, tool_name));
-    try putSemanticMetadata(allocator, &obj, tool_name);
+    try obj.put(allocator, "kind", .{ .string = "zigars_impact" });
+    try obj.put(allocator, "mode", .{ .string = "semantic" });
+    try putSemanticMetadata(allocator, &obj, "zigars_impact");
     try obj.put(allocator, "schema_version", .{ .integer = schema_version });
     try obj.put(allocator, "evidence_sources", try stringArrayValue(allocator, &.{ "parser", "heuristic" }));
     try obj.put(allocator, "inspected", .{ .object = inspected });
@@ -587,7 +590,7 @@ pub fn testSelectSemanticValue(
     request: SemanticImpactRequest,
 ) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const impact = try semanticImpactValue(allocator, context, request, "zig_impact_semantic");
+    const impact = try semanticImpactValue(allocator, context, request);
     const impact_obj = switch (impact) {
         .object => |o| o,
         else => std.json.ObjectMap.empty,
@@ -924,7 +927,7 @@ pub fn toolSequencePlanValue(allocator: std.mem.Allocator, goal: []const u8, cha
         try steps.append(try sequenceStepValue(allocator, "zigars_validation_plan", "Plan the post-fix validation gate.", false));
         try steps.append(try sequenceStepValue(allocator, "zigars_validation_run", "Execute selected command phases.", true));
     } else if (std.mem.indexOf(u8, lower, "impact") != null or changed_files != null) {
-        try steps.append(try sequenceStepValue(allocator, "zig_impact_semantic", "Map changed files to semantic impact.", false));
+        try steps.append(try sequenceStepValue(allocator, "zigars_impact", "Map changed files to semantic impact.", false));
         try steps.append(try sequenceStepValue(allocator, "zig_test_select", "Choose focused tests from semantic evidence.", false));
         try steps.append(try sequenceStepValue(allocator, "zigars_validation_plan", "Escalate to risk-aware validation.", false));
     } else if (std.mem.indexOf(u8, lower, "handoff") != null or std.mem.indexOf(u8, lower, "resume") != null) {
@@ -1584,7 +1587,7 @@ fn projectIntelligenceAllocationScenario(allocator: std.mem.Allocator) !void {
     _ = try impactValue(allocator, context, .{ .files = "src/util.zig", .symbols = "run", .limit = 10 });
     _ = try projectProfileValue(allocator, context, .{});
     _ = try patchGuardValue(allocator, context, .{ .files = "src/main.zig zig-out/generated.zig ../secret" });
-    _ = try semanticImpactValue(allocator, context, .{ .files = "src/util.zig", .symbols = "run", .limit = 10 }, "zig_impact_semantic");
+    _ = try semanticImpactValue(allocator, context, .{ .files = "src/util.zig", .symbols = "run", .limit = 10 });
     _ = try testSelectSemanticValue(allocator, context, .{ .files = "src/util.zig", .symbols = "run", .limit = 10 });
 
     // Build representative validation data so allocation sweeps cover nested workflow payloads.
@@ -1592,7 +1595,7 @@ fn projectIntelligenceAllocationScenario(allocator: std.mem.Allocator) !void {
     const check_argv = workflows.OwnedArgv{ .items = &.{ "zig", "ast-check", "src/main.zig" } };
     var phases = [_]workflows.Phase{
         .{ .id = "build_test", .kind = .command, .tool = "zigars_validation_run", .argv = phase_argv, .reason = "build", .required = true, .risk = "project_code" },
-        .{ .id = "semantic", .kind = .tool_only, .tool = "zig_impact_semantic", .argv = null, .reason = "semantic", .required = false, .risk = "none" },
+        .{ .id = "semantic", .kind = .tool_only, .tool = "zigars_impact", .argv = null, .reason = "semantic", .required = false, .risk = "none" },
     };
     var skipped = [_]workflows.SkippedPhase{.{ .name = "coverage", .reason = "not requested" }};
     const facts = workflows.OwnedStringList{ .items = &.{"src/main.zig"} };

@@ -71,13 +71,20 @@ pub fn zigarsFailureFusion(allocator: std.mem.Allocator, context: app_context.Pr
     return mcp_result.structured(allocator, value);
 }
 
-/// Handles MCP `zigars_impact` requests by delegating to app logic and shaping owned results/errors.
+/// Handles MCP `zigars_impact` requests. mode=semantic (default) maps the
+/// change through the parser-backed semantic index; mode=heuristic scans
+/// imports and symbol text; mode=risk ranks the change with static scoring
+/// weights through the static-analysis context.
 pub fn zigarsImpact(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return structured(allocator, "zigars_impact", "impact", pi.impactValue(allocator, context, .{
+    const mode = argString(args, "mode") orelse "semantic";
+    if (std.mem.eql(u8, mode, "semantic")) return semanticTool(allocator, context, args, "zigars_impact", false);
+    if (std.mem.eql(u8, mode, "heuristic")) return structured(allocator, "zigars_impact", "impact", pi.impactValue(allocator, context, .{
         .files = argString(args, "files"),
         .symbols = argString(args, "symbols"),
         .limit = @intCast(@max(1, argInt(args, "limit", 300))),
     }));
+    if (std.mem.eql(u8, mode, "risk")) return static_analysis_tools.zigarsImpactRisk(allocator, context.staticAnalysis(), args);
+    return mcp_errors.invalidArgument(allocator, "zigars_impact", "mode", "one of semantic, heuristic, risk", mode, "Set mode to semantic (parser-backed impact, default), heuristic (text and import scan), or risk (static risk ranking), or omit it.");
 }
 
 /// Handles MCP `zigars_project_profile` requests by delegating to app logic and shaping owned results/errors.
@@ -94,11 +101,6 @@ pub fn zigarsPatchGuard(allocator: std.mem.Allocator, context: app_context.Proje
         .files = argString(args, "files"),
         .patch = argString(args, "patch"),
     }));
-}
-
-/// Handles MCP `zig_impact_semantic` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigImpactSemantic(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return semanticTool(allocator, context, args, "zig_impact_semantic", false);
 }
 
 /// Handles MCP `zig_test_select` requests. mode=semantic selects tests from
@@ -125,7 +127,7 @@ fn semanticTool(allocator: std.mem.Allocator, context: app_context.ProjectIntell
     const result = if (select)
         pi.testSelectSemanticValue(allocator, context, request)
     else
-        pi.semanticImpactValue(allocator, context, request, tool_name);
+        pi.semanticImpactValue(allocator, context, request);
     var value = result catch |err| return workflowError(allocator, tool_name, "semantic_impact", err);
     defer deinitTopLevel(allocator, &value);
     // Parser-backed evidence: stamp parser/toolchain metadata and, on a

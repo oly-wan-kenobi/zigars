@@ -112,8 +112,14 @@ const cases = [_]Case{
     .{ .id = .zig_symbol_dossier, .args =
     \\{"symbol":"Packet"}
     },
-    .{ .id = .zig_change_risk_audit, .args =
-    \\{"files":"src/unsafe.zig","symbols":"cast","diff":"+return @ptrCast(ptr);"}
+    .{ .id = .zigars_impact, .args =
+    \\{"mode":"risk","files":"src/unsafe.zig","symbols":"cast","diff":"+return @ptrCast(ptr);"}
+    },
+    .{ .id = .zigars_impact, .args =
+    \\{"files":"src/root.zig","symbols":"add"}
+    },
+    .{ .id = .zigars_impact, .args =
+    \\{"mode":"heuristic","files":"src/root.zig","symbols":"add"}
     },
     .{ .id = .zig_insertion_sites, .args =
     \\{"topic":"packet","path":"src"}

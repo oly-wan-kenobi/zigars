@@ -294,7 +294,6 @@ const StdioClient = struct {
         try self.expectTool(tools, "zig_safety_site_catalog");
         try self.expectTool(tools, "zig_module_surface");
         try self.expectTool(tools, "zig_symbol_dossier");
-        try self.expectTool(tools, "zig_change_risk_audit");
         try self.expectTool(tools, "zig_insertion_sites");
         try self.expectTool(tools, "zig_io_migration_scan");
         try self.expectTool(tools, "zig_leak_triage");
@@ -434,9 +433,10 @@ const StdioClient = struct {
         defer self.allocator.free(symbol_dossier);
         try self.expectPathString(symbol_dossier, "kind", "zig_symbol_dossier");
         try self.expectPathJson(symbol_dossier, "public_api_member", .{ .bool = true });
-        const risk_audit = try self.callTool("zig_change_risk_audit", "{\"files\":\"src/main.zig\",\"symbols\":\"Fixture\",\"limit\":20}");
+        const risk_audit = try self.callTool("zigars_impact", "{\"mode\":\"risk\",\"files\":\"src/main.zig\",\"symbols\":\"Fixture\",\"limit\":20}");
         defer self.allocator.free(risk_audit);
-        try self.expectPathString(risk_audit, "kind", "zig_change_risk_audit");
+        try self.expectPathString(risk_audit, "kind", "zigars_impact");
+        try self.expectPathString(risk_audit, "mode", "risk");
         const insertion_sites = try self.callTool("zig_insertion_sites", "{\"topic\":\"fixture\",\"limit\":5}");
         defer self.allocator.free(insertion_sites);
         try self.expectPathString(insertion_sites, "kind", "zig_insertion_sites");

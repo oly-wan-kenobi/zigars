@@ -441,7 +441,7 @@ pub fn plan(allocator: std.mem.Allocator, context: app_context.ValidationContext
     if (request.include_semantic) try appendPhase(allocator, &phases, .{
         .id = "semantic_impact",
         .kind = .tool_only,
-        .tool = "zig_impact_semantic",
+        .tool = "zigars_impact",
         .reason = "Map touched files and symbols to importers, declarations, tests, and public API.",
         .required = true,
         .risk = "none",

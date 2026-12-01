@@ -102,7 +102,7 @@ symbol hits, likely tests, public API declarations, recommended commands,
 confidence, and limitations. It is a heuristic text/import scan, not semantic
 dependency proof.
 
-Use `zig_impact_semantic` when parser-backed semantic-index evidence is
+Use `zigars_impact` (default `mode: "semantic"`) when parser-backed semantic-index evidence is
 available. It maps changed files, symbols, or diff paths to touched files,
 importers, declarations, tests, public API, recommended checks, unknowns, and
 skipped validation. `zig_test_select` (default `mode: "semantic"`) turns that
@@ -114,7 +114,7 @@ Use `zig_test_discover` to inspect discovered test declarations and
 commands for changed files or symbols.
 
 Use `zig_import_cycles`, `zig_module_surface`, `zig_symbol_dossier`,
-`zig_change_risk_audit`, and `zig_insertion_sites` when planning structural
+`zigars_impact` (`mode: "risk"`), and `zig_insertion_sites` when planning structural
 work before editing. These tools expose import-cycle SCCs, directory-level
 public surfaces, symbol dossiers, static risk weights, and insertion-site
 rankings without applying zigars' internal architecture policy to arbitrary Zig
@@ -202,7 +202,7 @@ evidence reproducible.
 - Compile error triage: `zigars_context_pack -> zigars_next_action ->
   zigars_run_stream -> zig_compile_error_index -> zigars_failure_fusion ->
   zigars_validate_patch`.
-- Changed Zig file validation: `zigars_patch_guard -> zig_impact_semantic ->
+- Changed Zig file validation: `zigars_patch_guard -> zigars_impact ->
   zig_test_select -> zigars_validation_plan -> zigars_validation_run`.
 - Transactional refactor: `zigars_patch_session_create ->
   zigars_patch_session_preview -> zigars_patch_session_apply ->

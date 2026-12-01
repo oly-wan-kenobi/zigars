@@ -74,7 +74,7 @@ pub fn runStaticAnalysisAssertions(
     try assertToolPaths(allocator, io, port, 105, "zig_test_select", "{\"symbol\":\"main\",\"limit\":20}", expected, "test_for_symbol_paths", scenarios);
     try assertToolPaths(allocator, io, port, 106, "zig_module_surface", "{\"path\":\"src\",\"limit\":20}", expected, "module_surface_paths", scenarios);
     try assertToolPaths(allocator, io, port, 107, "zig_symbol_dossier", "{\"symbol\":\"main\",\"limit\":20}", expected, "symbol_dossier_paths", scenarios);
-    try assertToolPaths(allocator, io, port, 108, "zig_change_risk_audit", "{\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":20}", expected, "change_risk_audit_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 108, "zigars_impact", "{\"mode\":\"risk\",\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":20}", expected, "change_risk_audit_paths", scenarios);
     try assertToolPaths(allocator, io, port, 109, "zig_insertion_sites", "{\"topic\":\"main\",\"limit\":5}", expected, "insertion_sites_paths", scenarios);
     try assertToolPaths(allocator, io, port, 110, "zig_io_migration_scan", "{\"path\":\"src/app/usecases/static_analysis/developer_pain.zig\",\"limit\":20,\"migration\":\"0.16-0.17\"}", expected, "io_migration_scan_paths", scenarios);
     try assertToolPaths(allocator, io, port, 111, "zig_leak_triage", "{\"text\":\"error(gpa): memory address 0x1 leaked:\\n    /workspace/src/main.zig:4:5: 0xabc in make (test)\\n\",\"limit\":10}", expected, "leak_triage_paths", scenarios);

@@ -303,14 +303,15 @@ pub fn zigSymbolDossier(
     }));
 }
 
-/// Handles MCP `zig_change_risk_audit` requests.
-pub fn zigChangeRiskAudit(
+/// Runs `zigars_impact` mode=risk: static risk ranking of the change.
+/// Called by the project-intelligence adapter's `zigarsImpact`.
+pub fn zigarsImpactRisk(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
     args: ?std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    return staticValueResult(allocator, context, "zig_change_risk_audit", agent_ergonomics.changeRiskAuditValue(allocator, context, .{
+    return variantValueResult(allocator, context, "zigars_impact", "mode", "risk", agent_ergonomics.changeRiskAuditValue(allocator, context, .{
         .files = argString(args, "files"),
         .symbols = argString(args, "symbols"),
         .diff = argString(args, "diff"),

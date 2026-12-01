@@ -34,7 +34,7 @@ pub fn runWorkflowAssertions(
     try assertToolPaths(allocator, io, port, 17, "zigars_agent_guide", "{\"client\":\"codex\",\"task\":\"patch\"}", expected, "agent_guide_paths", scenarios);
     try assertToolPaths(allocator, io, port, 18, "zigars_patch_guard", "{\"files\":\"src/main.zig zig-out/bin/zigars\"}", expected, "patch_guard_paths", scenarios);
     try assertToolPaths(allocator, io, port, 19, "zigars_failure_fusion", "{\"text\":\"src/main.zig:1:2: error: fixture failure\\n1/1 test.foo...FAIL\\n\"}", expected, "failure_fusion_paths", scenarios);
-    try assertToolPaths(allocator, io, port, 20, "zigars_impact", "{\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":20}", expected, "impact_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 20, "zigars_impact", "{\"mode\":\"heuristic\",\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":20}", expected, "impact_paths", scenarios);
     try assertToolPaths(allocator, io, port, 21, "zig_test_discover", "{\"limit\":20}", expected, "test_map_paths", scenarios);
     try assertToolPaths(allocator, io, port, 232, "zig_test_discover", "{\"file\":\"src/main.zig\"}", expected, "test_discover_ast_paths", scenarios);
     try assertToolPaths(allocator, io, port, 22, "zig_test_select", "{\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":20}", expected, "test_select_paths", scenarios);

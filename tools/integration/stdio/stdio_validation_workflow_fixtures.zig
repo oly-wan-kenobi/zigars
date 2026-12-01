@@ -8,9 +8,10 @@
 /// Requires a live server with the fixture workspace already configured.
 pub fn run(client: anytype) !void {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const semantic_impact = try client.callTool("zig_impact_semantic", "{\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":10}");
+    const semantic_impact = try client.callTool("zigars_impact", "{\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":10}");
     defer client.allocator.free(semantic_impact);
-    try client.expectPathString(semantic_impact, "kind", "zig_impact_semantic");
+    try client.expectPathString(semantic_impact, "kind", "zigars_impact");
+    try client.expectPathString(semantic_impact, "mode", "semantic");
     try client.expectPathString(semantic_impact, "capability_tier", "parser_backed");
 
     const semantic_select = try client.callTool("zig_test_select", "{\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":10}");

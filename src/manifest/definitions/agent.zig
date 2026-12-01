@@ -61,13 +61,20 @@ pub const zigars_failure_fusion = tool(.{
     .risk = .{ .writes_artifacts = true, .executes_project_code = true, .executes_backend = true },
     .plan = .{ .dynamic_command = "Backend-backed workflow whose exact argv depends on runtime arguments, workspace state, or configured helper paths." },
 });
-/// Analyze affected imports, tests, public API, and validation commands for files or symbols.
+/// Analyze the impact or risk of changed files, symbols, or diff text.
 pub const zigars_impact = tool(.{
-    .description = "Analyze affected imports, tests, public API, and validation commands for files or symbols.",
-    .input_schema = schema(&.{ .{ "files", "string", false }, .{ "symbols", "string", false }, .{ "limit", "integer", false } }),
+    .description = "Analyze what a change affects. mode=semantic (default) maps files, symbols, or diff text through the parser-backed semantic index to touched files, importers, declarations, tests, public API, and recommended checks; mode=heuristic is a fast text and import scan of files and symbols; mode=risk ranks the change with import/reference centrality, public API hints, test proximity, and exposed scoring weights.",
+    .input_schema = schemaWithHints(&.{ .{ "mode", "string", false }, .{ "files", "string", false }, .{ "symbols", "string", false }, .{ "diff", "string", false }, .{ "limit", "integer", false } }, &.{
+        fieldHint("mode", .{ .description = "Analysis: \"semantic\" (default) parser-backed impact; \"heuristic\" text and import scan (files and symbols only); \"risk\" static risk ranking with scoring weights.", .default_string = "semantic", .enum_values = &.{ "semantic", "heuristic", "risk" } }),
+        fieldHint("files", .{ .description = "Comma, whitespace, or newline separated changed workspace files." }),
+        fieldHint("symbols", .{ .description = "Comma, whitespace, or newline separated changed symbols." }),
+        fieldHint("diff", .{ .description = "mode=semantic or risk: unified diff text to mine for changed files and public API signals." }),
+    }),
+    .output_schema = types.outputSchema(.analysis_result),
     .read_only = true,
     .group = .agent_workflows,
-    .plan = .{ .pure_analysis = "Static workspace analysis; reads project files and returns deterministic guidance without executing backends." },
+    .risk = .{ .executes_backend = true },
+    .plan = .{ .dynamic_command = "Reads parser-backed semantic index evidence (mode=semantic) or scans workspace source (heuristic, risk) and returns advisory impact or risk guidance without running builds or tests." ++ types.parser_toolchain_plan_note },
 });
 /// Read or explicitly write a workspace-local deterministic zigars project profile.
 pub const zigars_project_profile = tool(.{

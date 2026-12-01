@@ -485,7 +485,8 @@ pub fn changeRiskAuditValue(allocator: std.mem.Allocator, context: app_context.S
     };
 
     var obj = std.json.ObjectMap.empty;
-    try obj.put(allocator, "kind", .{ .string = "zig_change_risk_audit" });
+    try obj.put(allocator, "kind", .{ .string = "zigars_impact" });
+    try obj.put(allocator, "mode", .{ .string = "risk" });
     try obj.put(allocator, "overall_risk", .{ .string = riskLabel(total_score) });
     try obj.put(allocator, "score", .{ .integer = @intCast(total_score) });
     try obj.put(allocator, "weights", try riskWeightsValue(allocator));

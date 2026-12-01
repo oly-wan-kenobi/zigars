@@ -148,6 +148,26 @@ const cases = [_]Case{
     .{ .id = .zig_test_select, .args = "{\"mode\":\"coverage\"}", .expect_error = true, .checks = &.{
         .{ "field", "mode" },
     } },
+    .{ .id = .zigars_impact, .args = "{\"files\":\"src/root.zig\",\"symbols\":\"add\"}", .checks = &.{
+        .{ "kind", "zigars_impact" },
+        .{ "mode", "semantic" },
+        .{ "analysis_kind", "parser_backed_semantic_impact" },
+        .{ "capability_tier", "parser_backed" },
+    } },
+    .{ .id = .zigars_impact, .args = "{\"mode\":\"heuristic\",\"files\":\"src/root.zig\",\"symbols\":\"add\"}", .checks = &.{
+        .{ "kind", "zigars_impact" },
+        .{ "mode", "heuristic" },
+        .{ "analysis_kind", "heuristic_import_symbol_test_scan" },
+        .{ "limitations.0", "heuristic text/import scan; not semantic dependency proof" },
+    } },
+    .{ .id = .zigars_impact, .args = "{\"mode\":\"risk\",\"files\":\"src/root.zig\",\"symbols\":\"add\"}", .checks = &.{
+        .{ "kind", "zigars_impact" },
+        .{ "mode", "risk" },
+        .{ "analysis_kind", "architecture_neutral_change_risk_audit" },
+    } },
+    .{ .id = .zigars_impact, .args = "{\"mode\":\"blast\"}", .expect_error = true, .checks = &.{
+        .{ "field", "mode" },
+    } },
 };
 
 const bound_handlers = blk: {
@@ -204,6 +224,7 @@ test "merged tool selector arguments are advertised enums" {
         .{ .zig_imports, "mode", null },
         .{ .zig_test_discover, "engine", null },
         .{ .zig_test_select, "mode", null },
+        .{ .zigars_impact, "mode", "semantic" },
     };
     for (selectors) |selector| {
         const meta = manifest.entryFor(selector[0]).meta;

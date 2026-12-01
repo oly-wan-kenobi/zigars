@@ -35,6 +35,8 @@ validates its selector argument and rejects unknown values with an
 | `zig_test_map` `{limit}` | `zig_test_discover` `{limit}` (`engine` resolves to `heuristic` without `file`) | Same test map (`tests` with names and `likely_symbols`, `test_files`, `commands`, `count`), now with `kind: "zig_test_discover"` and `engine: "heuristic"`. |
 | `zig_test_select_semantic` `{files, symbols, diff, limit, refresh}` | `zig_test_select` `{files, symbols, diff, limit}` (`mode` resolves to `semantic` without `symbol`) | Same semantic selection, now with `kind: "zig_test_select"` and `mode: "semantic"`. The old `refresh` argument was never read and is gone. |
 | `zig_test_for_symbol` `{symbol, limit}` | `zig_test_select` `{"mode":"symbol", symbol, limit}` (`mode` may be omitted when `symbol` is set) | Same candidate-test ranking, now with `kind: "zig_test_select"` and `mode: "symbol"`. |
+| `zig_impact_semantic` `{files, symbols, diff, limit, refresh}` | `zigars_impact` `{files, symbols, diff, limit}` (`mode` defaults to `semantic`) | Same semantic impact payload, now with `kind: "zigars_impact"` and `mode: "semantic"`. The old `refresh` argument was never read and is gone. |
+| `zig_change_risk_audit` `{files, symbols, diff, limit}` | `zigars_impact` `{"mode":"risk", files, symbols, diff, limit}` | Same risk ranking (`findings`, scoring weights), now with `kind: "zigars_impact"` and `mode: "risk"`. |
 | `zig_ast_decl_summary` `{file}` | `zig_decl_summary` `{file}` (`engine` defaults to `ast`) | Same parser-backed payload, now with `kind: "zig_decl_summary"`, `engine: "ast"`, and `public_only`. |
 | `zig_public_api` `{file}` | `zig_decl_summary` `{"engine":"heuristic", "public_only":true, file}` | Same text summary of `pub` declaration lines. With the default `engine: "ast"`, `public_only: true` returns the parser-backed `pub` declarations instead. |
 | `zig_public_api_diff` `{file, before, after, baseline_ref}` | `zig_api_check` `{"mode":"git", file, before, after, baseline_ref}` | Same diff payload (`added`, `removed`, `changed`, `breaking_change_risk`), now with `kind: "zig_api_check"` and `mode: "git"`. |
@@ -64,3 +66,9 @@ return a different result:
   heuristic evidence contract. Because the semantic mode runs the toolchain
   cross-check, the tool now declares a backend and an `analysis_result`
   output schema.
+- `zigars_impact` now defaults to `mode: "semantic"` (the former
+  `zig_impact_semantic`). Pass `mode: "heuristic"` for the former text and
+  import scan; its result adds `mode`, and `limitations` is now an array of
+  strings, as the `analysis_result` output schema the tool now declares
+  requires. Because the semantic mode runs the toolchain cross-check, the
+  tool is no longer advertised with `readOnlyHint: true`.

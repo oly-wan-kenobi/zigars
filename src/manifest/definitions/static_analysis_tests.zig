@@ -18,7 +18,6 @@ const zig_test_fixture_inventory = subject.zig_test_fixture_inventory;
 const zig_safety_site_catalog = subject.zig_safety_site_catalog;
 const zig_module_surface = subject.zig_module_surface;
 const zig_symbol_dossier = subject.zig_symbol_dossier;
-const zig_change_risk_audit = subject.zig_change_risk_audit;
 const zig_insertion_sites = subject.zig_insertion_sites;
 const zig_changed_files_plan = subject.zig_changed_files_plan;
 const zig_dependency_inspect = subject.zig_dependency_inspect;

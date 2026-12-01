@@ -241,13 +241,13 @@ test "project intelligence routes pure planning, events, memory, and capabilitie
         .executes_backend = false,
     };
     const matches = (try project_intelligence.capabilityMatchValue(allocator, "semantic impact tests", 2, &.{
-        .{ .name = "zig_impact_semantic", .description = "semantic impact and test selection", .group = "validation", .group_keywords = &.{ "semantic", "tests" }, .risk = risk, .plan_kind = "read" },
+        .{ .name = "zigars_impact", .description = "semantic impact and test selection", .group = "validation", .group_keywords = &.{ "semantic", "tests" }, .risk = risk, .plan_kind = "read" },
         .{ .name = "zig_format", .description = "format source", .group = "editing", .group_keywords = &.{"format"}, .risk = risk, .plan_kind = "mutate" },
     })).object;
-    try std.testing.expectEqualStrings("zig_impact_semantic", matches.get("matches").?.array.items[0].object.get("tool").?.string);
+    try std.testing.expectEqualStrings("zigars_impact", matches.get("matches").?.array.items[0].object.get("tool").?.string);
 
     const sequence = (try project_intelligence.toolSequencePlanValue(allocator, "impact changed files", "src/main.zig")).object;
-    try std.testing.expectEqualStrings("zig_impact_semantic", sequence.get("sequence").?.array.items[0].object.get("tool").?.string);
+    try std.testing.expectEqualStrings("zigars_impact", sequence.get("sequence").?.array.items[0].object.get("tool").?.string);
 }
 
 test "project intelligence validates patches, impact, profiles, and patch guard through typed ports" {
@@ -303,8 +303,8 @@ test "project intelligence derives semantic impact and focused tests from source
         .files = "src/util.zig",
         .symbols = "run Api",
         .limit = 20,
-    }, "zig_impact_semantic")).object;
-    try std.testing.expectEqualStrings("zig_impact_semantic", semantic.get("kind").?.string);
+    })).object;
+    try std.testing.expectEqualStrings("zigars_impact", semantic.get("kind").?.string);
     try std.testing.expect(semantic.get("affected_tests").?.array.items.len >= 1);
     try std.testing.expect(semantic.get("recommended_checks").?.array.items.len >= 1);
 
@@ -663,7 +663,7 @@ test "project intelligence covers command construction and fallback data paths" 
     })).object;
     try std.testing.expectEqualStrings("executed_command", fmt_events.get("parsing_basis").?.string);
 
-    const empty_semantic = (try project_intelligence.semanticImpactValue(allocator, context, .{}, "zig_impact_semantic")).object;
+    const empty_semantic = (try project_intelligence.semanticImpactValue(allocator, context, .{})).object;
     try std.testing.expect(empty_semantic.get("unknowns").?.array.items.len >= 1);
 
     const memory_array = (try project_intelligence.projectMemoryValue(allocator, context, .{

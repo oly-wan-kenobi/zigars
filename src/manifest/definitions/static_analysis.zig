@@ -205,20 +205,6 @@ pub const zig_symbol_dossier = tool(.{
     .plan = .{ .pure_analysis = "Architecture-neutral symbol dossier over parser and source-scan evidence; diagnostics/history/lint are explicitly omitted when unavailable." },
     .static_analysis_tier = .advisory_orientation,
 });
-/// Risk-rank a proposed change using static evidence.
-pub const zig_change_risk_audit = tool(.{
-    .description = "Risk-rank a proposed change using import/reference centrality, public API hints, test proximity, and exposed scoring weights.",
-    .input_schema = schemaWithHints(&.{ .{ "files", "string", false }, .{ "symbols", "string", false }, .{ "diff", "string", false }, .{ "limit", "integer", false } }, &.{
-        fieldHint("files", .{ .description = "Comma, whitespace, or newline separated workspace files to audit." }),
-        fieldHint("symbols", .{ .description = "Comma, whitespace, or newline separated symbols to audit." }),
-        fieldHint("diff", .{ .description = "Unified diff text to mine for changed files and public API signals." }),
-    }),
-    .output_schema = outputSchema(.analysis_result),
-    .read_only = true,
-    .group = .static_analysis,
-    .plan = .{ .pure_analysis = "Static risk scoring over caller-supplied change evidence; does not enforce architecture policy or run validation." },
-    .static_analysis_tier = .advisory_orientation,
-});
 /// Rank likely insertion sites for a topic.
 pub const zig_insertion_sites = tool(.{
     .description = "Rank likely insertion sites for a topic using project-local path, declaration, import-neighborhood, and sibling-pattern evidence.",
