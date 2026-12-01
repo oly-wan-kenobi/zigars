@@ -77,18 +77,17 @@ pub const zigars_http_status = tool(.{
     .group = .discovery,
     .plan = .{ .pure_analysis = "Manifest/catalog lookup; does not execute backends or mutate workspace state." },
 });
-/// Preview the exact argv/cwd/timeout for a deterministic zigars command workflow; use zig_tool_plan for non-command-backed tools.
-pub const zig_command_plan = tool(.{
-    .description = "Preview the exact argv/cwd/timeout for a deterministic zigars command workflow; use zig_tool_plan for non-command-backed tools.",
-    .input_schema = schema(&.{ .{ "tool", "string", true }, .{ "file", "string", false }, .{ "path", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }),
-    .read_only = true,
-    .group = .discovery,
-    .plan = .{ .pure_analysis = "Returns exact argv plans only for command-backed tools; reports known non-command tools as unsupported instead of executing." },
-});
-/// Return manifest-derived planning support for any registered zigars tool, including exact commands, dynamic backends, ZLS requests, and pure analysis tools.
+/// Return manifest-derived planning support for any registered zigars tool:
+/// the exact argv/cwd/timeout for command-backed tools, otherwise the dispatch
+/// policy (dynamic backend, ZLS request, apply-gated mutation, artifact, pure
+/// analysis, or not plannable).
 pub const zig_tool_plan = tool(.{
-    .description = "Return manifest-derived planning support for any registered zigars tool, including exact commands, dynamic backends, ZLS requests, and pure analysis tools.",
-    .input_schema = schema(&.{ .{ "tool", "string", true }, .{ "file", "string", false }, .{ "path", "string", false }, .{ "input", "string", false }, .{ "output", "string", false }, .{ "command", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }),
+    .description = "Return manifest-derived planning support for any registered zigars tool: the exact argv, cwd, timeout, and build-flag verdict for command-backed tools (argv_exact=true), otherwise how the tool is dispatched (dynamic backend command, ZLS request, apply-gated mutation, workspace artifact, pure analysis, or not plannable). Plans only; nothing runs.",
+    .input_schema = schemaWithHints(&.{ .{ "tool", "string", true }, .{ "file", "string", false }, .{ "path", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
+        fieldHint("file", .{ .description = "Workspace file operand for command-backed tools that take one (resolved inside the workspace)." }),
+        fieldHint("path", .{ .description = "Workspace path operand for command-backed tools that take one (resolved inside the workspace)." }),
+        fieldHint("args", .{ .description = "Extra arguments the planned command would forward to zig; the plan reports the build-flag policy verdict under args_policy." }),
+    }),
     .read_only = true,
     .group = .discovery,
     .plan = .{ .pure_analysis = "Returns manifest-derived planning metadata; does not execute commands or mutate workspace state." },

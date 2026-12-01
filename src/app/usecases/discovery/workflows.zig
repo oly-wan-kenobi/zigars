@@ -374,26 +374,12 @@ fn zlsPairingIssue(allocator: std.mem.Allocator, zig_version: []const u8, zls_ve
     );
 }
 
-/// Builds the `zig_command_plan` result: an exact argv/cwd/timeout plan for
-/// command-backed tools, or an "unsupported" payload pointing at `zig_tool_plan`
-/// for every other plan kind. Plans only: no command is executed here. Returns
-/// MissingTool when `request.tool` is null and UnknownTool when it is not
-/// registered. The value is owned by `allocator`.
-pub fn commandPlanValue(allocator: std.mem.Allocator, context: app_context.Context, request: PlanRequest) PlanError!std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const tool_name = request.tool orelse return error.MissingTool;
-    const catalog = try context.requireToolManifest();
-    const entry = catalog.find(tool_name) orelse return error.UnknownTool;
-    return switch (entry.plan) {
-        .exact_command => |plan| try exactCommandPlanValue(allocator, context, request, entry, plan, "zig_command_plan"),
-        else => try commandPlanUnsupportedValue(allocator, catalog, entry),
-    };
-}
-
-/// Builds the `zig_tool_plan` result: an exact argv plan for command-backed
-/// tools, otherwise a typed policy describing how the tool is dispatched (ZLS
-/// request, apply-gated mutation, workspace artifact, pure analysis, or not
-/// plannable). Same MissingTool/UnknownTool semantics as `commandPlanValue`.
+/// Builds the `zig_tool_plan` result: an exact argv/cwd/timeout plan for
+/// command-backed tools, otherwise a typed policy describing how the tool is
+/// dispatched (ZLS request, apply-gated mutation, workspace artifact, pure
+/// analysis, or not plannable). Plans only: no command is executed here.
+/// Returns MissingTool when `request.tool` is null and UnknownTool when it is
+/// not registered. The value is owned by `allocator`.
 pub fn toolPlanValue(allocator: std.mem.Allocator, context: app_context.Context, request: PlanRequest) PlanError!std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const tool_name = request.tool orelse return error.MissingTool;
@@ -491,22 +477,6 @@ fn argsPolicyValue(allocator: std.mem.Allocator, mode: build_flags.Mode, rejecti
     return .{ .object = obj };
 }
 
-/// Serializes command plan unsupported fields into an allocator-owned JSON value; allocation failures propagate.
-fn commandPlanUnsupportedValue(allocator: std.mem.Allocator, catalog: ports.ToolManifestCatalog, entry: ports.ToolManifestEntry) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var obj = std.json.ObjectMap.empty;
-    var obj_owned = true;
-    defer if (obj_owned) obj.deinit(allocator);
-    try putPlanningBase(allocator, &obj, "zig_command_plan", entry, false);
-    try obj.put(allocator, "command_backed", .{ .bool = false });
-    try obj.put(allocator, "argv_exact", .{ .bool = false });
-    try obj.put(allocator, "reason", .{ .string = "zig_command_plan only returns exact argv/cwd/timeout plans for command-backed tools." });
-    try obj.put(allocator, "use", .{ .string = "zig_tool_plan" });
-    try obj.put(allocator, "supported_tools", try supportedCommandToolsValue(allocator, catalog));
-    obj_owned = false;
-    return .{ .object = obj };
-}
-
 /// Serializes tool plan policy fields into an allocator-owned JSON value; allocation failures propagate.
 fn toolPlanPolicyValue(allocator: std.mem.Allocator, entry: ports.ToolManifestEntry) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
@@ -585,23 +555,6 @@ fn putPlanPolicyDetails(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, 
             try obj.put(allocator, "reason", .{ .string = reason });
         },
     }
-}
-
-/// Serializes supported command tools fields into an allocator-owned JSON value; allocation failures propagate.
-fn supportedCommandToolsValue(allocator: std.mem.Allocator, catalog: ports.ToolManifestCatalog) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var array = std.json.Array.init(allocator);
-    var array_owned = true;
-    defer if (array_owned) array.deinit();
-    for (0..catalog.count()) |index| {
-        const entry = catalog.entryAt(index) orelse continue;
-        switch (entry.plan) {
-            .exact_command => try array.append(.{ .string = entry.name }),
-            else => {},
-        }
-    }
-    array_owned = false;
-    return .{ .array = array };
 }
 
 /// Serializes risk fields into an allocator-owned JSON value; allocation failures propagate.

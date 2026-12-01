@@ -1,6 +1,6 @@
 //! Integration fixture covering the MCP adapter contract surface:
 //! argument validation, schema shape, catalog/registry consistency,
-//! discovery tool outputs (zigars_schema, zig_command_plan, zig_tool_plan,
+//! discovery tool outputs (zigars_schema, zig_tool_plan,
 //! zigars_toolchain_resolve), structured error fields, and static analysis
 //! helpers used across tool handlers.
 
@@ -40,7 +40,6 @@ const statusLinePath = usecase_support.statusLinePath;
 const mcp_discovery = zigars.adapters.mcp.discovery;
 const discovery_workflows = zigars.app.usecases.discovery.workflows;
 const zigarsSchema = mcp_discovery.zigarsSchema;
-const zigCommandPlan = mcp_discovery.zigCommandPlan;
 const zigToolPlan = mcp_discovery.zigToolPlan;
 const zigToolchainResolve = mcp_discovery.zigToolchainResolve;
 const ZigVersionHintStatus = discovery_workflows.ZigVersionHintStatus;
@@ -184,7 +183,7 @@ test "zigars_schema exposes registry-derived risk metadata" {
     try std.testing.expect(validate_patch.get("risk").?.object.get("executes_project_code").?.bool);
 }
 
-test "zig_command_plan exposes registry risk metadata" {
+test "zig_tool_plan exposes registry risk metadata for command-backed tools" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
@@ -193,7 +192,7 @@ test "zig_command_plan exposes registry risk metadata" {
 
     var args = std.json.ObjectMap.empty;
     try args.put(allocator, "tool", .{ .string = "zig_test" });
-    const result = try zigCommandPlan(allocator, runtime_ports.context(), .{ .object = args });
+    const result = try zigToolPlan(allocator, runtime_ports.context(), .{ .object = args });
     const body = result.content[0].text.text;
     const parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{});
     const root = parsed.value.object;
@@ -210,7 +209,7 @@ test "zig_command_plan exposes registry risk metadata" {
     try std.testing.expect(!root.get("writes_source").?.bool);
 }
 
-test "zig_command_plan reports known non-command tools without invalid argument errors" {
+test "zig_tool_plan marks known non-command tools as having no exact argv" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
@@ -219,18 +218,18 @@ test "zig_command_plan reports known non-command tools without invalid argument 
 
     var args = std.json.ObjectMap.empty;
     try args.put(allocator, "tool", .{ .string = "zig_hover" });
-    const result = try zigCommandPlan(allocator, runtime_ports.context(), .{ .object = args });
+    const result = try zigToolPlan(allocator, runtime_ports.context(), .{ .object = args });
+    try std.testing.expect(!result.is_error);
     const body = result.content[0].text.text;
     const parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{});
     const root = parsed.value.object;
 
+    // The retired zig_command_plan answered "unsupported" here; zig_tool_plan
+    // carries the same signal as command_backed=false and argv_exact=false.
     try std.testing.expectEqualStrings("zig_hover", root.get("tool").?.string);
-    try std.testing.expect(!root.get("supported").?.bool);
-    try std.testing.expectEqualStrings("zls_request", root.get("plan_kind").?.string);
-    try std.testing.expectEqualStrings("zig_tool_plan", root.get("use").?.string);
-    const supported_tools = root.get("supported_tools").?.array;
-    try std.testing.expect(jsonArrayContainsString(supported_tools, "zig_build"));
-    try std.testing.expect(jsonArrayContainsString(supported_tools, "zig_format_check"));
+    try std.testing.expect(!root.get("command_backed").?.bool);
+    try std.testing.expect(!root.get("argv_exact").?.bool);
+    try std.testing.expect(root.get("argv") == null);
 }
 
 test "zig_tool_plan exposes broad planning support for ZLS tools" {

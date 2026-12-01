@@ -46,6 +46,7 @@ pub const retired_tools = [_]Migration{
     .{ .old = "zig_api_diff_baseline", .replacement = "zig_api_check", .replacement_args = "{\"mode\":\"baseline\"}", .note = "Merged: it was zig_api_check under another name; mode=baseline is the default." },
     .{ .old = "zig_workspace_symbol_cache", .replacement = "zig_semantic_index_build", .replacement_args = "{\"engine\":\"heuristic\"}", .note = "Merged: zig_semantic_index_build with engine=heuristic returns the line-scan declaration/import index; query still filters it." },
     .{ .old = "zig_diagnostics_all", .replacement = "zig_diagnostics", .note = "Merged: it was zig_diagnostics under another name (the same ZLS pull diagnostics with the ast-check fallback)." },
+    .{ .old = "zig_command_plan", .replacement = "zig_tool_plan", .note = "Merged: zig_tool_plan returns the same exact argv/cwd/timeout plan for command-backed tools (argv_exact=true) and the dispatch policy for every other tool instead of an unsupported answer." },
     .{ .old = "zig_code_action_apply", .replacement = "zig_code_action_preview", .note = "Renamed: it only ever previewed the selected ZLS code action and never wrote source." },
 };
 

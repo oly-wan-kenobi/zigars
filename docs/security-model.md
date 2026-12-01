@@ -67,8 +67,7 @@ The primary boundary is the configured workspace:
   `zigars_job_start`, and `zigars_run_stream`. A rejected token returns an
   `argument_error` on the `args` field that names the token (`actual`), the
   denied flag, the policy reason, and the zig parse mode, and nothing runs.
-  `zig_command_plan` and `zig_tool_plan` report the same verdict under
-  `args_policy`. Rejected, in every operand form (`--flag value`,
+  `zig_tool_plan` reports the same verdict under `args_policy`. Rejected, in every operand form (`--flag value`,
   `--flag=value`, glued):
   - install output: `--prefix`, `-p`, `--prefix-lib-dir`, `--prefix-exe-dir`,
     `--prefix-include-dir`;

@@ -388,13 +388,13 @@ test "toolchain resolve flags a ZLS 0.16 release driving a Zig 0.17 toolchain" {
     try workspace_fake.verify();
 }
 
-test "command plan uses typed manifest metadata and workspace resolution" {
+test "tool plan uses typed manifest metadata and workspace resolution" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
     var workspace_fake = fakes.FakeWorkspaceStore.init(std.testing.allocator);
     defer workspace_fake.deinit();
-    try workspace_fake.expectResolve(.{ .path = "src/main.zig", .provenance = "zig_command_plan" }, "/workspace/src/main.zig");
+    try workspace_fake.expectResolve(.{ .path = "src/main.zig", .provenance = "zig_tool_plan" }, "/workspace/src/main.zig");
 
     const entries = [_]ports.ToolManifestEntry{
         .{
@@ -407,7 +407,7 @@ test "command plan uses typed manifest metadata and workspace resolution" {
     };
     var manifest = StaticManifest{ .entries = entries[0..] };
 
-    const value = try workflows.commandPlanValue(arena.allocator(), .{
+    const value = try workflows.toolPlanValue(arena.allocator(), .{
         .workspace = .{ .root = "/workspace" },
         .tool_paths = .{ .zig = "zig-bin" },
         .ports = .{ .workspace = workspace_fake.port(), .tool_manifest = manifest.port() },
@@ -431,14 +431,14 @@ test "command plan uses typed manifest metadata and workspace resolution" {
     try workspace_fake.verify();
 }
 
-test "command and tool plans cover argv optional file required path and argument errors" {
+test "tool plans cover argv optional file required path and argument errors" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
     var workspace_fake = fakes.FakeWorkspaceStore.init(std.testing.allocator);
     defer workspace_fake.deinit();
-    try workspace_fake.expectResolve(.{ .path = "src/lib.zig", .provenance = "zig_command_plan" }, "/workspace/src/lib.zig");
-    try workspace_fake.expectResolve(.{ .path = "examples", .provenance = "zig_command_plan" }, "/workspace/examples");
+    try workspace_fake.expectResolve(.{ .path = "src/lib.zig", .provenance = "zig_tool_plan" }, "/workspace/src/lib.zig");
+    try workspace_fake.expectResolve(.{ .path = "examples", .provenance = "zig_tool_plan" }, "/workspace/examples");
 
     const entries = [_]ports.ToolManifestEntry{
         .{
@@ -478,32 +478,32 @@ test "command and tool plans cover argv optional file required path and argument
         .ports = .{ .workspace = workspace_fake.port(), .tool_manifest = manifest.port() },
     };
 
-    const argv = try workflows.commandPlanValue(arena.allocator(), context, .{ .tool = "zig_build", .timeout_ms = -5 });
+    const argv = try workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "zig_build", .timeout_ms = -5 });
     try std.testing.expectEqualStrings("build", argv.object.get("argv").?.array.items[1].string);
     try std.testing.expectEqual(@as(i64, 1), argv.object.get("timeout_ms").?.integer);
 
-    const optional_with_file = try workflows.commandPlanValue(arena.allocator(), context, .{ .tool = "zig_check_optional", .file = "src/lib.zig" });
+    const optional_with_file = try workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "zig_check_optional", .file = "src/lib.zig" });
     try std.testing.expectEqualStrings("/workspace/src/lib.zig", optional_with_file.object.get("argv").?.array.items[2].string);
 
-    const required_path = try workflows.commandPlanValue(arena.allocator(), context, .{ .tool = "zig_path_tool", .path = "examples" });
+    const required_path = try workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "zig_path_tool", .path = "examples" });
     try std.testing.expectEqualStrings("/workspace/examples", required_path.object.get("argv").?.array.items[2].string);
 
     const exact_tool = try workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "zig_build" });
     try std.testing.expect(exact_tool.object.get("argv_exact").?.bool);
 
     // The plan reports the same build-flag verdict the tool call enforces.
-    const denied = try workflows.commandPlanValue(arena.allocator(), context, .{ .tool = "zig_build", .args = "install --prefix /tmp/escape" });
+    const denied = try workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "zig_build", .args = "install --prefix /tmp/escape" });
     const denied_policy = denied.object.get("args_policy").?.object;
     try std.testing.expect(!denied_policy.get("allowed").?.bool);
     try std.testing.expectEqualStrings("build", denied_policy.get("zig_parse_mode").?.string);
     try std.testing.expectEqualStrings("--prefix", denied_policy.get("denied_arg").?.string);
     try std.testing.expectEqualStrings("install_output", denied_policy.get("policy_reason").?.string);
 
-    try std.testing.expectError(error.MissingTool, workflows.commandPlanValue(arena.allocator(), context, .{}));
-    try std.testing.expectError(error.UnknownTool, workflows.commandPlanValue(arena.allocator(), context, .{ .tool = "missing" }));
-    try std.testing.expectError(error.MissingFile, workflows.commandPlanValue(arena.allocator(), context, .{ .tool = "zig_file_tool" }));
-    try std.testing.expectError(error.MissingPath, workflows.commandPlanValue(arena.allocator(), context, .{ .tool = "zig_path_tool" }));
-    try std.testing.expectError(error.InvalidExtraArgs, workflows.commandPlanValue(arena.allocator(), context, .{ .tool = "zig_build", .args = "\"unterminated" }));
+    try std.testing.expectError(error.MissingTool, workflows.toolPlanValue(arena.allocator(), context, .{}));
+    try std.testing.expectError(error.UnknownTool, workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "missing" }));
+    try std.testing.expectError(error.MissingFile, workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "zig_file_tool" }));
+    try std.testing.expectError(error.MissingPath, workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "zig_path_tool" }));
+    try std.testing.expectError(error.InvalidExtraArgs, workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "zig_build", .args = "\"unterminated" }));
     try workspace_fake.verify();
 }
 
@@ -714,11 +714,6 @@ test "tool plan reports typed policies for non exact manifest entries" {
     const blocked = try workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "zig_session_reset" });
     try std.testing.expect(!blocked.object.get("supported").?.bool);
     try std.testing.expectEqualStrings("not_plannable", blocked.object.get("plan_kind").?.string);
-
-    const unsupported = try workflows.commandPlanValue(arena.allocator(), context, .{ .tool = "zig_env" });
-    try std.testing.expect(!unsupported.object.get("supported").?.bool);
-    try std.testing.expectEqual(@as(usize, 1), unsupported.object.get("supported_tools").?.array.items.len);
-    try std.testing.expectEqualStrings("zig_build", unsupported.object.get("supported_tools").?.array.items[0].string);
 }
 
 test "doctor and workspace info expose the parser/toolchain comparison" {

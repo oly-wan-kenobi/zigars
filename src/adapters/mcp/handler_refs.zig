@@ -100,7 +100,6 @@ pub fn handlerFor(id: manifest.ToolId) HandlerRef {
         .zigars_workspace_info => .{ .module = .discovery, .name = "workspaceInfo" },
         .zigars_metrics => .{ .module = .discovery, .name = "zigarsMetrics" },
         .zigars_http_status => .{ .module = .discovery, .name = "zigarsHttpStatus" },
-        .zig_command_plan => .{ .module = .discovery, .name = "zigCommandPlan" },
         .zig_tool_plan => .{ .module = .discovery, .name = "zigToolPlan" },
         .zig_toolchain_resolve => .{ .module = .discovery, .name = "zigToolchainResolve" },
         .zig_builtin_list => .{ .module = .docs, .name = "zigBuiltinList" },

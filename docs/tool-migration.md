@@ -9,7 +9,7 @@ the message names the replacement call and `error.data` carries it as
 `retired_tool`, `replacement`, `replacement_arguments`, and `note`, so a client
 can retry without reading this page.
 
-The registered tool count drops from 304 to 282. Use the table below to
+The registered tool count drops from 304 to 281. Use the table below to
 rewrite each old call. Arguments not listed in the "Replacement call" column
 keep their old names and meaning. Every merged tool validates its selector
 argument and rejects unknown values with an argument error that names the
@@ -65,6 +65,7 @@ arguments.
 | `zig_api_diff_baseline` `{file, content, baseline, baseline_path, limit}` | `zig_api_check` `{file, content, baseline, baseline_path, limit}` (`mode` defaults to `baseline`) | It ran the same comparison as `zig_api_check`; only the result `kind` differed. Results now carry `mode: "baseline"`. |
 | `zig_workspace_symbol_cache` `{refresh, query, limit}` | `zig_semantic_index_build` `{"engine":"heuristic", query, limit}` | Same line-scan payload (`files`, `cache`, `matches`), now with `kind: "zig_semantic_index_build"` and `engine: "heuristic"`. The old `refresh` argument was never read; the heuristic scan always reads current files. |
 | `zig_diagnostics_all` `{file, content}` | `zig_diagnostics` `{file, content}` | It called the `zig_diagnostics` handler under another name: the same ZLS pull diagnostics with the `zig ast-check` fallback. |
+| `zig_command_plan` `{tool, file, path, args, timeout_ms}` | `zig_tool_plan` `{tool, file, path, args, timeout_ms}` | For command-backed tools both returned the same exact plan (`argv`, `cwd`, `timeout_ms`, `args_policy`, `argv_exact: true`); only `kind` changes to `zig_tool_plan`. For other tools `zig_command_plan` answered `supported: false` with a `supported_tools` list; `zig_tool_plan` returns the dispatch policy with `command_backed` and `argv_exact` instead. |
 | `zig_code_action_apply` `{file, content, start_line, start_char, end_line, end_char, action_index}` | `zig_code_action_preview` `{file, content, start_line, start_char, end_line, end_char, action_index}` | Renamed only. It always returned the selected ZLS code action as a preview and never wrote source; the new name says so. |
 
 ## Surviving tools with changed behavior
@@ -101,3 +102,6 @@ return a different result:
   `readOnlyHint: true`. Its baseline results add `mode: "baseline"`.
 - `zig_zlint`, `zig_zwanzig`, and `zig_semantic_index_build` results add the
   `format` or `engine` that ran; their default behavior is unchanged.
+- `zig_tool_plan` no longer advertises `input`, `output`, or `command`. It
+  never read them; a call that passes them now fails argument validation as
+  an unknown argument.

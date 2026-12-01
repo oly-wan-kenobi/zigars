@@ -554,7 +554,7 @@ optional-backend support is claimed only from a release evidence artifact.
 - Discovery/meta: `zigars_capabilities`, `zigars_tool_index`,
   `zigars_schema`, `zigars_backend_catalog`, `zigars_doctor`,
   `zigars_workspace_info`, `zigars_metrics`, `zigars_http_status`,
-  `zig_command_plan`, `zig_tool_plan`, `zig_toolchain_resolve`
+  `zig_tool_plan`, `zig_toolchain_resolve`
 - Agent workflows: `zigars_context_pack`, `zigars_next_action`,
   `zigars_agent_guide_v2`, `zigars_client_guide`, `zigars_validate_patch`,
   `zigars_failure_fusion`,

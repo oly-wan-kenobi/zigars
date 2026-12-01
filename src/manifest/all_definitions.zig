@@ -97,7 +97,6 @@ pub const definitions = struct {
     pub const zigars_agent_guide_v2 = runtime_ux.zigars_agent_guide_v2;
     pub const zigars_client_guide = runtime_ux.zigars_client_guide;
     pub const zigars_prompt_pack = runtime_ux.zigars_prompt_pack;
-    pub const zig_command_plan = discovery.zig_command_plan;
     pub const zig_tool_plan = discovery.zig_tool_plan;
     pub const zig_toolchain_resolve = discovery.zig_toolchain_resolve;
     pub const zig_version = core.zig_version;

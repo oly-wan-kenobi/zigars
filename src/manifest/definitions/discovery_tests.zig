@@ -10,7 +10,6 @@ const zigars_doctor = subject.zigars_doctor;
 const zigars_workspace_info = subject.zigars_workspace_info;
 const zigars_metrics = subject.zigars_metrics;
 const zigars_http_status = subject.zigars_http_status;
-const zig_command_plan = subject.zig_command_plan;
 const zig_tool_plan = subject.zig_tool_plan;
 const zig_toolchain_resolve = subject.zig_toolchain_resolve;
 

@@ -88,12 +88,12 @@ specific: source writes, artifact writes, apply-gated writes, preview-by-default
 behavior, LSP-state mutation, backend execution, project-code execution, and
 arbitrary user-command execution are tracked independently.
 
-Planning support is also registry-derived. Use `zig_tool_plan` for the broad
-answer for any registered tool: exact command, runtime-dependent backend, ZLS
-request, apply-gated mutation, workspace artifact, pure analysis, or explicitly
-unsupported. `zig_command_plan` is intentionally narrower: it returns exact
-`argv`/`cwd`/`timeout_ms` only for command-backed tools and returns a structured
-unsupported response for other known tools instead of `InvalidArguments`.
+Planning support is also registry-derived. `zig_tool_plan` answers for any
+registered tool: command-backed tools get the exact `argv`, `cwd`,
+`timeout_ms`, and build-flag verdict (`argv_exact: true`); every other tool
+gets how it is dispatched instead: runtime-dependent backend command, ZLS
+request, apply-gated mutation, workspace artifact, pure analysis, or not
+plannable. Nothing runs.
 
 ## Artifact registry and provenance
 

@@ -60,12 +60,6 @@ pub fn zigToolchainResolve(allocator: std.mem.Allocator, context: app_context.Co
     return structured(allocator, value);
 }
 
-/// Handles MCP `zig_command_plan` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigCommandPlan(allocator: std.mem.Allocator, context: app_context.Context, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    const value = discovery.commandPlanValue(allocator, context, planRequest(context, args)) catch |err| return planError(allocator, "zig_command_plan", args, err);
-    return structured(allocator, value);
-}
-
 /// Handles MCP `zig_tool_plan` requests by delegating to app logic and shaping owned results/errors.
 pub fn zigToolPlan(allocator: std.mem.Allocator, context: app_context.Context, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
     const value = discovery.toolPlanValue(allocator, context, planRequest(context, args)) catch |err| return planError(allocator, "zig_tool_plan", args, err);
@@ -124,8 +118,8 @@ fn planError(allocator: std.mem.Allocator, tool_name: []const u8, args: ?std.jso
     };
 }
 
-/// Structured missing-argument error for the command/tool planning handlers,
-/// pointing the caller at zig_tool_plan for tools that have no argv to produce.
+/// Structured missing-argument error for zig_tool_plan when a command-backed
+/// tool's required file or path operand is absent.
 fn missingPlanningArgument(allocator: std.mem.Allocator, tool_name: []const u8, field: []const u8) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return mcp_errors.result(allocator, .{
@@ -135,7 +129,7 @@ fn missingPlanningArgument(allocator: std.mem.Allocator, tool_name: []const u8, 
         .phase = "validate_argument",
         .code = "missing_required_argument",
         .category = "argument",
-        .resolution = "Provide the required argument or use zig_tool_plan on non-command tools to inspect planning support without producing argv.",
+        .resolution = "Provide the file or path operand the planned command-backed tool requires; tools without a fixed argv plan need no operand.",
         .details = &.{
             .{ .key = "error_kind", .value = .{ .string = "argument_error" } },
             .{ .key = "field", .value = .{ .string = field } },
@@ -171,22 +165,22 @@ test "discovery adapter planning errors map to structured MCP errors" {
 
     // Each assertion locks the external code mapping for a distinct failure
     // class so clients can branch without parsing human-readable text.
-    const missing_tool = try planError(allocator, "zig_command_plan", null, error.MissingTool);
+    const missing_tool = try planError(allocator, "zig_tool_plan", null, error.MissingTool);
     try expectToolErrorCode(missing_tool, "missing_required_argument");
 
-    const unknown_tool = try planError(allocator, "zig_command_plan", args_value, error.UnknownTool);
+    const unknown_tool = try planError(allocator, "zig_tool_plan", args_value, error.UnknownTool);
     try expectToolErrorCode(unknown_tool, "invalid_argument");
 
-    const missing_file = try planError(allocator, "zig_command_plan", args_value, error.MissingFile);
+    const missing_file = try planError(allocator, "zig_tool_plan", args_value, error.MissingFile);
     try expectToolErrorCode(missing_file, "missing_required_argument");
 
     const missing_path = try planError(allocator, "zig_tool_plan", args_value, error.MissingPath);
     try expectToolErrorCode(missing_path, "missing_required_argument");
 
-    const invalid_extra = try planError(allocator, "zig_command_plan", args_value, error.InvalidExtraArgs);
+    const invalid_extra = try planError(allocator, "zig_tool_plan", args_value, error.InvalidExtraArgs);
     try expectToolErrorCode(invalid_extra, "invalid_argument");
 
-    const outside = try planError(allocator, "zig_command_plan", args_value, error.PathOutsideWorkspace);
+    const outside = try planError(allocator, "zig_tool_plan", args_value, error.PathOutsideWorkspace);
     try expectToolErrorCode(outside, "path_outside_workspace");
 
     const empty = try planError(allocator, "zig_tool_plan", args_value, error.EmptyPath);
