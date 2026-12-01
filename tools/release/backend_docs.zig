@@ -35,7 +35,7 @@ pub fn checkOptionalBackendContracts(allocator: Allocator, io: Io) !bool {
         "zlint --rules --format json",
         "ZIGARS_ZLINT_PATH",
         "zig_profile_plan",
-        "zigars_backend_guidance",
+        "zigars_setup_guidance",
         "capture semantics",
         "artifact metadata",
         "Release Readiness",

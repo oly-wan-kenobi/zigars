@@ -19,31 +19,17 @@ const backend_hint = fieldHint("backend", .{ .description = "Backend selector.",
 /// Shared field hint for the generated dev-environment artifact format.
 const dev_env_kind_hint = fieldHint("kind", .{ .description = "Generated development-environment artifact kind.", .default_string = "mise", .enum_values = &.{ "mise", "asdf", "nix", "devcontainer", "github-actions" } });
 
-/// Return advisory setup questions for unresolved toolchain, profile, and backend ambiguity without mutating the workspace.
+/// Return advisory setup questions for unresolved toolchain, profile, and
+/// backend ambiguity without mutating the workspace; topic narrows them to
+/// project-profile or optional-backend questions.
 pub const zigars_setup_guidance = tool(.{
-    .description = "Return advisory setup questions for unresolved toolchain, profile, and backend ambiguity without mutating the workspace.",
-    .input_schema = schemaWithHints(&.{ .{ "topic", "string", false }, .{ "mode", "string", false } }, &.{mode_hint}),
+    .description = "Return advisory setup questions, detected facts, and unknowns for unresolved setup ambiguity without mutating the workspace or issuing MCP elicitation. topic=setup (default) covers profile, toolchain-pin, and optional-backend questions; topic=profile covers project-profile and toolchain-pin policy; topic=backend covers optional backend claims, paths, and verification. The profile question appears whenever no project profile exists.",
+    .input_schema = schemaWithHints(&.{.{ "topic", "string", false }}, &.{
+        fieldHint("topic", .{ .description = "Question set: \"setup\" (default) all setup questions; \"profile\" project-profile and toolchain-pin policy; \"backend\" optional backend claims, paths, and verification.", .default_string = "setup", .enum_values = &.{ "setup", "profile", "backend" } }),
+    }),
     .read_only = true,
     .group = .environment_profiles,
     .plan = .{ .pure_analysis = "Workspace/profile inspection only; returns questions, detected facts, unknowns, and next tool suggestions without MCP protocol elicitation." },
-});
-
-/// Return advisory project-profile questions for missing or ambiguous source, test, target, CI, lint, and toolchain policy.
-pub const zigars_profile_guidance = tool(.{
-    .description = "Return advisory project-profile questions for missing or ambiguous source, test, target, CI, lint, and toolchain policy.",
-    .input_schema = schemaWithHints(&.{ .{ "content", "string", false }, .{ "mode", "string", false } }, &.{mode_hint}),
-    .read_only = true,
-    .group = .environment_profiles,
-    .plan = .{ .pure_analysis = "Profile validation and workspace inspection only; does not write profile files or issue MCP protocol elicitation." },
-});
-
-/// Return advisory backend setup questions for missing optional backend paths, claims, and verification choices.
-pub const zigars_backend_guidance = tool(.{
-    .description = "Return advisory backend setup questions for missing optional backend paths, claims, and verification choices.",
-    .input_schema = schemaWithHints(&.{ .{ "backend", "string", false }, .{ "mode", "string", false } }, &.{ backend_hint, mode_hint }),
-    .read_only = true,
-    .group = .environment_profiles,
-    .plan = .{ .pure_analysis = "Backend catalog/profile inspection only; does not probe, install backends, or issue MCP protocol elicitation." },
 });
 
 /// Generate or explicitly write `.zigars/profile.json` when apply=true.

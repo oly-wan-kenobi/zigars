@@ -106,8 +106,6 @@ pub fn handlerFor(id: manifest.ToolId) HandlerRef {
         .zig_std_item => .{ .module = .docs, .name = "zigStdItem" },
         .zig_lang_ref_search => .{ .module = .docs, .name = "zigLangRefSearch" },
         .zigars_setup_guidance => .{ .module = .environment_profiles, .name = "zigarsSetupGuidance" },
-        .zigars_profile_guidance => .{ .module = .environment_profiles, .name = "zigarsProfileGuidance" },
-        .zigars_backend_guidance => .{ .module = .environment_profiles, .name = "zigarsBackendGuidance" },
         .zigars_project_profile_v2 => .{ .module = .environment_profiles, .name = "zigarsProjectProfileV2" },
         .zigars_profile_validate => .{ .module = .environment_profiles, .name = "zigarsProfileValidate" },
         .zigars_profile_read => .{ .module = .environment_profiles, .name = "zigarsProfileRead" },

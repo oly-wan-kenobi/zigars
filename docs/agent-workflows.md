@@ -194,10 +194,10 @@ or writes `.zigars/profile.json` with `schema_version: 2`; `zigars_profile_read`
 `zigars_profile_diff` cover bounded reads, validation, generation, import, and
 top-level comparison.
 
-For setup work, start with `zigars_setup_guidance` or the narrower
-`zigars_profile_guidance` and `zigars_backend_guidance` tools. They return
-questions and unknowns without blocking non-interactive automation. The older
-`_elicit` names remain compatibility aliases, not the primary public names. Then use
+For setup work, start with `zigars_setup_guidance`, narrowed with
+`topic: "profile"` or `topic: "backend"` when only those questions matter. It
+returns questions and unknowns without blocking non-interactive automation.
+Then use
 `zigars_env_pack`, `zig_toolchain_pin`, `zig_zls_match_check`,
 `zigars_backend_install_plan`, `zigars_dev_env_generate`, and
 `zigars_backend_conformance` to make the toolchain, setup files, and backend

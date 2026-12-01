@@ -189,9 +189,9 @@ without scraping this document.
 `zigars_backend_install_plan` is the setup-oriented companion to the catalog. It
 returns backend-specific commands, compatibility notes, and verify steps for a
 selected backend and package manager, but it never installs packages or mutates
-the developer environment. `zigars_backend_guidance` reports unresolved backend
-policy questions such as which optional tools should be release-claimed and how
-they will be pinned.
+the developer environment. `zigars_setup_guidance` with `topic: "backend"`
+reports unresolved backend policy questions such as which optional tools should
+be release-claimed and how they will be pinned.
 
 `zigars_dev_env_generate` can preview or write pinned setup artifacts for mise,
 asdf, Nix, devcontainer, and GitHub Actions. Generated files are workspace

@@ -44,40 +44,23 @@ const backend_report_path = ".zigars-cache/backend-conformance/report.json";
 
 const guidance_elicitation_reason = "Advisory guidance tools do not issue MCP elicitation/create; questions are returned directly for deterministic clients.";
 
-/// Executes the zigars setup guidance workflow and returns an allocator-owned structured result.
+/// Executes `zigars_setup_guidance`: advisory setup questions for
+/// topic=setup (default: profile, backend, and toolchain questions),
+/// topic=profile (profile and toolchain-pin questions), or topic=backend
+/// (optional-backend questions). The profile question is added whenever no
+/// project profile exists. Unknown topics are structured argument errors.
 pub fn zigarsSetupGuidance(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
-    return guidanceResult(a, allocator, args, "zigars_setup_guidance", "setup");
+    const topic = argString(args, "topic") orelse "setup";
+    const known = std.mem.eql(u8, topic, "setup") or std.mem.eql(u8, topic, "profile") or std.mem.eql(u8, topic, "backend");
+    if (!known) return invalidArgumentResult(allocator, "zigars_setup_guidance", "topic", "one of setup, profile, backend", topic, "Set topic to setup (all setup questions), profile (profile and toolchain pin), or backend (optional backends), or omit it.");
+    return guidanceResult(a, allocator, topic);
 }
 
-/// Executes the zigars profile guidance workflow and returns an allocator-owned structured result.
-pub fn zigarsProfileGuidance(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
-    return guidanceResult(a, allocator, args, "zigars_profile_guidance", "profile");
-}
-
-/// Executes the zigars backend guidance workflow and returns an allocator-owned structured result.
-pub fn zigarsBackendGuidance(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
-    return guidanceResult(a, allocator, args, "zigars_backend_guidance", "backend");
-}
-
-/// Executes the zigars setup elicit compatibility workflow and returns an allocator-owned structured result.
-pub fn zigarsSetupElicit(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
-    return guidanceResult(a, allocator, args, "zigars_setup_elicit", "setup");
-}
-
-/// Executes the zigars profile elicit compatibility workflow and returns an allocator-owned structured result.
-pub fn zigarsProfileElicit(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
-    return guidanceResult(a, allocator, args, "zigars_profile_elicit", "profile");
-}
-
-/// Executes the zigars backend elicit compatibility workflow and returns an allocator-owned structured result.
-pub fn zigarsBackendElicit(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
-    return guidanceResult(a, allocator, args, "zigars_backend_elicit", "backend");
-}
-
-/// Implements guidance result workflow logic using caller-owned inputs.
-fn guidanceResult(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value, tool_name: []const u8, default_topic: []const u8) !Result {
+/// Builds the advisory guidance payload for one validated topic.
+fn guidanceResult(a: *App, allocator: std.mem.Allocator, topic: []const u8) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const topic = argString(args, "topic") orelse default_topic;
+    const tool_name = "zigars_setup_guidance";
+    const all_topics = std.mem.eql(u8, topic, "setup");
     var questions = std.json.Array.init(allocator);
     var unknowns = std.json.Array.init(allocator);
     var detected = std.json.Array.init(allocator);
@@ -90,11 +73,11 @@ fn guidanceResult(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value, 
         try questions.append(try questionValue(allocator, "profile_policy", "Which source roots, test commands, target matrix, CI policy, and lint policy should be persisted in .zigars/profile.json?", "zigars_profile_bootstrap then zigars_profile_import apply=true"));
     }
 
-    if (std.mem.eql(u8, default_topic, "backend") or std.mem.eql(u8, topic, "backend") or std.mem.eql(u8, default_topic, "setup")) {
+    if (all_topics or std.mem.eql(u8, topic, "backend")) {
         try questions.append(try questionValue(allocator, "optional_backends", "Which optional backends should be claimed as supported for this project: zls, zlint, zwanzig, zflame, diff-folded, or none?", "zigars_backend_verify and zigars_backend_conformance"));
         try questions.append(try questionValue(allocator, "backend_paths", "Are backend paths expected to come from PATH, a dev shell, CI image, or checked-in setup artifacts?", "zigars_backend_install_plan"));
     }
-    if (std.mem.eql(u8, default_topic, "profile") or std.mem.eql(u8, topic, "toolchain") or std.mem.eql(u8, default_topic, "setup")) {
+    if (all_topics or std.mem.eql(u8, topic, "profile")) {
         try questions.append(try questionValue(allocator, "toolchain_pin", "Should Zig/ZLS versions be pinned from the currently active tools, explicit versions, or existing project files such as .zigversion and .tool-versions?", "zig_zls_match_check then zig_toolchain_pin"));
     }
 
@@ -2040,24 +2023,37 @@ test "environment workflow use cases exercise profile lifecycle and elicitation 
     var runtime = TestEnvironmentRuntime{};
     var app = App.init(runtime.context(), allocator);
 
-    const setup = try zigarsSetupElicit(&app, allocator, null);
-    try std.testing.expectEqualStrings("zigars_setup_elicit", setup.value.object.get("kind").?.string);
-    try std.testing.expect(setup.value.object.get("questions").?.array.items.len >= 2);
+    const setup = try zigarsSetupGuidance(&app, allocator, null);
+    try std.testing.expectEqualStrings("zigars_setup_guidance", setup.value.object.get("kind").?.string);
+    try std.testing.expectEqualStrings("setup", setup.value.object.get("topic").?.string);
+    // The profile exists here, so setup asks the two backend questions and the toolchain pin.
+    try std.testing.expectEqual(@as(usize, 3), setup.value.object.get("questions").?.array.items.len);
 
-    const profile_elicit = try zigarsProfileElicit(&app, allocator, null);
-    try std.testing.expectEqualStrings("zigars_profile_elicit", profile_elicit.value.object.get("kind").?.string);
+    var profile_args = try parseArgs(allocator, "{\"topic\":\"profile\"}");
+    defer profile_args.deinit();
+    const profile_guidance = try zigarsSetupGuidance(&app, allocator, profile_args.value);
+    try std.testing.expectEqualStrings("zigars_setup_guidance", profile_guidance.value.object.get("kind").?.string);
+    const profile_questions = profile_guidance.value.object.get("questions").?.array.items;
+    try std.testing.expectEqual(@as(usize, 1), profile_questions.len);
+    try std.testing.expectEqualStrings("toolchain_pin", profile_questions[0].object.get("id").?.string);
 
     var sparse_runtime = TestEnvironmentRuntime{ .profile_exists = false, .source_dirs_exist = false };
     var sparse_app = App.init(sparse_runtime.context(), allocator);
-    const sparse_elicit = try zigarsProfileElicit(&sparse_app, allocator, null);
-    try std.testing.expect(sparse_elicit.value.object.get("unknowns").?.array.items.len > 0);
+    const sparse_guidance = try zigarsSetupGuidance(&sparse_app, allocator, profile_args.value);
+    try std.testing.expect(sparse_guidance.value.object.get("unknowns").?.array.items.len > 0);
     const sparse_bootstrap = try zigarsProfileBootstrap(&sparse_app, allocator, null);
     try std.testing.expectEqualStrings("build.zig", sparse_bootstrap.value.object.get("profile").?.object.get("source_sets").?.array.items[0].object.get("path").?.string);
 
     var backend_args = try parseArgs(allocator, "{\"topic\":\"backend\"}");
     defer backend_args.deinit();
-    const backend = try zigarsBackendElicit(&app, allocator, backend_args.value);
+    const backend = try zigarsSetupGuidance(&app, allocator, backend_args.value);
     try std.testing.expectEqualStrings("backend", backend.value.object.get("topic").?.string);
+    try std.testing.expectEqual(@as(usize, 2), backend.value.object.get("questions").?.array.items.len);
+
+    var unknown_topic_args = try parseArgs(allocator, "{\"topic\":\"toolchain\"}");
+    defer unknown_topic_args.deinit();
+    const unknown_topic = try zigarsSetupGuidance(&app, allocator, unknown_topic_args.value);
+    try std.testing.expect(unknown_topic.is_error);
 
     const profile = try zigarsProjectProfileV2(&app, allocator, null);
     try std.testing.expectEqual(@as(i64, 2), profile.value.object.get("schema_version").?.integer);
@@ -2274,8 +2270,7 @@ test "environment workflow values clean up partially allocated JSON on failure" 
     var dev_env_args = try parseArgs(allocator, "{\"kind\":\"github-actions\"}");
     defer dev_env_args.deinit();
 
-    sweepUsecaseAllocationFailures(zigarsSetupElicit, null);
-    sweepUsecaseAllocationFailures(zigarsProfileElicit, null);
+    sweepUsecaseAllocationFailures(zigarsSetupGuidance, null);
     sweepUsecaseAllocationFailures(zigarsProjectProfileV2, null);
     sweepUsecaseAllocationFailures(zigarsProfileValidate, null);
     sweepUsecaseAllocationFailures(zigarsProfileRead, null);

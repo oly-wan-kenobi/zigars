@@ -127,12 +127,13 @@ paths, optional backend policy, unresolved unknowns, and verification tools.
 comparison, validation, and bounded reads. Writes are preview-first and require
 `apply=true`.
 
-`zigars_setup_guidance`, `zigars_profile_guidance`, and
-`zigars_backend_guidance` return detected facts, questions, and unknowns for
-advisory setup. They do not issue MCP protocol elicitation and do not block
-deterministic non-interactive flows; unresolved ambiguity stays visible in the
-result so a client can either ask a human or continue with conservative
-defaults. The older `_elicit` names remain registered as compatibility aliases.
+`zigars_setup_guidance` returns detected facts, questions, and unknowns for
+advisory setup: `topic: "setup"` (default) for all setup questions,
+`topic: "profile"` for project-profile and toolchain-pin policy, and
+`topic: "backend"` for optional backend claims, paths, and verification. It
+does not issue MCP protocol elicitation and does not block deterministic
+non-interactive flows; unresolved ambiguity stays visible in the result so a
+client can either ask a human or continue with conservative defaults.
 
 `zigars_env_pack` returns a reproducible environment pack with configured Zig,
 ZLS, optional backend paths, probe argv, optional executable hashes, project

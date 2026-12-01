@@ -16,8 +16,8 @@ to scaffolding new projects or refactoring existing source.
 1. Run `zigars_doctor` with `probe_backends: false` first to capture current
    toolchain, ZLS, workspace facts, and profile state without slow probes.
 2. For first-time configuration, call `zigars_setup_guidance`; for narrower
-   prompts use `zigars_profile_guidance` and `zigars_backend_guidance`. These
-   return questions and unknowns rather than blocking on interactive input.
+   prompts pass `topic: "profile"` or `topic: "backend"`. It returns questions
+   and unknowns rather than blocking on interactive input.
 3. Generate or update the project profile with `zigars_project_profile_v2`
    (preview, then `apply: true`). Validate with `zigars_profile_validate`;
    compare against an existing profile with `zigars_profile_diff` when
