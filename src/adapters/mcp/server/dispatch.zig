@@ -6,12 +6,14 @@
 //! - the dispatcher (the thread that entered the message loop) pops frames,
 //!   answers lightweight requests inline, routes `notifications/cancelled` and
 //!   client responses, and schedules `tools/call` requests;
-//! - at most one tool worker (`std.Thread`) runs a cancellable `tools/call`.
+//! - at most one tool worker (`std.Thread`) runs a cancellable `tools/call`;
+//! - while it runs, up to `max_side_workers` side workers run read-only calls
+//!   (`readOnlyHint` tools) that arrive with nothing queued ahead of them.
 //!
-//! Tool calls and `shutdown` are serialized FIFO behind the running worker.
-//! Requests that read runtime state (`resources/read`, `tasks/*`) take the
-//! runtime lock, which the worker holds while its tool handler runs and releases
-//! around blocking waits. See docs/architecture.md ("Request concurrency").
+//! Other tool calls and `shutdown` are serialized FIFO behind the running
+//! workers. Requests that read runtime state (`resources/read`, `tasks/*`) take
+//! the runtime lock, which a worker holds while its tool handler runs and
+//! releases around blocking waits. See docs/architecture.md ("Request concurrency").
 const std = @import("std");
 const mcp = @import("mcp");
 const cancellation = @import("cancellation");
@@ -59,6 +61,8 @@ pub const State = struct {
     frame_allocator: ?std.mem.Allocator = null,
     /// Tool worker currently running (dispatcher-owned).
     worker: ?*Worker = null,
+    /// Read-only calls running alongside `worker` (dispatcher-owned).
+    side_workers: [max_side_workers]?*Worker = @splat(null),
     /// Worker-side client round trip awaiting its response (guarded by `protocol_mutex`).
     waiter: ?*Waiter = null,
     /// `tools/call` and `shutdown` frames waiting for the worker (FIFO, dispatcher-owned).
@@ -75,7 +79,11 @@ pub const State = struct {
     progress_interval_ms: u64 = progress_mod.default_interval_ms,
 };
 
-/// A cancellable `tools/call` running on its own thread.
+/// Most read-only calls that run alongside a running tool worker.
+pub const max_side_workers = 2;
+
+/// A cancellable `tools/call`, or a read-only call running alongside one, on
+/// its own thread.
 pub const Worker = struct {
     /// The owning `*Server`, type-erased.
     server: *anyopaque,
@@ -99,6 +107,8 @@ pub const Worker = struct {
     /// command runner's progress samples into `notifications/progress`.
     /// Touched only by the worker thread.
     progress: ?progress_mod.Reporter = null,
+    /// A read-only call started next to the main worker.
+    side: bool = false,
     thread: std.Thread = undefined,
 };
 
@@ -300,7 +310,7 @@ pub fn run(server: anytype, io: std.Io, base_allocator: std.mem.Allocator) !void
         }
         if (inbox.drained(io)) {
             // Queues are empty here; without a worker nothing else can happen.
-            if (server.dispatch.worker == null) {
+            if (!anyWorker(&server.dispatch)) {
                 server.state = .shutting_down;
                 break;
             }
@@ -388,6 +398,14 @@ fn serviceQueues(server: anytype, io: std.Io, allocator: std.mem.Allocator) !boo
             return true;
         }
     }
+    for (&d.side_workers) |*slot| {
+        const worker = slot.* orelse continue;
+        if (!worker.done.load(.acquire)) continue;
+        worker.thread.join();
+        slot.* = null;
+        destroyWorker(worker, allocator);
+        return true;
+    }
     if (d.pending_roots) |text| {
         if (tryLockRuntime(server, io)) |guard| {
             defer guard.release();
@@ -398,7 +416,7 @@ fn serviceQueues(server: anytype, io: std.Io, allocator: std.mem.Allocator) !boo
         }
     }
     if (d.runtime_queue.items.len > 0) {
-        const maybe_guard = if (d.worker == null) lockRuntime(server, io) else tryLockRuntime(server, io);
+        const maybe_guard = if (!anyWorker(d)) lockRuntime(server, io) else tryLockRuntime(server, io);
         if (maybe_guard) |guard| {
             defer guard.release();
             const frame = d.runtime_queue.orderedRemove(0);
@@ -414,11 +432,39 @@ fn serviceQueues(server: anytype, io: std.Io, allocator: std.mem.Allocator) !boo
         try dispatchFrame(server, io, allocator, try allocator.dupe(u8, raw));
         return true;
     }
-    if (d.worker == null and d.tool_queue.items.len > 0) {
+    // Side workers finish first: the next queued call may run inline on this
+    // thread, which must never block on a runtime lock a worker holds.
+    if (!anyWorker(d) and d.tool_queue.items.len > 0) {
         try startTool(server, io, allocator, d.tool_queue.orderedRemove(0));
         return true;
     }
     return false;
+}
+
+/// True while the main worker or any side worker runs.
+fn anyWorker(d: *const State) bool {
+    if (d.worker != null) return true;
+    for (d.side_workers) |slot| if (slot != null) return true;
+    return false;
+}
+
+/// What the dispatcher does with an incoming `tools/call` or `shutdown`.
+pub const ToolPlan = enum {
+    /// Start now: on the main worker, or inline when not cancellable.
+    start,
+    /// Run on a side worker next to the running main worker.
+    side,
+    /// Wait FIFO for the running workers.
+    queue,
+};
+
+/// Scheduling rule for tool barriers. A read-only call runs next to a running
+/// main worker only when nothing is queued ahead of it (order with queued
+/// calls is kept) and a side slot is free (the cap).
+pub fn planTool(workers_running: bool, main_running: bool, queued: usize, side_slot_free: bool, read_only: bool) ToolPlan {
+    if (queued == 0 and !workers_running) return .start;
+    if (queued == 0 and main_running and read_only and side_slot_free) return .side;
+    return .queue;
 }
 
 /// How the dispatcher schedules an inbound request.
@@ -462,17 +508,22 @@ fn dispatchFrame(server: anytype, io: std.Io, allocator: std.mem.Allocator, fram
         .response, .error_response => routeResponse(server, io, parsed.message, frame),
         .notification => |notification| try server.handleNotification(io, notification, frame),
         .request => |request| switch (routeFor(request.method)) {
-            .tool => {
-                if (d.worker != null or d.tool_queue.items.len > 0) {
+            .tool => switch (planTool(anyWorker(d), d.worker != null, d.tool_queue.items.len, freeSideSlot(d) != null, runsAlongside(server, parsed.message))) {
+                .start => {
+                    owned = false;
+                    try startTool(server, io, allocator, frame);
+                },
+                .side => {
+                    owned = false;
+                    try startSideTool(server, io, allocator, frame, freeSideSlot(d).?);
+                },
+                .queue => {
                     try d.tool_queue.append(allocator, frame);
                     owned = false;
-                    return;
-                }
-                owned = false;
-                try startTool(server, io, allocator, frame);
+                },
             },
             .runtime => {
-                if (d.worker != null) {
+                if (anyWorker(d)) {
                     if (d.runtime_queue.items.len == 0) {
                         if (tryLockRuntime(server, io)) |guard| {
                             defer guard.release();
@@ -542,20 +593,74 @@ fn wakeWaiter(server: anytype, io: std.Io) void {
 /// Starts a scheduled tool-barrier frame (taking ownership): a cancellable
 /// `tools/call` on a worker thread, anything else inline.
 fn startTool(server: anytype, io: std.Io, allocator: std.mem.Allocator, frame: []const u8) !void {
-    var parsed = jsonrpc.parseMessage(allocator, frame) catch {
-        defer allocator.free(frame);
-        return server.handleMessage(io, allocator, frame);
+    const wanted = wanted: {
+        const parsed = jsonrpc.parseMessage(allocator, frame) catch break :wanted false;
+        defer parsed.deinit();
+        break :wanted wantsWorker(server, parsed.message);
     };
-    if (!wantsWorker(server, parsed.message)) {
-        parsed.deinit();
+    if (!wanted) {
         defer allocator.free(frame);
         return server.handleMessage(io, allocator, frame);
     }
-    const worker = allocator.create(Worker) catch |err| {
-        parsed.deinit();
-        allocator.free(frame);
-        return err;
+    server.dispatch.worker = spawnWorker(server, io, allocator, frame, false) catch |err| switch (err) {
+        // Spawn failed: serve the call inline so it is still answered (just
+        // not cancellable this time).
+        error.SpawnFailed => {
+            defer allocator.free(frame);
+            return server.handleMessage(io, allocator, frame);
+        },
+        else => {
+            allocator.free(frame);
+            return err;
+        },
     };
+}
+
+/// A free side-worker slot, or null at the cap.
+fn freeSideSlot(d: *State) ?*?*Worker {
+    for (&d.side_workers) |*slot| if (slot.* == null) return slot;
+    return null;
+}
+
+/// Whether a call may run on a side worker: a `tools/call` after the
+/// handshake for a registered tool whose derived `readOnlyHint` is true. Such
+/// tools write nothing, run no command, project code, or backend (ZLS
+/// included), and do not touch ZLS document state; their handlers still run
+/// under the runtime lock, so they only overlap the main worker's blocking
+/// sections.
+fn runsAlongside(server: anytype, message: jsonrpc.Message) bool {
+    if (server.state != .ready or server.dispatch.inbox == null) return false;
+    const request = switch (message) {
+        .request => |value| value,
+        else => return false,
+    };
+    if (!std.mem.eql(u8, request.method, "tools/call")) return false;
+    const tool_name = mcp.tools.getString(request.params, "name") orelse return false;
+    const tool = server.tools.get(tool_name) orelse return false;
+    const annotations = tool.annotations orelse return false;
+    return annotations.readOnlyHint and !tool.cancellable;
+}
+
+/// Starts a read-only call (taking ownership of `frame`) on a side worker in
+/// `slot`; when no thread can be spawned the call waits in the queue instead.
+fn startSideTool(server: anytype, io: std.Io, allocator: std.mem.Allocator, frame: []const u8, slot: *?*Worker) !void {
+    const worker = spawnWorker(server, io, allocator, frame, true) catch |err| switch (err) {
+        error.SpawnFailed => return server.dispatch.tool_queue.append(allocator, frame),
+        else => {
+            allocator.free(frame);
+            return err;
+        },
+    };
+    slot.* = worker;
+}
+
+/// Allocates a worker for an owned `tools/call` frame and starts its thread.
+/// On error.SpawnFailed the frame stays owned by the caller.
+fn spawnWorker(server: anytype, io: std.Io, allocator: std.mem.Allocator, frame: []const u8, side: bool) !*Worker {
+    var parsed = try jsonrpc.parseMessage(allocator, frame);
+    errdefer parsed.deinit();
+    const worker = try allocator.create(Worker);
+    errdefer allocator.destroy(worker);
     const Entry = WorkerEntry(@TypeOf(server));
     worker.* = .{
         .server = @ptrCast(server),
@@ -565,19 +670,15 @@ fn startTool(server: anytype, io: std.Io, allocator: std.mem.Allocator, frame: [
         .frame = frame,
         .parsed = parsed,
         .request_id = correlation.RequestId.from(parsed.message.request.id),
+        .side = side,
     };
     worker.cancellation.blocking_hook = .{ .context = worker, .begin = Entry.begin, .end = Entry.end };
     if (progress_mod.tokenFromParams(parsed.message.request.params)) |token| {
         worker.progress = .{ .token = token, .started_ms = nowMs(io), .interval_ms = server.dispatch.progress_interval_ms };
         worker.cancellation.progress_hook = .{ .context = worker, .report = Entry.progress };
     }
-    worker.thread = std.Thread.spawn(.{}, Entry.run, .{worker}) catch {
-        // Spawn failed: serve the call inline so it is still answered (just
-        // not cancellable this time).
-        defer destroyWorker(worker, allocator);
-        return server.handleMessage(io, allocator, frame);
-    };
-    server.dispatch.worker = worker;
+    worker.thread = std.Thread.spawn(.{}, Entry.run, .{worker}) catch return error.SpawnFailed;
+    return worker;
 }
 
 /// A worker is used only for a cancellable `tools/call` after the handshake.
@@ -651,10 +752,15 @@ fn destroyWorker(worker: *Worker, allocator: std.mem.Allocator) void {
 /// to stop, then join it and release every queued frame.
 fn stopAll(server: anytype, io: std.Io, allocator: std.mem.Allocator) void {
     const d = &server.dispatch;
-    if (d.worker) |worker| {
-        worker.cancellation.request("MCP server message loop stopped");
-        wakeWaiter(server, io);
-        finishWorker(server, allocator);
+    if (d.worker) |worker| worker.cancellation.request("MCP server message loop stopped");
+    for (d.side_workers) |slot| if (slot) |worker| worker.cancellation.request("MCP server message loop stopped");
+    wakeWaiter(server, io);
+    if (d.worker != null) finishWorker(server, allocator);
+    for (&d.side_workers) |*slot| {
+        const worker = slot.* orelse continue;
+        worker.thread.join();
+        slot.* = null;
+        destroyWorker(worker, allocator);
     }
     for (d.tool_queue.items) |frame| allocator.free(frame);
     d.tool_queue.deinit(allocator);
@@ -671,15 +777,18 @@ fn stopAll(server: anytype, io: std.Io, allocator: std.mem.Allocator) void {
 /// Dispatcher thread only.
 pub fn cancelTarget(server: anytype, io: std.Io, target: correlation.RequestId, reason: []const u8) ?CancelRoute {
     const d = &server.dispatch;
-    if (d.worker) |worker| {
-        if (worker.request_id.eql(target)) {
-            // The response may already be on the wire before the worker
-            // records completion; such a cancel arrived late.
-            if (worker.answered.load(.acquire) or worker.done.load(.acquire)) return .answered;
-            worker.cancellation.request(reason);
-            wakeWaiter(server, io);
-            return .running;
-        }
+    var running: [1 + max_side_workers]?*Worker = undefined;
+    running[0] = d.worker;
+    for (d.side_workers, 1..) |slot, index| running[index] = slot;
+    for (running) |slot| {
+        const worker = slot orelse continue;
+        if (!worker.request_id.eql(target)) continue;
+        // The response may already be on the wire before the worker
+        // records completion; such a cancel arrived late.
+        if (worker.answered.load(.acquire) or worker.done.load(.acquire)) return .answered;
+        worker.cancellation.request(reason);
+        wakeWaiter(server, io);
+        return .running;
     }
     // A queued call has not started: drop it without a response, as the MCP
     // cancellation contract allows for requests the receiver never processed.
@@ -750,11 +859,15 @@ pub fn nextPumpFrame(server: anytype, io: std.Io, allocator: std.mem.Allocator, 
 }
 
 /// Registers `waiter` so the dispatcher routes the response with its id to it.
-/// Call before sending the request so a fast reply cannot be missed.
-pub fn armWaiter(server: anytype, waiter: *Waiter) void {
+/// Call before sending the request so a fast reply cannot be missed. Returns
+/// false, registering nothing, while another worker's round trip holds the
+/// single slot (a side worker running next to the main one).
+pub fn armWaiter(server: anytype, waiter: *Waiter) bool {
     lockProtocol(server);
     defer unlockProtocol(server);
+    if (server.dispatch.waiter != null) return false;
     server.dispatch.waiter = waiter;
+    return true;
 }
 
 /// Unregisters `waiter` without waiting, releasing any response already delivered.

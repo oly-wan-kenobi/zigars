@@ -151,7 +151,12 @@ pub fn requestClientProtocol(server: anytype, io: std.Io, allocator: std.mem.All
     if (dispatch.currentWorker(server) != null) {
         // Register before sending so even an immediate reply finds its waiter.
         var waiter: dispatch.Waiter = .{ .id = id };
-        dispatch.armWaiter(server, &waiter);
+        if (!dispatch.armWaiter(server, &waiter)) return .{
+            .supported = true,
+            .used = false,
+            .status = .timeout,
+            .unavailable_reason = "another tool call is awaiting a client protocol response; retry when it finishes",
+        };
         server.sendResponse(io, allocator, .{ .request = json_request }) catch |err| {
             dispatch.disarmWaiter(server, &waiter);
             return err;

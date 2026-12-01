@@ -420,6 +420,12 @@ TypeScript SDK's `resetTimeoutOnProgress`) can then wait out builds longer than
 their default timeout. Tools that do not run a command, calls without a token,
 and HTTP calls get no progress.
 
+While such a call runs over stdio, a call to a read-only tool (annotation
+`readOnlyHint: true`: no writes, no commands, no ZLS) is answered right away
+instead of waiting behind it, as long as no other call is already queued; up
+to two run at once. Other calls still wait their turn. See
+[architecture.md](architecture.md#request-concurrency).
+
 `zigars_roots_sync`, `zigars_workspace_map`, and
 `zigars_workspace_select` expose client root guidance while file tools continue
 to resolve paths inside the configured zigars workspace.

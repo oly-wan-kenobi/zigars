@@ -273,6 +273,10 @@ future client frame. Three kinds of threads cooperate:
   (manifest risk `executes_user_command`, `executes_project_code`, or
   `executes_backend`). It adopts a cancellation token whose flip the dispatcher
   controls.
+- While that worker runs, up to two side workers (`dispatch.max_side_workers`)
+  run read-only calls: tools whose derived `readOnlyHint` is true, so they
+  write nothing, run no command, project code, or backend (ZLS included), and
+  leave ZLS document state alone.
 
 Scheduling rules while a worker runs:
 
@@ -280,14 +284,26 @@ Scheduling rules while a worker runs:
 |---|---|
 | `ping`, `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list`, `prompts/get`, `completion/complete`, `logging/setLevel`, `resources/unsubscribe`, notifications | Answered immediately on the dispatcher. |
 | `resources/read`, `resources/subscribe`, `tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel` | Need the runtime lock: answered immediately when it is free, otherwise parked FIFO and answered as soon as the worker releases it. |
-| `tools/call`, `shutdown` | Queued FIFO and started when the running call finishes. |
+| `tools/call` for a read-only tool, with nothing queued and a side slot free | Started at once on a side worker. |
+| Other `tools/call`, `shutdown` | Queued FIFO and started when the running calls (main and side) finish. |
 | `notifications/cancelled` | Flips the running call's token, or drops a still-queued call without a response; a cancel that arrives after completion is recorded as `completed_late`. |
 | Client responses | Routed to the worker awaiting that id (elicitation, sampling, roots), else cleared from pending bookkeeping. |
 
-Tool calls are serialized rather than run concurrently because the handlers
-share per-call runtime fields (`protocol_client`, `active_cancellation`), the
-ZLS session, and the runtime job/event rings, none of which are designed for two
-tool calls at once. Only one tool runs at a time, so those stay single-writer.
+Tool calls that write, run commands, or talk to ZLS are serialized: the
+handlers share the ZLS session and the runtime job/event rings, which are not
+designed for two such calls at once. Read-only calls may overlap the main
+worker because every tool handler, theirs included, runs under the runtime lock
+described below, so handler code never runs on two threads at once; the
+overlap is only with the main worker's blocking sections (a subprocess wait or
+a client round trip), which touch nothing but the main call's locals. The
+per-call runtime fields (`protocol_client`, `active_cancellation`) are written
+by each call's handler wrapper and read only while that handler builds its
+ports, all within one hold of the lock, so a side call cannot leak its token
+or client into the main call. A side call starts only when nothing is queued,
+so it never overtakes a call that arrived earlier, and at most two run at
+once. The single client round-trip slot is first come, first served: a second
+worker that needs it gets a `timeout` status naming the busy slot instead of
+displacing the first.
 
 The runtime lock (`dispatch.State.runtime_mutex`) makes the remaining overlap
 safe. Tool handlers run under it, as do the `resources/read` and `tasks/*`
