@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const mcp = @import("mcp");
+const app_ports = @import("../../app/ports.zig");
 const server_mod = @import("../../adapters/mcp/server.zig");
 
 const Server = server_mod.Server;
@@ -307,4 +308,90 @@ test "runtime log lines reach the client at or above its logging level" {
     const before = transport.sent.items.len;
     server.forwardLog(std.testing.io, .emergency, "main", "after shutdown");
     try std.testing.expectEqual(before, transport.sent.items.len);
+}
+
+/// Audit sink counting forwarded log records with and without a request
+/// correlation. Counters are atomic: a log line can arrive from any thread.
+const LogAuditCapture = struct {
+    with_correlation: std.atomic.Value(usize) = .init(0),
+    without_correlation: std.atomic.Value(usize) = .init(0),
+    attributed_to_tool: std.atomic.Value(usize) = .init(0),
+
+    fn sink(self: *LogAuditCapture) app_ports.AuditSink {
+        return .{ .ptr = self, .vtable = &.{ .append = append } };
+    }
+
+    fn append(ptr: *anyopaque, _: std.mem.Allocator, event: app_ports.AuditEvent) app_ports.AuditSink.AuditError!void {
+        const self: *LogAuditCapture = @ptrCast(@alignCast(ptr));
+        const method = event.mcp_method orelse return;
+        if (!std.mem.eql(u8, method, "notifications/message")) return;
+        const context = event.correlation orelse {
+            _ = self.without_correlation.fetchAdd(1, .monotonic);
+            return;
+        };
+        _ = self.with_correlation.fetchAdd(1, .monotonic);
+        if (context.tool_name) |name| {
+            if (std.mem.eql(u8, name, "thread_logs")) _ = self.attributed_to_tool.fetchAdd(1, .monotonic);
+        }
+    }
+};
+
+/// Whether the log thread outside request dispatch saw a request correlation.
+var foreign_thread_saw_correlation: std.atomic.Value(bool) = .init(true);
+/// Whether the tool handler's own thread saw its request correlation.
+var handler_thread_saw_correlation = false;
+
+/// Stands in for a ZLS reader thread: reads the correlation and forwards a line.
+fn foreignLogThread(server: *Server, io: std.Io) void {
+    foreign_thread_saw_correlation.store(server.currentCorrelation() != null, .release);
+    server.forwardLog(io, .warning, "lsp", "reader thread line");
+}
+
+/// Forwards one line from a separate thread while this request is in flight,
+/// then one from the handler's own thread.
+fn threadLogsTool(_: ?*anyopaque, server: *Server, io: std.Io, _: std.mem.Allocator, _: ?std.json.Value) !mcp.tools.ToolResult {
+    const thread = std.Thread.spawn(.{}, foreignLogThread, .{ server, io }) catch return error.ExecutionFailed;
+    thread.join();
+    handler_thread_saw_correlation = server.currentCorrelation() != null;
+    server.forwardLog(io, .warning, "lsp", "handler thread line");
+    return .{ .content = &.{} };
+}
+
+test "log lines forwarded off the request thread carry no request correlation" {
+    // The server-wide correlation slot points into the dispatcher's stack
+    // frame. A thread outside request dispatch (a ZLS reader or stderr pump)
+    // must not read it: its audit record carries no correlation, while a line
+    // logged on the request's own thread is still attributed to that call.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var server = try notificationServer(allocator);
+    defer server.deinit();
+    try server.addTool(.{ .name = "thread_logs", .handler = threadLogsTool });
+    var capture: LogAuditCapture = .{};
+    server.setAuditSink(capture.sink());
+    foreign_thread_saw_correlation.store(true, .release);
+    handler_thread_saw_correlation = false;
+
+    const messages = [_][]const u8{
+        initialize_frame,
+        initialized_frame,
+        "{\"jsonrpc\":\"2.0\",\"id\":\"string-id\",\"method\":\"tools/call\",\"params\":{\"name\":\"thread_logs\"}}",
+    };
+    var transport: ScriptTransport = .{ .messages = messages[0..] };
+    defer transport.deinit(allocator);
+    try server.runWithTransport(std.testing.io, allocator, transport.transport());
+
+    // Both lines reach the client.
+    try std.testing.expectEqual(@as(usize, 1), countSent(&transport, "\"data\":\"reader thread line\""));
+    try std.testing.expectEqual(@as(usize, 1), countSent(&transport, "\"data\":\"handler thread line\""));
+    // Only the request's own thread sees its correlation.
+    try std.testing.expect(!foreign_thread_saw_correlation.load(.acquire));
+    try std.testing.expect(handler_thread_saw_correlation);
+    try std.testing.expectEqual(@as(usize, 1), capture.without_correlation.load(.monotonic));
+    try std.testing.expectEqual(@as(usize, 1), capture.with_correlation.load(.monotonic));
+    try std.testing.expectEqual(@as(usize, 1), capture.attributed_to_tool.load(.monotonic));
+    // Outside any request, the dispatcher thread sees none either.
+    try std.testing.expect(server.currentCorrelation() == null);
 }

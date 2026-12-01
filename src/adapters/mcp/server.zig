@@ -74,6 +74,14 @@ pub const LogLevel = protocol.LogLevel;
 /// prefix, next to `dev.zigars/correlation` on tool results.
 pub const trust_manifest_meta_key = "dev.zigars/trustManifest";
 
+/// The server whose server-wide correlation slot (`Server.active_correlation`)
+/// the calling thread installed and has not yet restored. That slot points at
+/// a correlation context in the installing thread's stack frame, so only that
+/// thread may read it. A thread outside request dispatch (a ZLS reader or
+/// stderr pump calling `forwardLog`) sees no correlation instead of reading
+/// another thread's frame without synchronization.
+threadlocal var tls_correlation_owner: ?*const anyopaque = null;
+
 /// Callback for template-backed resource URIs that are resolved at read time.
 pub const DynamicResourceHandler = *const fn (user_data: ?*anyopaque, io: std.Io, allocator: std.mem.Allocator, uri: []const u8) mcp.resources.ResourceError!mcp.resources.ResourceContent;
 
@@ -155,7 +163,8 @@ pub const Server = struct {
     correlation_generator: correlation.Generator = .{},
     /// Correlation of the message being serialized right now on the dispatcher
     /// (or HTTP) thread; tags outbound audit records. A tool worker keeps its own
-    /// copy in `dispatch.Worker`; read through `currentCorrelation`.
+    /// copy in `dispatch.Worker`. Install it with `installCorrelation` and read
+    /// it through `currentCorrelation`, which hides it from other threads.
     active_correlation: ?*const correlation.Context = null,
     /// Inbound request executing on the dispatcher (or HTTP) thread, carrying its
     /// cancellation token. A tool worker keeps its own in `dispatch.Worker`.
@@ -526,8 +535,40 @@ pub const Server = struct {
     }
 
     /// Correlation of the request executing on the calling thread, if any.
+    /// A tool worker reads its own slot. Any other thread reads the
+    /// server-wide slot only when it installed it itself: the pointee lives
+    /// in that thread's stack frame, so a thread outside request dispatch (a
+    /// ZLS reader forwarding a log line) gets null rather than racing the
+    /// dispatcher for a frame that may already be gone.
     pub fn currentCorrelation(self: *Self) ?*const correlation.Context {
-        return self.correlationSlot().*;
+        if (dispatch_mod.currentWorker(self)) |worker| return worker.active_correlation;
+        if (tls_correlation_owner != @as(*const anyopaque, self)) return null;
+        return self.active_correlation;
+    }
+
+    /// Restores the correlation a matching `installCorrelation` replaced.
+    const CorrelationRestore = struct {
+        slot: *?*const correlation.Context,
+        previous: ?*const correlation.Context,
+        previous_owner: ?*const anyopaque,
+
+        /// Puts the previous correlation and thread ownership back.
+        fn restore(self: CorrelationRestore) void {
+            self.slot.* = self.previous;
+            tls_correlation_owner = self.previous_owner;
+        }
+    };
+
+    /// Installs `context` as the calling thread's request correlation until
+    /// the returned value's `restore`. Off a tool worker it also marks this
+    /// thread as the owner of the server-wide slot, so `currentCorrelation`
+    /// on this thread (and only this thread) can read it.
+    fn installCorrelation(self: *Self, context: *const correlation.Context) CorrelationRestore {
+        const slot = self.correlationSlot();
+        const saved: CorrelationRestore = .{ .slot = slot, .previous = slot.*, .previous_owner = tls_correlation_owner };
+        slot.* = context;
+        if (dispatch_mod.currentWorker(self) == null) tls_correlation_owner = self;
+        return saved;
     }
 
     /// Request slot of the calling thread: the tool worker's own, else the server's.
@@ -658,10 +699,8 @@ pub const Server = struct {
     pub fn handleRequest(self: *Self, io: std.Io, allocator: std.mem.Allocator, request: jsonrpc.Request, raw_payload: ?[]const u8) !void {
         const started_ns = monotonicNowNs(io);
         var request_correlation = self.nextCorrelation(correlation.RequestId.from(request.id), request.method, null);
-        const correlation_slot = self.correlationSlot();
-        const previous_correlation = correlation_slot.*;
-        correlation_slot.* = &request_correlation;
-        defer correlation_slot.* = previous_correlation;
+        const correlation_restore = self.installCorrelation(&request_correlation);
+        defer correlation_restore.restore();
 
         // On a tool worker the dispatcher owns the cancellation state and
         // controls its flip; adopt it so the cooperative poll observes a cancel.
@@ -1009,10 +1048,8 @@ pub const Server = struct {
             var tool_arena = std.heap.ArenaAllocator.init(allocator);
             defer tool_arena.deinit();
             const tool_allocator = tool_arena.allocator();
-            const correlation_slot = self.correlationSlot();
-            const previous_correlation = correlation_slot.*;
-            correlation_slot.* = request_correlation;
-            defer correlation_slot.* = previous_correlation;
+            const correlation_restore = self.installCorrelation(request_correlation);
+            defer correlation_restore.restore();
             // Tool handlers touch shared runtime state, so they run under the
             // runtime lock; a handler releases it around blocking waits through
             // its cancellation token (see dispatch.beginBlocking).
@@ -1724,8 +1761,10 @@ pub const Server = struct {
     /// handshake completed on a notification stream and the line passes the
     /// client's level. Builds the frame in a stack buffer, so it never touches
     /// the request allocators, and writes it under the send mutex only while
-    /// forwarding is still on. Per-request protocol tracing (`log`) is never
-    /// forwarded.
+    /// forwarding is still on. Its audit record carries a request correlation
+    /// only when the calling thread is the one handling that request (see
+    /// `currentCorrelation`); a line from a ZLS reader thread has none.
+    /// Per-request protocol tracing (`log`) is never forwarded.
     pub fn forwardLog(self: *Self, io: std.Io, level: protocol.LogLevel, component: []const u8, message: []const u8) void {
         if (!self.wantsLog(level)) return;
         var buffer: [16 * 1024]u8 = undefined;
