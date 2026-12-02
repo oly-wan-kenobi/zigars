@@ -33,9 +33,12 @@ const max_evidence_bytes = 16 * 1024 * 1024;
 const default_config_output = ".zigars-cache/adoption/zigars-mcp.json";
 const default_conformance_input = ".zigars-cache/backend-conformance/report.json";
 const default_conformance_output = ".zigars-cache/adoption/conformance-report.json";
+/// Environment variable generated HTTP client configs read the server's
+/// bearer token from (src/domain/http_auth.zig).
+const http_token_env_var = "ZIGARS_HTTP_TOKEN";
 /// Header value generated HTTP client configs send; the client fills the
-/// variable with the server's bearer token (src/domain/http_auth.zig).
-const http_authorization_header = "Bearer ${ZIGARS_HTTP_TOKEN}";
+/// variable with the server's bearer token.
+const http_authorization_header = "Bearer ${" ++ http_token_env_var ++ "}";
 
 /// Carries source evidence data across use case and port boundaries.
 const SourceEvidence = struct {
@@ -141,6 +144,7 @@ pub fn zigarsClientConfigGenerate(a: *App, result_allocator: std.mem.Allocator, 
     try obj.put(scratch, "abs_path", .{ .string = resolved });
     try obj.put(scratch, "content", .{ .string = content });
     try obj.put(scratch, "server_argv", try support.argvValue(scratch, argv));
+    if (std.mem.eql(u8, transport, "http")) try obj.put(scratch, "http_connection", try httpConnectionValue(scratch, a));
     try obj.put(scratch, "preimage_identity", preimage);
     try obj.put(scratch, "artifact_identity", artifact_identity);
     try obj.put(scratch, "provenance", try provenanceValue(scratch, "zigars_client_config_generate", "client_config", argv, "generated MCP client configuration"));
@@ -269,7 +273,7 @@ fn clientIdentityValue(allocator: std.mem.Allocator, a: *App, client: []const u8
     try obj.put(allocator, "server", .{ .string = "zigars" });
     try obj.put(allocator, "workspace", .{ .string = a.workspace.root });
     if (std.mem.eql(u8, transport, "http")) {
-        try obj.put(allocator, "url", .{ .string = try std.fmt.allocPrint(allocator, "http://{s}:{d}", .{ a.config.host, a.config.port }) });
+        try obj.put(allocator, "url", .{ .string = try httpEndpointUrl(allocator, a) });
     }
     return .{ .object = obj };
 }
@@ -560,24 +564,32 @@ fn claimMappingValue(allocator: std.mem.Allocator, claim: []const u8, evidence: 
 
 /// Renders the generated client configuration for the requested kind as an
 /// allocator-owned byte slice (JSON for the *-json kinds, TOML for codex,
-/// Markdown otherwise). argv[0] is the launch command; argv[1..] become the
-/// serialized args list.
+/// Markdown otherwise). A stdio config launches the server: argv[0] is the
+/// command and argv[1..] the serialized args list. An HTTP config connects to
+/// a server started separately (the result's `server_argv`): it carries only
+/// the endpoint URL and the bearer header, read from ZIGARS_HTTP_TOKEN.
 fn configContent(allocator: std.mem.Allocator, a: *App, client: []const u8, transport: []const u8, kind: []const u8, server_path: []const u8) ![]u8 {
-    const argv = try generatedServerArgv(allocator, a, transport, server_path);
+    // The JSON trees and helper strings are scratch; only the text survives.
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    return allocator.dupe(u8, try renderConfig(arena.allocator(), a, client, transport, kind, server_path));
+}
+
+/// Builds `configContent` in `allocator`, which the caller frees wholesale.
+fn renderConfig(allocator: std.mem.Allocator, a: *App, client: []const u8, transport: []const u8, kind: []const u8, server_path: []const u8) ![]u8 {
+    const http = std.mem.eql(u8, transport, "http");
     if (std.mem.eql(u8, kind, "mcp-json") or std.mem.eql(u8, kind, "claude-json") or std.mem.eql(u8, kind, "gemini-json")) {
         var root = std.json.ObjectMap.empty;
         var servers = std.json.ObjectMap.empty;
         var server = std.json.ObjectMap.empty;
-        try server.put(allocator, "command", .{ .string = server_path });
-        try server.put(allocator, "args", try support.argvValue(allocator, argv[1..]));
-        try server.put(allocator, "transport", .{ .string = transport });
-        try server.put(allocator, "workspace", .{ .string = a.workspace.root });
-        const http = std.mem.eql(u8, transport, "http");
         if (http) {
-            try server.put(allocator, "url", .{ .string = try std.fmt.allocPrint(allocator, "http://{s}:{d}", .{ a.config.host, a.config.port }) });
-            var headers = std.json.ObjectMap.empty;
-            try headers.put(allocator, "Authorization", .{ .string = http_authorization_header });
-            try server.put(allocator, "headers", .{ .object = headers });
+            try putHttpServerEntry(allocator, &server, a, kind);
+        } else {
+            const argv = try generatedServerArgv(allocator, a, transport, server_path);
+            try server.put(allocator, "command", .{ .string = server_path });
+            try server.put(allocator, "args", try support.argvValue(allocator, argv[1..]));
+            try server.put(allocator, "transport", .{ .string = transport });
+            try server.put(allocator, "workspace", .{ .string = a.workspace.root });
         }
         try servers.put(allocator, "zigars", .{ .object = server });
         // mcp-json, claude-json, and gemini-json all nest servers under
@@ -585,7 +597,7 @@ fn configContent(allocator: std.mem.Allocator, a: *App, client: []const u8, tran
         try root.put(allocator, "mcpServers", .{ .object = servers });
         try root.put(allocator, "generated_for", .{ .string = client });
         try root.put(allocator, "notes", .{ .string = if (http)
-            try std.fmt.allocPrint(allocator, "Review paths before use; zigars does not install backend tools. Every HTTP request needs Authorization: Bearer <token>: set ZIGARS_HTTP_TOKEN to the token zigars writes to {s}/http-{d}.token at each launch, or start zigars with --http-token-file <path> for a fixed token.", .{ a.workspace.cache_root, a.config.port })
+            try std.fmt.allocPrint(allocator, "zigars does not install backend tools. This config connects to a running server; start it first with: {s}. Every HTTP request needs Authorization: Bearer <token>: set " ++ http_token_env_var ++ " to the token zigars writes to {s} at each launch, or start zigars with --http-token-file <path> for a fixed token.", .{ try serverCommandLine(allocator, a, server_path), try httpTokenFilePath(allocator, a) })
         else
             "Review paths before use; zigars does not install backend tools." });
         return stringifyAlloc(allocator, .{ .object = root }, .{ .whitespace = .indent_2 });
@@ -594,21 +606,96 @@ fn configContent(allocator: std.mem.Allocator, a: *App, client: []const u8, tran
     return markdownConfigContent(allocator, a, client, transport, server_path);
 }
 
+/// Fills the HTTP server entry in each JSON client's documented shape: Gemini
+/// CLI reads a Streamable HTTP endpoint from `httpUrl`; Claude Code
+/// (`.mcp.json`) and generic MCP JSON use `type: "http"` with `url`. All send
+/// the bearer header, expanded from ZIGARS_HTTP_TOKEN by the client.
+fn putHttpServerEntry(allocator: std.mem.Allocator, server: *std.json.ObjectMap, a: *App, kind: []const u8) !void {
+    const url = try httpEndpointUrl(allocator, a);
+    if (std.mem.eql(u8, kind, "gemini-json")) {
+        try server.put(allocator, "httpUrl", .{ .string = url });
+    } else {
+        try server.put(allocator, "type", .{ .string = "http" });
+        try server.put(allocator, "url", .{ .string = url });
+    }
+    var headers = std.json.ObjectMap.empty;
+    try headers.put(allocator, "Authorization", .{ .string = http_authorization_header });
+    try server.put(allocator, "headers", .{ .object = headers });
+}
+
+/// The MCP endpoint of the configured HTTP server, with an IPv6 host
+/// bracketed (`::1` becomes `[::1]`).
+fn httpEndpointUrl(allocator: std.mem.Allocator, a: *App) ![]u8 {
+    const host = a.config.host;
+    const bracket = std.mem.indexOfScalar(u8, host, ':') != null and !std.mem.startsWith(u8, host, "[");
+    return std.fmt.allocPrint(allocator, "http://{s}{s}{s}:{d}/mcp", .{ if (bracket) "[" else "", host, if (bracket) "]" else "", a.config.port });
+}
+
+/// Where a server started without --http-token-file writes its per-launch
+/// bearer token: `<cache-dir>/http-<port>.token`.
+fn httpTokenFilePath(allocator: std.mem.Allocator, a: *App) ![]u8 {
+    return std.fmt.allocPrint(allocator, "{s}/http-{d}.token", .{ a.workspace.cache_root, a.config.port });
+}
+
+/// How a client reaches the HTTP server the config points at: the endpoint,
+/// the header it sends, and where the bearer token comes from. The server
+/// itself is started separately with `server_argv`.
+fn httpConnectionValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
+    var obj = std.json.ObjectMap.empty;
+    try obj.put(allocator, "url", .{ .string = try httpEndpointUrl(allocator, a) });
+    try obj.put(allocator, "authorization_header", .{ .string = http_authorization_header });
+    try obj.put(allocator, "token_env_var", .{ .string = http_token_env_var });
+    try obj.put(allocator, "token_file", .{ .string = try httpTokenFilePath(allocator, a) });
+    try obj.put(allocator, "token_source", .{ .string = "zigars writes a new owner-only token to token_file at each launch; start it with --http-token-file <path> to use a fixed token from that file instead" });
+    try obj.put(allocator, "start_server", .{ .string = "run server_argv before the client connects; the client config does not start zigars" });
+    return .{ .object = obj };
+}
+
+/// The HTTP server start command as one shell-quoted line, for notes and
+/// comments that tell the user to start the server before connecting.
+fn serverCommandLine(allocator: std.mem.Allocator, a: *App, server_path: []const u8) ![]u8 {
+    const argv = try generatedServerArgv(allocator, a, "http", server_path);
+    var line: std.ArrayList(u8) = .empty;
+    for (argv, 0..) |arg, index| {
+        if (index > 0) try line.append(allocator, ' ');
+        const plain = arg.len > 0 and for (arg) |c| {
+            if (!std.ascii.isAlphanumeric(c) and std.mem.indexOfScalar(u8, "-_./:=@+,", c) == null) break false;
+        } else true;
+        if (plain) {
+            try line.appendSlice(allocator, arg);
+        } else {
+            try line.append(allocator, '\'');
+            for (arg) |c| if (c == '\'') try line.appendSlice(allocator, "'\\''") else try line.append(allocator, c);
+            try line.append(allocator, '\'');
+        }
+    }
+    return line.toOwnedSlice(allocator);
+}
+
 /// Implements codex toml content workflow logic using caller-owned inputs.
 fn codexTomlContent(allocator: std.mem.Allocator, a: *App, transport: []const u8, server_path: []const u8) ![]u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
+    if (std.mem.eql(u8, transport, "http")) {
+        // Codex connects to a Streamable HTTP server by `url` and sends the
+        // bearer token from the named environment variable; it never starts
+        // the server, so the start command only appears as a comment.
+        const url = try jsonStringLiteral(allocator, try httpEndpointUrl(allocator, a));
+        defer allocator.free(url);
+        return std.fmt.allocPrint(allocator,
+            \\# Connects to a running zigars HTTP server; start it first with the
+            \\# server_argv of zigars_client_config_generate. Set {s} to the
+            \\# bearer token: zigars writes it to <cache-dir>/http-{d}.token at each
+            \\# launch, or start zigars with --http-token-file <path>.
+            \\[mcp_servers.zigars]
+            \\url = {s}
+            \\bearer_token_env_var = "{s}"
+            \\
+        , .{ http_token_env_var, a.config.port, url, http_token_env_var });
+    }
     const server = try jsonStringLiteral(allocator, server_path);
     defer allocator.free(server);
     const workspace = try jsonStringLiteral(allocator, a.workspace.root);
     defer allocator.free(workspace);
-    const host = try jsonStringLiteral(allocator, a.config.host);
-    defer allocator.free(host);
-    if (std.mem.eql(u8, transport, "http")) return std.fmt.allocPrint(allocator,
-        \\[mcp_servers.zigars]
-        \\command = {s}
-        \\args = ["--transport", "http", "--host", {s}, "--port", "{d}", "--workspace", {s}]
-        \\
-    , .{ server, host, a.config.port, workspace });
     return std.fmt.allocPrint(allocator,
         \\[mcp_servers.zigars]
         \\command = {s}
@@ -620,6 +707,22 @@ fn codexTomlContent(allocator: std.mem.Allocator, a: *App, transport: []const u8
 /// Implements markdown config content workflow logic using caller-owned inputs.
 fn markdownConfigContent(allocator: std.mem.Allocator, a: *App, client: []const u8, transport: []const u8, server_path: []const u8) ![]u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
+    if (std.mem.eql(u8, transport, "http")) return std.fmt.allocPrint(allocator,
+        \\# zigars client configuration
+        \\
+        \\Client: {s}
+        \\Transport: http
+        \\URL: {s}
+        \\Authorization header: {s}
+        \\Start the server first: {s}
+        \\Token: set {s} to the contents of {s} (rewritten at each launch), or start zigars with --http-token-file <path>.
+        \\Workspace: {s}
+        \\
+        \\Verification:
+        \\- zigars_smoke_plan
+        \\- zigars_conformance_report
+        \\
+    , .{ client, try httpEndpointUrl(allocator, a), http_authorization_header, try serverCommandLine(allocator, a, server_path), http_token_env_var, try httpTokenFilePath(allocator, a), a.workspace.root });
     return std.fmt.allocPrint(allocator,
         \\# zigars client configuration
         \\
@@ -1040,6 +1143,11 @@ test "adoption client config and smoke plans cover apply writes and timeout prev
     // Generated HTTP configs carry the bearer header and say where the token is.
     try std.testing.expect(std.mem.indexOf(u8, generated.value.object.get("content").?.string, "\"Authorization\": \"Bearer ${ZIGARS_HTTP_TOKEN}\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, generated.value.object.get("content").?.string, "/work/.zigars-cache/http-9090.token") != null);
+    const connection = generated.value.object.get("http_connection").?.object;
+    try std.testing.expectEqualStrings("http://127.0.0.1:9090/mcp", connection.get("url").?.string);
+    try std.testing.expectEqualStrings("ZIGARS_HTTP_TOKEN", connection.get("token_env_var").?.string);
+    try std.testing.expectEqualStrings("/work/.zigars-cache/http-9090.token", connection.get("token_file").?.string);
+    try std.testing.expectEqualStrings("--transport", generated.value.object.get("server_argv").?.array.items[1].string);
 
     const markdown = try configContent(allocator, &app, "claude", "stdio", "markdown", "zigars");
     try std.testing.expect(std.mem.indexOf(u8, markdown, "Client: claude") != null);
@@ -1059,6 +1167,85 @@ test "adoption client config and smoke plans cover apply writes and timeout prev
     const preimage = try preimageIdentityForPath(&app, allocator, "existing-config.json");
     try std.testing.expect(preimage.object.get("exists").?.bool);
     try std.testing.expectEqual(@as(i64, 15), preimage.object.get("bytes").?.integer);
+    try harness.verify();
+}
+
+test "HTTP client configs connect by URL with bearer auth and stdio configs are unchanged" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var harness = AdoptionHarness.init(std.testing.allocator);
+    defer harness.deinit();
+    var app = harness.app(allocator);
+    app.config.host = "127.0.0.1";
+    app.config.port = 9090;
+
+    // JSON kinds: a URL entry with the bearer header and no launch command,
+    // in each client's documented shape.
+    inline for (.{ "mcp-json", "claude-json", "gemini-json" }) |kind| {
+        const content = try configContent(allocator, &app, "generic", "http", kind, "zigars");
+        const parsed = try std.json.parseFromSliceLeaky(std.json.Value, allocator, content, .{});
+        const server = parsed.object.get("mcpServers").?.object.get("zigars").?.object;
+        try std.testing.expect(server.get("command") == null);
+        try std.testing.expect(server.get("args") == null);
+        try std.testing.expectEqualStrings("Bearer ${ZIGARS_HTTP_TOKEN}", server.get("headers").?.object.get("Authorization").?.string);
+        if (std.mem.eql(u8, kind, "gemini-json")) {
+            try std.testing.expectEqualStrings("http://127.0.0.1:9090/mcp", server.get("httpUrl").?.string);
+            try std.testing.expect(server.get("type") == null);
+        } else {
+            try std.testing.expectEqualStrings("http", server.get("type").?.string);
+            try std.testing.expectEqualStrings("http://127.0.0.1:9090/mcp", server.get("url").?.string);
+        }
+        const notes = parsed.object.get("notes").?.string;
+        try std.testing.expect(std.mem.indexOf(u8, notes, "zigars --transport http --host 127.0.0.1 --port 9090 --workspace /work") != null);
+        try std.testing.expect(std.mem.indexOf(u8, notes, "/work/.zigars-cache/http-9090.token") != null);
+    }
+
+    // Codex TOML: url plus bearer_token_env_var, no command.
+    const codex = try configContent(allocator, &app, "codex", "http", "codex-toml", "zigars");
+    try std.testing.expect(std.mem.indexOf(u8, codex, "\nurl = \"http://127.0.0.1:9090/mcp\"\nbearer_token_env_var = \"ZIGARS_HTTP_TOKEN\"\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, codex, "command =") == null);
+    try std.testing.expect(std.mem.indexOf(u8, codex, "args =") == null);
+
+    const markdown = try configContent(allocator, &app, "generic", "http", "markdown", "zigars");
+    try std.testing.expect(std.mem.indexOf(u8, markdown, "URL: http://127.0.0.1:9090/mcp\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, markdown, "Command:") == null);
+
+    // A server path with a space is quoted in the start command.
+    const quoted = try serverCommandLine(allocator, &app, "/opt/my tools/zigars");
+    try std.testing.expect(std.mem.startsWith(u8, quoted, "'/opt/my tools/zigars' --transport http"));
+
+    // An IPv6 loopback host is bracketed in the URL.
+    app.config.host = "::1";
+    const ipv6 = try configContent(allocator, &app, "codex", "http", "codex-toml", "zigars");
+    try std.testing.expect(std.mem.indexOf(u8, ipv6, "url = \"http://[::1]:9090/mcp\"") != null);
+
+    // stdio configs are byte-for-byte what earlier releases generated.
+    try std.testing.expectEqualStrings(
+        \\[mcp_servers.zigars]
+        \\command = "zigars"
+        \\args = ["--transport", "stdio", "--workspace", "/work"]
+        \\
+    , try configContent(allocator, &app, "codex", "stdio", "codex-toml", "zigars"));
+    try std.testing.expectEqualStrings(
+        \\{
+        \\  "mcpServers": {
+        \\    "zigars": {
+        \\      "command": "zigars",
+        \\      "args": [
+        \\        "--transport",
+        \\        "stdio",
+        \\        "--workspace",
+        \\        "/work"
+        \\      ],
+        \\      "transport": "stdio",
+        \\      "workspace": "/work"
+        \\    }
+        \\  },
+        \\  "generated_for": "claude",
+        \\  "notes": "Review paths before use; zigars does not install backend tools."
+        \\}
+    , try configContent(allocator, &app, "claude", "stdio", "claude-json", "zigars"));
     try harness.verify();
 }
 
