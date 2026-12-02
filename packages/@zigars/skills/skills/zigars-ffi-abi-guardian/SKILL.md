@@ -16,7 +16,8 @@ assumptions.
 1. Identify the boundary: C ABI, `extern`, `packed`, `callconv`, pointer
    ownership, allocator ownership, serialization format, target-specific layout,
    or translated C declarations.
-2. Inspect the relevant declarations with `zig_public_api`, `zig_module_surface`,
+2. Inspect the relevant declarations with `zig_decl_summary` (`public_only:
+   true`), `zig_module_surface`,
    `zig_symbol_dossier`, `zig_memory_layout`, `zig_abi_layout_diff`, and
    `zig_unsafe_operations_audit` when available.
 3. Check ownership and lifetime interactions with allocation, leak, and safety

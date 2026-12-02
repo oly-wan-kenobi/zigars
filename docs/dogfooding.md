@@ -20,7 +20,8 @@ behavior.
 
 1. Start with repo instructions and the smallest applicable `.agents/` workflow.
 2. Ask zigars for workspace and client state with tools such as `zigars_doctor`,
-   `zigars_client_guide`, `zigars_adoption_pack`, or `zigars_context_pack`.
+   `zigars_agent_guide` (`topic: "mcp"`), `zigars_adoption_pack`, or
+   `zigars_context_pack`.
 3. Use zigars routing tools to choose the next action before editing Zig source or
    MCP workflow contracts.
 4. Use `zigars_patch_guard` for planned edit paths when available.

@@ -59,41 +59,6 @@ pub const ImportGraphResult = struct {
     }
 };
 
-/// Carries test decl data across use case and port boundaries.
-pub const TestDecl = struct {
-    file: []const u8,
-    line: usize,
-    declaration: []const u8,
-    command: []const u8,
-
-    /// Releases allocations owned by this value; callers must not use owned slices after this returns.
-    pub fn deinit(self: TestDecl, allocator: std.mem.Allocator) void {
-        allocator.free(self.file);
-        allocator.free(self.declaration);
-        allocator.free(self.command);
-    }
-};
-
-/// Carries test discover request data across use case and port boundaries.
-pub const TestDiscoverRequest = struct {
-    limit: usize = 500,
-    max_bytes: usize = default_source_read_limit,
-};
-
-/// Carries test discover result data across use case and port boundaries.
-pub const TestDiscoverResult = struct {
-    tests: []TestDecl,
-    skipped_files: []SkippedFile,
-
-    /// Releases allocations owned by this value; callers must not use owned slices after this returns.
-    pub fn deinit(self: TestDiscoverResult, allocator: std.mem.Allocator) void {
-        for (self.tests) |item| item.deinit(allocator);
-        allocator.free(self.tests);
-        for (self.skipped_files) |item| item.deinit(allocator);
-        allocator.free(self.skipped_files);
-    }
-};
-
 /// Builds an advisory import graph by scanning each workspace .zig file for
 /// string-literal `@import("...")` targets (no parse, so dynamic or aliased
 /// imports are missed). Unreadable files are recorded in `skipped_files`
@@ -175,7 +140,7 @@ pub fn importGraphText(allocator: std.mem.Allocator, result: ImportGraphResult) 
     var out_owned = true;
     defer if (out_owned) out.deinit(allocator);
     try out.appendSlice(allocator, "# Import graph\n\n");
-    try out.appendSlice(allocator, "Capability tier: advisory_orientation. Confidence: medium heuristic string-literal @import scan (orientation_only). Use `zig_ast_imports` or compiler/ZLS checks when precision matters.\n\n");
+    try out.appendSlice(allocator, "Capability tier: advisory_orientation. Confidence: medium heuristic string-literal @import scan (orientation_only). Use `zig_imports` with mode=file or compiler/ZLS checks when precision matters.\n\n");
 
     for (result.files) |file| {
         try out.print(allocator, "## {s}\n", .{file.file});
@@ -194,66 +159,4 @@ pub fn importGraphText(allocator: std.mem.Allocator, result: ImportGraphResult) 
     const text = try out.toOwnedSlice(allocator);
     out_owned = false;
     return text;
-}
-
-/// Discovers `test ...` declarations by line prefix across workspace .zig files,
-/// emitting a per-test `zig test <file>` command. Capped at `request.limit` tests;
-/// unreadable files land in `skipped_files`. The returned result owns its slices;
-/// the caller `deinit`s it.
-pub fn testDiscover(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, request: TestDiscoverRequest) ports.PortError!TestDiscoverResult {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const normalized_limit = @max(request.limit, 1);
-    var scan = try context.workspace_scanner.scanZigFiles(allocator, .{
-        .max_files = normalized_limit,
-        .provenance = "static_analysis.test_discover",
-    });
-    defer scan.deinit(allocator);
-
-    var tests: std.ArrayList(TestDecl) = .empty;
-    var tests_owned = true;
-    defer if (tests_owned) tests.deinit(allocator);
-    defer if (tests_owned) for (tests.items) |item| item.deinit(allocator);
-    var skipped_files: std.ArrayList(SkippedFile) = .empty;
-    var skipped_owned = true;
-    defer if (skipped_owned) skipped_files.deinit(allocator);
-    defer if (skipped_owned) for (skipped_files.items) |item| item.deinit(allocator);
-
-    for (scan.files) |file| {
-        if (tests.items.len >= normalized_limit) break;
-        const read = context.workspace_store.read(allocator, .{
-            .path = file.path,
-            .max_bytes = request.max_bytes,
-            .provenance = "static_analysis.test_discover",
-        }) catch |err| {
-            try skipped_files.append(allocator, .{
-                .path = try allocator.dupe(u8, file.path),
-                .error_name = try allocator.dupe(u8, @errorName(err)),
-            });
-            continue;
-        };
-        defer read.deinit(allocator);
-
-        var lines = std.mem.splitScalar(u8, read.bytes, '\n');
-        var line_no: usize = 1;
-        while (lines.next()) |line| : (line_no += 1) {
-            if (tests.items.len >= normalized_limit) break;
-            const trimmed = std.mem.trim(u8, line, " \t");
-            if (!std.mem.startsWith(u8, trimmed, "test ")) continue;
-            try tests.append(allocator, .{
-                .file = try allocator.dupe(u8, file.path),
-                .line = line_no,
-                .declaration = try allocator.dupe(u8, trimmed),
-                .command = try std.fmt.allocPrint(allocator, "zig test {s}", .{file.path}),
-            });
-        }
-    }
-
-    const owned_tests = try tests.toOwnedSlice(allocator);
-    tests_owned = false;
-    const owned_skipped = try skipped_files.toOwnedSlice(allocator);
-    skipped_owned = false;
-    return .{
-        .tests = owned_tests,
-        .skipped_files = owned_skipped,
-    };
 }

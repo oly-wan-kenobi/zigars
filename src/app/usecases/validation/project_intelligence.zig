@@ -3,6 +3,7 @@ const std = @import("std");
 
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
+const build_flags = @import("../../../domain/zig/build_flags.zig");
 const zig_analysis = @import("../../../domain/zig/analysis.zig");
 const project_values = @import("../static_analysis/project_values.zig");
 const semantic_usecase = @import("../static_analysis/semantic_index.zig");
@@ -48,7 +49,6 @@ pub const ContextPackRequest = types.ContextPackRequest;
 pub const ValidatePatchRequest = types.ValidatePatchRequest;
 pub const FailureFusionRequest = types.FailureFusionRequest;
 pub const ImpactRequest = types.ImpactRequest;
-pub const ProjectProfileRequest = types.ProjectProfileRequest;
 pub const PatchGuardRequest = types.PatchGuardRequest;
 pub const SemanticImpactRequest = types.SemanticImpactRequest;
 pub const EventCommandKind = types.EventCommandKind;
@@ -102,7 +102,6 @@ const historyRecordValueFromUsecase = internals.historyRecordValueFromUsecase;
 const historyRunJsonValue = internals.historyRunJsonValue;
 const historyRunsArrayValue = internals.historyRunsArrayValue;
 const importMatchesTarget = internals.importMatchesTarget;
-const isDeniedBuildFlag = internals.isDeniedBuildFlag;
 const likelyFailureScopeValue = internals.likelyFailureScopeValue;
 const loadJsonLines = internals.loadJsonLines;
 const matchScore = internals.matchScore;
@@ -193,6 +192,7 @@ pub fn agentGuideValue(allocator: std.mem.Allocator, client: []const u8, task: [
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = "zigars_agent_guide" });
+    try obj.put(allocator, "topic", .{ .string = "tools" });
     try obj.put(allocator, "client", .{ .string = client });
     try obj.put(allocator, "task", .{ .string = task });
     try obj.put(allocator, "rules", try agentRulesValue(allocator, client, task));
@@ -225,15 +225,21 @@ pub fn validatePatchValue(
         try files.append(try ownedString(allocator, path));
         if (std.mem.eql(u8, path, "build.zig") or std.mem.eql(u8, path, "build.zig.zon")) saw_build_file = true;
         if (!workspacePathExists(allocator, context, path)) continue;
-        if (std.mem.endsWith(u8, path, ".zig") or std.mem.endsWith(u8, path, ".zig.zon")) {
-            const fmt_ok = try appendValidationPhase(allocator, context, &phases, "format_check", &.{ context.tool_paths.zig, "fmt", "--check", path }, request.timeout_ms);
-            if (!fmt_ok) {
-                ok = false;
-                if (request.stop_on_failure) break;
-            }
+        if (!std.mem.endsWith(u8, path, ".zig") and !std.mem.endsWith(u8, path, ".zig.zon")) continue;
+        // Pass the sandbox-resolved absolute path so a changed file whose name
+        // starts with `-` can never be parsed by zig as a flag.
+        const resolved = try context.workspace_store.resolve(allocator, .{
+            .path = path,
+            .provenance = "zigars_validate_patch source phase",
+        });
+        defer resolved.deinit(allocator);
+        const fmt_ok = try appendValidationPhase(allocator, context, &phases, "format_check", &.{ context.tool_paths.zig, "fmt", "--check", resolved.path }, request.timeout_ms);
+        if (!fmt_ok) {
+            ok = false;
+            if (request.stop_on_failure) break;
         }
         if (std.mem.endsWith(u8, path, ".zig")) {
-            const check_ok = try appendValidationPhase(allocator, context, &phases, "ast_check", &.{ context.tool_paths.zig, "ast-check", path }, request.timeout_ms);
+            const check_ok = try appendValidationPhase(allocator, context, &phases, "ast_check", &.{ context.tool_paths.zig, "ast-check", resolved.path }, request.timeout_ms);
             if (!check_ok) {
                 ok = false;
                 if (request.stop_on_failure) break;
@@ -265,6 +271,22 @@ pub fn validatePatchValue(
     try obj.put(allocator, "workflow_contract", try workflowContractValue(allocator, "git/status changed files or user-supplied changed_files plus command exit status", "patch readiness from selected validation phases", if (ran_full_build) "high" else "medium", "quick mode and stop_on_failure can skip later phases; inspect skipped_phases", "rerun failed phase or run zigars_validate_patch mode=full", "stop when all selected phases pass", &.{ "zigars_failure_fusion", "zigars_validate_patch" }));
     try obj.put(allocator, "next_action", try validationNextActionValue(allocator, ok, phases));
     return .{ .object = obj };
+}
+
+/// Returns the first forwarded zig argument that the shared build-flag policy
+/// rejects for a failure-fusion request that runs a command, or null. Adapters
+/// call this first so the error names the token; the argv builder enforces the
+/// same check and fails with `error.UnsafeBuildFlag`.
+pub fn failureFusionArgsRejection(request: FailureFusionRequest) ?build_flags.Rejection {
+    if (request.text != null) return null;
+    return internals.extraArgsRejection(internals.explainCommandName(request), request.file != null, request.extra_args);
+}
+
+/// Returns the first forwarded zig argument that the shared build-flag policy
+/// rejects for a command-events request that runs a command, or null.
+pub fn commandEventsArgsRejection(request: CommandEventsRequest) ?build_flags.Rejection {
+    if (request.text != null) return null;
+    return internals.extraArgsRejection(internals.eventCommandName(request), request.file != null, request.extra_args);
 }
 
 /// Serializes failure fusion from command fields into an allocator-owned JSON value; allocation failures propagate.
@@ -353,6 +375,7 @@ pub fn impactValue(
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = "zigars_impact" });
+    try obj.put(allocator, "mode", .{ .string = "heuristic" });
     try obj.put(allocator, "analysis_kind", .{ .string = "heuristic_import_symbol_test_scan" });
     try obj.put(allocator, "confidence", .{ .string = "medium" });
     try obj.put(allocator, "direct_importers", .{ .array = importers });
@@ -360,50 +383,8 @@ pub fn impactValue(
     try obj.put(allocator, "likely_tests", .{ .array = likely_tests });
     try obj.put(allocator, "public_api", .{ .array = public_api });
     try obj.put(allocator, "recommended_commands", .{ .array = commands });
-    try obj.put(allocator, "limitations", .{ .string = "heuristic text/import scan; not semantic dependency proof" });
+    try obj.put(allocator, "limitations", try stringArrayValue(allocator, &.{"heuristic text/import scan; not semantic dependency proof"}));
     try obj.put(allocator, "workflow_contract", try workflowContractValue(allocator, "workspace Zig file scan, import text, symbol text, and public declaration lines", "likely affected files/tests and commands", "medium", "heuristic text matches can over- or under-select; verify with compiler-backed commands", "zigars_validate_patch", "stop after focused commands or zigars_validate_patch pass", &.{ "zig_test_select", "zigars_validate_patch" }));
-    return .{ .object = obj };
-}
-
-/// Generates (or accepts supplied) a project profile and, only when
-/// request.apply is true, writes it to the default profile path through the
-/// sandboxed workspace. Without apply it previews and reports requires_apply.
-/// Returns an allocator-owned JSON result the caller must deinit.
-pub fn projectProfileValue(
-    allocator: std.mem.Allocator,
-    context: app_context.ProjectIntelligenceContext,
-    request: ProjectProfileRequest,
-) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const generated = if (request.content) |content| blk: {
-        var parsed = try std.json.parseFromSlice(std.json.Value, allocator, content, .{});
-        defer parsed.deinit();
-        break :blk try cloneValue(allocator, parsed.value);
-    } else try generatedProjectProfileValue(allocator, context);
-
-    if (request.apply) {
-        const bytes = try serializeValue(allocator, generated);
-        defer allocator.free(bytes);
-        _ = try context.workspace_store.write(.{
-            .path = profile_path_default,
-            .bytes = bytes,
-            .provenance = "project_intelligence.project_profile",
-        });
-    }
-
-    var obj = std.json.ObjectMap.empty;
-    errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zigars_project_profile" });
-    try obj.put(allocator, "path", .{ .string = profile_path_default });
-    try obj.put(allocator, "applied", .{ .bool = request.apply });
-    try obj.put(allocator, "requires_apply", .{ .bool = !request.apply });
-    if (context.workspace_store.read(allocator, .{ .path = profile_path_default, .max_bytes = 1024 * 1024, .provenance = "project_intelligence.project_profile.existing" }) catch null) |existing| {
-        defer existing.deinit(allocator);
-        try obj.put(allocator, "existing", try ownedString(allocator, existing.bytes));
-    } else {
-        try obj.put(allocator, "existing", .null);
-    }
-    try obj.put(allocator, "profile", generated);
     return .{ .object = obj };
 }
 
@@ -463,12 +444,13 @@ pub fn patchGuardValue(
     return .{ .object = obj };
 }
 
-/// Serializes semantic impact fields into an allocator-owned JSON value; allocation failures propagate.
+/// `zigars_impact` mode=semantic body: maps changed files, diff paths, and
+/// symbols through the parser-backed semantic index. Returns an
+/// allocator-owned value; allocation failures propagate.
 pub fn semanticImpactValue(
     allocator: std.mem.Allocator,
     context: app_context.ProjectIntelligenceContext,
     request: SemanticImpactRequest,
-    tool_name: []const u8,
 ) !std.json.Value {
     const index = try semantic_usecase.semanticIndexValue(allocator, context.staticAnalysis(), request.limit, "zig_semantic_index_build");
     const root = switch (index) {
@@ -539,8 +521,9 @@ pub fn semanticImpactValue(
 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", try ownedString(allocator, tool_name));
-    try putSemanticMetadata(allocator, &obj, tool_name);
+    try obj.put(allocator, "kind", .{ .string = "zigars_impact" });
+    try obj.put(allocator, "mode", .{ .string = "semantic" });
+    try putSemanticMetadata(allocator, &obj, "zigars_impact");
     try obj.put(allocator, "schema_version", .{ .integer = schema_version });
     try obj.put(allocator, "evidence_sources", try stringArrayValue(allocator, &.{ "parser", "heuristic" }));
     try obj.put(allocator, "inspected", .{ .object = inspected });
@@ -565,7 +548,7 @@ pub fn testSelectSemanticValue(
     request: SemanticImpactRequest,
 ) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const impact = try semanticImpactValue(allocator, context, request, "zig_test_select_semantic");
+    const impact = try semanticImpactValue(allocator, context, request);
     const impact_obj = switch (impact) {
         .object => |o| o,
         else => std.json.ObjectMap.empty,
@@ -582,8 +565,9 @@ pub fn testSelectSemanticValue(
     try skipped.append(try skippedStepValue(allocator, "performance", "No benchmark/profile evidence is collected by this selector."));
 
     var obj = std.json.ObjectMap.empty;
-    try obj.put(allocator, "kind", .{ .string = "zig_test_select_semantic" });
-    try putSemanticMetadata(allocator, &obj, "zig_test_select_semantic");
+    try obj.put(allocator, "kind", .{ .string = "zig_test_select" });
+    try obj.put(allocator, "mode", .{ .string = "semantic" });
+    try putSemanticMetadata(allocator, &obj, "zig_test_select");
     try obj.put(allocator, "schema_version", .{ .integer = schema_version });
     try obj.put(allocator, "impact", impact);
     try obj.put(allocator, "commands", .{ .array = commands });
@@ -660,6 +644,7 @@ fn validationRunsHistoryValue(allocator: std.mem.Allocator, tool_name: []const u
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = tool_name });
+    try obj.put(allocator, "view", .{ .string = @tagName(result.view) });
     try obj.put(allocator, "schema_version", .{ .integer = result.schema_version });
     try obj.put(allocator, "history_available", .{ .bool = result.history_available });
     try obj.put(allocator, "run_count", .{ .integer = @intCast(result.runs.len) });
@@ -677,6 +662,7 @@ fn validationFlakeHistoryValue(allocator: std.mem.Allocator, tool_name: []const 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = tool_name });
+    try obj.put(allocator, "view", .{ .string = @tagName(result.view) });
     try obj.put(allocator, "schema_version", .{ .integer = result.schema_version });
     try obj.put(allocator, "history_available", .{ .bool = result.history_available });
     try obj.put(allocator, "flakes", try failureGroupsValueFromUsecase(allocator, result.failure_groups));
@@ -691,6 +677,7 @@ fn validationFailureHistoryValue(allocator: std.mem.Allocator, tool_name: []cons
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = tool_name });
+    try obj.put(allocator, "view", .{ .string = @tagName(result.view) });
     try obj.put(allocator, "schema_version", .{ .integer = result.schema_version });
     try obj.put(allocator, "history_available", .{ .bool = result.history_available });
     try obj.put(allocator, "recurring_failures", try failureGroupsValueFromUsecase(allocator, result.failure_groups));
@@ -753,6 +740,7 @@ pub fn sessionSnapshotValue(
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", try ownedString(allocator, request.kind));
+    try obj.put(allocator, "handoff", .{ .bool = false });
     try obj.put(allocator, "schema_version", .{ .integer = schema_version });
     try obj.put(allocator, "goal", if (request.goal) |goal| try ownedString(allocator, goal) else .null);
     try obj.put(allocator, "changed_files", .{ .array = files });
@@ -772,21 +760,17 @@ pub fn handoffPackValue(
     request: SessionSnapshotRequest,
 ) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const snapshot = try sessionSnapshotValue(allocator, context, .{
-        .kind = "zigars_handoff_pack",
-        .goal = request.goal,
-        .changed_files = request.changed_files,
-        .diff = request.diff,
-        .validation = request.validation,
-        .last_error = request.last_error,
-    });
+    var snapshot = try sessionSnapshotValue(allocator, context, request);
+    // The pack itself carries the handoff echo; the embedded snapshot does not.
+    _ = snapshot.object.orderedRemove("handoff");
     var steps = std.json.Array.init(allocator);
     try steps.append(try toolStepValue(allocator, "zigars_validation_history", "read recent validation state before rerunning expensive checks"));
-    try steps.append(try toolStepValue(allocator, "zigars_capability_match", "route the next goal to a focused tool sequence"));
+    try steps.append(try toolStepValue(allocator, "zigars_next_action", "route the next goal to a focused tool sequence (mode=sequence)"));
     try steps.append(try toolStepValue(allocator, "zigars_validation_plan", "recompute checks after any additional edits"));
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zigars_handoff_pack" });
+    try obj.put(allocator, "kind", try ownedString(allocator, request.kind));
+    try obj.put(allocator, "handoff", .{ .bool = true });
     try obj.put(allocator, "schema_version", .{ .integer = schema_version });
     try obj.put(allocator, "snapshot", snapshot);
     try obj.put(allocator, "recommended_next_steps", .{ .array = steps });
@@ -854,6 +838,7 @@ pub fn projectMemoryValue(
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", try ownedString(allocator, request.tool_name));
+    try obj.put(allocator, "include_builtins", .{ .bool = request.include_builtins });
     try obj.put(allocator, "path", try ownedString(allocator, request.path));
     try obj.put(allocator, "notes", filtered);
     try obj.put(allocator, "note_count", .{ .integer = @intCast(filtered.array.items.len) });
@@ -882,7 +867,8 @@ pub fn capabilityMatchValue(
     while (matches.items.len > limit) _ = matches.pop();
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zigars_capability_match" });
+    try obj.put(allocator, "kind", .{ .string = "zigars_next_action" });
+    try obj.put(allocator, "mode", .{ .string = "match" });
     try obj.put(allocator, "goal", try ownedString(allocator, goal));
     try obj.put(allocator, "matches", .{ .array = matches });
     try obj.put(allocator, "confidence", .{ .string = if (matches.items.len > 0) "medium" else "low" });
@@ -897,24 +883,24 @@ pub fn toolSequencePlanValue(allocator: std.mem.Allocator, goal: []const u8, cha
     var steps = std.json.Array.init(allocator);
     if (std.mem.indexOf(u8, lower, "test") != null or std.mem.indexOf(u8, lower, "fail") != null) {
         try steps.append(try sequenceStepValue(allocator, "zig_test_events", "Parse failing test output or run a focused test command.", false));
-        try steps.append(try sequenceStepValue(allocator, "zig_failure_history", "Check whether the failure is recurring.", false));
+        try steps.append(try sequenceStepValue(allocator, "zigars_validation_history", "Check whether the failure is recurring (view=failures).", false));
         try steps.append(try sequenceStepValue(allocator, "zigars_validation_plan", "Plan the post-fix validation gate.", false));
         try steps.append(try sequenceStepValue(allocator, "zigars_validation_run", "Execute selected command phases.", true));
     } else if (std.mem.indexOf(u8, lower, "impact") != null or changed_files != null) {
-        try steps.append(try sequenceStepValue(allocator, "zig_impact_semantic", "Map changed files to semantic impact.", false));
-        try steps.append(try sequenceStepValue(allocator, "zig_test_select_semantic", "Choose focused tests from semantic evidence.", false));
+        try steps.append(try sequenceStepValue(allocator, "zigars_impact", "Map changed files to semantic impact.", false));
+        try steps.append(try sequenceStepValue(allocator, "zig_test_select", "Choose focused tests from semantic evidence.", false));
         try steps.append(try sequenceStepValue(allocator, "zigars_validation_plan", "Escalate to risk-aware validation.", false));
     } else if (std.mem.indexOf(u8, lower, "handoff") != null or std.mem.indexOf(u8, lower, "resume") != null) {
-        try steps.append(try sequenceStepValue(allocator, "zigars_session_snapshot", "Capture current workspace and validation state.", false));
-        try steps.append(try sequenceStepValue(allocator, "zigars_handoff_pack", "Package recommended next steps.", false));
+        try steps.append(try sequenceStepValue(allocator, "zigars_session_snapshot", "Capture current workspace and validation state and package recommended next steps (handoff=true).", false));
     } else {
-        try steps.append(try sequenceStepValue(allocator, "zigars_capability_match", "Find the strongest zigars tools for the goal.", false));
+        try steps.append(try sequenceStepValue(allocator, "zigars_next_action", "Find the strongest zigars tools for the goal (mode=match).", false));
         try steps.append(try sequenceStepValue(allocator, "zigars_validation_plan", "Plan checks before handing work back.", false));
         try steps.append(try sequenceStepValue(allocator, "zigars_validation_run", "Run selected checks when ready.", true));
     }
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zigars_tool_sequence_plan" });
+    try obj.put(allocator, "kind", .{ .string = "zigars_next_action" });
+    try obj.put(allocator, "mode", .{ .string = "sequence" });
     try obj.put(allocator, "goal", try ownedString(allocator, goal));
     try obj.put(allocator, "changed_files", if (changed_files) |files| try ownedString(allocator, files) else .null);
     try obj.put(allocator, "sequence", .{ .array = steps });
@@ -1057,8 +1043,8 @@ pub fn agentWorkflowHintsValue(allocator: std.mem.Allocator, task: []const u8) !
     try workflows_array.append(try workflowHintValue(allocator, "orientation", &.{ "zigars_context_pack", "zigars_next_action" }));
     try workflows_array.append(try workflowHintValue(allocator, "compile_error", &.{ "zig_compile_error_index", "zigars_failure_fusion", "zigars_impact" }));
     try workflows_array.append(try workflowHintValue(allocator, "tests", &.{ "zig_test_failure_triage", "zig_test_select", "zigars_validate_patch" }));
-    try workflows_array.append(try workflowHintValue(allocator, "patch_readiness", &.{ "zigars_patch_guard", "zigars_validate_patch", "zig_public_api_diff" }));
-    if (std.mem.indexOf(u8, task, "api") != null) try workflows_array.append(try workflowHintValue(allocator, "api_change", &.{ "zig_public_api_diff", "zigars_impact", "zig_test_select" }));
+    try workflows_array.append(try workflowHintValue(allocator, "patch_readiness", &.{ "zigars_patch_guard", "zigars_validate_patch", "zig_api_check" }));
+    if (std.mem.indexOf(u8, task, "api") != null) try workflows_array.append(try workflowHintValue(allocator, "api_change", &.{ "zig_api_check", "zigars_impact", "zig_test_select" }));
     return .{ .array = workflows_array };
 }
 
@@ -1135,7 +1121,7 @@ pub fn nextActionPlanValue(allocator: std.mem.Allocator, goal: []const u8, chang
         try steps.append(try toolStepValue(allocator, "zig_flamegraph", "render captured profiler output through zflame"));
     } else if (std.mem.indexOf(u8, lower, "pr") != null or std.mem.indexOf(u8, lower, "review") != null or std.mem.indexOf(u8, lower, "done") != null) {
         try steps.append(try toolStepValue(allocator, "zigars_validate_patch", "run the final readiness gate"));
-        try steps.append(try toolStepValue(allocator, "zig_public_api_diff", "check accidental public API changes"));
+        try steps.append(try toolStepValue(allocator, "zig_api_check", "check accidental public API changes"));
     } else {
         try steps.append(try toolStepValue(allocator, "zigars_context_pack", "orient to project shape and validation policy"));
         try steps.append(try toolStepValue(allocator, "zigars_impact", "map touched files or symbols to likely tests"));
@@ -1144,6 +1130,7 @@ pub fn nextActionPlanValue(allocator: std.mem.Allocator, goal: []const u8, chang
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = "zigars_next_action" });
+    try obj.put(allocator, "mode", .{ .string = "route" });
     try obj.put(allocator, "goal", try ownedString(allocator, goal));
     try obj.put(allocator, "changed_files", if (changed_files) |files| try ownedString(allocator, files) else .null);
     try obj.put(allocator, "last_error", if (last_error) |err| try ownedString(allocator, err) else .null);
@@ -1266,20 +1253,6 @@ pub fn appendPublicDeclsForFile(allocator: std.mem.Allocator, out: *std.json.Arr
             try out.append(.{ .object = obj });
         }
     }
-}
-
-/// Serializes generated project profile fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn generatedProjectProfileValue(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var obj = std.json.ObjectMap.empty;
-    errdefer obj.deinit(allocator);
-    try obj.put(allocator, "schema_version", .{ .integer = 1 });
-    try obj.put(allocator, "workspace", .{ .string = context.workspace.root });
-    try obj.put(allocator, "project_type", try projectTypeValue(allocator, context));
-    try obj.put(allocator, "quality", try qualityCommandsValue(allocator, context));
-    try obj.put(allocator, "generated_dirs", try generatedDirsValue(allocator));
-    try obj.put(allocator, "agent_entrypoint", .{ .string = "zigars_context_pack" });
-    return .{ .object = obj };
 }
 
 /// Serializes generated dirs fields into an allocator-owned JSON value; allocation failures propagate.
@@ -1431,19 +1404,46 @@ test "buildZigArgv guards extra args against workspace-escaping build flags" {
         try std.testing.expect(!argvHasToken(argv.items, "--"));
     }
 
-    // `zig test`: a `--` separator is inserted before user tokens, so even a
-    // build-system flag is handed inert to the test binary instead of the
-    // compiler. Pre-fix the token followed `zig test <file>` directly.
+    // `zig test <file>`: extra tokens are compiler flags, so the compiler-mode
+    // policy applies. Zig rejects a `--` end-of-options mark after
+    // `zig test <file>`, so no separator is inserted; a denied flag or an
+    // outside path operand fails closed instead.
     {
-        var argv = try buildZigArgv(allocator, context, "test", "src/util.zig", null, &.{"-femit-bin=/tmp/escape"});
+        try std.testing.expectError(
+            error.UnsafeBuildFlag,
+            buildZigArgv(allocator, context, "test", "src/util.zig", null, &.{"-femit-bin=/tmp/escape"}),
+        );
+        try std.testing.expectError(
+            error.UnsafeBuildFlag,
+            buildZigArgv(allocator, context, "test", "src/util.zig", null, &.{ "--test-runner", "/tmp/runner.zig" }),
+        );
+        try std.testing.expectError(
+            error.UnsafeBuildFlag,
+            buildZigArgv(allocator, context, "check", "src/util.zig", null, &.{"/etc/passwd"}),
+        );
+        var argv = try buildZigArgv(allocator, context, "test", "src/util.zig", null, &.{ "-target", "x86_64-linux" });
         defer argv.deinit(allocator);
         try std.testing.expectEqual(@as(usize, 5), argv.items.len);
         try std.testing.expectEqualStrings("zig", argv.items[0]);
         try std.testing.expectEqualStrings("test", argv.items[1]);
         try std.testing.expectEqualStrings("/repo/src/util.zig", argv.items[2]);
-        try std.testing.expectEqualStrings("--", argv.items[3]);
-        try std.testing.expectEqualStrings("-femit-bin=/tmp/escape", argv.items[4]);
+        try std.testing.expectEqualStrings("-target", argv.items[3]);
+        try std.testing.expectEqualStrings("x86_64-linux", argv.items[4]);
+        try std.testing.expect(!argvHasToken(argv.items, "--"));
     }
+}
+
+test "validation rejection helpers name the offending token and skip captured text" {
+    const fusion = failureFusionArgsRejection(.{ .extra_args = &.{ "--prefix", "/tmp/escape" }, .timeout_ms = 1 }).?;
+    try std.testing.expectEqualStrings("--prefix", fusion.arg);
+    try std.testing.expectEqual(build_flags.Mode.build, fusion.mode);
+    // Captured text runs nothing, so nothing is rejected.
+    try std.testing.expect(failureFusionArgsRejection(.{ .text = "error: x", .extra_args = &.{"--prefix"}, .timeout_ms = 1 }) == null);
+    // Default test command with a file is a compiler command.
+    const events = commandEventsArgsRejection(.{ .kind = .test_cmd, .file = "src/a.zig", .extra_args = &.{"--test-cmd-bin"}, .timeout_ms = 1 }).?;
+    try std.testing.expectEqualStrings("--test-cmd-bin", events.arg);
+    try std.testing.expectEqual(build_flags.Mode.compiler, events.mode);
+    try std.testing.expect(commandEventsArgsRejection(.{ .kind = .build, .extra_args = &.{ "--summary", "all" }, .timeout_ms = 1 }) == null);
 }
 
 test "buildZigArgv denies -p prefix alias and --build-runner override" {
@@ -1532,9 +1532,8 @@ fn projectIntelligenceAllocationScenario(allocator: std.mem.Allocator) !void {
     _ = try agentGuideValue(allocator, "codex", "profile api");
     _ = try validatePatchValue(allocator, context, .{ .mode = "quick", .changed_files = "src/main.zig", .timeout_ms = 1000 });
     _ = try impactValue(allocator, context, .{ .files = "src/util.zig", .symbols = "run", .limit = 10 });
-    _ = try projectProfileValue(allocator, context, .{});
     _ = try patchGuardValue(allocator, context, .{ .files = "src/main.zig zig-out/generated.zig ../secret" });
-    _ = try semanticImpactValue(allocator, context, .{ .files = "src/util.zig", .symbols = "run", .limit = 10 }, "zig_impact_semantic");
+    _ = try semanticImpactValue(allocator, context, .{ .files = "src/util.zig", .symbols = "run", .limit = 10 });
     _ = try testSelectSemanticValue(allocator, context, .{ .files = "src/util.zig", .symbols = "run", .limit = 10 });
 
     // Build representative validation data so allocation sweeps cover nested workflow payloads.
@@ -1542,7 +1541,7 @@ fn projectIntelligenceAllocationScenario(allocator: std.mem.Allocator) !void {
     const check_argv = workflows.OwnedArgv{ .items = &.{ "zig", "ast-check", "src/main.zig" } };
     var phases = [_]workflows.Phase{
         .{ .id = "build_test", .kind = .command, .tool = "zigars_validation_run", .argv = phase_argv, .reason = "build", .required = true, .risk = "project_code" },
-        .{ .id = "semantic", .kind = .tool_only, .tool = "zig_impact_semantic", .argv = null, .reason = "semantic", .required = false, .risk = "none" },
+        .{ .id = "semantic", .kind = .tool_only, .tool = "zigars_impact", .argv = null, .reason = "semantic", .required = false, .risk = "none" },
     };
     var skipped = [_]workflows.SkippedPhase{.{ .name = "coverage", .reason = "not requested" }};
     const facts = workflows.OwnedStringList{ .items = &.{"src/main.zig"} };
@@ -1620,13 +1619,13 @@ fn projectIntelligenceAllocationScenario(allocator: std.mem.Allocator) !void {
     var history = workflows.HistoryResult{ .view = .runs, .history_available = true, .runs = runs[0..], .last_run_index = 0, .last_good_index = 2, .failure_groups = groups[0..] };
     _ = try validationHistoryToolValue(allocator, "zigars_validation_history", history);
     history.view = .flakes;
-    _ = try validationHistoryToolValue(allocator, "zig_test_flake_history", history);
+    _ = try validationHistoryToolValue(allocator, "zigars_validation_history", history);
     history.view = .failures;
-    _ = try validationHistoryToolValue(allocator, "zig_failure_history", history);
+    _ = try validationHistoryToolValue(allocator, "zigars_validation_history", history);
 
     _ = try testTimingValue(allocator, "PASS util_test 12ms\nslow case 340ms\n");
     _ = try sessionSnapshotValue(allocator, context, .{ .kind = "zigars_session_snapshot", .goal = "finish", .changed_files = "src/main.zig", .validation = "{\"ok\":false}", .last_error = "error: bad" });
-    _ = try handoffPackValue(allocator, context, .{ .kind = "zigars_handoff_pack", .goal = "resume", .changed_files = "src/main.zig" });
+    _ = try handoffPackValue(allocator, context, .{ .kind = "zigars_session_snapshot", .goal = "resume", .changed_files = "src/main.zig" });
     _ = try decisionRecordValue(allocator, context, .{ .title = "Decision", .decision = "Use ports", .rationale = "tests", .apply = false });
     _ = try projectMemoryValue(allocator, context, .{ .query = "ports", .category = "architecture", .limit = 5, .include_builtins = true, .tool_name = "zigars_project_memory" });
 
@@ -1648,7 +1647,6 @@ fn projectIntelligenceAllocationScenario(allocator: std.mem.Allocator) !void {
     try phase_values.append(.{ .object = failed_phase });
     _ = try validationNextActionValue(allocator, false, phase_values);
     _ = try failureFusionValue(allocator, "src/main.zig:1:1: error: bad\n", "PASS util_test 12ms\n", &.{ "zig", "build", "test" }, false);
-    _ = try generatedProjectProfileValue(allocator, context);
     _ = try commandTermValue(allocator, .signal);
     _ = try safeTextAlloc(allocator, "\xffok\xc3");
     _ = try backendErrorValue(allocator, "zig", "run", error.AccessDenied, "fix permissions");

@@ -189,6 +189,21 @@ test "editing context requires workspace and clock ports" {
     const id = try editing_ctx.clock_and_ids.nextId(std.testing.allocator, .{ .prefix = "edit-" });
     defer std.testing.allocator.free(id);
     try std.testing.expectEqualStrings("edit-1", id);
+    try std.testing.expect(editing_ctx.protocol_client == null);
+
+    // The per-call protocol client reaches the editing context, so a patch
+    // apply can ask the client for confirmation.
+    const ProtocolStub = struct {
+        fn request(_: *anyopaque, _: std.mem.Allocator, _: ports.ProtocolRequest) ports.PortError!ports.ProtocolResponse {
+            return .{ .supported = true, .used = true, .status = .accepted };
+        }
+        const vtable = ports.ProtocolClient.VTable{ .request = request };
+    };
+    var with_client = ctx;
+    with_client.ports.protocol_client = .{ .ptr = &token, .vtable = &ProtocolStub.vtable };
+    const confirming = try with_client.editing();
+    const answer = try confirming.protocol_client.?.request(std.testing.allocator, .{ .feature = .elicitation, .method = "elicitation/create", .params = .null });
+    try std.testing.expectEqual(ports.ProtocolResponseStatus.accepted, answer.status);
 }
 
 test "counter handles are optional runtime bridges" {

@@ -1,7 +1,14 @@
 //! Runs subprocesses with bounded output capture and timeout enforcement.
+//! Every command runs in its own process tree (see process_tree.zig): on
+//! timeout, cancellation, or output-limit truncation the whole tree is
+//! terminated, not just the direct child. The timeout and cancellation stay
+//! in force until the direct child exits, even after it closed its output.
 const std = @import("std");
-const builtin = @import("builtin");
 const cancellation = @import("cancellation");
+const process_tree = @import("process_tree.zig");
+
+/// Grace period between SIGTERM and SIGKILL when a command tree is terminated.
+pub const termination_grace_ms = process_tree.termination_grace_ms;
 
 /// Default byte cap for stdout and stderr capture.
 pub const output_limit: usize = 1024 * 1024;
@@ -10,6 +17,11 @@ pub const output_limit: usize = 1024 * 1024;
 /// cancellation roughly this often, instead of blocking until the child exits or
 /// the full command deadline elapses. Bounds worst-case cancellation latency.
 const cancellation_poll_interval_ms: i64 = 50;
+/// First and largest sleep between non-blocking exit checks once both pipes
+/// reached EOF. Starting small keeps the usual "pipes close, then the process
+/// exits" case fast; the cap bounds timeout and cancellation latency.
+const exit_poll_initial_ms: i64 = 1;
+const exit_poll_max_ms: i64 = 50;
 /// Stable label describing output-limit behavior in result contracts.
 pub const output_limit_mode = "truncate_on_limit";
 
@@ -107,13 +119,11 @@ pub fn runWithOutputLimitCancellableEnv(
     environ_map: ?*const std.process.Environ.Map,
 ) !RunResult {
     if (isCancelled(token)) return error.Cancelled;
-    // Spawn argv may be rewritten to honor script shebang interpreters on POSIX.
-    var spawn_arena = std.heap.ArenaAllocator.init(allocator);
-    defer spawn_arena.deinit();
-    const spawn_argv = try argvForSpawn(spawn_arena.allocator(), io, cwd, argv);
-
-    var child = try std.process.spawn(io, .{
-        .argv = spawn_argv,
+    // argv is passed to the OS verbatim: zigars never reads a script to pick an
+    // interpreter, so a file runs only if the OS itself would execute it (it is
+    // executable, and any `#!` line is honored by the kernel, not by zigars).
+    var tree = try process_tree.ProcessTree.spawn(io, .{
+        .argv = argv,
         .cwd = .{ .path = cwd },
         .environ_map = environ_map,
         .stdin = .ignore,
@@ -121,11 +131,13 @@ pub fn runWithOutputLimitCancellableEnv(
         .stderr = .pipe,
     });
     var child_active = true;
-    defer if (child_active) child.kill(io);
+    // Error paths (deadline, read errors, OOM) tear down the whole tree; the
+    // multi-reader deinit below runs first and cancels pending pipe reads.
+    defer if (child_active) tree.terminate(io);
 
     var multi_reader_buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
     var multi_reader: std.Io.File.MultiReader = undefined;
-    multi_reader.init(allocator, io, multi_reader_buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
+    multi_reader.init(allocator, io, multi_reader_buffer.toStreams(), &.{ tree.child.stdout.?, tree.child.stderr.? });
     defer multi_reader.deinit();
 
     const stdout_reader = multi_reader.reader(0);
@@ -134,14 +146,16 @@ pub fn runWithOutputLimitCancellableEnv(
     var stderr_truncated = false;
     var term: std.process.Child.Term = .{ .unknown = 0 };
     const deadline = CommandDeadline.start(io, timeout_ms);
+    var progress: ProgressCounter = .{ .argv = argv };
 
     while (true) {
         if (isCancelled(token)) {
             multi_reader.batch.cancel(io);
-            child.kill(io);
+            tree.terminate(io);
             child_active = false;
             return error.Cancelled;
         }
+        if (token) |value| progress.report(value, stdout_reader.buffered(), stderr_reader.buffered(), deadline.elapsedMs(io));
         const remaining_ms = deadline.remainingMs(io) orelse return error.Timeout;
         // With a cancellation token, cap the wait to the poll interval so a quiet
         // subprocess still wakes the loop to observe a cancellation; otherwise wait
@@ -158,9 +172,9 @@ pub fn runWithOutputLimitCancellableEnv(
         if (stdout_reader.buffered().len > stdout_limit) stdout_truncated = true;
         if (stderr_reader.buffered().len > stderr_limit) stderr_truncated = true;
         if (stdout_truncated or stderr_truncated) {
-            // Stop background reads before killing the child to avoid hanging batch waiters.
+            // Stop background reads before terminating the tree to avoid hanging batch waiters.
             multi_reader.batch.cancel(io);
-            child.kill(io);
+            tree.terminate(io);
             child_active = false;
             break;
         }
@@ -168,8 +182,28 @@ pub fn runWithOutputLimitCancellableEnv(
 
     if (!stdout_truncated and !stderr_truncated) {
         try multi_reader.checkAnyError();
-        term = try child.wait(io);
-        child_active = false;
+        // Both pipes reached EOF, but the child can close or redirect its
+        // stdout and stderr and keep running. A blocking wait here would
+        // ignore the deadline and the cancellation token, so poll for exit
+        // and keep enforcing both until the child is gone.
+        var poll_ms = exit_poll_initial_ms;
+        while (true) {
+            if (try tree.pollExit(io)) |exit_term| {
+                term = exit_term;
+                child_active = false;
+                break;
+            }
+            if (isCancelled(token)) {
+                tree.terminate(io);
+                child_active = false;
+                return error.Cancelled;
+            }
+            if (token) |value| progress.report(value, stdout_reader.buffered(), stderr_reader.buffered(), deadline.elapsedMs(io));
+            // The deferred terminate stops the tree on timeout.
+            const remaining_ms = deadline.remainingMs(io) orelse return error.Timeout;
+            try io.sleep(std.Io.Duration.fromMilliseconds(@min(poll_ms, remaining_ms)), .awake);
+            poll_ms = @min(poll_ms * 2, exit_poll_max_ms);
+        }
     }
 
     const stdout = try takeOwnedLimited(&multi_reader, allocator, 0, stdout_limit);
@@ -192,6 +226,40 @@ pub fn runWithOutputLimitCancellableEnv(
         .duration_ms = deadline.elapsedMs(io),
     };
 }
+
+/// Counts captured output lines incrementally and reports them through the
+/// cancellation token while the caller waits on the subprocess.
+const ProgressCounter = struct {
+    argv: []const []const u8,
+    stdout: LineCount = .{},
+    stderr: LineCount = .{},
+
+    const LineCount = struct {
+        scanned: usize = 0,
+        lines: u64 = 0,
+
+        /// Counts newlines in bytes captured since the previous call. Capture
+        /// only grows (nothing is consumed while the child runs).
+        fn update(self: *LineCount, captured: []const u8) void {
+            if (captured.len <= self.scanned) return;
+            self.lines += std.mem.countScalar(u8, captured[self.scanned..], '\n');
+            self.scanned = captured.len;
+        }
+    };
+
+    fn report(self: *ProgressCounter, token: cancellation.Token, stdout: []const u8, stderr: []const u8, elapsed_ms: i64) void {
+        self.stdout.update(stdout);
+        self.stderr.update(stderr);
+        token.reportProgress(.{
+            .argv = self.argv,
+            .elapsed_ms = @intCast(@max(0, elapsed_ms)),
+            .stdout_lines = self.stdout.lines,
+            .stderr_lines = self.stderr.lines,
+            .stdout_bytes = stdout.len,
+            .stderr_bytes = stderr.len,
+        });
+    }
+};
 
 fn isCancelled(token: ?cancellation.Token) bool {
     return if (token) |value| value.isCancelled() else false;
@@ -238,61 +306,6 @@ const CommandDeadline = struct {
 
 fn monotonicNs(io: std.Io) i128 {
     return @intCast(std.Io.Clock.now(.awake, io).nanoseconds);
-}
-
-/// Converts the command argument list into argv for child process spawn.
-/// On POSIX, rewrites shebang scripts so the interpreter runs the script
-/// directly rather than passing a bare path to execve. Only relative paths
-/// containing a separator are probed (absolute and bare-name executables are
-/// left for the OS PATH lookup). OOM is propagated; other errors fall through
-/// to the original argv, preserving best-effort behavior.
-fn argvForSpawn(allocator: std.mem.Allocator, io: std.Io, cwd: []const u8, argv: []const []const u8) ![]const []const u8 {
-    // Windows command launching differs enough that shebang rewriting is skipped.
-    if (argv.len == 0 or builtin.os.tag == .windows) return argv;
-
-    const script_path = executablePathForRead(allocator, cwd, argv[0]) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return argv,
-    };
-    // Read only the first 4 KiB — enough for any real shebang line.
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, script_path, allocator, .limited(4096)) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return argv,
-    };
-    defer allocator.free(bytes);
-
-    const shebang = parseShebang(bytes) orelse return argv;
-    const interpreter = splitArgs(allocator, shebang) catch return argv;
-    if (interpreter.len == 0) return argv;
-
-    var out: std.ArrayList([]const u8) = .empty;
-    var out_owned = true;
-    defer if (out_owned) out.deinit(allocator);
-    try out.appendSlice(allocator, interpreter);
-    try out.append(allocator, script_path);
-    try out.appendSlice(allocator, argv[1..]);
-    const spawn_argv = try out.toOwnedSlice(allocator);
-    out_owned = false;
-    return spawn_argv;
-}
-
-/// Returns the filesystem path to read for shebang detection.
-/// Bare names (no separator) are not relative paths and will be resolved by
-/// the OS via PATH at spawn time; we skip shebang rewriting for them since we
-/// cannot safely locate the binary without reimplementing PATH search.
-fn executablePathForRead(allocator: std.mem.Allocator, cwd: []const u8, executable: []const u8) ![]const u8 {
-    if (std.fs.path.isAbsolute(executable)) return allocator.dupe(u8, executable);
-    if (std.mem.indexOfScalar(u8, executable, std.fs.path.sep) == null) return error.SkipShebangDetection;
-    return std.fs.path.join(allocator, &.{ cwd, executable });
-}
-
-/// Parses shebang from caller-owned input and reports malformed data without taking ownership.
-fn parseShebang(bytes: []const u8) ?[]const u8 {
-    if (bytes.len < 3 or bytes[0] != '#' or bytes[1] != '!') return null;
-    const end = std.mem.indexOfScalar(u8, bytes, '\n') orelse bytes.len;
-    const line = std.mem.trim(u8, bytes[2..end], " \t\r");
-    if (line.len == 0) return null;
-    return line;
 }
 
 /// Transfers captured bytes into owned output after enforcing the byte limit.
@@ -482,33 +495,4 @@ test "command deadline uses monotonic clamped remaining time" {
     try std.testing.expectEqual(@as(i64, 3), deadline.remainingMsAt(9 * ns_per_ms).?);
     try std.testing.expectEqual(@as(i64, 1), deadline.remainingMsAt(12 * ns_per_ms + 1).?);
     try std.testing.expect(deadline.remainingMsAt(13 * ns_per_ms) == null);
-}
-
-test "argv shebang detection preserves oom from path and file reads" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
-
-    const root = ".zig-cache/tmp/command-argv-oom-test";
-    std.Io.Dir.cwd().deleteTree(std.testing.io, root) catch {};
-    defer std.Io.Dir.cwd().deleteTree(std.testing.io, root) catch {};
-    try std.Io.Dir.cwd().createDirPath(std.testing.io, root);
-    const script = ".zig-cache/tmp/command-argv-oom-test/script";
-    try std.Io.Dir.cwd().writeFile(std.testing.io, .{
-        .sub_path = script,
-        .data =
-        \\#!/bin/sh
-        \\echo ok
-        \\
-        ,
-        .flags = .{ .permissions = .executable_file },
-    });
-
-    var path_failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
-    var path_arena = std.heap.ArenaAllocator.init(path_failing.allocator());
-    defer path_arena.deinit();
-    try std.testing.expectError(error.OutOfMemory, argvForSpawn(path_arena.allocator(), std.testing.io, ".", &.{script}));
-
-    var read_failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 1 });
-    var read_arena = std.heap.ArenaAllocator.init(read_failing.allocator());
-    defer read_arena.deinit();
-    try std.testing.expectError(error.OutOfMemory, argvForSpawn(read_arena.allocator(), std.testing.io, ".", &.{script}));
 }

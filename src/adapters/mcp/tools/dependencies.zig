@@ -84,26 +84,6 @@ pub fn zigDepsUpgrade(allocator: std.mem.Allocator, context: app_context.Release
     return invoke(allocator, context, args, "zig_deps_upgrade", dependency_workflows.zigDepsUpgrade);
 }
 
-/// Handles MCP `zig_pkg_search` requests.
-pub fn zigPkgSearch(allocator: std.mem.Allocator, context: app_context.ReleaseWorkflowContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return invoke(allocator, context, args, "zig_pkg_search", dependency_workflows.zigPkgSearch);
-}
-
-/// Handles MCP `zig_pkg_info` requests.
-pub fn zigPkgInfo(allocator: std.mem.Allocator, context: app_context.ReleaseWorkflowContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return invoke(allocator, context, args, "zig_pkg_info", dependency_workflows.zigPkgInfo);
-}
-
-/// Handles MCP `zig_pkg_versions` requests.
-pub fn zigPkgVersions(allocator: std.mem.Allocator, context: app_context.ReleaseWorkflowContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return invoke(allocator, context, args, "zig_pkg_versions", dependency_workflows.zigPkgVersions);
-}
-
-/// Handles MCP `zig_pkg_readme` requests.
-pub fn zigPkgReadme(allocator: std.mem.Allocator, context: app_context.ReleaseWorkflowContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return invoke(allocator, context, args, "zig_pkg_readme", dependency_workflows.zigPkgReadme);
-}
-
 /// Handles MCP `zig_dependency_migrate` requests.
 pub fn zigDependencyMigrate(allocator: std.mem.Allocator, context: app_context.ReleaseWorkflowContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
     return invoke(allocator, context, args, "zig_dependency_migrate", dependency_workflows.zigDependencyMigrate);

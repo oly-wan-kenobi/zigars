@@ -317,8 +317,8 @@ fn parseModeArg(allocator: std.mem.Allocator, tool_name: []const u8, args: ?std.
     _ = allocator;
     _ = tool_name;
     const raw = argString(args, "mode") orelse Mode.standard.name();
-    inline for (std.meta.fields(Mode)) |field| {
-        if (std.mem.eql(u8, raw, field.name)) return @enumFromInt(field.value);
+    inline for (comptime std.meta.fieldNames(Mode)) |field_name| {
+        if (std.mem.eql(u8, raw, field_name)) return @field(Mode, field_name);
     }
     return error.InvalidMode;
 }

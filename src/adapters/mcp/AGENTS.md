@@ -22,6 +22,12 @@ errors, and adapter modules for MCP tools.
   update handler mapping, registration, manifest data, docs, and smoke fixtures
   as needed.
 - Do not bypass workspace, process, or backend ports from this layer.
+- `protocol/` is the vendored `mcp` module (a trimmed copy of mcp.zig 0.0.5,
+  MIT). It is a separate build module: import it only as `@import("mcp")`,
+  never by relative path. Keep its per-file copyright headers and `LICENSE`,
+  keep `NOTICE.md` accurate when it changes, and keep routing out of it. A
+  change there changes the bytes of every response, so pin it in
+  `src/testing/mcp/adapters/mcp/protocol_tests.zig`.
 
 ## Validation
 

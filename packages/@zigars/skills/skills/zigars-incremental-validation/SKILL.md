@@ -16,13 +16,14 @@ skipped phases visible so downstream claims stay honest.
 1. Orient with `zigars_context_pack` for project type, validation policy, and
    agent rules; note the workspace's existing validation depth defaults.
 2. Compute the touched surface: `zig_changed_files_plan` or a git-derived
-   diff, then `zig_impact_semantic` for semantic importer, test, and public-API
-   coverage. Fall back to `zigars_impact` when the semantic index is
-   unavailable.
+   diff, then `zigars_impact` (semantic by default) for importer, test, and
+   public-API coverage. Fall back to `mode: "heuristic"` when the semantic
+   index is unavailable.
 3. Get the validation shape with `zigars_validation_plan` for the changed
    files: required command phases, read-only phases, `skipped_phases` with
    reasons, unknowns, and stop condition.
-4. Use `zig_test_select_semantic` (or `zig_test_select`) to derive focused
+4. Use `zig_test_select` (semantic by default, `mode: "heuristic"` without a
+   semantic index) to derive focused
    `zig build test` commands; otherwise the plan falls back to a broad
    `zig build test`.
 5. Execute in risk order with `zigars_validation_run`: format and `ast-check`
@@ -39,8 +40,8 @@ skipped phases visible so downstream claims stay honest.
 
 - A passing phase only proves what that phase exercises; `skipped_phases`
   remain residual risk that must be reported.
-- Heuristic impact (`zigars_impact`) is a text and import scan, not semantic
-  dependency proof.
+- Heuristic impact (`zigars_impact` with `mode: "heuristic"`) is a text and
+  import scan, not semantic dependency proof.
 - Test selection is a recommendation; unselected tests are not proven safe to
   skip.
 - Local pass is not hosted CI pass; `zigars-ci-forensics` owns CI evidence.

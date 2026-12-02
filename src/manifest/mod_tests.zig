@@ -2,6 +2,8 @@
 //! schema field types, planning policy invariants, and risk-hint policy.
 const std = @import("std");
 const subject = @import("mod.zig");
+const types = @import("types.zig");
+const derivations = @import("derivations.zig");
 const tooling = subject.tooling;
 const tool_catalog_render = subject.tool_catalog_render;
 const version = subject.version;
@@ -39,7 +41,7 @@ const idempotentHintFor = subject.idempotentHintFor;
 const destructiveHintFor = subject.destructiveHintFor;
 
 test "manifest declares one entry for each tool id" {
-    try std.testing.expectEqual(@typeInfo(ToolId).@"enum".fields.len, entries.len);
+    try std.testing.expectEqual(@typeInfo(ToolId).@"enum".field_names.len, entries.len);
     try std.testing.expectEqual(entries.len, specs.len);
 }
 test "tool names are unique" {
@@ -52,11 +54,57 @@ test "tool names are unique" {
 test "tool schemas use validator-supported JSON field types" {
     for (specs) |spec| {
         for (spec.input_schema.fields) |field| {
-            try std.testing.expect(std.mem.eql(u8, field[1], "string") or
-                std.mem.eql(u8, field[1], "boolean") or
-                std.mem.eql(u8, field[1], "integer"));
+            try std.testing.expect(tooling.isFieldJsonType(field[1]));
+            // Every array declares its element schema (enforced at comptime too).
+            const hint = tooling.hintFor(spec.input_schema, field);
+            try std.testing.expectEqual(std.mem.eql(u8, field[1], "array"), hint.items != null);
         }
     }
+}
+test "only zigars_tool_call declares an object-typed argument" {
+    for (specs) |spec| {
+        for (spec.input_schema.fields) |field| {
+            if (!std.mem.eql(u8, field[1], "object")) continue;
+            try std.testing.expectEqualStrings("zigars_tool_call", spec.name);
+            try std.testing.expectEqualStrings("arguments", field[0]);
+        }
+    }
+}
+test "tool call dispatches exactly the read-only-hint tools except itself" {
+    var callable: usize = 0;
+    for (entries) |entry| {
+        // ZLS read requests keep readOnlyHint despite talking to the ZLS
+        // backend; the meta-call still refuses every backend-running tool.
+        const expected = readOnlyHintFor(entry.meta) and !entry.risk.executes_backend and entry.id != .zigars_tool_call;
+        try std.testing.expectEqual(expected, subject.callableViaToolCall(entry.id));
+        if (!subject.callableViaToolCall(entry.id)) continue;
+        callable += 1;
+        // A dispatchable tool never spawns a process or changes state.
+        const risk = entry.risk;
+        try std.testing.expect(!risk.executes_project_code and !risk.executes_user_command and !risk.executes_backend);
+        try std.testing.expect(!risk.writes_source and !risk.writes_artifacts and !risk.mutates_lsp_state);
+        try std.testing.expect(idempotentHintFor(entry.meta) and !destructiveHintFor(entry.meta));
+    }
+    try std.testing.expect(callable > 0);
+    try std.testing.expect(subject.callableViaToolCall(.zigars_tool_search));
+    try std.testing.expect(subject.callableViaToolCall(.zig_builtin_list));
+    try std.testing.expect(!subject.callableViaToolCall(.zigars_tool_call));
+    try std.testing.expect(!subject.callableViaToolCall(.zig_build));
+    try std.testing.expect(!subject.callableViaToolCall(.zig_format));
+    try std.testing.expect(!subject.callableViaToolCall(.zig_profile_run));
+    try std.testing.expect(!subject.callableViaToolCall(.zigars_doctor));
+}
+test "meta-tools are registered in every profile and advertised as read-only" {
+    inline for (.{ ToolId.zigars_tool_search, ToolId.zigars_tool_call }) |id| {
+        try std.testing.expectEqual(subject.ToolProfile.core, subject.minimalProfileFor(id));
+        for (std.enums.values(subject.ToolProfile)) |profile| try std.testing.expect(subject.idInProfile(id, profile));
+        const meta = entryFor(id).meta;
+        try std.testing.expect(readOnlyHintFor(meta));
+        try std.testing.expect(idempotentHintFor(meta));
+        try std.testing.expect(!destructiveHintFor(meta));
+    }
+    try std.testing.expectEqual(subject.ToolProfile.standard, subject.minimalProfileFor(.zig_imports));
+    try std.testing.expectEqual(subject.ToolProfile.full, subject.minimalProfileFor(.zig_flamegraph));
 }
 test "tool planning policies expose exact command plans only for exact commands" {
     for (entries) |entry| {
@@ -75,9 +123,9 @@ test "static analysis product tools expose capability tiers" {
             try std.testing.expect(entry.static_analysis_tier == null);
         }
     }
-    try std.testing.expectEqual(StaticAnalysisTier.parser_backed, staticAnalysisTierFor(.zig_ast_decl_summary).?);
+    try std.testing.expectEqual(StaticAnalysisTier.parser_backed, staticAnalysisTierFor(.zig_decl_summary).?);
     try std.testing.expectEqual(StaticAnalysisTier.zlint_backed, staticAnalysisTierFor(.zig_zlint).?);
-    try std.testing.expectEqual(StaticAnalysisTier.zwanzig_backed, staticAnalysisTierFor(.zig_lint).?);
+    try std.testing.expectEqual(StaticAnalysisTier.zwanzig_backed, staticAnalysisTierFor(.zig_zwanzig).?);
 }
 test "risk metadata distinguishes read-only annotations from code execution" {
     // Spot-checks representative tools from each risk level so that mis-classified
@@ -118,17 +166,25 @@ test "risk metadata distinguishes read-only annotations from code execution" {
     try std.testing.expect(destructiveHintFor(fmt));
     try std.testing.expect(!readOnlyHintFor(fmt));
 
+    // A ZLS read request syncs the document into zigars' in-memory ZLS
+    // session (mutates_lsp_state), but that changes nothing in the user's
+    // environment: it is read-only, non-destructive, and idempotent.
     const hover = find("zig_hover").?;
     try std.testing.expect(hover.read_only);
     try std.testing.expect(riskFor(.zig_hover).mutates_lsp_state);
-    try std.testing.expect(!readOnlyHintFor(hover));
-    try std.testing.expect(!idempotentHintFor(hover));
-    try std.testing.expect(destructiveHintFor(hover));
+    try std.testing.expect(readOnlyHintFor(hover));
+    try std.testing.expect(idempotentHintFor(hover));
+    try std.testing.expect(!destructiveHintFor(hover));
 
     const code_actions = find("zig_code_actions").?;
     try std.testing.expect(code_actions.read_only);
     try std.testing.expect(riskFor(.zig_code_actions).mutates_lsp_state);
-    try std.testing.expect(!readOnlyHintFor(code_actions));
+    try std.testing.expect(readOnlyHintFor(code_actions));
+    try std.testing.expect(!destructiveHintFor(code_actions));
+
+    // Explicit document-state tools stay non-read-only.
+    try std.testing.expect(!readOnlyHintFor(find("zig_document_change").?));
+    try std.testing.expect(destructiveHintFor(find("zig_document_change").?));
 
     const matrix_risk = riskFor(.zig_matrix_check);
     try std.testing.expect(matrix_risk.executes_user_command);
@@ -136,9 +192,58 @@ test "risk metadata distinguishes read-only annotations from code execution" {
     try std.testing.expect(!readOnlyHintFor(find("zig_matrix_check").?));
     try std.testing.expect(destructiveHintFor(find("zig_matrix_check").?));
 
-    try std.testing.expect(readOnlyHintFor(find("zig_version").?));
+    // zig_version spawns the configured Zig and ZLS, so it is not advertised as
+    // read-only (clients may auto-approve read-only tools), but repeating it has
+    // no further effect and it changes nothing.
+    try std.testing.expect(riskFor(.zig_version).executes_backend);
+    try std.testing.expect(!readOnlyHintFor(find("zig_version").?));
     try std.testing.expect(idempotentHintFor(find("zig_version").?));
     try std.testing.expect(!destructiveHintFor(find("zig_version").?));
+
+    // Pure analysis stays read-only.
+    try std.testing.expect(readOnlyHintFor(find("zig_allocations").?));
+    try std.testing.expect(idempotentHintFor(find("zig_allocations").?));
+
+    // Parser-backed tools run the configured `zig version` (cached) and, on a
+    // parser/toolchain release mismatch, `zig ast-check`: they spawn a backend,
+    // so they are not advertised as read-only, but they stay idempotent and
+    // non-destructive.
+    try std.testing.expect(riskFor(.zig_decl_summary).executes_backend);
+    try std.testing.expect(!readOnlyHintFor(find("zig_decl_summary").?));
+    try std.testing.expect(idempotentHintFor(find("zig_decl_summary").?));
+    try std.testing.expect(!destructiveHintFor(find("zig_decl_summary").?));
+}
+test "parser-backed tools declare the toolchain cross-check backend" {
+    for (entries) |entry| {
+        const tier = entry.static_analysis_tier orelse continue;
+        if (tier != .parser_backed) continue;
+        try std.testing.expect(entry.risk.executes_backend);
+        try std.testing.expect(!entry.risk.executes_project_code);
+        try std.testing.expect(!entry.risk.executes_user_command);
+        const reason = switch (entry.plan) {
+            .dynamic_command, .workspace_artifact => |text| text,
+            else => return error.ParserToolPlanMustNameTheCrossCheck,
+        };
+        try std.testing.expect(std.mem.indexOf(u8, reason, "zig ast-check") != null);
+    }
+}
+test "tools that spawn a backend never advertise readOnlyHint" {
+    for (entries) |entry| {
+        const risk = entry.risk;
+        // ZLS read requests query the long-lived ZLS session instead of
+        // spawning a process per call (see annotations.readOnlyHintFor).
+        if (derivations.isZlsReadRequest(entry.plan)) continue;
+        if (risk.executes_backend or risk.executes_user_command) {
+            try std.testing.expect(!readOnlyHintFor(entry.meta));
+        }
+    }
+    // The ZVM probe runs the configured ZVM four times: honest metadata says it
+    // executes a backend, is not read-only to clients, and is idempotent.
+    const zvm = find("zigars_zvm_probe").?;
+    try std.testing.expect(riskFor(.zigars_zvm_probe).executes_backend);
+    try std.testing.expect(!readOnlyHintFor(zvm));
+    try std.testing.expect(idempotentHintFor(zvm));
+    try std.testing.expect(!destructiveHintFor(zvm));
 }
 test "manifest lookup returns null for unknown tools" {
     try std.testing.expect(find("missing_tool") == null);

@@ -4,8 +4,11 @@ const std = @import("std");
 
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
+const resource_uri = @import("../../../domain/resource_uri.zig");
+const build_flags = @import("../../../domain/zig/build_flags.zig");
 const zig_analysis = @import("../../../domain/zig/analysis.zig");
 const workspace_scans = @import("../static_analysis/workspace_scans.zig");
+const toolchain_awareness = @import("../static_analysis/toolchain_awareness.zig");
 
 /// Maximum resource read accepted by this workflow module.
 pub const max_resource_read: usize = 1024 * 1024;
@@ -17,6 +20,9 @@ pub const RuntimeUxError = ports.PortError || error{
     InvalidArguments,
     MissingFile,
     MissingCatalog,
+    /// A forwarded `args` token was rejected by the shared build-flag policy;
+    /// `runJobArgsRejection` names it.
+    UnsafeBuildFlag,
 };
 
 /// Carries run job request data across use case and port boundaries.
@@ -93,6 +99,7 @@ pub fn runJobValue(allocator: std.mem.Allocator, context: app_context.RuntimeUxC
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = request.tool_name });
+    try obj.put(allocator, "include_events", .{ .bool = request.include_events });
     try obj.put(allocator, "ok", .{ .bool = finished.ok });
     try obj.put(allocator, "job_id", .{ .string = finished.id });
     try obj.put(allocator, "status", .{ .string = finished.status.text() });
@@ -306,18 +313,19 @@ pub fn agentGuideV2Value(allocator: std.mem.Allocator, client: []const u8, task:
     // Keep this logic centralized so callers observe one consistent behavior path.
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zigars_agent_guide_v2" });
+    try obj.put(allocator, "kind", .{ .string = "zigars_agent_guide" });
+    try obj.put(allocator, "topic", .{ .string = "runtime" });
     try obj.put(allocator, "client", .{ .string = client });
     try obj.put(allocator, "task", .{ .string = task });
     try obj.put(allocator, "principles", try stringArrayValue(allocator, &.{
-        "discover with zigars_capabilities, zigars_tool_index, and zigars_workspace_map before choosing tools",
+        "discover with zigars_capabilities and zigars_workspace_map before choosing tools",
         "use profile, backend, and toolchain setup tools before claiming an environment is ready",
-        "prefer zigars_job_start or zigars_run_stream for bounded build and test evidence",
+        "prefer zigars_job_start (include_events=true for the run events) for bounded build and test evidence",
         "use zigars_resource_query and MCP resources for symbols, imports, diagnostics, jobs, events, and roots",
         "treat apply=true as the only write gate for generated setup, profile, artifact, and edit operations",
     }));
     try obj.put(allocator, "core_sequences", try workflowSummariesValue(allocator));
-    try obj.put(allocator, "next_tools", try stringArrayValue(allocator, &.{ "zigars_workspace_map", "zigars_prompt_pack", "zigars_client_guide", "zigars_run_stream" }));
+    try obj.put(allocator, "next_tools", try stringArrayValue(allocator, &.{ "zigars_workspace_map", "zigars_prompt_pack", "zigars_agent_guide", "zigars_job_start" }));
     try obj.put(allocator, "workflow_contract", try workflowContractValue(allocator, "workspace/tool/profile/runtime discovery", "deterministic tool sequence guidance", "medium", "guidance is not evidence that commands passed", "collect job or tool evidence before reporting success", "stop when requested evidence exists or a structured tool_error blocks progress", &.{ "zigars_job_result", "zigars_run_events" }));
     return .{ .object = obj };
 }
@@ -327,7 +335,8 @@ pub fn clientGuideValue(allocator: std.mem.Allocator, client: []const u8, task: 
     // Keep this logic centralized so callers observe one consistent behavior path.
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zigars_client_guide" });
+    try obj.put(allocator, "kind", .{ .string = "zigars_agent_guide" });
+    try obj.put(allocator, "topic", .{ .string = "mcp" });
     try obj.put(allocator, "client", .{ .string = client });
     try obj.put(allocator, "task", .{ .string = task });
     try obj.put(allocator, "supported_surfaces", try stringArrayValue(allocator, &.{ "tools", "resources", "resource templates", "resource subscriptions", "prompts", "completion", "tasks", "roots guidance" }));
@@ -485,20 +494,25 @@ pub fn workspaceRootsResourceValue(allocator: std.mem.Allocator, context: app_co
     return .{ .object = obj };
 }
 
-/// Reads a zigars://file/<path>/<kind> resource: parses the path and kind from
+/// Reads a zigars://file/{+path}/<kind> resource: parses the path and kind from
 /// the URI, reads the file through the workspace store (sandbox-enforced), and
 /// returns the requested view (symbols, imports, or static diagnostics). Reads
-/// at most max_resource_read bytes.
+/// at most max_resource_read bytes. The path segment may be raw
+/// (`src/main.zig`) or percent-encoded (`src%2Fmain.zig`, as RFC 6570 simple
+/// expansion produces); malformed escapes and NUL bytes are rejected as
+/// invalid arguments. The decoded path is owned by `allocator` and referenced
+/// by the returned value.
 pub fn dynamicResourceValue(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, uri: []const u8) RuntimeUxError!std.json.Value {
-    const prefix = "zigars://file/";
-    if (!std.mem.startsWith(u8, uri, prefix)) return error.NotFound;
-    const rest = uri[prefix.len..];
-    // Split on the LAST slash so the file path may contain slashes; the trailing
-    // segment is the requested resource kind.
-    const slash = std.mem.lastIndexOfScalar(u8, rest, '/') orelse return error.InvalidArguments;
-    const path = rest[0..slash];
-    const kind = rest[slash + 1 ..];
-    if (path.len == 0) return error.InvalidArguments;
+    // The selector is split off at the LAST literal slash so the file path may
+    // contain slashes; the decoded path is still sandbox-resolved by the read.
+    const ref = resource_uri.parseFileResourceUri(allocator, uri) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.NotFileResource => return error.NotFound,
+        error.InvalidResourceUri => return error.InvalidArguments,
+    };
+    errdefer ref.deinit(allocator);
+    const path = ref.path;
+    const kind = ref.kind;
     const read = try context.workspace_store.read(allocator, .{
         .path = path,
         .max_bytes = max_resource_read,
@@ -513,10 +527,12 @@ pub fn dynamicResourceValue(allocator: std.mem.Allocator, context: app_context.R
     try obj.put(allocator, "path", .{ .string = path });
     try obj.put(allocator, "resource_kind", .{ .string = kind });
     if (std.mem.eql(u8, kind, "symbols")) {
-        const resource = astDeclSummaryJson(allocator, path, read.bytes) catch |err| return analysisError(err);
+        var resource = astDeclSummaryJson(allocator, path, read.bytes) catch |err| return analysisError(err);
+        try stampResourceToolchain(allocator, context, &resource, path);
         try obj.put(allocator, "resource", resource);
     } else if (std.mem.eql(u8, kind, "imports")) {
-        const resource = astImportsJson(allocator, path, read.bytes) catch |err| return analysisError(err);
+        var resource = astImportsJson(allocator, path, read.bytes) catch |err| return analysisError(err);
+        try stampResourceToolchain(allocator, context, &resource, path);
         try obj.put(allocator, "resource", resource);
     } else if (std.mem.eql(u8, kind, "diagnostics")) {
         const resource = diagnosticsResourceValue(allocator, path) catch |err| return analysisError(err);
@@ -525,6 +541,25 @@ pub fn dynamicResourceValue(allocator: std.mem.Allocator, context: app_context.R
         return error.InvalidArguments;
     }
     return .{ .object = obj };
+}
+
+/// Stamps parser/toolchain metadata onto a parser-backed resource view.
+/// Resource reads never spawn: the version comes from the cache only and the
+/// `zig ast-check` cross-check is left to the matching parser-backed tool.
+fn stampResourceToolchain(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, resource: *std.json.Value, path: []const u8) error{OutOfMemory}!void {
+    switch (resource.*) {
+        .object => |*resource_obj| {
+            const parse_status = if (resource_obj.get("parse_status")) |status| switch (status) {
+                .string => |text| text,
+                else => "",
+            } else "";
+            try toolchain_awareness.stamp(allocator, resource_obj, toolchain_awareness.fromRuntimeUx(context), .{ .file = .{
+                .path = path,
+                .parser_ok = std.mem.eql(u8, parse_status, "ok"),
+            } });
+        },
+        else => {},
+    }
 }
 
 /// Implements analysis error workflow logic using caller-owned inputs.
@@ -542,7 +577,7 @@ pub fn profilePromptText() []const u8 {
 
 /// Implements workflow prompt text workflow logic using caller-owned inputs.
 pub fn workflowPromptText(name: []const u8) []const u8 {
-    if (std.mem.eql(u8, name, "zigars_compile_error_workflow")) return "Use zigars_run_stream or zig_check evidence, then zig_compile_error_index, zig_explain_errors, and zigars_failure_fusion before proposing the smallest fix.";
+    if (std.mem.eql(u8, name, "zigars_compile_error_workflow")) return "Use zigars_job_start (include_events=true) or zig_check evidence, then zig_compile_error_index, zig_explain_errors, and zigars_failure_fusion before proposing the smallest fix.";
     if (std.mem.eql(u8, name, "zigars_refactor_workflow")) return "Use owner, symbol, import, impact, public API, and changed-file tools before editing; validate with format, check, tests, and patch guard evidence.";
     if (std.mem.eql(u8, name, "zigars_api_change_workflow")) return "Snapshot public API, compare API changes, inspect references and import edges, then validate with bounded build and test evidence.";
     if (std.mem.eql(u8, name, "zigars_release_workflow")) return "Check profile, toolchain, backend conformance, docs drift, release claims, JSON fixtures, smoke fixtures, and release-check evidence before reporting release readiness.";
@@ -556,12 +591,24 @@ const RunPlan = struct {
     command_text: []const u8,
 };
 
+/// Returns the first forwarded zig argument that the shared build-flag policy
+/// (src/domain/zig/build_flags.zig) rejects for this run request, or null.
+/// Unknown command keywords return null so the caller reports the command
+/// error instead. Adapters call this first so the error names the token;
+/// buildRunPlan enforces the same check.
+pub fn runJobArgsRejection(request: RunJobRequest) ?build_flags.Rejection {
+    const mode = build_flags.modeForKeyword(request.command, request.file != null) orelse return null;
+    return build_flags.check(mode, request.extra_args);
+}
+
 /// Translates an allow-listed command keyword (build, build-test, test, check,
 /// fmt-check) into a concrete `zig ...` argv. Unknown commands yield
-/// InvalidArguments; file-scoped commands without a file yield MissingFile. This
-/// keyword allow-list is what keeps run tools from executing arbitrary argv.
+/// InvalidArguments; file-scoped commands without a file yield MissingFile;
+/// extra args the build-flag policy rejects yield UnsafeBuildFlag. This keyword
+/// allow-list is what keeps run tools from executing arbitrary argv.
 fn buildRunPlan(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, request: RunJobRequest) RuntimeUxError!RunPlan {
     // Construct this value in a single path so required fields cannot drift.
+    if (runJobArgsRejection(request) != null) return error.UnsafeBuildFlag;
     var argv: std.ArrayList([]const u8) = .empty;
     errdefer argv.deinit(allocator);
     try argv.append(allocator, context.tool_paths.zig);
@@ -572,20 +619,20 @@ fn buildRunPlan(allocator: std.mem.Allocator, context: app_context.RuntimeUxCont
         try argv.append(allocator, "test");
     } else if (std.mem.eql(u8, request.command, "test")) {
         const file = request.file orelse return error.MissingFile;
-        const rel = try checkedRelativePath(allocator, context, file);
+        const abs = try checkedWorkspacePath(allocator, context, file);
         try argv.append(allocator, "test");
-        try argv.append(allocator, rel);
+        try argv.append(allocator, abs);
     } else if (std.mem.eql(u8, request.command, "check")) {
         const file = request.file orelse return error.MissingFile;
-        const rel = try checkedRelativePath(allocator, context, file);
+        const abs = try checkedWorkspacePath(allocator, context, file);
         try argv.append(allocator, "ast-check");
-        try argv.append(allocator, rel);
+        try argv.append(allocator, abs);
     } else if (std.mem.eql(u8, request.command, "fmt-check")) {
         const file = request.file orelse return error.MissingFile;
-        const rel = try checkedRelativePath(allocator, context, file);
+        const abs = try checkedWorkspacePath(allocator, context, file);
         try argv.append(allocator, "fmt");
         try argv.append(allocator, "--check");
-        try argv.append(allocator, rel);
+        try argv.append(allocator, abs);
     } else {
         return error.InvalidArguments;
     }
@@ -594,14 +641,14 @@ fn buildRunPlan(allocator: std.mem.Allocator, context: app_context.RuntimeUxCont
     return .{ .argv = owned_argv, .command_text = try commandString(allocator, owned_argv) };
 }
 
-/// Validates `path` is inside the workspace sandbox, then returns the original
-/// workspace-relative path for use in the zig argv.
-fn checkedRelativePath(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, path: []const u8) RuntimeUxError![]const u8 {
-    // resolve() is the sandbox gate; we discard its absolute path and keep the
-    // relative form because the command runs with cwd set to the workspace root.
+/// Resolves `path` through the workspace sandbox and returns the resolved
+/// absolute path for the zig argv. Passing the absolute path (never the raw
+/// caller string) means a "file" such as `-femit-bin=/x` can never be parsed
+/// by zig as a flag.
+fn checkedWorkspacePath(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, path: []const u8) RuntimeUxError![]const u8 {
     const resolved = try context.workspace_store.resolve(allocator, .{ .path = path, .provenance = "runtime_ux.run_plan" });
     defer resolved.deinit(allocator);
-    return allocator.dupe(u8, path) catch return error.OutOfMemory;
+    return allocator.dupe(u8, resolved.path) catch return error.OutOfMemory;
 }
 
 /// Serializes command error job fields into an allocator-owned JSON value; allocation failures propagate.
@@ -611,6 +658,7 @@ fn commandErrorJobValue(allocator: std.mem.Allocator, context: app_context.Runti
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = tool_name });
+    try obj.put(allocator, "include_events", .{ .bool = include_events });
     try obj.put(allocator, "ok", .{ .bool = false });
     try obj.put(allocator, "job_id", .{ .string = job.id });
     try obj.put(allocator, "status", .{ .string = failed.status.text() });
@@ -836,11 +884,11 @@ const WorkflowDef = struct {
 };
 
 const workflow_defs = [_]WorkflowDef{
-    .{ .name = "zigars_compile_error_workflow", .title = "Compile Error Workflow", .prompt = "Use build or check evidence, index compiler errors, inspect context around the primary diagnostic, then validate the smallest fix with a bounded rerun.", .tools = &.{ "zigars_run_stream", "zig_compile_error_index", "zig_explain_errors", "zigars_failure_fusion", "zigars_job_result" } },
-    .{ .name = "zigars_test_workflow", .title = "Test Workflow", .prompt = "Discover relevant tests, run the narrowest bounded test command, triage failures, and broaden only after local evidence is clean.", .tools = &.{ "zig_test_map", "zig_test_select", "zigars_run_stream", "zig_test_failure_triage", "zigars_job_result" } },
-    .{ .name = "zigars_refactor_workflow", .title = "Refactor Workflow", .prompt = "Map owners, imports, symbols, public API, and changed files before editing; validate with format, check, tests, and patch guard evidence.", .tools = &.{ "zig_file_owner", "zigars_resource_query", "zig_changed_files_plan", "zig_public_api_diff", "zigars_validate_patch" } },
-    .{ .name = "zigars_structure_planning_workflow", .title = "Structure Planning Workflow", .prompt = "Inspect cycles, module surfaces, symbol dossiers, safety sites, test candidates, and insertion-site rankings before broad structural edits; keep all findings architecture-neutral and advisory until validation passes.", .tools = &.{ "zig_import_cycles", "zig_module_surface", "zig_symbol_dossier", "zig_change_risk_audit", "zig_insertion_sites", "zig_test_for_symbol", "zig_safety_site_catalog" } },
-    .{ .name = "zigars_api_change_workflow", .title = "API Change Workflow", .prompt = "Snapshot public declarations, compare impact, inspect references/imports, and produce compatibility evidence before claiming an API change is safe.", .tools = &.{ "zig_public_api", "zig_public_api_diff", "zig_references", "zigars_impact", "zigars_run_stream" } },
+    .{ .name = "zigars_compile_error_workflow", .title = "Compile Error Workflow", .prompt = "Use build or check evidence, index compiler errors, inspect context around the primary diagnostic, then validate the smallest fix with a bounded rerun.", .tools = &.{ "zigars_job_start", "zig_compile_error_index", "zig_explain_errors", "zigars_failure_fusion", "zigars_job_result" } },
+    .{ .name = "zigars_test_workflow", .title = "Test Workflow", .prompt = "Discover relevant tests, run the narrowest bounded test command, triage failures, and broaden only after local evidence is clean.", .tools = &.{ "zig_test_discover", "zig_test_select", "zigars_job_start", "zig_test_failure_triage", "zigars_job_result" } },
+    .{ .name = "zigars_refactor_workflow", .title = "Refactor Workflow", .prompt = "Map owners, imports, symbols, public API, and changed files before editing; validate with format, check, tests, and patch guard evidence.", .tools = &.{ "zig_file_owner", "zigars_resource_query", "zig_changed_files_plan", "zig_api_check", "zigars_validate_patch" } },
+    .{ .name = "zigars_structure_planning_workflow", .title = "Structure Planning Workflow", .prompt = "Inspect cycles, module surfaces, symbol dossiers, safety sites, test candidates, and insertion-site rankings before broad structural edits; keep all findings architecture-neutral and advisory until validation passes.", .tools = &.{ "zig_import_cycles", "zig_module_surface", "zig_symbol_dossier", "zigars_impact", "zig_insertion_sites", "zig_test_select", "zig_safety_site_catalog" } },
+    .{ .name = "zigars_api_change_workflow", .title = "API Change Workflow", .prompt = "Snapshot public declarations, compare impact, inspect references/imports, and produce compatibility evidence before claiming an API change is safe.", .tools = &.{ "zig_decl_summary", "zig_api_check", "zig_references", "zigars_impact", "zigars_job_start" } },
     .{ .name = "zigars_release_workflow", .title = "Release Workflow", .prompt = "Check profile, toolchain, backend conformance, docs drift, release claims, JSON fixtures, smoke fixtures, and final build/test evidence.", .tools = &.{ "zigars_profile_validate", "zig_toolchain_pin_check", "zigars_backend_conformance", "zigars_docs_drift_check", "zigars_release_claim_check" } },
     .{ .name = "zigars_perf_workflow", .title = "Performance Workflow", .prompt = "Plan a reproducible benchmark, run profiling tools with explicit commands, generate flamegraphs, compare captures, and keep profiler availability explicit.", .tools = &.{ "zig_profile_plan", "zig_profile_run", "zig_flamegraph", "zig_flamegraph_diff", "zigars_backend_verify" } },
 };
@@ -909,7 +957,7 @@ fn diagnosticsResourceValue(allocator: std.mem.Allocator, file: []const u8) !std
     try obj.put(allocator, "diagnostics", .{ .array = std.json.Array.init(allocator) });
     try obj.put(allocator, "diagnostic_count", .{ .integer = 0 });
     try obj.put(allocator, "confidence", .{ .string = "low" });
-    try obj.put(allocator, "recommended_cross_check", try stringArrayValue(allocator, &.{ "zig_diagnostics_all", "zig_check", "zigars_run_stream" }));
+    try obj.put(allocator, "recommended_cross_check", try stringArrayValue(allocator, &.{ "zig_diagnostics", "zig_check", "zigars_job_start" }));
     try obj.put(allocator, "note", .{ .string = "dynamic diagnostics resource is read-only and does not execute Zig or require ZLS; use compiler or ZLS tools for authoritative diagnostics" });
     return .{ .object = obj };
 }
@@ -933,7 +981,8 @@ fn astDeclSummaryJson(allocator: std.mem.Allocator, file: []const u8, contents: 
     }
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zig_ast_decl_summary" });
+    try obj.put(allocator, "kind", .{ .string = "zig_decl_summary" });
+    try obj.put(allocator, "engine", .{ .string = "ast" });
     try obj.put(allocator, "file", .{ .string = file });
     try putParseMetadata(allocator, &obj, summary.parse);
     try obj.put(allocator, "declarations", .{ .array = declarations });
@@ -959,7 +1008,8 @@ fn astImportsJson(allocator: std.mem.Allocator, file: []const u8, contents: []co
     }
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zig_ast_imports" });
+    try obj.put(allocator, "kind", .{ .string = "zig_imports" });
+    try obj.put(allocator, "mode", .{ .string = "file" });
     try obj.put(allocator, "file", .{ .string = file });
     try putParseMetadata(allocator, &obj, summary.parse);
     try obj.put(allocator, "imports", .{ .array = imports });
@@ -1071,7 +1121,7 @@ fn errorKind(err: anyerror) []const u8 {
         error.RequestTimeout, error.Timeout => "timeout",
         error.NotFound, error.FileNotFound => "not_found",
         error.AccessDenied, error.PermissionDenied => "permission",
-        error.PathOutsideWorkspace, error.EmptyPath => "workspace_path",
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
         error.InvalidRequest, error.InvalidArguments => "invalid_data",
         else => "execution_failed",
     };
@@ -1162,7 +1212,7 @@ test "runtime UX covers resource variants and non owning catalog text" {
 
     try workspace.expectResolve(.{ .path = "src/main.zig", .provenance = "runtime_ux.run_plan" }, "/repo/src/main.zig");
     try commands.expectRun(.{
-        .argv = &.{ "/bin/zig", "test", "src/main.zig", "--summary", "all" },
+        .argv = &.{ "/bin/zig", "test", "/repo/src/main.zig", "--summary", "all" },
         .cwd = "/repo",
         .timeout_ms = 123,
         .provenance = "zigars_job_start",
@@ -1305,7 +1355,7 @@ test "runtime UX context values clean partial objects on allocation failure" {
             .argv = &.{ "/bin/zig", "build" },
             .cwd = "/repo",
             .timeout_ms = 1000,
-            .provenance = "zigars_run_stream",
+            .provenance = "zigars_job_start",
         }, error.RequestTimeout);
         try workspace.expectRead(.{ .path = "src/main.zig", .max_bytes = max_resource_read, .provenance = "runtime_ux.dynamic_resource" },
             \\const std = @import("std");
@@ -1320,7 +1370,7 @@ test "runtime UX context values clean partial objects on allocation failure" {
         try expectRuntimeWorkspaceMapExists(&workspace);
 
         if (runJobValue(allocator, context, .{ .tool_name = "zigars_job_start", .command = "build", .timeout_ms = 1000, .include_events = true })) |_| {} else |err| try expectRuntimeOom(err);
-        if (runJobValue(allocator, context, .{ .tool_name = "zigars_run_stream", .command = "build", .timeout_ms = 1000, .include_events = true })) |_| {} else |err| try expectRuntimeOom(err);
+        if (runJobValue(allocator, context, .{ .tool_name = "zigars_job_start", .command = "build", .timeout_ms = 1000, .include_events = true })) |_| {} else |err| try expectRuntimeOom(err);
         if (jobStatusValue(allocator, context, "job-1")) |_| {} else |err| try expectRuntimeOom(err);
         if (jobResultValue(allocator, context, .{ .job_id = "job-1", .limit = 1 })) |_| {} else |err| try expectRuntimeOom(err);
         if (jobCancelValue(allocator, context, "job-1", "stop")) |_| {} else |err| try expectRuntimeOom(err);

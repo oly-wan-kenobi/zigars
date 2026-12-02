@@ -1,6 +1,6 @@
 //! Integration fixture covering the MCP adapter contract surface:
 //! argument validation, schema shape, catalog/registry consistency,
-//! discovery tool outputs (zigars_schema, zig_command_plan, zig_tool_plan,
+//! discovery tool outputs (zigars_capabilities, zig_tool_plan,
 //! zigars_toolchain_resolve), structured error fields, and static analysis
 //! helpers used across tool handlers.
 
@@ -10,6 +10,7 @@ const zigars = @import("../../root.zig");
 const analysis = zigars.domain.zig.analysis;
 const catalog = zigars.manifest.tool_catalog_render;
 const command = zigars.infra.process.command;
+const json_helpers = @import("../../adapters/mcp/server/json_helpers.zig");
 const json_result = zigars.adapters.mcp.result;
 const mcp_schema = zigars.adapters.mcp.schema;
 const manifest_metadata = zigars.manifest;
@@ -39,8 +40,7 @@ const compilerInsightsValue = usecase_support.compilerInsightsValue;
 const statusLinePath = usecase_support.statusLinePath;
 const mcp_discovery = zigars.adapters.mcp.discovery;
 const discovery_workflows = zigars.app.usecases.discovery.workflows;
-const zigarsSchema = mcp_discovery.zigarsSchema;
-const zigCommandPlan = mcp_discovery.zigCommandPlan;
+const zigarsCapabilities = mcp_discovery.zigarsCapabilities;
 const zigToolPlan = mcp_discovery.zigToolPlan;
 const zigToolchainResolve = mcp_discovery.zigToolchainResolve;
 const ZigVersionHintStatus = discovery_workflows.ZigVersionHintStatus;
@@ -53,7 +53,7 @@ const zigExplainErrors = tool_test_support.zigExplainErrors;
 const zigCompileErrorIndex = tool_test_support.zigCompileErrorIndex;
 const zigarsFailureFusion = tool_test_support.zigarsFailureFusion;
 const zigTargetMatrixPlan = tool_test_support.zigTargetMatrixPlan;
-const zigPublicApiDiff = tool_test_support.zigPublicApiDiff;
+const zigApiCheckGit = tool_test_support.zigApiCheckGit;
 const xmlEscape = ci_evidence.xmlEscape;
 const ownerVarName = project_values.ownerVarName;
 const buildNameFromCall = project_values.buildNameFromCall;
@@ -70,16 +70,10 @@ const testNameFromLine = project_values.testNameFromLine;
 const publicApiDiffValue = project_values.publicApiDiffValue;
 
 test "schema with required field" {
-    var s = try mcp_schema.buildInputSchema(std.testing.allocator, tooling.schema(&.{.{ "file", "string", true }}));
-    defer if (s.required) |required| std.testing.allocator.free(required);
-    defer if (s.properties) |*properties| {
-        var it = properties.object.iterator();
-        while (it.next()) |entry| {
-            entry.value_ptr.object.deinit(std.testing.allocator);
-        }
-        properties.object.deinit(std.testing.allocator);
-    };
-    try std.testing.expectEqualStrings("object", s.type);
+    const s = try mcp_schema.buildInputSchema(std.testing.allocator, tooling.schema(&.{.{ "file", "string", true }}));
+    defer json_helpers.deinitBorrowedJsonContainers(std.testing.allocator, s);
+    try std.testing.expectEqualStrings("object", s.object.get("type").?.string);
+    try std.testing.expectEqualStrings("file", s.object.get("required").?.array.items[0].string);
 }
 
 test "workspace path error messages distinguish empty and outside paths" {
@@ -101,7 +95,7 @@ test "capabilities index exposes formatting discovery keywords" {
 
     try std.testing.expect(std.mem.indexOf(u8, body, "\"zig_format\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, body, "\"zig_format_check\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, body, "\"zigars_schema\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, body, "\"zigars_capabilities\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, body, "\"zigars_doctor\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, body, "\"fmt\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, body, "\"formatter\"") != null);
@@ -168,12 +162,15 @@ test "registry catalog arguments can be derived from tool registry" {
     try std.testing.expect(validate_patch.get("risk").?.object.get("writes_artifacts").?.bool);
 }
 
-test "zigars_schema exposes registry-derived risk metadata" {
+test "zigars_capabilities arguments view exposes registry-derived risk metadata" {
     const allocator = std.testing.allocator;
     var app = try testAppForCommandPlanning(allocator);
     defer app.workspace.deinit();
     var runtime_ports = zigars.bootstrap.runtime_ports.RuntimePorts.init(&app, .{});
-    const result = try zigarsSchema(allocator, runtime_ports.context(), null);
+    var view_args = std.json.ObjectMap.empty;
+    defer view_args.deinit(allocator);
+    try view_args.put(allocator, "view", .{ .string = "arguments" });
+    const result = try zigarsCapabilities(allocator, runtime_ports.context(), .{ .object = view_args });
     const body = result.content[0].text.text;
     defer json_result.deinitToolResult(allocator, result);
 
@@ -184,7 +181,7 @@ test "zigars_schema exposes registry-derived risk metadata" {
     try std.testing.expect(validate_patch.get("risk").?.object.get("executes_project_code").?.bool);
 }
 
-test "zig_command_plan exposes registry risk metadata" {
+test "zig_tool_plan exposes registry risk metadata for command-backed tools" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
@@ -193,7 +190,7 @@ test "zig_command_plan exposes registry risk metadata" {
 
     var args = std.json.ObjectMap.empty;
     try args.put(allocator, "tool", .{ .string = "zig_test" });
-    const result = try zigCommandPlan(allocator, runtime_ports.context(), .{ .object = args });
+    const result = try zigToolPlan(allocator, runtime_ports.context(), .{ .object = args });
     const body = result.content[0].text.text;
     const parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{});
     const root = parsed.value.object;
@@ -210,7 +207,7 @@ test "zig_command_plan exposes registry risk metadata" {
     try std.testing.expect(!root.get("writes_source").?.bool);
 }
 
-test "zig_command_plan reports known non-command tools without invalid argument errors" {
+test "zig_tool_plan marks known non-command tools as having no exact argv" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
@@ -219,18 +216,18 @@ test "zig_command_plan reports known non-command tools without invalid argument 
 
     var args = std.json.ObjectMap.empty;
     try args.put(allocator, "tool", .{ .string = "zig_hover" });
-    const result = try zigCommandPlan(allocator, runtime_ports.context(), .{ .object = args });
+    const result = try zigToolPlan(allocator, runtime_ports.context(), .{ .object = args });
+    try std.testing.expect(!result.is_error);
     const body = result.content[0].text.text;
     const parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{});
     const root = parsed.value.object;
 
+    // The retired zig_command_plan answered "unsupported" here; zig_tool_plan
+    // carries the same signal as command_backed=false and argv_exact=false.
     try std.testing.expectEqualStrings("zig_hover", root.get("tool").?.string);
-    try std.testing.expect(!root.get("supported").?.bool);
-    try std.testing.expectEqualStrings("zls_request", root.get("plan_kind").?.string);
-    try std.testing.expectEqualStrings("zig_tool_plan", root.get("use").?.string);
-    const supported_tools = root.get("supported_tools").?.array;
-    try std.testing.expect(jsonArrayContainsString(supported_tools, "zig_build"));
-    try std.testing.expect(jsonArrayContainsString(supported_tools, "zig_format_check"));
+    try std.testing.expect(!root.get("command_backed").?.bool);
+    try std.testing.expect(!root.get("argv_exact").?.bool);
+    try std.testing.expect(root.get("argv") == null);
 }
 
 test "zig_tool_plan exposes broad planning support for ZLS tools" {
@@ -254,6 +251,33 @@ test "zig_tool_plan exposes broad planning support for ZLS tools" {
     try std.testing.expectEqualStrings("zls", root.get("backend").?.string);
     try std.testing.expectEqualStrings("textDocument/hover", root.get("method").?.string);
     try std.testing.expect(root.get("requires_document_sync").?.bool);
+    // The plan reports the derived MCP annotations tools/list advertises, not
+    // the raw manifest read_only field.
+    try std.testing.expect(root.get("read_only") == null);
+    const annotations = root.get("annotations").?.object;
+    try std.testing.expect(annotations.get("readOnlyHint").?.bool);
+    try std.testing.expect(!annotations.get("destructiveHint").?.bool);
+    try std.testing.expect(annotations.get("idempotentHint").?.bool);
+    try std.testing.expect(!annotations.get("openWorldHint").?.bool);
+    try std.testing.expect(!root.get("risk").?.object.get("open_world").?.bool);
+}
+
+test "zig_tool_plan annotations mark session-state tools as non-destructive" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var app = try testAppForCommandPlanning(allocator);
+    var runtime_ports = zigars.bootstrap.runtime_ports.RuntimePorts.init(&app, .{ .workspace_read_resolution = .input });
+
+    var args = std.json.ObjectMap.empty;
+    try args.put(allocator, "tool", .{ .string = "zigars_resource_subscribe" });
+    const result = try zigToolPlan(allocator, runtime_ports.context(), .{ .object = args });
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, result.content[0].text.text, .{});
+    const annotations = parsed.value.object.get("annotations").?.object;
+    try std.testing.expect(!annotations.get("readOnlyHint").?.bool);
+    try std.testing.expect(!annotations.get("destructiveHint").?.bool);
+    try std.testing.expect(!annotations.get("idempotentHint").?.bool);
+    try std.testing.expect(parsed.value.object.get("risk").?.object.get("mutates_session_state").?.bool);
 }
 
 /// Checks whether a JSON array contains the requested string value.
@@ -531,7 +555,8 @@ test "public api diff value detects breaking removal and additions" {
         \\
     );
     const obj = value.object;
-    try std.testing.expectEqualStrings("zig_public_api_diff", obj.get("kind").?.string);
+    try std.testing.expectEqualStrings("zig_api_check", obj.get("kind").?.string);
+    try std.testing.expectEqualStrings("git", obj.get("mode").?.string);
     try std.testing.expect(obj.get("breaking_change_risk").?.bool);
     try std.testing.expectEqual(@as(usize, 1), obj.get("removed").?.array.items.len);
     try std.testing.expectEqual(@as(usize, 1), obj.get("added").?.array.items.len);
@@ -543,13 +568,14 @@ test "parser-backed static analysis result releases temporary JSON tree" {
     defer summary.deinit(allocator);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    const value = try mcp_static_source_summary.astDeclSummaryValue(arena.allocator(), "fixture.zig", summary);
+    const value = try mcp_static_source_summary.astDeclSummaryValue(arena.allocator(), "fixture.zig", summary, false);
     const result = try zigars.adapters.mcp.result.structured(allocator, value);
     defer json_result.deinitToolResult(allocator, result);
 
     const structured = result.structuredContent.?.object;
     try std.testing.expectEqualStrings("parser_backed", structured.get("capability_tier").?.string);
-    try std.testing.expectEqualStrings("zig_ast_decl_summary", structured.get("kind").?.string);
+    try std.testing.expectEqualStrings("zig_decl_summary", structured.get("kind").?.string);
+    try std.testing.expectEqualStrings("ast", structured.get("engine").?.string);
 }
 
 test "static core handler releases temporary JSON tree" {
@@ -578,11 +604,13 @@ test "static tests handler releases temporary JSON tree" {
     try args.put(allocator, "before", .{ .string = "pub fn oldName() void {}\n" });
     try args.put(allocator, "after", .{ .string = "pub fn newName() void {}\n" });
 
-    const result = try zigPublicApiDiff(&app, allocator, .{ .object = args });
+    const result = try zigApiCheckGit(&app, allocator, .{ .object = args });
     defer json_result.deinitToolResult(allocator, result);
 
     const structured = result.structuredContent.?.object;
-    try std.testing.expectEqualStrings("zig_public_api_diff", structured.get("kind").?.string);
+    try std.testing.expectEqualStrings("zig_api_check", structured.get("kind").?.string);
+    try std.testing.expectEqualStrings("git", structured.get("mode").?.string);
+    try std.testing.expectEqualStrings("heuristic_public_api_diff", structured.get("analysis_kind").?.string);
     try std.testing.expect(structured.get("breaking_change_risk").?.bool);
 }
 

@@ -177,8 +177,8 @@ const deep_priority = [_][]const u8{ "machine_fields", "expanded_evidence", "dia
 /// Parses an output mode or returns a typed invalid-argument error.
 pub fn parseOutputMode(raw: []const u8) errors.Result(OutputMode) {
     // Normalize input here so downstream paths can rely on validated shape.
-    inline for (std.meta.fields(OutputMode)) |field| {
-        if (std.mem.eql(u8, raw, field.name)) return .{ .ok = @field(OutputMode, field.name) };
+    inline for (comptime std.meta.fieldNames(OutputMode)) |field_name| {
+        if (std.mem.eql(u8, raw, field_name)) return .{ .ok = @field(OutputMode, field_name) };
     }
     return .{ .err = errors.invalidArgument(
         "mode",

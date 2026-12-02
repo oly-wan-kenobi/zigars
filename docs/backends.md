@@ -10,20 +10,44 @@ not a generic MCP failure.
 
 ## Compatibility Rules
 
-- Use a Zig toolchain that matches this repository's supported Zig version. The
-  build and CI gates currently use Zig `0.16.0`.
-- Keep ZLS on the same Zig release line as `zig`. A mismatched ZLS can start but
-  fail later on syntax, builtin, or standard-library changes.
+- zigars builds with Zig `0.17.1` (build.zig.zon declares
+  `minimum_zig_version = "0.17.0"`), and the build and CI gates use it. At
+  runtime it drives projects on Zig `0.16.x` and `0.17.x`; see
+  [Zig and ZLS release lines](#zig-and-zls-release-lines).
+- Keep ZLS on the same Zig release line as the project `zig`. A mismatched ZLS
+  can start but fail later on syntax, builtin, or standard-library changes.
 - Treat ZLint, zwanzig, zflame, diff-folded, Samply, Tracy, LLDB, heaptrack,
   Valgrind, AFL++, LLVM binary tools, QEMU, flash tools, and platform profilers
   as workspace-local tooling dependencies. Pin them in the project's package
   manager, dev shell, or CI image when reproducibility matters.
 - Put backends on `PATH` or pass absolute paths with zigars' `--*-path` options.
-  For Samply and Tracy capture calls, pass `samply_path` or
-  `tracy_capture_path` in the tool arguments when the executable is not on
-  `PATH`. Runtime diagnostic calls use per-call paths such as `lldb_path`,
-  `heaptrack_path`, `valgrind_path`, `afl_path`, `objdump_path`,
-  `dwarfdump_path`, `symbolizer_path`, `qemu_path`, and `flash_tool`.
+  Per-call backends (Samply, Tracy, LLDB, heaptrack, Valgrind, AFL++, LLVM
+  binary tools, QEMU, flash tools, ZVM) are configured with
+  `--backend-path <name>=<path>`; their per-call arguments (`samply_path`,
+  `tracy_capture_path`, `lldb_path`, `heaptrack_path`, `valgrind_path`,
+  `afl_path`, `objdump_path`, `dwarfdump_path`, `symbolizer_path`,
+  `qemu_path`, `zvm_path`, and `flash_tool`) can only repeat the configured
+  choice. See [Per-call backends](#per-call-backends).
+
+## Zig And ZLS Release Lines
+
+ZLS tracks Zig by major.minor release: ZLS `0.17.x` pairs with Zig `0.17.x`
+and ZLS `0.16.x` with Zig `0.16.x` (ZLS `0.17.0` refuses Zig older than
+`0.17.0`). zigars is built with Zig `0.17.1`, but the Zig it drives is whatever
+`--zig-path` names, so one zigars binary serves both release lines:
+
+| Project Zig | ZLS | Validated in zigars CI |
+|---|---|---|
+| `0.17.x` | `0.17.x` | Zig `0.17.1` with ZLS `0.17.0` (`current` lane) |
+| `0.16.x` | `0.16.x` | Zig `0.16.0` with ZLS `0.16.1` (`support-window` lane) |
+
+zigars sends an absolute `--zig-path` to ZLS as `initializationOptions`
+`zig_exe_path`, so ZLS resolves the standard library and build runner with the
+project toolchain instead of the first `zig` on its `PATH`. A bare `zig` is left
+to ZLS's own `PATH` lookup. `zig_zls_match_check` reports `status`, the expected
+ZLS line, and the validated ZLS release for the configured Zig under `pairing`;
+`zig_toolchain_resolve` adds an issue and `zls_pairing_status: "mismatch"` when
+the active ZLS is on another release line.
 
 ## Version Pinning And Optional CI
 
@@ -49,31 +73,47 @@ There are two supported ways to provide optional backend paths:
   in this repository to provision the optional release-validation backends under
   `.zigars-cache/real-backends/bin`. The pins live in
   `tools/release/real_backend_pins.json` and are intended for citable zigars release
-  evidence, not for normal CI.
+  evidence; the default `CI` workflow does not use them, while the `ZLS
+  Conformance` workflow uses the pinned ZLS releases on every push and pull
+  request.
 
-The repo-pinned setup currently provisions zwanzig `v0.11.0` from release
-assets and builds zflame plus diff-folded from zflame `v0.0.2` commit
+The repo-pinned setup downloads ZLS `0.17.0` (tag `0.17.0`, commit
+`542462c4ddf045493fa9ca028ee6bc3f38b2754a`) and ZLS `0.16.1` (tag `0.16.1`,
+commit `5c1823267369bb358bdad8c5b9a3249e131ab494`) GitHub release assets and
+verifies each archive's SHA-256 before installing `bin/zls-0.17.0`,
+`bin/zls-0.16.1`, and `bin/zls` (a copy of ZLS `0.17.0`). It also provisions
+zwanzig `v0.11.0` from release assets and builds zflame plus diff-folded from
+zflame `v0.0.2` commit
 `4bb890d891390519bf3eec0ce1d08b8175a175ab`. The zflame source build applies
 `tools/release/backend-patches/zflame-pin-zbench-archive.patch`, which replaces a
 moving zBench `main` archive URL with the `v0.13.0` tag archive that matches
 the upstream-declared Zig package hash. The setup script verifies the zflame
 commit and patch checksum before building, and fails if the patch no longer
-applies. The Bash setup path currently supports macOS arm64 and Linux x86_64;
-the manifest records other upstream assets when they exist.
+applies. The Bash setup path supports Linux x86_64/arm64 and macOS x86_64/arm64
+for ZLS and macOS arm64 plus Linux x86_64 for zwanzig and the zflame suite; the
+manifest records other upstream assets when they exist.
 
-Run the pinned optional backend setup with Zig `0.16.0` available:
+The zflame source build needs Zig `0.16.0`: the pinned zflame sources have not
+moved to Zig 0.17, so point `ZIGARS_BACKEND_ZIG_PATH` at a Zig `0.16.0` binary
+when `zig` on `PATH` is the Zig `0.17.1` toolchain zigars builds with (the
+script falls back to `ZIGARS_ZIG_PATH`, then `zig`). `--zls-only` provisions
+just the two pinned ZLS releases and needs no Zig:
 
 ```sh
-bash .github/scripts/setup-real-backends.sh
+ZIGARS_BACKEND_ZIG_PATH=/path/to/zig-0.16.0/zig bash .github/scripts/setup-real-backends.sh
 . .zigars-cache/real-backends/env.sh
+
+bash .github/scripts/setup-real-backends.sh --zls-only
 ```
 
 The script writes `env.sh`, `checksums.sha256`, and a copy of
 `real_backend_pins.json` under `.zigars-cache/real-backends/`. `env.sh` exports
-`ZIGARS_ZWANZIG_PATH`, `ZIGARS_ZFLAME_PATH`, and `ZIGARS_DIFF_FOLDED_PATH` for the
-manual release-readiness flow. Zig, ZLS, and ZLint remain explicit toolchain
-inputs: set `ZIGARS_ZIG_PATH`, `ZIGARS_ZLS_PATH`, and `ZIGARS_ZLINT_PATH` to the
-binaries being validated when the release intends to claim them. Normal CI must
+`ZIGARS_ZLS_PATH` (ZLS `0.17.0`) and `ZIGARS_ZLS_SUPPORT_WINDOW_PATH` (ZLS
+`0.16.1`), plus `ZIGARS_ZWANZIG_PATH`, `ZIGARS_ZFLAME_PATH`, and
+`ZIGARS_DIFF_FOLDED_PATH` without `--zls-only`, for the manual
+release-readiness flow. Zig and ZLint remain explicit toolchain inputs: set
+`ZIGARS_ZIG_PATH` and `ZIGARS_ZLINT_PATH` to the binaries being validated when
+the release intends to claim them. Normal CI must
 remain optional-backend-free unless a workflow intentionally opts into this
 setup.
 
@@ -100,7 +140,7 @@ bash .github/scripts/backend-conformance.sh
 The script builds `zig-out/bin/zigars` when needed, starts zigars over stdio with
 real ZLS, ZLint, zwanzig, zflame, and diff-folded paths, runs `zigars_doctor`
 with backend probes, exercises `zig_document_symbols`, `zig_zlint_rules`,
-`zig_zlint_fix` preview, `zig_lint_rules`, `zig_flamegraph`, and
+`zig_zlint_fix` preview, `zig_zwanzig_rules`, `zig_flamegraph`, and
 `zig_flamegraph_diff`, and verifies the generated SVG artifacts. Configure
 non-default paths with `ZIGARS_ZLS_PATH`,
 `ZIGARS_ZLINT_PATH`, `ZIGARS_ZWANZIG_PATH`, `ZIGARS_ZFLAME_PATH`, and
@@ -110,10 +150,29 @@ non-default paths with `ZIGARS_ZLS_PATH`,
 the `zigars-backend-conformance` artifact. Set `ZIGARS_CONFORMANCE_REPORT_DIR` to
 choose a different output directory.
 
-Run the manual `ZLS Conformance` workflow when only the ZLS-backed tool surface
-needs a fresh release artifact. It starts zigars with a real ZLS binary and
-exercises document open, document symbols, hover, diagnostics, formatting,
-rename preview, and workspace symbols against a disposable Zig workspace.
+The `ZLS Conformance` workflow runs on every push to `main`, every pull
+request, and manual dispatch, and is the artifact to cite when only the
+ZLS-backed tool surface needs fresh release evidence. It provisions the pinned
+ZLS releases with `setup-real-backends.sh --zls-only`, builds zigars with Zig
+`0.17.1`, and runs two lanes: `current` (project Zig `0.17.1`, ZLS `0.17.0`)
+and `support-window` (project Zig `0.16.0` through `ZIGARS_ZIG_PATH`, ZLS
+`0.16.1`). Each lane starts zigars with the real ZLS binary and exercises
+document open, document symbols, hover, diagnostics, formatting, rename
+preview, workspace symbols, and `zig_zls_match_check` against a disposable Zig
+workspace. The script refuses a ZLS that is not on the project Zig's release
+line (override with `ZIGARS_ALLOW_UNPAIRED_ZLS=1`), checks
+`ZIGARS_EXPECTED_ZIG_VERSION` and `ZIGARS_EXPECTED_ZLS_VERSION` when set, and
+records the lane, versions, and the `zig` that built zigars under `toolchain`
+in `report.json`. Run one lane locally with:
+
+```sh
+bash .github/scripts/setup-real-backends.sh --zls-only
+ZIGARS_ZLS_PATH=.zigars-cache/real-backends/bin/zls-0.17.0 \
+  bash .github/scripts/real-zls-conformance.sh
+ZIGARS_ZIG_PATH=/path/to/zig-0.16.0/zig \
+ZIGARS_ZLS_PATH=.zigars-cache/real-backends/bin/zls-0.16.1 \
+  bash .github/scripts/real-zls-conformance.sh
+```
 
 ## Packaged Setup Catalog
 
@@ -122,7 +181,8 @@ zigars ships a structured backend setup catalog in the server binary. Call
 returns every backend's path flag, default command, current configured path,
 probe argv, compatibility rule, related zigars tools, and install strategy.
 
-The same catalog is embedded in `zigars_schema` under `backend_setup`, so release
+The same catalog is embedded in `zigars_capabilities` (`view: "full"`) under
+`backend_setup`, so release
 archives include a machine-readable setup contract instead of only prose setup
 notes. Use it to generate project docs, dev-shell checks, or CI bootstrap output
 without scraping this document.
@@ -130,9 +190,9 @@ without scraping this document.
 `zigars_backend_install_plan` is the setup-oriented companion to the catalog. It
 returns backend-specific commands, compatibility notes, and verify steps for a
 selected backend and package manager, but it never installs packages or mutates
-the developer environment. `zigars_backend_guidance` reports unresolved backend
-policy questions such as which optional tools should be release-claimed and how
-they will be pinned.
+the developer environment. `zigars_setup_guidance` with `topic: "backend"`
+reports unresolved backend policy questions such as which optional tools should
+be release-claimed and how they will be pinned.
 
 `zigars_dev_env_generate` can preview or write pinned setup artifacts for mise,
 asdf, Nix, devcontainer, and GitHub Actions. Generated files are workspace
@@ -163,6 +223,52 @@ exec /path/to/repo/.tools/zwanzig "$@"
 ```
 
 Then pass that wrapper with `--zwanzig-path`.
+
+### Per-call backends
+
+Tools that run other optional executables (ZVM, Samply, Tracy, LLDB, heaptrack,
+Valgrind, AFL++, the LLVM binary tools, QEMU, and flash tools) take their
+executable from server configuration only. Configure one with the repeatable
+`--backend-path <name>=<path>` flag:
+
+```sh
+zigars \
+  --workspace /path/to/project \
+  --backend-path zvm=/opt/zvm/bin/zvm \
+  --backend-path lldb=/opt/llvm/bin/lldb \
+  --backend-path qemu-aarch64=/opt/qemu/bin/qemu-aarch64 \
+  --extra-zig-path /opt/zig-0.17/zig
+```
+
+| Name | Used by | Per-call argument |
+| --- | --- | --- |
+| `zvm` | `zigars_zvm_probe` (and the default in the ZVM plan tools) | `zvm_path` |
+| `samply` | `zig_samply_record` | `samply_path` |
+| `tracy-capture` | `zig_tracy_probe`, `zig_tracy_capture` | `tracy_capture_path` |
+| `lldb` | `zig_debug_plan`, `zig_lldb_backtrace`, `zig_core_inspect` | `lldb_path` |
+| `heaptrack` | `zig_heaptrack_run` | `heaptrack_path` |
+| `valgrind` | `zig_valgrind_memcheck`, `zig_callgrind_report` | `valgrind_path` |
+| `afl-fuzz` | `zig_afl_run` | `afl_path` |
+| `llvm-objdump` | `zig_objdump_summary` | `objdump_path` |
+| `llvm-dwarfdump` | `zig_dwarfdump_check` | `dwarfdump_path` |
+| `llvm-symbolizer` | `zig_symbolize` | `symbolizer_path` |
+| `qemu-aarch64`, `qemu-arm`, `qemu-riscv64`, `qemu-riscv32`, `qemu-x86_64`, `qemu-system` | `zig_qemu_test` (picked from `target`) | `qemu_path` |
+| `probe-rs`, `openocd`, `pyocd`, `picotool` | `zig_flash_plan` | `flash_tool` |
+
+A backend without a `--backend-path` entry runs under its name, resolved through
+the `PATH` zigars started with. The per-call arguments remain for compatibility,
+but a value is accepted only when it equals the configured path; any other value
+returns an `argument_error` that names the configured path and the
+`--backend-path` flag to change it, and nothing runs. `flash_tool` selects one of
+the four flash backends by name (or by its configured path). The ZVM install and
+switch plans run nothing, so their `zvm_path` only changes the returned plan text.
+
+`zig_matrix_check` runs only the toolchains configured at startup: `--zig-path`
+plus every repeatable `--extra-zig-path`. Its `zig_paths` argument selects a
+subset of those; other paths are refused.
+
+Unknown `--backend-path` names and values that are not `<name>=<path>` stop the
+server at startup.
 
 ## Verification
 
@@ -224,8 +330,12 @@ Common setup paths:
 
 - Homebrew: `brew install zls` installs a `zls` binary and tracks the Zig
   dependency for the formula.
-- mise: install Zig and ZLS separately, for example `mise use -g zig@0.16.0`
-  and `mise use -g zls@0.16.0` when both are available in the mise registry.
+- mise: install Zig and ZLS separately, for example `mise use -g zig@0.17.1`
+  and `mise use -g zls@0.17.0` (or `zig@0.16.0` with `zls@0.16.1` for a Zig
+  0.16 project) when both are available in the mise registry.
+- Pinned release assets: `bash .github/scripts/setup-real-backends.sh
+  --zls-only` downloads the checksum-verified ZLS `0.17.0` and `0.16.1`
+  releases that zigars CI uses.
 - Source or release archive: follow the ZLS repository's release/build
   instructions, then point zigars at the resulting `zls` executable.
 
@@ -261,8 +371,8 @@ version/configuration mismatch rather than a missing executable.
 
 ## ZLint
 
-ZLint-compatible executables power `zig_zlint`, `zig_zlint_sarif`,
-`zig_zlint_rules`, `zig_zlint_fix`, and the ZLint-confirmed evidence path used
+ZLint-compatible executables power `zig_zlint`, `zig_zlint_rules`,
+`zig_zlint_fix`, and the ZLint-confirmed evidence path used
 by `zig_semantic_refs` and `zig_semantic_callers`. Configure the executable with
 `--zlint-path`. The diagnostics tools run this command shape:
 
@@ -273,7 +383,8 @@ zlint --format json [--config <path>] [--rules <rules>] <path> [extra args]
 `zig_zlint` accepts backend JSON shaped as a `findings`, `diagnostics`, or
 `results` array and normalizes each entry into rule, severity, message,
 workspace path, line, column, comparison key, and fingerprint fields.
-`zig_zlint_sarif` converts the normalized findings to SARIF 2.1.0.
+With `format: "sarif"`, `zig_zlint` converts the normalized findings to SARIF
+2.1.0.
 `zig_semantic_refs` and `zig_semantic_callers` use this command shape for
 backend-confirmed symbol references when available:
 
@@ -306,8 +417,8 @@ compare normalized ZLint findings with normalized zwanzig findings, and use
 
 ## zwanzig
 
-[zwanzig](https://github.com/forketyfork/zwanzig) powers `zig_lint`,
-`zig_lint_sarif`, `zig_lint_rules`, and `zig_analysis_graphs`. Inputs and graph
+[zwanzig](https://github.com/forketyfork/zwanzig) powers `zig_zwanzig`,
+`zig_zwanzig_rules`, and `zig_analysis_graphs`. Inputs and graph
 outputs are resolved under the workspace.
 
 Source setup:
@@ -329,15 +440,19 @@ Project-local configuration:
 zigars --workspace /path/to/project --zwanzig-path /path/to/zwanzig/zig-out/bin/zwanzig
 ```
 
-Use `zig_lint_rules` after configuring the path. It runs the backend help output
-through zigars and is the fastest end-to-end check. For SARIF, call
-`zig_lint_sarif` and upload the returned SARIF in CI if your platform supports
-SARIF ingestion.
+Use `zig_zwanzig_rules` after configuring the path. It runs the backend help
+output through zigars and is the fastest end-to-end check. For SARIF, call
+`zig_zwanzig` with `format: "sarif"` and upload the returned SARIF in CI if your
+platform supports SARIF ingestion. The `zig_lint_*` tools (`zig_lint_compare`,
+`zig_lint_gate`, `zig_lint_baseline`, and the rest) are backend-agnostic: they
+consume normalized findings from either `zig_zlint` or `zig_zwanzig`.
 
 `zig_analysis_graphs` is mode-based. Use one of `cfg`, `exploded_graph`,
 `annotated_cfg`, or `path_trace`; zigars maps that to zwanzig's corresponding
 `--dump-*` flag, creates the requested workspace-local output directory, and
-verifies that the backend wrote DOT files there. Raw graph flags are not part of
+verifies that the backend wrote DOT files there. The directory must be under
+`.zigars-cache/` or `zig-out/` (for example `.zigars-cache/graphs`) unless the
+call passes `apply=true`. Raw graph flags are not part of
 the public zigars schema.
 
 The current graph mapping is:
@@ -352,7 +467,9 @@ The current graph mapping is:
 zflame powers `zig_flamegraph`. diff-folded powers the first stage of
 `zig_flamegraph_diff`. zigars treats capture and rendering separately:
 
-1. Build the target with symbols, usually `zig build -Doptimize=ReleaseFast`.
+1. Build the target with symbols, usually `zig build -Doptimize=ReleaseFast`
+   (Zig 0.17 also spells it `-Doptimize=fast`; Zig 0.16 accepts only
+   `ReleaseFast`).
 2. Call `zig_profile_plan` for structured capture guidance. It lists external
    plans for Linux `perf`, macOS `sample`, macOS `xctrace`, DTrace, VTune, and
    already-folded recursive inputs. The plan names the external command,
@@ -365,7 +482,9 @@ zflame powers `zig_flamegraph`. diff-folded powers the first stage of
    splits the command into argv without a shell and runs it with the workspace as
    cwd; that command can execute project code and create normal build/profile
    artifacts.
-5. Render the captured data with `zig_flamegraph`.
+5. Render the captured data with `zig_flamegraph`, for example to
+   `.zigars-cache/profile/flame.svg`. An SVG outside `.zigars-cache/` or
+   `zig-out/` needs `apply=true`; source files are never overwritten.
 6. For before/after comparisons, pass two folded stack files to
    `zig_flamegraph_diff`; it writes an intermediate folded diff under
    `.zigars-cache/profile/` by default, or an explicit workspace-local
@@ -417,7 +536,8 @@ viewer applications.
 samply record -o <workspace-output> -- <command argv>
 ```
 
-Use `samply_path` when the executable is not named `samply`. Missing binaries,
+Configure `--backend-path samply=<path>` when the executable is not on `PATH`
+as `samply`; `samply_path` must equal that configured path. Missing binaries,
 failed probes, unsupported platforms, and profiler command failures are
 structured results with the attempted argv and resolution. `zig_samply_summary`
 parses supplied profile JSON without running Samply. `zig_samply_import` writes
@@ -432,7 +552,8 @@ command shape and runs it only with `apply=true`:
 tracy-capture -o <workspace-output> -a <address> -p <port> -s <seconds>
 ```
 
-Use `tracy_capture_path` when the executable is not named `tracy-capture`.
+Configure `--backend-path tracy-capture=<path>` when the executable is not on
+`PATH` as `tracy-capture`; `tracy_capture_path` must equal that configured path.
 `zig_tracy_plan` and `zig_tracy_hints` are source-scan/advisory tools; they do
 not modify source or prove instrumentation coverage. `zig_tracy_artifacts`
 registers existing trace files as workspace artifacts only when applied.
@@ -442,12 +563,20 @@ registers existing trace files as workspace artifacts only when applied.
 - `PermissionDenied`: run the backend directly, then verify executable bits and
   wrapper shebangs.
 - `FileNotFound`: compare `zigars_workspace_info` backend paths with
-  `command -v <tool>`.
+  `command -v <tool>`. For per-call backends, configure the path with
+  `--backend-path <name>=<path>`.
+- `argument_error` on a `*_path` argument: the value differs from the
+  server-configured executable. Omit the argument or restart zigars with
+  `--backend-path <name>=<path>`.
 - `RequestTimeout`: raise `--zls-timeout-ms` for ZLS operations or per-call
   `timeout_ms` for command-backed tools.
 - Backend starts by hand but fails through zigars: check whether your interactive
   shell sets PATH or version-manager environment that the MCP client process does
-  not inherit. Use absolute backend paths or wrapper scripts.
+  not inherit. Use absolute backend paths or wrapper scripts. zigars also passes
+  only an allowlisted environment to spawned commands (see
+  [security-model.md](security-model.md)); start zigars with `--inherit-env` if a
+  backend needs other variables, such as a version manager's own settings or
+  `HTTPS_PROXY`.
 - Backend output is empty or malformed: run `zigars_doctor` with
   `probe_backends=true`, then run the backend command by hand with the same input
   file and compare stdout/stderr.

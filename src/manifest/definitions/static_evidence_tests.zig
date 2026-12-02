@@ -4,7 +4,6 @@ const std = @import("std");
 const subject = @import("static_evidence.zig");
 const zig_semantic_index_build = subject.zig_semantic_index_build;
 const zig_semantic_index_status = subject.zig_semantic_index_status;
-const zig_semantic_index_refresh = subject.zig_semantic_index_refresh;
 const zig_semantic_query = subject.zig_semantic_query;
 const zig_semantic_refs = subject.zig_semantic_refs;
 const zig_semantic_decl = subject.zig_semantic_decl;
@@ -13,7 +12,6 @@ const zig_static_fusion = subject.zig_static_fusion;
 const zig_code_index_export = subject.zig_code_index_export;
 const zig_scip_export = subject.zig_scip_export;
 const zig_zlint = subject.zig_zlint;
-const zig_zlint_sarif = subject.zig_zlint_sarif;
 const zig_zlint_rules = subject.zig_zlint_rules;
 const zig_zlint_fix = subject.zig_zlint_fix;
 const zig_lint_compare = subject.zig_lint_compare;
@@ -26,4 +24,12 @@ const zig_lint_trend = subject.zig_lint_trend;
 
 test "static evidence definitions expose semantic index metadata" {
     try @import("std").testing.expect(zig_semantic_index_build.description.len > 0);
+}
+
+test "zig_zlint selects json or sarif output with format" {
+    const hint = zig_zlint.input_schema.field_hints[0];
+    try std.testing.expectEqualStrings("format", hint.field_name);
+    try std.testing.expectEqualStrings("json", hint.hint.default_string.?);
+    try std.testing.expectEqual(@as(usize, 2), hint.hint.enum_values.len);
+    try std.testing.expect(zig_zlint.risk.executes_backend);
 }

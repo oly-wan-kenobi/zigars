@@ -7,7 +7,6 @@ const zigars_artifact_index = subject.zigars_artifact_index;
 const zigars_artifact_read = subject.zigars_artifact_read;
 const zigars_session_view = subject.zigars_session_view;
 const zigars_artifact_prune = subject.zigars_artifact_prune;
-const zigars_metrics_v2 = subject.zigars_metrics_v2;
 const zigars_backend_health_history = subject.zigars_backend_health_history;
 const zigars_zls_timeline = subject.zigars_zls_timeline;
 const zigars_tool_latency = subject.zigars_tool_latency;

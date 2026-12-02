@@ -1,23 +1,26 @@
 //! Project-intelligence MCP adapters for context packs, validation
 //! planning/run, build/test event history, project memory, and capability
 //! guidance. Handlers project arguments onto validation/project-intelligence
-//! use cases and shape owned results or structured errors. Client sampling
-//! (failure-fusion summaries) is always optional: when it is unrequested or
-//! unavailable the deterministic evidence is returned and the result records
-//! why no sampled summary was produced.
+//! use cases and shape owned results or structured errors. Every result is
+//! deterministic evidence: zigars never asks the client to sample a summary
+//! (MCP sampling is deprecated in 2026-07-28).
 const std = @import("std");
+const result_limits = @import("../../../domain/result_limits.zig");
+const command_timeouts = @import("../../../domain/command_timeouts.zig");
 const mcp = @import("mcp");
 
 const app_context = @import("../../../app/context.zig");
 const manifest = @import("../../../manifest/mod.zig");
 const ports = @import("../../../app/ports.zig");
 const project_intelligence = @import("../../../app/usecases/validation/project_intelligence.zig");
+const runtime_ux = @import("../../../app/usecases/runtime_ux/workflows.zig");
+const toolchain_awareness = @import("../../../app/usecases/static_analysis/toolchain_awareness.zig");
 const workflows = @import("../../../app/usecases/validation/workflows.zig");
 const mcp_errors = @import("../errors.zig");
 const mcp_result = @import("../result.zig");
+const static_analysis_tools = @import("static_analysis.zig");
 
 const pi = project_intelligence;
-const sampling_failure_fusion_reason = "MCP sampling was not requested or was unavailable; compiler, test, and command evidence summaries are returned directly.";
 
 /// Handles MCP `zigars_context_pack` requests by delegating to app logic and shaping owned results/errors.
 pub fn zigarsContextPack(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
@@ -28,14 +31,32 @@ pub fn zigarsContextPack(allocator: std.mem.Allocator, context: app_context.Proj
 }
 
 /// Handles MCP `zigars_next_action` requests by delegating to app logic and shaping owned results/errors.
+/// mode=route (default) routes goal keywords to the next tool steps,
+/// mode=match ranks manifest tools for the goal, and mode=sequence returns an
+/// ordered tool sequence with a stop condition.
 pub fn zigarsNextAction(allocator: std.mem.Allocator, _: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    const goal = argString(args, "goal") orelse return mcp_errors.missingArgument(allocator, "zigars_next_action", "goal", "short task or failure description");
-    return structured(allocator, "zigars_next_action", "plan_next_action", pi.nextActionPlanValue(allocator, goal, argString(args, "changed_files"), argString(args, "last_error")));
+    const goal = argString(args, "goal") orelse return mcp_errors.missingArgument(allocator, "zigars_next_action", "goal", "short task, failure, or diff description");
+    const mode = argString(args, "mode") orelse "route";
+    if (std.mem.eql(u8, mode, "route")) return structured(allocator, "zigars_next_action", "plan_next_action", pi.nextActionPlanValue(allocator, goal, argString(args, "changed_files"), argString(args, "last_error")));
+    if (std.mem.eql(u8, mode, "match")) {
+        const entries = capabilityEntries(allocator) catch return error.OutOfMemory;
+        defer allocator.free(entries);
+        return structured(allocator, "zigars_next_action", "capability_match", pi.capabilityMatchValue(allocator, goal, @intCast(result_limits.clampLimit(argInt(args, "limit", 8))), entries));
+    }
+    if (std.mem.eql(u8, mode, "sequence")) return structured(allocator, "zigars_next_action", "sequence_plan", pi.toolSequencePlanValue(allocator, goal, argString(args, "changed_files")));
+    return mcp_errors.invalidArgument(allocator, "zigars_next_action", "mode", "one of route, match, sequence", mode, "Set mode to route (next tool steps), match (ranked tool matches), or sequence (ordered tool sequence), or omit it.");
 }
 
-/// Handles MCP `zigars_agent_guide` requests by delegating to app logic and shaping owned results/errors.
+/// Handles MCP `zigars_agent_guide` requests: topic=tools (default) returns
+/// rules, workflow hints, and tool aliases; topic=runtime the runtime
+/// principles and core sequences; topic=mcp the MCP surface guidance.
 pub fn zigarsAgentGuide(allocator: std.mem.Allocator, _: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return structured(allocator, "zigars_agent_guide", "agent_guide", pi.agentGuideValue(allocator, argString(args, "client") orelse "generic", argString(args, "task") orelse "any"));
+    const topic = argString(args, "topic") orelse "tools";
+    const client = argString(args, "client") orelse "generic";
+    if (std.mem.eql(u8, topic, "tools")) return structured(allocator, "zigars_agent_guide", "agent_guide", pi.agentGuideValue(allocator, client, argString(args, "task") orelse "any"));
+    if (std.mem.eql(u8, topic, "runtime")) return structured(allocator, "zigars_agent_guide", "agent_guide", runtime_ux.agentGuideV2Value(allocator, client, argString(args, "task") orelse "zig development"));
+    if (std.mem.eql(u8, topic, "mcp")) return structured(allocator, "zigars_agent_guide", "agent_guide", runtime_ux.clientGuideValue(allocator, client, argString(args, "task") orelse "mcp integration"));
+    return mcp_errors.invalidArgument(allocator, "zigars_agent_guide", "topic", "one of tools, runtime, mcp", topic, "Set topic to tools (rules and aliases), runtime (principles and core sequences), or mcp (MCP surface guidance), or omit it.");
 }
 
 /// Handles MCP `zigars_validate_patch` requests by delegating to app logic and shaping owned results/errors.
@@ -53,34 +74,32 @@ pub fn zigarsFailureFusion(allocator: std.mem.Allocator, context: app_context.Pr
     // Keep this logic centralized so callers observe one consistent behavior path.
     const extra_args = splitToolArgs(allocator, argString(args, "args")) catch |err| return splitArgsError(allocator, "zigars_failure_fusion", err);
     defer freeStringList(allocator, extra_args);
-    var value = pi.failureFusionFromCommandValue(allocator, context, .{
+    const request: pi.FailureFusionRequest = .{
         .text = argString(args, "text"),
         .command = argString(args, "command"),
         .file = argString(args, "file"),
         .filter = argString(args, "filter"),
         .extra_args = extra_args,
         .timeout_ms = timeoutMs(context, args),
-    }) catch |err| return workflowError(allocator, "zigars_failure_fusion", "failure_fusion", err);
-    defer deinitTopLevel(allocator, &value);
-    if (value == .object) try applyFailureFusionSampling(allocator, &value.object, context.protocol_client, argBool(args, "summarize", false), value);
-    return mcp_result.structured(allocator, value);
+    };
+    if (pi.failureFusionArgsRejection(request)) |rejection| return mcp_errors.zigArgumentRejected(allocator, "zigars_failure_fusion", rejection);
+    return structured(allocator, "zigars_failure_fusion", "failure_fusion", pi.failureFusionFromCommandValue(allocator, context, request));
 }
 
-/// Handles MCP `zigars_impact` requests by delegating to app logic and shaping owned results/errors.
+/// Handles MCP `zigars_impact` requests. mode=semantic (default) maps the
+/// change through the parser-backed semantic index; mode=heuristic scans
+/// imports and symbol text; mode=risk ranks the change with static scoring
+/// weights through the static-analysis context.
 pub fn zigarsImpact(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return structured(allocator, "zigars_impact", "impact", pi.impactValue(allocator, context, .{
+    const mode = argString(args, "mode") orelse "semantic";
+    if (std.mem.eql(u8, mode, "semantic")) return semanticTool(allocator, context, args, "zigars_impact", false);
+    if (std.mem.eql(u8, mode, "heuristic")) return structured(allocator, "zigars_impact", "impact", pi.impactValue(allocator, context, .{
         .files = argString(args, "files"),
         .symbols = argString(args, "symbols"),
-        .limit = @intCast(@max(1, argInt(args, "limit", 300))),
+        .limit = @intCast(result_limits.clampLimit(argInt(args, "limit", 300))),
     }));
-}
-
-/// Handles MCP `zigars_project_profile` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsProjectProfile(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return structured(allocator, "zigars_project_profile", "project_profile", pi.projectProfileValue(allocator, context, .{
-        .content = argString(args, "content"),
-        .apply = argBool(args, "apply", false),
-    }));
+    if (std.mem.eql(u8, mode, "risk")) return static_analysis_tools.zigarsImpactRisk(allocator, context.staticAnalysis(), args);
+    return mcp_errors.invalidArgument(allocator, "zigars_impact", "mode", "one of semantic, heuristic, risk", mode, "Set mode to semantic (parser-backed impact, default), heuristic (text and import scan), or risk (static risk ranking), or omit it.");
 }
 
 /// Handles MCP `zigars_patch_guard` requests by delegating to app logic and shaping owned results/errors.
@@ -91,14 +110,16 @@ pub fn zigarsPatchGuard(allocator: std.mem.Allocator, context: app_context.Proje
     }));
 }
 
-/// Handles MCP `zig_impact_semantic` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigImpactSemantic(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return semanticTool(allocator, context, args, "zig_impact_semantic", false);
-}
-
-/// Handles MCP `zig_test_select_semantic` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigTestSelectSemantic(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return semanticTool(allocator, context, args, "zig_test_select_semantic", true);
+/// Handles MCP `zig_test_select` requests. mode=semantic selects tests from
+/// parser-backed semantic impact; mode=heuristic matches a line-scanned test
+/// map; mode=symbol ranks tests for one symbol. An omitted mode follows the
+/// arguments: `symbol` selects symbol, otherwise semantic.
+pub fn zigTestSelect(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
+    const mode = argString(args, "mode") orelse (if (argString(args, "symbol") != null) "symbol" else "semantic");
+    if (std.mem.eql(u8, mode, "semantic")) return semanticTool(allocator, context, args, "zig_test_select", true);
+    if (std.mem.eql(u8, mode, "heuristic")) return static_analysis_tools.zigTestSelectHeuristic(allocator, context.staticAnalysis(), args);
+    if (std.mem.eql(u8, mode, "symbol")) return static_analysis_tools.zigTestSelectSymbol(allocator, context.staticAnalysis(), args);
+    return mcp_errors.invalidArgument(allocator, "zig_test_select", "mode", "one of semantic, heuristic, symbol", mode, "Set mode to semantic (parser-backed impact), heuristic (line-scanned test map), or symbol (one symbol), or omit it.");
 }
 
 /// Invokes the project-intelligence semantic workflow.
@@ -108,13 +129,21 @@ fn semanticTool(allocator: std.mem.Allocator, context: app_context.ProjectIntell
         .files = argString(args, "files"),
         .diff = argString(args, "diff"),
         .symbols = argString(args, "symbols"),
-        .limit = @intCast(@max(1, argInt(args, "limit", pi.semantic_limit_default))),
+        .limit = @intCast(result_limits.clampLimit(argInt(args, "limit", pi.semantic_limit_default))),
     };
     const result = if (select)
         pi.testSelectSemanticValue(allocator, context, request)
     else
-        pi.semanticImpactValue(allocator, context, request, tool_name);
-    return structured(allocator, tool_name, "semantic_impact", result);
+        pi.semanticImpactValue(allocator, context, request);
+    var value = result catch |err| return workflowError(allocator, tool_name, "semantic_impact", err);
+    defer deinitTopLevel(allocator, &value);
+    // Parser-backed evidence: stamp parser/toolchain metadata and, on a
+    // release mismatch, cross-check a bounded workspace sample.
+    switch (value) {
+        .object => |*obj| toolchain_awareness.stamp(allocator, obj, toolchain_awareness.fromProjectIntelligence(context), .workspace) catch return error.OutOfMemory,
+        else => {},
+    }
+    return mcp_result.structured(allocator, value);
 }
 
 /// Handles MCP `zigars_validation_plan` requests by delegating to app logic and shaping owned results/errors.
@@ -161,7 +190,7 @@ fn commandEventsTool(allocator: std.mem.Allocator, context: app_context.ProjectI
     // only read `filter` for the test command kind to keep schema and handler in
     // sync.
     const filter = if (kind == .test_cmd) argString(args, "filter") else null;
-    return structured(allocator, tool_name, "build_events", pi.commandEventsValue(allocator, context, tool_name, .{
+    const request: pi.CommandEventsRequest = .{
         .text = argString(args, "text"),
         .command = argString(args, "command"),
         .file = argString(args, "file"),
@@ -169,7 +198,9 @@ fn commandEventsTool(allocator: std.mem.Allocator, context: app_context.ProjectI
         .extra_args = extra_args,
         .timeout_ms = timeoutMs(context, args),
         .kind = kind,
-    }));
+    };
+    if (pi.commandEventsArgsRejection(request)) |rejection| return mcp_errors.zigArgumentRejected(allocator, tool_name, rejection);
+    return structured(allocator, tool_name, "build_events", pi.commandEventsValue(allocator, context, tool_name, request));
 }
 
 /// Handles MCP `zig_test_timing` requests by delegating to app logic and shaping owned results/errors.
@@ -180,17 +211,10 @@ pub fn zigTestTiming(allocator: std.mem.Allocator, _: app_context.ProjectIntelli
 
 /// Handles MCP `zigars_validation_history` requests by delegating to app logic and shaping owned results/errors.
 pub fn zigarsValidationHistory(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return historyTool(allocator, context, args, "zigars_validation_history", .runs);
-}
-
-/// Handles MCP `zig_test_flake_history` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigTestFlakeHistory(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return historyTool(allocator, context, args, "zig_test_flake_history", .flakes);
-}
-
-/// Handles MCP `zig_failure_history` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigFailureHistory(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return historyTool(allocator, context, args, "zig_failure_history", .failures);
+    const view_name = argString(args, "view") orelse "runs";
+    const view = std.meta.stringToEnum(workflows.HistoryView, view_name) orelse
+        return mcp_errors.invalidArgument(allocator, "zigars_validation_history", "view", "one of runs, failures, flakes", view_name, "Set view to runs (last and last-good runs), failures (recurring failure groups), or flakes (flake candidates), or omit it.");
+    return historyTool(allocator, context, args, "zigars_validation_history", view);
 }
 
 /// Invokes the project-intelligence history workflow.
@@ -200,7 +224,7 @@ fn historyTool(allocator: std.mem.Allocator, context: app_context.ProjectIntelli
         .view = view,
         .history_text = argString(args, "history"),
         .path = argString(args, "path") orelse workflows.history_path_default,
-        .limit = @intCast(@max(1, argInt(args, "limit", 50))),
+        .limit = @intCast(result_limits.clampLimit(argInt(args, "limit", 50))),
     }) catch |err| return workflowError(allocator, tool_name, "parse_history", err);
     defer outcome.deinit(allocator);
     return switch (outcome) {
@@ -209,14 +233,12 @@ fn historyTool(allocator: std.mem.Allocator, context: app_context.ProjectIntelli
     };
 }
 
-/// Handles MCP `zigars_session_snapshot` requests by delegating to app logic and shaping owned results/errors.
+/// Handles MCP `zigars_session_snapshot` requests: a point-in-time snapshot,
+/// or with handoff=true a portable handoff pack that wraps it.
 pub fn zigarsSessionSnapshot(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return structured(allocator, "zigars_session_snapshot", "snapshot", pi.sessionSnapshotValue(allocator, context, snapshotRequest(args, "zigars_session_snapshot")));
-}
-
-/// Handles MCP `zigars_handoff_pack` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsHandoffPack(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return structured(allocator, "zigars_handoff_pack", "handoff", pi.handoffPackValue(allocator, context, snapshotRequest(args, "zigars_handoff_pack")));
+    const request = snapshotRequest(args, "zigars_session_snapshot");
+    if (argBool(args, "handoff", false)) return structured(allocator, "zigars_session_snapshot", "handoff", pi.handoffPackValue(allocator, context, request));
+    return structured(allocator, "zigars_session_snapshot", "snapshot", pi.sessionSnapshotValue(allocator, context, request));
 }
 
 /// Builds the project-intelligence snapshot request from MCP arguments.
@@ -247,14 +269,10 @@ pub fn zigarsDecisionRecord(allocator: std.mem.Allocator, context: app_context.P
     }));
 }
 
-/// Handles MCP `zigars_project_notes` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsProjectNotes(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return projectMemoryTool(allocator, context, args, "zigars_project_notes", false);
-}
-
-/// Handles MCP `zigars_project_memory` requests by delegating to app logic and shaping owned results/errors.
+/// Handles MCP `zigars_project_memory` requests: workspace project notes, plus
+/// the built-in project policies unless include_builtins=false.
 pub fn zigarsProjectMemory(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return projectMemoryTool(allocator, context, args, "zigars_project_memory", true);
+    return projectMemoryTool(allocator, context, args, "zigars_project_memory", argBool(args, "include_builtins", true));
 }
 
 /// Invokes the project-intelligence memory workflow.
@@ -265,24 +283,10 @@ fn projectMemoryTool(allocator: std.mem.Allocator, context: app_context.ProjectI
         .path = argString(args, "path") orelse pi.memory_path_default,
         .query = argString(args, "query"),
         .category = argString(args, "category"),
-        .limit = @intCast(@max(1, argInt(args, "limit", 100))),
+        .limit = @intCast(result_limits.clampLimit(argInt(args, "limit", 100))),
         .include_builtins = include_builtins,
         .tool_name = tool_name,
     }));
-}
-
-/// Handles MCP `zigars_capability_match` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsCapabilityMatch(allocator: std.mem.Allocator, _: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    const goal = argString(args, "goal") orelse argString(args, "error") orelse argString(args, "diff") orelse return mcp_errors.missingArgument(allocator, "zigars_capability_match", "goal", "goal, error, or diff text");
-    const entries = capabilityEntries(allocator) catch return error.OutOfMemory;
-    defer allocator.free(entries);
-    return structured(allocator, "zigars_capability_match", "capability_match", pi.capabilityMatchValue(allocator, goal, @intCast(@max(1, argInt(args, "limit", 8))), entries));
-}
-
-/// Handles MCP `zigars_tool_sequence_plan` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsToolSequencePlan(allocator: std.mem.Allocator, _: app_context.ProjectIntelligenceContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    const goal = argString(args, "goal") orelse argString(args, "error") orelse argString(args, "diff") orelse return mcp_errors.missingArgument(allocator, "zigars_tool_sequence_plan", "goal", "goal, error, or diff text");
-    return structured(allocator, "zigars_tool_sequence_plan", "sequence_plan", pi.toolSequencePlanValue(allocator, goal, argString(args, "changed_files")));
 }
 
 /// Parsed validation-plan arguments plus owned changed-path storage.
@@ -375,138 +379,6 @@ fn structured(allocator: std.mem.Allocator, tool_name: []const u8, phase: []cons
     return mcp_result.structured(allocator, value);
 }
 
-/// Optionally requests client sampling for a compact failure-fusion summary.
-fn applyFailureFusionSampling(
-    allocator: std.mem.Allocator,
-    obj: *std.json.ObjectMap,
-    client: ?ports.ProtocolClient,
-    summarize: bool,
-    value: std.json.Value,
-) !void {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    if (!summarize) {
-        try putSamplingMetadata(allocator, obj, .{
-            .supported = false,
-            .used = false,
-            .status = .unsupported,
-            .unavailable_reason = "summarize=false; deterministic failure evidence was returned without client sampling.",
-        });
-        return;
-    }
-    const protocol_client = client orelse {
-        try putSamplingMetadata(allocator, obj, .{
-            .supported = false,
-            .used = false,
-            .status = .unsupported,
-            .unavailable_reason = sampling_failure_fusion_reason,
-        });
-        return;
-    };
-    const response = protocol_client.request(allocator, .{
-        .feature = .sampling,
-        .method = "sampling/createMessage",
-        .params = try failureFusionSamplingParams(allocator, value),
-    }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => ports.ProtocolResponse{
-            .supported = true,
-            .used = false,
-            .status = .timeout,
-            .unavailable_reason = "MCP sampling request failed before a client response was available.",
-        },
-    };
-    if (response.status == .accepted) {
-        if (sampledText(response.result)) |text| {
-            try obj.put(allocator, "sampling_used", .{ .bool = true });
-            try obj.put(allocator, "sampling_status", .{ .string = "accepted" });
-            try obj.put(allocator, "sampled_summary", .{ .string = text });
-            return;
-        }
-        try putSamplingMetadata(allocator, obj, .{
-            .supported = true,
-            .used = false,
-            .status = .malformed,
-            .unavailable_reason = "MCP sampling response did not include text content.",
-        });
-        return;
-    }
-    try putSamplingMetadata(allocator, obj, response);
-}
-
-/// Builds sampling/createMessage params from deterministic failure-fusion evidence.
-fn failureFusionSamplingParams(allocator: std.mem.Allocator, value: std.json.Value) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const evidence = try mcp_result.serializeAlloc(allocator, value);
-    defer allocator.free(evidence);
-    var prompt = std.ArrayList(u8).empty;
-    errdefer prompt.deinit(allocator);
-    try prompt.appendSlice(allocator, "Summarize this deterministic Zig failure-fusion evidence. Do not invent facts.\n\n");
-    try prompt.appendSlice(allocator, evidence);
-
-    var content = std.json.ObjectMap.empty;
-    try content.put(allocator, "type", .{ .string = "text" });
-    try content.put(allocator, "text", .{ .string = try prompt.toOwnedSlice(allocator) });
-
-    var message = std.json.ObjectMap.empty;
-    try message.put(allocator, "role", .{ .string = "user" });
-    try message.put(allocator, "content", .{ .object = content });
-    var messages = std.json.Array.init(allocator);
-    try messages.append(.{ .object = message });
-
-    var params = std.json.ObjectMap.empty;
-    try params.put(allocator, "messages", .{ .array = messages });
-    try params.put(allocator, "systemPrompt", .{ .string = "Summarize zigars failure evidence tersely and cite only facts present in the payload." });
-    try params.put(allocator, "maxTokens", .{ .integer = 256 });
-    return .{ .object = params };
-}
-
-/// Adds deterministic sampling status metadata to failure-fusion outputs.
-fn putSamplingMetadata(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, response: ports.ProtocolResponse) !void {
-    try obj.put(allocator, "sampling_used", .{ .bool = response.used });
-    try obj.put(allocator, "sampling_status", .{ .string = protocolStatusName(response.status) });
-    try obj.put(allocator, "summary_unavailable_reason", .{ .string = if (response.unavailable_reason.len > 0) response.unavailable_reason else sampling_failure_fusion_reason });
-}
-
-/// Extracts sampled text from common MCP sampling response shapes.
-fn sampledText(result: ?std.json.Value) ?[]const u8 {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const value = result orelse return null;
-    if (value != .object) return null;
-    if (value.object.get("content")) |content| {
-        if (content == .object) {
-            if (content.object.get("text")) |text| {
-                if (text == .string) return text.string;
-            }
-        } else if (content == .string) return content.string;
-    }
-    if (value.object.get("message")) |message| {
-        if (message == .object) {
-            if (message.object.get("content")) |content| {
-                if (content == .object) {
-                    if (content.object.get("text")) |text| {
-                        if (text == .string) return text.string;
-                    }
-                } else if (content == .string) return content.string;
-            }
-        }
-    }
-    return null;
-}
-
-/// Stable JSON spelling for protocol helper status.
-fn protocolStatusName(status: ports.ProtocolResponseStatus) []const u8 {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    return switch (status) {
-        .accepted => "accepted",
-        .declined => "declined",
-        .cancelled => "cancelled",
-        .malformed => "malformed",
-        .timeout => "timeout",
-        .unsupported => "unsupported",
-        .error_response => "error_response",
-    };
-}
-
 /// Maps workflow failures to structured MCP tool errors.
 fn workflowError(allocator: std.mem.Allocator, tool_name: []const u8, phase: []const u8, err: anyerror) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Preserve a single error-shaping path so callers receive consistent metadata.
@@ -514,6 +386,7 @@ fn workflowError(allocator: std.mem.Allocator, tool_name: []const u8, phase: []c
     if (err == error.MissingFile) return mcp_errors.missingArgument(allocator, tool_name, "file", "workspace-relative Zig file for this command");
     if (err == error.InvalidCommand) return mcp_errors.invalidArgument(allocator, tool_name, "command", "one of build, build-test, test, check, fmt-check", argActual(err), "Choose an allow-listed command.");
     if (err == error.InvalidArguments) return mcp_errors.invalidArgument(allocator, tool_name, null, "valid tool arguments", "invalid", "Inspect the tool inputSchema and retry with supported values.");
+    if (err == error.UnsafeBuildFlag) return mcp_errors.invalidArgument(allocator, tool_name, "args", "zig arguments allowed by the zigars build-flag policy", "rejected", "Drop flags that redirect zig output, caches, toolchain, build logic, or system roots, and keep path operands workspace-relative.");
     if (err == error.PathOutsideWorkspace or err == error.EmptyPath) return mcp_errors.workspacePath(allocator, tool_name, "", "", err);
     return mcp_errors.fromError(allocator, .{
         .tool = tool_name,
@@ -564,6 +437,7 @@ fn capabilityEntries(allocator: std.mem.Allocator) ![]pi.CapabilityEntry {
                 .executes_project_code = risk.executes_project_code,
                 .executes_user_command = risk.executes_user_command,
                 .executes_backend = risk.executes_backend,
+                .overwrites_files = risk.overwrites_files,
             },
             .plan_kind = manifest.planKind(entry.plan),
         };
@@ -588,7 +462,7 @@ fn argInt(args: ?std.json.Value, name: []const u8, default: i64) i64 {
 
 /// Clamps requested timeout to the supported command timeout range.
 fn timeoutMs(context: app_context.ProjectIntelligenceContext, args: ?std.json.Value) i64 {
-    return @max(1, @min(argInt(args, "timeout_ms", context.timeouts.command_ms), 60 * 60 * 1000));
+    return command_timeouts.clampPerCall(argInt(args, "timeout_ms", context.timeouts.command_ms));
 }
 
 /// Tokenizes an optional shell-style argument string into an owned argv slice,
@@ -772,28 +646,6 @@ test "project intelligence adapter splits tool args and cleans up allocation fai
     try std.testing.expectError(error.InvalidArguments, splitToolArgs(allocator, "dangling\\"));
 
     try std.testing.checkAllAllocationFailures(std.testing.allocator, splitToolArgsAllocationCase, .{});
-}
-
-test "project intelligence sampling helpers classify sampled text and fallback metadata" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
-    var content = std.json.ObjectMap.empty;
-    try content.put(allocator, "text", .{ .string = "short summary" });
-    var response = std.json.ObjectMap.empty;
-    try response.put(allocator, "content", .{ .object = content });
-    try std.testing.expectEqualStrings("short summary", sampledText(.{ .object = response }).?);
-
-    var obj = std.json.ObjectMap.empty;
-    try putSamplingMetadata(allocator, &obj, .{
-        .supported = false,
-        .status = .unsupported,
-        .unavailable_reason = "no sampling",
-    });
-    try std.testing.expect(!obj.get("sampling_used").?.bool);
-    try std.testing.expectEqualStrings("unsupported", obj.get("sampling_status").?.string);
-    try std.testing.expectEqualStrings("no sampling", obj.get("summary_unavailable_reason").?.string);
 }
 
 /// Exercises split-argument allocation failure handling in tests.

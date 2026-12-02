@@ -1,5 +1,5 @@
-//! Pins the discovery adapter wrapper contract: zigarsCapabilities,
-//! zigarsSchema, zigarsMetrics, and zigarsHttpStatus must each emit both a
+//! Pins the discovery adapter wrapper contract: zigarsCapabilities (with its
+//! catalog views), zigarsMetrics, and zigarsHttpStatus must each emit both a
 //! text fallback and structuredContent with the expected top-level fields.
 
 const std = @import("std");
@@ -13,22 +13,48 @@ test "discovery adapter wrappers expose text and structured status results" {
     defer arena.deinit();
     const allocator = arena.allocator();
 
-    var catalog = fake_tool_catalog.FakeToolCatalog.init("{\"tools\":[\"zigars_schema\"]}");
+    var catalog = fake_tool_catalog.FakeToolCatalog.init("{\"name\":\"zigars\",\"tools\":[\"zigars_capabilities\"],\"registry_tool_arguments\":{\"zig_build\":{}},\"registry_tool_planning\":{}}");
     const context: app_context.Context = .{
         .workspace = .{ .root = "/workspace", .cache_root = "/workspace/.zigars-cache", .transport = "stdio", .host = "127.0.0.1", .port = 8088 },
         .zls_state = .{ .status = "connected", .running = true },
         .ports = .{ .tool_catalog = catalog.port() },
     };
 
+    // The default index view keeps the catalog identity and index sections and
+    // leaves out the per-tool registry maps.
     const capabilities = try discovery.zigarsCapabilities(allocator, context, null);
-    try std.testing.expect(std.mem.indexOf(u8, capabilities.content[0].text.text, "zigars_schema") != null);
-    try std.testing.expectEqualStrings("zigars_schema", capabilities.structuredContent.?.object.get("tools").?.array.items[0].string);
+    try std.testing.expect(std.mem.indexOf(u8, capabilities.content[0].text.text, "zigars_capabilities") != null);
+    const index = capabilities.structuredContent.?.object;
+    try std.testing.expectEqualStrings("zigars_capabilities", index.get("kind").?.string);
+    try std.testing.expectEqualStrings("index", index.get("view").?.string);
+    try std.testing.expectEqualStrings("zigars_capabilities", index.get("tools").?.array.items[0].string);
+    try std.testing.expect(index.get("registry_tool_arguments") == null);
+    try std.testing.expect(index.get("registry_tool_planning") == null);
     try std.testing.expectEqual(@as(usize, 1), catalog.calls);
 
-    const schema = try discovery.zigarsSchema(allocator, context, null);
-    try std.testing.expect(std.mem.indexOf(u8, schema.content[0].text.text, "zigars_schema") != null);
-    try std.testing.expectEqualStrings("zigars_schema", schema.structuredContent.?.object.get("tools").?.array.items[0].string);
-    try std.testing.expectEqual(@as(usize, 2), catalog.calls);
+    var arguments_args = std.json.ObjectMap.empty;
+    try arguments_args.put(allocator, "view", .{ .string = "arguments" });
+    const arguments = try discovery.zigarsCapabilities(allocator, context, .{ .object = arguments_args });
+    const arguments_view = arguments.structuredContent.?.object;
+    try std.testing.expectEqualStrings("arguments", arguments_view.get("view").?.string);
+    try std.testing.expectEqualStrings("zigars", arguments_view.get("name").?.string);
+    try std.testing.expect(arguments_view.get("registry_tool_arguments").?.object.get("zig_build") != null);
+    try std.testing.expect(arguments_view.get("registry_tool_planning") == null);
+    try std.testing.expect(arguments_view.get("tools") == null);
+
+    var full_args = std.json.ObjectMap.empty;
+    try full_args.put(allocator, "view", .{ .string = "full" });
+    const full = try discovery.zigarsCapabilities(allocator, context, .{ .object = full_args });
+    const full_view = full.structuredContent.?.object;
+    try std.testing.expect(full_view.get("registry_tool_arguments") != null);
+    try std.testing.expect(full_view.get("registry_tool_planning") != null);
+    try std.testing.expect(full_view.get("tools") != null);
+
+    var bogus_args = std.json.ObjectMap.empty;
+    try bogus_args.put(allocator, "view", .{ .string = "schema" });
+    const bogus = try discovery.zigarsCapabilities(allocator, context, .{ .object = bogus_args });
+    try std.testing.expect(bogus.is_error);
+    try std.testing.expectEqual(@as(usize, 3), catalog.calls);
 
     const metrics = try discovery.zigarsMetrics(allocator, context, null);
     try std.testing.expectEqualStrings("connected", metrics.structuredContent.?.object.get("zls_status").?.string);

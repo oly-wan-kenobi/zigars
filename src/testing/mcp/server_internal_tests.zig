@@ -113,7 +113,7 @@ test "server rollback and transport error branches" {
     send_server.stdio_transport = null;
     stdio.deinit(std.testing.allocator);
 
-    try send_server.pending_requests.put(1, .{ .method = "client/request", .timestamp = 1 });
+    try send_server.pending_requests.put(send_server.allocator, 1, .{ .method = "client/request", .timestamp = 1 });
     send_server.handleResponse(.{ .id = .{ .string = "string-id" }, .result = null });
     try std.testing.expect(send_server.pending_requests.contains(1));
     send_server.handleErrorResponse(std.testing.io, .{

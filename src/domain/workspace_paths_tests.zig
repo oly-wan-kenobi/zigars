@@ -1,0 +1,52 @@
+//! Tests for workspace_paths.zig: Windows device names and alternate data
+//! streams, and case-sensitive versus case-insensitive root containment.
+const std = @import("std");
+
+const workspace_paths = @import("workspace_paths.zig");
+
+test "Windows device names match with or without an extension and in any case" {
+    const devices = [_][]const u8{
+        "CON",    "con",     "Nul",       "nul.txt",       "AUX.tar.gz", "PRN",
+        "COM1",   "com9.md", "LPT1",      "lpt9",          "CON ",       "NUL. ",
+        "CONIN$", "conout$", "COM\u{b9}", "LPT\u{b3}.log",
+    };
+    for (devices) |name| {
+        if (!workspace_paths.isWindowsDeviceName(name)) {
+            std.debug.print("expected device name: {s}\n", .{name});
+            return error.TestExpectedEqual;
+        }
+    }
+    const plain = [_][]const u8{ "CONSOLE", "console.zig", "COM10", "COM0", "LPT", "nullable.zig", "aux_tools", "main.zig", "" };
+    for (plain) |name| {
+        if (workspace_paths.isWindowsDeviceName(name)) {
+            std.debug.print("expected plain name: {s}\n", .{name});
+            return error.TestExpectedEqual;
+        }
+    }
+}
+
+test "checkWindowsRelative rejects alternate data streams and device components" {
+    const Problem = workspace_paths.WindowsPathProblem;
+    try std.testing.expectEqual(@as(?Problem, null), workspace_paths.checkWindowsRelative("src/main.zig"));
+    try std.testing.expectEqual(@as(?Problem, null), workspace_paths.checkWindowsRelative("src\\console\\main.zig"));
+    try std.testing.expectEqual(@as(?Problem, .alternate_data_stream), workspace_paths.checkWindowsRelative("src/main.zig:hidden"));
+    try std.testing.expectEqual(@as(?Problem, .alternate_data_stream), workspace_paths.checkWindowsRelative("src/main.zig::$DATA"));
+    try std.testing.expectEqual(@as(?Problem, .alternate_data_stream), workspace_paths.checkWindowsRelative("D:escape.txt"));
+    try std.testing.expectEqual(@as(?Problem, .reserved_device_name), workspace_paths.checkWindowsRelative("NUL"));
+    try std.testing.expectEqual(@as(?Problem, .reserved_device_name), workspace_paths.checkWindowsRelative("src/con.zig"));
+    try std.testing.expectEqual(@as(?Problem, .reserved_device_name), workspace_paths.checkWindowsRelative("logs\\COM1\\out.txt"));
+    try std.testing.expectEqualStrings("reserved_device_name", Problem.reserved_device_name.code());
+}
+
+test "isInside compares exactly or case-insensitively at a separator boundary" {
+    try std.testing.expect(workspace_paths.isInside("/ws", "/ws", '/', false));
+    try std.testing.expect(workspace_paths.isInside("/ws", "/ws/src/main.zig", '/', false));
+    try std.testing.expect(!workspace_paths.isInside("/ws", "/wsx/src", '/', false));
+    try std.testing.expect(!workspace_paths.isInside("/ws", "/WS/src", '/', false));
+    try std.testing.expect(!workspace_paths.isInside("/ws/src", "/ws", '/', false));
+
+    try std.testing.expect(workspace_paths.isInside("C:\\Work\\Proj", "c:\\work\\proj\\src\\main.zig", '\\', true));
+    try std.testing.expect(workspace_paths.isInside("C:\\Work\\Proj", "C:\\WORK\\PROJ", '\\', true));
+    try std.testing.expect(!workspace_paths.isInside("C:\\Work\\Proj", "C:\\Work\\ProjX\\main.zig", '\\', true));
+    try std.testing.expect(!workspace_paths.isInside("C:\\Work\\Proj", "C:\\Work\\Other", '\\', true));
+}

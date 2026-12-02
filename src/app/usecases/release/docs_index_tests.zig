@@ -158,6 +158,7 @@ test "langref search falls back for installed read failure and missing candidate
     defer scanner.deinit();
 
     try toolchain.expectGet(.{ .key = "lib_dir", .provenance = "release_docs.langref" }, "/zig/lib");
+    try toolchain.expectGet(.{ .key = "version", .provenance = "release_docs.langref_version" }, "0.16.0");
     try scanner.expectRead(.{
         .path = "/zig/lib/doc/langref.html",
         .max_bytes = docs_domain.langref_probe_read_limit,
@@ -177,8 +178,13 @@ test "langref search falls back for installed read failure and missing candidate
     try std.testing.expectEqual(@as(usize, 1), read_failed.metadata.unreadable_candidate_count);
     try std.testing.expectEqual(@as(usize, 1), read_failed.metadata.parse_failure_count);
     try std.testing.expectEqualStrings("installed_langref_read_failed", read_failed.metadata.fallback_reason.?);
+    // The fallback is the bundled index of the project's release, not a generic one.
+    try std.testing.expectEqualStrings("0.16", read_failed.source.version.?);
+    try std.testing.expectEqualStrings("0.16.0", read_failed.metadata.project_version.?);
+    try std.testing.expectEqualStrings("zig_env", read_failed.metadata.version_source);
 
     try toolchain.expectGet(.{ .key = "lib_dir", .provenance = "release_docs.langref" }, "/zig/lib");
+    try toolchain.expectGetError(.{ .key = "version", .provenance = "release_docs.langref_version" }, error.Unavailable);
     for (docs_domain.langref_candidates) |rel| {
         // Mirror the production '/'-join: docs-scanner port paths stay
         // `/`-separated on every platform.
@@ -191,14 +197,82 @@ test "langref search falls back for installed read failure and missing candidate
         }, error.FileNotFound);
     }
 
-    var missing = try docs_index.langrefSearch(allocator, ctx, "while", 0);
+    // `zig env` failed for the version: the cached `zig version` picks the release.
+    var zig17: fakes.FakeToolchainVersion = .{ .version = "0.17.1" };
+    var cached_ctx = ctx;
+    cached_ctx.toolchain_version = zig17.port();
+    var missing = try docs_index.langrefSearch(allocator, cached_ctx, "while", 0);
     defer missing.deinit(allocator);
     try std.testing.expectEqual(@as(usize, docs_domain.langref_candidates.len), missing.metadata.candidate_count);
     try std.testing.expectEqual(@as(usize, docs_domain.langref_candidates.len), missing.metadata.unreadable_candidate_count);
     try std.testing.expectEqualStrings("installed_langref_not_found", missing.metadata.fallback_reason.?);
+    try std.testing.expectEqualStrings("0.17", missing.source.version.?);
+    try std.testing.expectEqualStrings("zig_version", missing.metadata.version_source);
+    try std.testing.expectEqual(@as(usize, 0), zig17.probe_calls);
 
     try toolchain.verify();
     try scanner.verify();
+}
+
+test "langref search reads the archive layout langref and versions it with the toolchain" {
+    const allocator = std.testing.allocator;
+    var workspace = fakes.FakeWorkspaceStore.init(allocator);
+    defer workspace.deinit();
+    var toolchain = fakes.FakeToolchainEnv.init(allocator);
+    defer toolchain.deinit();
+    var scanner = fakes.FakeDocsScanner.init(allocator);
+    defer scanner.deinit();
+
+    try toolchain.expectGet(.{ .key = "lib_dir", .provenance = "release_docs.langref" }, "/opt/zig/lib");
+    try toolchain.expectGet(.{ .key = "version", .provenance = "release_docs.langref_version" }, "0.17.1");
+    const html = "<html><title>Zig Language Reference</title><h2 id=\"splat\">@splat</h2><p>Splat docs.</p></html>";
+    for (docs_domain.langref_candidates) |rel| {
+        const path = try std.fmt.allocPrint(allocator, "/opt/zig/lib/{s}", .{rel});
+        defer allocator.free(path);
+        if (std.mem.eql(u8, rel, "../doc/langref.html")) {
+            try scanner.expectRead(.{ .path = path, .max_bytes = docs_domain.langref_probe_read_limit, .provenance = "release_docs.langref_probe" }, html);
+            try scanner.expectRead(.{ .path = path, .max_bytes = docs_domain.langref_html_read_limit, .provenance = "release_docs.langref_read" }, html);
+        } else {
+            try scanner.expectReadError(.{ .path = path, .max_bytes = docs_domain.langref_probe_read_limit, .provenance = "release_docs.langref_probe" }, error.FileNotFound);
+        }
+    }
+
+    var result = try docs_index.langrefSearch(allocator, testContext(&workspace, &toolchain, &scanner), "splat", 3);
+    defer result.deinit(allocator);
+    try std.testing.expectEqualStrings("installed_langref_html", result.source.id);
+    try std.testing.expectEqualStrings("/opt/zig/lib/../doc/langref.html", result.source.path.?);
+    try std.testing.expectEqualStrings("0.17.1", result.source.version.?);
+    try std.testing.expectEqual(@as(usize, 1), result.matches.len);
+    try toolchain.verify();
+    try scanner.verify();
+}
+
+test "builtin docs fall back to the cached toolchain version and select its release" {
+    const allocator = std.testing.allocator;
+    var workspace = fakes.FakeWorkspaceStore.init(allocator);
+    defer workspace.deinit();
+    var toolchain = fakes.FakeToolchainEnv.init(allocator);
+    defer toolchain.deinit();
+    var scanner = fakes.FakeDocsScanner.init(allocator);
+    defer scanner.deinit();
+    var zig16: fakes.FakeToolchainVersion = .{ .version = "0.16.0" };
+
+    try toolchain.expectGetError(.{ .key = "version", .provenance = "release_docs.builtin_version" }, error.Unavailable);
+    try toolchain.expectGetError(.{ .key = "std_dir", .provenance = "release_docs.builtin_source" }, error.Unavailable);
+    var ctx = testContext(&workspace, &toolchain, &scanner);
+    ctx.toolchain_version = zig16.port();
+    var list = try docs_index.builtinList(allocator, ctx);
+    defer list.deinit(allocator);
+    try std.testing.expectEqual(docs_domain.Release.@"0.16", list.input.release);
+    try std.testing.expectEqualStrings("zig_version", list.input.version_source);
+    try std.testing.expectEqualStrings("0.16.0", list.input.projectVersion().?);
+    try std.testing.expectEqualStrings("bundled_zig_builtins", list.input.source().id);
+    var has_int_from_enum = false;
+    for (list.items) |item| has_int_from_enum = has_int_from_enum or std.mem.eql(u8, item.name, "@intFromEnum");
+    try std.testing.expect(has_int_from_enum);
+    // Docs tools never spawn for the fallback version.
+    try std.testing.expectEqual(@as(usize, 0), zig16.probe_calls);
+    try toolchain.verify();
 }
 
 test "docs index and evidence readers cover skips, defaults, optional empty input, and missing evidence" {

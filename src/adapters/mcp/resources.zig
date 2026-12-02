@@ -10,12 +10,18 @@ const ports = @import("../../app/ports.zig");
 const mcp_resource_errors = @import("resource_errors.zig");
 const mcp_result = @import("result.zig");
 
+/// Resources that accept `resources/subscribe`: process-local runtime state
+/// that `tools/call` and `tasks/cancel` change. Files and static documents are
+/// not subscribable because zigars does not watch the filesystem.
+pub const subscribable_resource_uris = [_][]const u8{ "zigars://jobs", "zigars://run/events", "zigars://metrics" };
+
 /// Registers static resource URIs and dynamic file resource templates.
 pub fn registerResources(server: anytype, context_provider: anytype) !void {
     const Provider = @TypeOf(context_provider);
     try server.addResourceWithDeinit(.{
         .uri = trust_usecase.trust_manifest_uri,
-        .name = "Zigars Trust Manifest",
+        .name = "trust-manifest",
+        .title = "Zigars Trust Manifest",
         .description = "Connection-time trust posture, source-write policy, backend identity, and setup guidance.",
         .mimeType = "application/json",
         .handler = jsonResourceHandler(Provider, trustManifestResource),
@@ -23,7 +29,8 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     }, mcp_result.deinitResourceContent);
     try server.addResourceWithDeinit(.{
         .uri = "zigars://workspace",
-        .name = "Zigars Workspace",
+        .name = "workspace",
+        .title = "Zigars Workspace",
         .description = "Current zigars workspace and backend configuration.",
         .mimeType = "text/plain",
         .handler = textResourceHandler(Provider, workspaceResource),
@@ -31,7 +38,8 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     }, mcp_result.deinitResourceContent);
     try server.addResourceWithDeinit(.{
         .uri = "zigars://zls/status",
-        .name = "ZLS Status",
+        .name = "zls-status",
+        .title = "ZLS Status",
         .description = "Current ZLS session state and capability summary.",
         .mimeType = "application/json",
         .handler = jsonResourceHandler(Provider, zlsStatusResource),
@@ -39,7 +47,8 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     }, mcp_result.deinitResourceContent);
     try server.addResourceWithDeinit(.{
         .uri = "zigars://tools/capabilities",
-        .name = "Zigars Tool Capabilities",
+        .name = "tool-capabilities",
+        .title = "Zigars Tool Capabilities",
         .description = "Deterministic capability summary for zigars tool groups.",
         .mimeType = "application/json",
         .handler = textResourceHandler(Provider, catalogResource),
@@ -47,7 +56,8 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     }, mcp_result.deinitResourceContent);
     try server.addResourceWithDeinit(.{
         .uri = "zigars://tools/schema",
-        .name = "Zigars Tool Schema",
+        .name = "tool-schema",
+        .title = "Zigars Tool Schema",
         .description = "Compact zigars tool catalog, safety defaults, and discovery hints.",
         .mimeType = "application/json",
         .handler = textResourceHandler(Provider, catalogResource),
@@ -55,7 +65,8 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     }, mcp_result.deinitResourceContent);
     try server.addResourceWithDeinit(.{
         .uri = "zigars://workspace/import-graph",
-        .name = "Workspace Import Graph",
+        .name = "workspace-import-graph",
+        .title = "Workspace Import Graph",
         .description = "Heuristic Zig import graph for the active workspace.",
         .mimeType = "text/plain",
         .handler = textResourceHandler(Provider, importGraphResource),
@@ -63,7 +74,8 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     }, mcp_result.deinitResourceContent);
     try server.addResourceWithDeinit(.{
         .uri = "zigars://metrics",
-        .name = "Zigars Metrics",
+        .name = "metrics",
+        .title = "Zigars Metrics",
         .description = "Process-local zigars counters and backend state.",
         .mimeType = "application/json",
         .handler = jsonResourceHandler(Provider, metricsResource),
@@ -71,7 +83,8 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     }, mcp_result.deinitResourceContent);
     try server.addResourceWithDeinit(.{
         .uri = "zigars://jobs",
-        .name = "Zigars Jobs",
+        .name = "jobs",
+        .title = "Zigars Jobs",
         .description = "Process-local zigars job status and output tails.",
         .mimeType = "application/json",
         .handler = jsonResourceHandler(Provider, jobsResource),
@@ -79,7 +92,8 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     }, mcp_result.deinitResourceContent);
     try server.addResourceWithDeinit(.{
         .uri = "zigars://run/events",
-        .name = "Zigars Run Events",
+        .name = "run-events",
+        .title = "Zigars Run Events",
         .description = "Process-local zigars job event ring.",
         .mimeType = "application/json",
         .handler = jsonResourceHandler(Provider, runEventsResource),
@@ -87,37 +101,45 @@ pub fn registerResources(server: anytype, context_provider: anytype) !void {
     }, mcp_result.deinitResourceContent);
     try server.addResourceWithDeinit(.{
         .uri = "zigars://workspace/roots",
-        .name = "Zigars Workspace Roots",
+        .name = "workspace-roots",
+        .title = "Zigars Workspace Roots",
         .description = "Configured and client-synced workspace root guidance.",
         .mimeType = "application/json",
         .handler = jsonResourceHandler(Provider, workspaceRootsResource),
         .user_data = context_provider,
     }, mcp_result.deinitResourceContent);
+    // Runtime state that tool calls change: clients may subscribe and get
+    // `notifications/resources/updated` when it does.
+    for (subscribable_resource_uris) |uri| try server.allowResourceSubscription(uri);
     // File-scoped resources are advertised as templates; the dynamic handler
     // resolves concrete URIs at read time so registrations stay bounded.
     server.setDynamicResourceHandler(dynamicResourceHandler(Provider), context_provider, mcp_result.deinitResourceContent);
     try server.addResourceTemplate(.{
         .uriTemplate = "zigars://artifacts/{sha}",
-        .name = "Artifact By SHA",
+        .name = "artifact-by-sha",
+        .title = "Artifact By SHA",
         .description = "Read a registered workspace artifact by sha256 identity.",
         .mimeType = "text/plain",
     });
     try server.addResourceTemplate(.{
-        .uriTemplate = "zigars://file/{path}/symbols",
-        .name = "File Symbols",
-        .description = "Use zig_document_symbols or zig_decl_summary (output_format=json) for the given workspace file.",
+        .uriTemplate = "zigars://file/{+path}/symbols",
+        .name = "file-symbols",
+        .title = "File Symbols",
+        .description = "Use zig_document_symbols or zig_decl_summary for the given workspace file.",
         .mimeType = "application/json",
     });
     try server.addResourceTemplate(.{
-        .uriTemplate = "zigars://file/{path}/diagnostics",
-        .name = "File Diagnostics",
-        .description = "Use zig_diagnostics_all for the given workspace file.",
+        .uriTemplate = "zigars://file/{+path}/diagnostics",
+        .name = "file-diagnostics",
+        .title = "File Diagnostics",
+        .description = "Use zig_diagnostics for the given workspace file.",
         .mimeType = "application/json",
     });
     try server.addResourceTemplate(.{
-        .uriTemplate = "zigars://file/{path}/imports",
-        .name = "File Imports",
-        .description = "Use zig_import_graph (output_format=json) and filter by path for import data.",
+        .uriTemplate = "zigars://file/{+path}/imports",
+        .name = "file-imports",
+        .title = "File Imports",
+        .description = "Use zig_imports (mode=file for one file, or mode=graph with output_format=json) for import data.",
         .mimeType = "application/json",
     });
 }
@@ -202,7 +224,7 @@ fn importGraphResource(allocator: std.mem.Allocator, context: app_context.Runtim
         .phase = "scan_import_graph",
         .code = "import_graph_failed",
         .category = "analysis",
-        .resolution = "Run zig_import_graph (output_format=json) for structured diagnostics, check workspace readability, then retry zigars://workspace/import-graph.",
+        .resolution = "Run zig_imports (mode=graph, output_format=json) for structured diagnostics, check workspace readability, then retry zigars://workspace/import-graph.",
         .details = &.{.{ .key = "workspace", .value = .{ .string = context.workspace.root } }},
     }, err);
     return .{ .uri = uri, .mimeType = "text/plain", .text = body };
@@ -260,17 +282,18 @@ fn workspaceRootsResource(allocator: std.mem.Allocator, context: app_context.Run
     }, err);
 }
 
-/// Resolves zigars://file/{path}/{symbols|diagnostics|imports} URIs.
-/// The embedded path is validated against the workspace sandbox inside the use
-/// case; this handler only classifies the resulting error into a stable
-/// resource_error category (bad URI vs. path/filesystem vs. analysis failure) so
-/// a traversal attempt and a genuine read failure stay distinguishable.
+/// Resolves zigars://file/{+path}/{symbols|diagnostics|imports} URIs.
+/// The embedded path may be raw or percent-encoded (`src%2Fmain.zig`); the use
+/// case decodes it once and validates it against the workspace sandbox. This
+/// handler only classifies the resulting error into a stable resource_error
+/// category (bad URI vs. path/filesystem vs. analysis failure) so a traversal
+/// attempt and a genuine read failure stay distinguishable.
 fn dynamicResource(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, uri: []const u8) mcp.resources.ResourceError!mcp.resources.ResourceContent {
     if (!std.mem.startsWith(u8, uri, "zigars://file/")) return error.NotFound;
     const value = runtime_ux.dynamicResourceValue(allocator, context, uri) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidArguments => return resourceFailure(allocator, uri, dynamicResourceFailure("parse_dynamic_uri", "invalid_dynamic_resource_uri", "path_safety", "Use zigars://file/{path}/{symbols|diagnostics|imports} with a path inside the configured workspace."), err),
-        error.PathOutsideWorkspace, error.EmptyPath, error.FileNotFound, error.AccessDenied, error.PermissionDenied => return resourceFailure(allocator, uri, dynamicResourceFailure("read_dynamic_file", "dynamic_resource_unavailable", "filesystem", "Confirm the file exists inside the configured workspace and retry the resource read."), err),
+        error.InvalidArguments => return resourceFailure(allocator, uri, dynamicResourceFailure("parse_dynamic_uri", "invalid_dynamic_resource_uri", "path_safety", "Use zigars://file/{+path}/{symbols|diagnostics|imports} with a path inside the configured workspace; percent-encode reserved characters as %XX (malformed escapes and %00 are rejected)."), err),
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath, error.FileNotFound, error.AccessDenied, error.PermissionDenied => return resourceFailure(allocator, uri, dynamicResourceFailure("read_dynamic_file", "dynamic_resource_unavailable", "filesystem", "Confirm the file exists inside the configured workspace and retry the resource read."), err),
         else => return resourceFailure(allocator, uri, dynamicResourceFailure("build_dynamic_resource", "dynamic_resource_failed", "analysis", "Retry with zigars_resource_query for a structured tool_error and inspect the requested file."), err),
     };
     return jsonContent(allocator, uri, value);
@@ -291,7 +314,7 @@ fn artifactResource(allocator: std.mem.Allocator, context: app_context.ArtifactC
     const scratch = arena.allocator();
     const registry = artifact_registry.readRegistrySnapshot(scratch, context) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.PathOutsideWorkspace, error.EmptyPath, error.AccessDenied, error.PermissionDenied => return resourceFailure(allocator, uri, artifactResourceFailure("load_registry", "artifact_registry_unavailable", "Confirm the artifact registry path is readable inside the workspace, then retry."), err),
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath, error.AccessDenied, error.PermissionDenied => return resourceFailure(allocator, uri, artifactResourceFailure("load_registry", "artifact_registry_unavailable", "Confirm the artifact registry path is readable inside the workspace, then retry."), err),
         else => return resourceFailure(allocator, uri, artifactResourceFailure("load_registry", "artifact_registry_failed", "Regenerate or prune the artifact registry, then retry the resource read."), err),
     };
     const entry = for (registry.entries) |candidate| {
@@ -308,7 +331,7 @@ fn artifactResource(allocator: std.mem.Allocator, context: app_context.ArtifactC
     // which owns the resource `.text` for `deinitResourceContent`.
     const read = artifact_registry.readArtifact(scratch, context, entry.path, artifact_registry.default_read_limit) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.PathOutsideWorkspace, error.EmptyPath, error.FileNotFound, error.AccessDenied, error.PermissionDenied => return resourceFailure(allocator, uri, artifactResourceFailure("read_artifact", "artifact_resource_unavailable", "Confirm the registered artifact still exists inside the workspace, then retry."), err),
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath, error.FileNotFound, error.AccessDenied, error.PermissionDenied => return resourceFailure(allocator, uri, artifactResourceFailure("read_artifact", "artifact_resource_unavailable", "Confirm the registered artifact still exists inside the workspace, then retry."), err),
         else => return resourceFailure(allocator, uri, artifactResourceFailure("read_artifact", "artifact_resource_failed", "Inspect the artifact registry entry and retry with zigars_artifact_read for a structured tool error."), err),
     };
     const owned_text = allocator.dupe(u8, read.content) catch return error.OutOfMemory;
@@ -542,9 +565,9 @@ const _resource_contract_tokens = [_][]const u8{
     "zigars://run/events",
     "zigars://workspace/roots",
     "zigars://artifacts/{sha}",
-    "zigars://file/{path}/symbols",
-    "zigars://file/{path}/diagnostics",
-    "zigars://file/{path}/imports",
+    "zigars://file/{+path}/symbols",
+    "zigars://file/{+path}/diagnostics",
+    "zigars://file/{+path}/imports",
 };
 
 test {
@@ -741,7 +764,9 @@ test "MCP dynamic resource handler maps success and app-layer errors" {
     var catalog = test_fakes.FakeToolCatalog.init("{}");
     var provider = ResourceTestProvider{ .context = resourceTestContext(&commands, &workspace, &scanner, &session, catalog.port()) };
 
-    try workspace.expectRead(.{
+    // Two reads of src/main.zig: the raw path and the RFC 6570 percent-encoded
+    // spelling resolve to the same workspace file.
+    for (0..2) |_| try workspace.expectRead(.{
         .path = "src/main.zig",
         .max_bytes = runtime_ux.max_resource_read,
         .provenance = "runtime_ux.dynamic_resource",
@@ -762,6 +787,16 @@ test "MCP dynamic resource handler maps success and app-layer errors" {
 
     const success = try handler(&provider, std.testing.io, allocator, "zigars://file/src/main.zig/imports");
     try std.testing.expect(std.mem.indexOf(u8, success.text.?, "\"resource_kind\": \"imports\"") != null);
+
+    const encoded = try handler(&provider, std.testing.io, allocator, "zigars://file/src%2Fmain.zig/imports");
+    try std.testing.expect(std.mem.indexOf(u8, encoded.text.?, "\"path\": \"src/main.zig\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, encoded.text.?, "\"uri\": \"zigars://file/src%2Fmain.zig/imports\"") != null);
+
+    // Malformed and NUL-producing escapes are rejected before any workspace IO.
+    for ([_][]const u8{ "zigars://file/src%2/imports", "zigars://file/src%zzmain.zig/imports", "zigars://file/src%00main.zig/imports" }) |bad_uri| {
+        const rejected = try handler(&provider, std.testing.io, allocator, bad_uri);
+        try std.testing.expect(std.mem.indexOf(u8, rejected.text.?, "invalid_dynamic_resource_uri") != null);
+    }
 
     try std.testing.expectError(error.NotFound, handler(&provider, std.testing.io, allocator, "zigars://metrics"));
 
@@ -912,6 +947,11 @@ test "MCP resource adapter maps remaining failure branches" {
     const import_error = try importGraphResource(arena.allocator(), context, "zigars://workspace/import-graph");
     try std.testing.expect(std.mem.indexOf(u8, import_error.text.?, "\"workspace\": \"/repo\"") != null);
 
+    // The first allocation decodes the URI path, so OOM there surfaces before
+    // any workspace IO; the second is the workspace read itself.
+    var failing_decode = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    try std.testing.expectError(error.OutOfMemory, dynamicResource(failing_decode.allocator(), context, "zigars://file/src%2Fmain.zig/imports"));
+
     try workspace.expectRead(.{
         .path = "src/main.zig",
         .max_bytes = runtime_ux.max_resource_read,
@@ -920,7 +960,7 @@ test "MCP resource adapter maps remaining failure branches" {
         \\const std = @import("std");
         \\pub fn main() void {}
     );
-    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 1 });
     try std.testing.expectError(error.OutOfMemory, dynamicResource(failing.allocator(), context, "zigars://file/src/main.zig/imports"));
 
     try scanner.verify();
@@ -964,5 +1004,42 @@ test "MCP resource value failure and ZLS status clean up on allocation failure" 
         const context = resourceTestContext(&commands, &workspace, &scanner, &session, catalog.port());
 
         if (zlsStatusResource(allocator, context, "zigars://zls/status")) |_| {} else |err| try std.testing.expectEqual(error.OutOfMemory, err);
+    }
+}
+
+test "registered resources use identifier names and display titles" {
+    // Records what registerResources hands the server.
+    const Recorder = struct {
+        names: [32][]const u8 = undefined,
+        titles: [32]?[]const u8 = undefined,
+        count: usize = 0,
+        subscribable: usize = 0,
+
+        fn record(self: *@This(), name: []const u8, title: ?[]const u8) void {
+            self.names[self.count] = name;
+            self.titles[self.count] = title;
+            self.count += 1;
+        }
+        pub fn addResourceWithDeinit(self: *@This(), resource: mcp.resources.Resource, _: anytype) !void {
+            self.record(resource.name, resource.title);
+        }
+        pub fn addResourceTemplate(self: *@This(), template: mcp.resources.ResourceTemplate) !void {
+            self.record(template.name, template.title);
+        }
+        pub fn setDynamicResourceHandler(_: *@This(), _: anytype, _: anytype, _: anytype) void {}
+        pub fn allowResourceSubscription(self: *@This(), uri: []const u8) !void {
+            self.subscribable += 1;
+            try std.testing.expect(std.mem.startsWith(u8, uri, "zigars://"));
+        }
+    };
+    var recorder: Recorder = .{};
+    var provider: ResourceTestProvider = undefined;
+    try registerResources(&recorder, &provider);
+    try std.testing.expectEqual(@as(usize, _resource_contract_tokens.len), recorder.count);
+    try std.testing.expectEqual(subscribable_resource_uris.len, recorder.subscribable);
+    for (recorder.names[0..recorder.count], recorder.titles[0..recorder.count]) |name, title| {
+        try std.testing.expect(name.len > 0);
+        for (name) |c| try std.testing.expect(std.ascii.isLower(c) or std.ascii.isDigit(c) or c == '-');
+        try std.testing.expect(title != null and title.?.len > 0);
     }
 }

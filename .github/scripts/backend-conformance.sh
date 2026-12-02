@@ -436,16 +436,16 @@ def command_payload_ok(payload, title):
 
 
 def validate_zwanzig_json(payload, text, scenario):
-    command_payload_ok(payload, "zig_lint")
+    command_payload_ok(payload, "zig_zwanzig")
     if payload.get("backend") != "zwanzig":
-        raise AssertionError("zig_lint did not report zwanzig backend metadata")
+        raise AssertionError("zig_zwanzig did not report zwanzig backend metadata")
     stdout = payload.get("stdout", "").strip()
     if not stdout:
-        raise AssertionError("zig_lint produced empty JSON stdout")
+        raise AssertionError("zig_zwanzig produced empty JSON stdout")
     try:
         json.loads(stdout)
     except json.JSONDecodeError as exc:
-        raise AssertionError(f"zig_lint stdout is not JSON: {exc}") from exc
+        raise AssertionError(f"zig_zwanzig stdout is not JSON: {exc}") from exc
     scenario["required_markers"] = ["--format", "json", "zwanzig"]
 
 
@@ -462,12 +462,12 @@ def validate_zlint_json(payload, text, scenario):
 
 
 def validate_zlint_sarif(payload, text, scenario):
-    if payload.get("kind") != "zig_zlint_sarif":
-        raise AssertionError(f"zig_zlint_sarif returned unexpected payload kind: {payload.get('kind')}")
+    if payload.get("kind") != "zig_zlint" or payload.get("format") != "sarif":
+        raise AssertionError(f"zig_zlint format=sarif returned unexpected payload kind/format: {payload.get('kind')}/{payload.get('format')}")
     if payload.get("backend") != "zlint":
-        raise AssertionError("zig_zlint_sarif did not report zlint backend metadata")
+        raise AssertionError("zig_zlint format=sarif did not report zlint backend metadata")
     if payload.get("sarif", {}).get("version") != "2.1.0":
-        raise AssertionError("zig_zlint_sarif did not return SARIF 2.1.0")
+        raise AssertionError("zig_zlint format=sarif did not return SARIF 2.1.0")
     scenario["required_markers"] = ["SARIF", "zlint"]
 
 
@@ -495,27 +495,27 @@ def validate_zlint_fix_preview(payload, text, scenario):
 
 
 def validate_zwanzig_sarif(payload, text, scenario):
-    command_payload_ok(payload, "zig_lint_sarif")
+    command_payload_ok(payload, "zig_zwanzig format=sarif")
     if payload.get("backend") != "zwanzig":
-        raise AssertionError("zig_lint_sarif did not report zwanzig backend metadata")
+        raise AssertionError("zig_zwanzig format=sarif did not report zwanzig backend metadata")
     stdout = payload.get("stdout", "").strip()
     if not stdout:
-        raise AssertionError("zig_lint_sarif produced empty SARIF stdout")
+        raise AssertionError("zig_zwanzig format=sarif produced empty SARIF stdout")
     try:
         sarif = json.loads(stdout)
     except json.JSONDecodeError as exc:
-        raise AssertionError(f"zig_lint_sarif stdout is not JSON: {exc}") from exc
+        raise AssertionError(f"zig_zwanzig format=sarif stdout is not JSON: {exc}") from exc
     if sarif.get("version") != "2.1.0" and "runs" not in sarif:
-        raise AssertionError("zig_lint_sarif stdout does not look like SARIF")
+        raise AssertionError("zig_zwanzig format=sarif stdout does not look like SARIF")
     scenario["required_markers"] = ["--format", "sarif", "zwanzig"]
 
 
 def validate_zwanzig_rules(payload, text, scenario):
-    command_payload_ok(payload, "zig_lint_rules")
+    command_payload_ok(payload, "zig_zwanzig_rules")
     if payload.get("backend") != "zwanzig":
-        raise AssertionError("zig_lint_rules did not report zwanzig backend metadata")
+        raise AssertionError("zig_zwanzig_rules did not report zwanzig backend metadata")
     if "--format" not in text and "Usage:" not in text and "fake zwanzig help" not in text:
-        raise AssertionError("zig_lint_rules did not include zwanzig help/rule output")
+        raise AssertionError("zig_zwanzig_rules did not include zwanzig help/rule output")
     scenario["required_markers"] = ["zwanzig", "help/rules"]
 
 
@@ -582,21 +582,21 @@ add_tool_scenario(
 add_tool_scenario(
     "zwanzig_lint_json",
     ["zwanzig"],
-    "zig_lint",
+    "zig_zwanzig",
     {"path": "src/main.zig"},
     validate_zwanzig_json,
 )
 add_tool_scenario(
     "zwanzig_lint_sarif",
     ["zwanzig"],
-    "zig_lint_sarif",
-    {"path": "src/main.zig"},
+    "zig_zwanzig",
+    {"path": "src/main.zig", "format": "sarif"},
     validate_zwanzig_sarif,
 )
 add_tool_scenario(
     "zwanzig_lint_rules",
     ["zwanzig"],
-    "zig_lint_rules",
+    "zig_zwanzig_rules",
     {},
     validate_zwanzig_rules,
 )
@@ -604,7 +604,8 @@ add_tool_scenario(
     "zwanzig_analysis_graphs_cfg",
     ["zwanzig"],
     "zig_analysis_graphs",
-    {"mode": "cfg", "path": "src/main.zig", "output": "graphs/cfg"},
+    # Outputs outside .zigars-cache/ and zig-out/ need apply=true.
+    {"mode": "cfg", "path": "src/main.zig", "output": "graphs/cfg", "apply": True},
     validate_zwanzig_graph,
 )
 add_tool_scenario(
@@ -617,8 +618,8 @@ add_tool_scenario(
 add_tool_scenario(
     "zlint_sarif",
     ["zlint"],
-    "zig_zlint_sarif",
-    {"path": "src/main.zig"},
+    "zig_zlint",
+    {"path": "src/main.zig", "format": "sarif"},
     validate_zlint_sarif,
 )
 add_tool_scenario(
@@ -645,6 +646,7 @@ add_tool_scenario(
         "output": "profile.svg",
         "title": "backend conformance",
         "hash": True,
+        "apply": True,
     },
     validate_flamegraph,
 )
@@ -659,18 +661,23 @@ add_tool_scenario(
         "intermediate": "diff.folded",
         "title": "backend conformance diff",
         "hash": True,
+        "apply": True,
     },
     validate_diff_flamegraph,
 )
 
 stdin = "\n".join(json.dumps(item, separators=(",", ":")) for item in requests) + "\n"
 expected_ids = {item["id"] for item in requests if "id" in item}
+# The lint, zwanzig, and flamegraph tools are outside the default `core`
+# profile, so register every tool.
 argv = [
     os.environ["ZIGARS_BINARY"],
     "--workspace",
     str(workspace),
     "--transport",
     "stdio",
+    "--profile",
+    "full",
     "--zig-path",
     os.environ["ZIGARS_ZIG_PATH"],
     "--zls-path",
@@ -778,12 +785,10 @@ for tool in (
     "zigars_doctor",
     "zig_document_symbols",
     "zig_zlint",
-    "zig_zlint_sarif",
     "zig_zlint_rules",
     "zig_zlint_fix",
-    "zig_lint",
-    "zig_lint_sarif",
-    "zig_lint_rules",
+    "zig_zwanzig",
+    "zig_zwanzig_rules",
     "zig_analysis_graphs",
     "zig_flamegraph",
     "zig_flamegraph_diff",

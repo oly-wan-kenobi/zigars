@@ -151,9 +151,8 @@ fn unknownArgRejected(tool_name: []const u8, field: []const u8, value: std.json.
 test "advertised timeout_ms is honored on backend-spawning static tools" {
     // M1: these handlers read timeout_ms; it must be reachable through the schema.
     const tools = [_][]const u8{
-        "zig_lint",
-        "zig_lint_sarif",
-        "zig_lint_rules",
+        "zig_zwanzig",
+        "zig_zwanzig_rules",
         "zig_analysis_graphs",
         "zig_semantic_refs",
         "zig_semantic_callers",
@@ -165,18 +164,16 @@ test "advertised timeout_ms is honored on backend-spawning static tools" {
 }
 
 test "removed diagnostics wait_ms and timeout_ms are rejected as unknown" {
-    // M2f: the diagnostics handler (zigDiagnostics/zigDiagnosticsAll -> fileOnlyTool)
+    // M2f: the diagnostics handler (zigDiagnostics -> fileOnlyTool)
     // reads only file + content, so these advertised-but-unread fields were removed
     // from the schemas and must now be rejected as unknown arguments.
     try std.testing.expect(try unknownArgRejected("zig_diagnostics", "wait_ms", .{ .integer = 500 }));
-    try std.testing.expect(try unknownArgRejected("zig_diagnostics_all", "wait_ms", .{ .integer = 500 }));
-    try std.testing.expect(try unknownArgRejected("zig_diagnostics_all", "timeout_ms", .{ .integer = 1000 }));
+    try std.testing.expect(try unknownArgRejected("zig_diagnostics", "timeout_ms", .{ .integer = 1000 }));
 }
 
-test "advertised autodoc is honored on both docs query tools" {
-    // The shared docsQueryTool reads autodoc; both query tools must advertise it.
+test "advertised autodoc is honored on the docs query tool" {
+    // docsQueryTool reads autodoc, so zig_docs_query must advertise it.
     try std.testing.expect(try advertisedArgAccepted("zig_docs_query", "autodoc", .{ .string = "[]" }));
-    try std.testing.expect(try advertisedArgAccepted("zig_project_docs_query", "autodoc", .{ .string = "[]" }));
 }
 
 test "advertised filter is honored on test-event tools and failure fusion" {
@@ -221,9 +218,9 @@ test "removed and inapplicable arguments are rejected as unknown" {
     try std.testing.expect(try unknownArgRejected("zig_libfuzzer_run", "afl_path", .{ .string = "afl-fuzz" }));
     // zig_build_events has no test filter (a build is not test-filtered).
     try std.testing.expect(try unknownArgRejected("zig_build_events", "filter", .{ .string = "MyTest" }));
-    // zig_rename / zig_code_action_apply are preview-only and never advertised apply.
+    // zig_rename / zig_code_action_preview are preview-only and never advertised apply.
     try std.testing.expect(try unknownArgRejected("zig_rename", "apply", .{ .bool = true }));
-    try std.testing.expect(try unknownArgRejected("zig_code_action_apply", "apply", .{ .bool = true }));
+    try std.testing.expect(try unknownArgRejected("zig_code_action_preview", "apply", .{ .bool = true }));
 }
 
 test "rejects integer arguments above schema maximum" {
@@ -234,6 +231,7 @@ test "rejects integer arguments above schema maximum" {
     const spec = manifest.ToolMeta{
         .id = base.id,
         .name = "bounded_tool",
+        .title = "Bounded Tool",
         .description = "bounded fixture",
         .input_schema = tooling.schemaWithHints(&.{.{ "count", "integer", true }}, &.{
             .{ .field_name = "count", .hint = .{ .description = "Bounded count.", .minimum = 1, .maximum = 3 } },
@@ -249,4 +247,346 @@ test "rejects integer arguments above schema maximum" {
     try std.testing.expectEqualStrings("above_maximum", err.get("code").?.string);
     try std.testing.expectEqualStrings("integer <= 3", err.get("expected").?.string);
     try std.testing.expectEqualStrings("4", err.get("actual").?.string);
+}
+
+/// Fixture spec with one array field per legacy list encoding plus a plain
+/// array (no legacy string form), used by the array-argument tests below.
+fn listFixtureSpec() manifest.ToolMeta {
+    const base = manifest.find("zig_check").?;
+    return .{
+        .id = base.id,
+        .name = "list_tool",
+        .title = "List Tool",
+        .description = "list fixture",
+        .input_schema = tooling.schemaWithHints(&.{
+            .{ "files", "array", false },
+            .{ "edits", "array", false },
+            .{ "tags", "array", false },
+            .{ "goal", "string", false },
+        }, &.{
+            .{ .field_name = "files", .hint = .{ .description = "Files.", .items = tooling.string_items, .list_encoding = .separated_text } },
+            .{ .field_name = "edits", .hint = .{ .description = "Edits.", .items = .{ .type = "object" }, .list_encoding = .json_text } },
+            .{ .field_name = "tags", .hint = .{ .description = "Tags.", .items = tooling.string_items } },
+        }),
+        .output_schema = null,
+        .read_only = true,
+    };
+}
+
+test "array arguments accept arrays and the legacy string form only where declared" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const spec = listFixtureSpec();
+
+    var files = std.json.Array.init(allocator);
+    try files.append(.{ .string = "src/a.zig" });
+    var edits = std.json.Array.init(allocator);
+    var edit = std.json.ObjectMap.empty;
+    try edit.put(allocator, "file", .{ .string = "src/a.zig" });
+    try edits.append(.{ .object = edit });
+    var as_arrays = std.json.ObjectMap.empty;
+    try as_arrays.put(allocator, "files", .{ .array = files });
+    try as_arrays.put(allocator, "edits", .{ .array = edits });
+    try as_arrays.put(allocator, "tags", .{ .array = files });
+    try std.testing.expect((try args.validateToolArgs(allocator, spec, .{ .object = as_arrays })) == null);
+
+    // Legacy strings stay accepted for fields with a list encoding...
+    var as_strings = std.json.ObjectMap.empty;
+    try as_strings.put(allocator, "files", .{ .string = "src/a.zig, src/b.zig" });
+    try as_strings.put(allocator, "edits", .{ .string = "[{\"file\":\"src/a.zig\",\"content\":\"\"}]" });
+    try std.testing.expect((try args.validateToolArgs(allocator, spec, .{ .object = as_strings })) == null);
+
+    // ...but not for a plain array field, and an object is never an array.
+    var tag_string = std.json.ObjectMap.empty;
+    try tag_string.put(allocator, "tags", .{ .string = "a b" });
+    const tag_err = (try args.validateToolArgs(allocator, spec, .{ .object = tag_string })).?.structuredContent.?.object;
+    try std.testing.expectEqualStrings("invalid_type", tag_err.get("code").?.string);
+    try std.testing.expectEqualStrings("array", tag_err.get("expected").?.string);
+
+    var edit_object = std.json.ObjectMap.empty;
+    try edit_object.put(allocator, "edits", .{ .object = edit });
+    const object_err = (try args.validateToolArgs(allocator, spec, .{ .object = edit_object })).?.structuredContent.?.object;
+    try std.testing.expectEqualStrings("invalid_type", object_err.get("code").?.string);
+}
+
+test "array arguments reject elements of the wrong items type" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const spec = listFixtureSpec();
+
+    var files = std.json.Array.init(allocator);
+    try files.append(.{ .string = "src/a.zig" });
+    try files.append(.{ .integer = 7 });
+    var obj = std.json.ObjectMap.empty;
+    try obj.put(allocator, "files", .{ .array = files });
+    const err = (try args.validateToolArgs(allocator, spec, .{ .object = obj })).?.structuredContent.?.object;
+    try std.testing.expectEqualStrings("invalid_type", err.get("code").?.string);
+    try std.testing.expectEqualStrings("files[1]", err.get("field").?.string);
+    try std.testing.expectEqualStrings("string", err.get("expected").?.string);
+    try std.testing.expectEqualStrings("integer", err.get("actual").?.string);
+}
+
+test "list normalization turns arrays into the legacy string each handler parses" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const spec = listFixtureSpec();
+
+    // No array argument: the caller's value is shared untouched.
+    var plain = std.json.ObjectMap.empty;
+    try plain.put(allocator, "goal", .{ .string = "fix" });
+    try std.testing.expect((try args.normalizeListArgs(allocator, spec, .{ .object = plain })) == null);
+    try std.testing.expect((try args.normalizeListArgs(allocator, spec, null)) == null);
+
+    var files = std.json.Array.init(allocator);
+    try files.append(.{ .string = "src/a.zig" });
+    try files.append(.{ .string = "src/b.zig" });
+    var edits = std.json.Array.init(allocator);
+    var edit = std.json.ObjectMap.empty;
+    try edit.put(allocator, "file", .{ .string = "src/a.zig" });
+    try edit.put(allocator, "content", .{ .string = "const x = 1;\n" });
+    try edits.append(.{ .object = edit });
+    var tags = std.json.Array.init(allocator);
+    try tags.append(.{ .string = "kept" });
+    var obj = std.json.ObjectMap.empty;
+    try obj.put(allocator, "files", .{ .array = files });
+    try obj.put(allocator, "edits", .{ .array = edits });
+    try obj.put(allocator, "tags", .{ .array = tags });
+    try obj.put(allocator, "goal", .{ .string = "fix" });
+
+    const normalized = (try args.normalizeListArgs(allocator, spec, .{ .object = obj })).?.object;
+    try std.testing.expectEqualStrings("src/a.zig\nsrc/b.zig", normalized.get("files").?.string);
+    try std.testing.expectEqualStrings("[{\"file\":\"src/a.zig\",\"content\":\"const x = 1;\\n\"}]", normalized.get("edits").?.string);
+    // A field without a legacy string form keeps its array; others pass through.
+    try std.testing.expect(normalized.get("tags").? == .array);
+    try std.testing.expectEqualStrings("fix", normalized.get("goal").?.string);
+    // The caller's object is not mutated.
+    try std.testing.expect(obj.get("files").? == .array);
+}
+
+test "argument preparation validates, then normalizes list arguments" {
+    // The shared pipeline the registry wrapper and zigars_tool_call both run.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const spec = listFixtureSpec();
+
+    var files = std.json.Array.init(allocator);
+    try files.append(.{ .string = "src/a.zig" });
+    try files.append(.{ .string = "src/b.zig" });
+    var obj = std.json.ObjectMap.empty;
+    try obj.put(allocator, "files", .{ .array = files });
+    switch (try args.prepareToolArgs(allocator, spec, .{ .object = obj })) {
+        .rejected => return error.TestUnexpectedResult,
+        .ready => |ready| try std.testing.expectEqualStrings("src/a.zig\nsrc/b.zig", ready.?.object.get("files").?.string),
+    }
+
+    // Absent arguments stay absent.
+    switch (try args.prepareToolArgs(allocator, spec, null)) {
+        .rejected => return error.TestUnexpectedResult,
+        .ready => |ready| try std.testing.expect(ready == null),
+    }
+
+    // Invalid arguments are rejected before any rewrite.
+    var bad_files = std.json.Array.init(allocator);
+    try bad_files.append(.{ .integer = 7 });
+    var bad = std.json.ObjectMap.empty;
+    try bad.put(allocator, "files", .{ .array = bad_files });
+    switch (try args.prepareToolArgs(allocator, spec, .{ .object = bad })) {
+        .rejected => |result| {
+            try std.testing.expect(result.is_error);
+            try std.testing.expectEqualStrings("invalid_type", result.structuredContent.?.object.get("code").?.string);
+        },
+        .ready => return error.TestUnexpectedResult,
+    }
+}
+
+test "handler-required arguments are declared required" {
+    // Each handler refuses to run without these, so the schema must say so.
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "zig_symbolize", "addresses" },
+        .{ "zig_symbolize", "path" },
+        .{ "zig_lldb_backtrace", "binary" },
+        .{ "zig_core_inspect", "core" },
+        .{ "zigars_next_action", "goal" },
+    };
+    for (cases) |case| {
+        const spec = manifest.find(case[0]).?;
+        errdefer std.debug.print("{s}.{s} must be required\n", .{ case[0], case[1] });
+        try std.testing.expect(args.findSchemaField(spec.input_schema, case[1]).?[2]);
+    }
+    // The shared debug schema stays optional for the planner.
+    try std.testing.expect(!args.findSchemaField(manifest.find("zig_debug_plan").?.input_schema, "binary").?[2]);
+}
+
+test "require_any groups reject a call that supplies none of their fields" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const spec = manifest.find("zig_update_imports").?;
+
+    var neither = std.json.ObjectMap.empty;
+    try neither.put(allocator, "old_import", .{ .string = "a.zig" });
+    try neither.put(allocator, "new_import", .{ .string = "b.zig" });
+    const err = (try args.validateToolArgs(allocator, spec, .{ .object = neither })).?.structuredContent.?.object;
+    try std.testing.expectEqualStrings("missing_required_argument", err.get("code").?.string);
+    try std.testing.expectEqualStrings("files", err.get("field").?.string);
+    try std.testing.expectEqualStrings("one of: files, file", err.get("expected").?.string);
+
+    var with_file = try neither.clone(allocator);
+    try with_file.put(allocator, "file", .{ .string = "src/main.zig" });
+    try std.testing.expect((try args.validateToolArgs(allocator, spec, .{ .object = with_file })) == null);
+    var with_files = try neither.clone(allocator);
+    try with_files.put(allocator, "files", .{ .string = "src/main.zig" });
+    try std.testing.expect((try args.validateToolArgs(allocator, spec, .{ .object = with_files })) == null);
+
+    // Absent params report the same group.
+    const absent = (try args.validateToolArgs(allocator, manifest.find("zig_samply_import").?, null)).?.structuredContent.?.object;
+    try std.testing.expectEqualStrings("missing_required_argument", absent.get("code").?.string);
+    try std.testing.expectEqualStrings("content", absent.get("field").?.string);
+}
+
+test "zig_samply_import advertises only the fields its handler reads" {
+    // It used to share the profiler capture schema and advertise command,
+    // timeout, backend-path, address, port, seconds, and limit fields it ignored.
+    for ([_][]const u8{ "command", "timeout_ms", "samply_path", "tracy_capture_path", "probe_backend", "address", "port", "seconds", "limit" }) |field| {
+        try std.testing.expect(try unknownArgRejected("zig_samply_import", field, .{ .string = "x" }));
+    }
+    for ([_][]const u8{ "content", "path", "profile", "output" }) |field| {
+        try std.testing.expect(try advertisedArgAccepted("zig_samply_import", field, .{ .string = "{}" }));
+    }
+}
+
+test "list arguments are JSON arrays that still accept their string form" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const cases = [_]struct { []const u8, []const u8, tooling.ListEncoding }{
+        .{ "zigars_patch_session_preview", "edits", .json_text },
+        .{ "zigars_patch_session_apply", "expected_preimages", .json_text },
+        .{ "zigars_patch_session_revert", "history", .json_text },
+        .{ "zigars_validation_history", "history", .json_text },
+        .{ "zig_lint_gate", "findings", .json_text },
+        .{ "zig_lint_compare", "zlint_findings", .json_text },
+        .{ "zig_static_fusion", "zwanzig_findings", .json_text },
+        .{ "zig_update_imports", "files", .separated_text },
+        .{ "zigars_impact", "symbols", .separated_text },
+        .{ "zig_test_select", "files", .separated_text },
+        .{ "zigars_validate_patch", "changed_files", .separated_text },
+        .{ "zigars_next_action", "changed_files", .separated_text },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}.{s}\n", .{ case[0], case[1] });
+        const spec = manifest.find(case[0]).?;
+        const field = args.findSchemaField(spec.input_schema, case[1]).?;
+        try std.testing.expectEqualStrings("array", field[1]);
+        const hint = tooling.hintFor(spec.input_schema, field);
+        try std.testing.expectEqual(case[2], hint.list_encoding.?);
+        // Both the array and its string form pass validation of this field.
+        try std.testing.expect(try advertisedArgAccepted(case[0], case[1], .{ .array = std.json.Array.init(allocator) }));
+        try std.testing.expect(try advertisedArgAccepted(case[0], case[1], .{ .string = "[]" }));
+    }
+}
+
+test "real list arguments reach handlers in the string form they parse" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var edit = std.json.ObjectMap.empty;
+    try edit.put(allocator, "file", .{ .string = "src/main.zig" });
+    try edit.put(allocator, "content", .{ .string = "pub fn main() void {}\n" });
+    var edits = std.json.Array.init(allocator);
+    try edits.append(.{ .object = edit });
+    var preview = std.json.ObjectMap.empty;
+    try preview.put(allocator, "edits", .{ .array = edits });
+    const spec = manifest.find("zigars_patch_session_preview").?;
+    try std.testing.expect((try args.validateToolArgs(allocator, spec, .{ .object = preview })) == null);
+    const normalized = (try args.normalizeListArgs(allocator, spec, .{ .object = preview })).?;
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, allocator, normalized.object.get("edits").?.string, .{});
+    try std.testing.expectEqualStrings("src/main.zig", parsed.array.items[0].object.get("file").?.string);
+
+    // An edit that is not an object is rejected before the handler runs.
+    var bad_edits = std.json.Array.init(allocator);
+    try bad_edits.append(.{ .string = "src/main.zig" });
+    var bad = std.json.ObjectMap.empty;
+    try bad.put(allocator, "edits", .{ .array = bad_edits });
+    const err = (try args.validateToolArgs(allocator, spec, .{ .object = bad })).?.structuredContent.?.object;
+    try std.testing.expectEqualStrings("edits[0]", err.get("field").?.string);
+
+    var files = std.json.Array.init(allocator);
+    try files.append(.{ .string = "src/a.zig" });
+    try files.append(.{ .string = "src/b.zig" });
+    var select = std.json.ObjectMap.empty;
+    try select.put(allocator, "files", .{ .array = files });
+    const select_spec = manifest.find("zig_test_select").?;
+    const select_args = (try args.normalizeListArgs(allocator, select_spec, .{ .object = select })).?;
+    try std.testing.expectEqualStrings("src/a.zig\nsrc/b.zig", select_args.object.get("files").?.string);
+}
+
+/// Validates a one-field call and returns the error code for that field, or
+/// null when the field itself is accepted (a missing *other* required field
+/// does not count against it).
+fn singleArgCode(allocator: std.mem.Allocator, tool_name: []const u8, field: []const u8, value: std.json.Value) !?[]const u8 {
+    var obj = std.json.ObjectMap.empty;
+    try obj.put(allocator, field, value);
+    const result = (try args.validateToolArgs(allocator, manifest.find(tool_name).?, .{ .object = obj })) orelse return null;
+    const err = result.structuredContent.?.object;
+    const code = err.get("code").?.string;
+    if (std.mem.eql(u8, code, "missing_required_argument") and !std.mem.eql(u8, err.get("field").?.string, field)) return null;
+    return code;
+}
+
+test "enumeration-like arguments reject values outside their set" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const cases = [_]struct { []const u8, []const u8, []const u8 }{
+        .{ "zig_lint_profile", "profile", "strict" },
+        .{ "zig_lint_gate", "profile", "advisory" },
+        .{ "zig_semantic_query", "kind", "test" },
+        .{ "zig_coverage", "format", "zigars-json" },
+        .{ "zig_coverage_baseline", "format", "lcov" },
+        .{ "zig_profile_regression", "backend", "tracy" },
+        .{ "zigars_backend_install_plan", "manager", "mise" },
+        .{ "zigars_agent_guide", "client", "hermes" },
+        .{ "zigars_smoke_plan", "client", "hermes" },
+        .{ "zigars_adoption_pack", "backend", "diff-folded" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}.{s}\n", .{ case[0], case[1] });
+        try std.testing.expect((try singleArgCode(allocator, case[0], case[1], .{ .string = case[2] })) == null);
+        try std.testing.expectEqualStrings("invalid_enum_value", (try singleArgCode(allocator, case[0], case[1], .{ .string = "bogus" })).?);
+    }
+    // Older spellings stay accepted without being advertised.
+    try std.testing.expect((try singleArgCode(allocator, "zigars_backend_verify", "backend", .{ .string = "diff_folded" })) == null);
+    try std.testing.expect((try singleArgCode(allocator, "zig_coverage", "format", .{ .string = "json" })) == null);
+    const spec = manifest.find("zigars_backend_verify").?;
+    const hint = tooling.hintFor(spec.input_schema, args.findSchemaField(spec.input_schema, "backend").?);
+    for (hint.enum_values) |value| try std.testing.expect(!std.mem.eql(u8, value, "diff_folded"));
+}
+
+test "bounded integer arguments reject out-of-range values" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const cases = [_]struct { []const u8, []const u8, i64, []const u8 }{
+        .{ "zig_tracy_capture", "port", 0, "below_minimum" },
+        .{ "zig_tracy_capture", "port", 65536, "above_maximum" },
+        .{ "zig_tracy_capture", "seconds", 3601, "above_maximum" },
+        .{ "zigars_artifact_read", "max_bytes", 4 * 1024 * 1024 + 1, "above_maximum" },
+        .{ "zig_std_search", "limit", tooling.max_result_limit + 1, "above_maximum" },
+        .{ "zig_bench_compare", "threshold_pct", -1, "below_minimum" },
+        .{ "zig_lint_gate", "max_warnings", -1, "below_minimum" },
+        .{ "zig_code_action_preview", "action_index", -1, "below_minimum" },
+        .{ "zig_zon_dep_sync", "expected_preimage_bytes", -1, "below_minimum" },
+        .{ "zig_coverage", "min_line_rate_bp", 10_001, "above_maximum" },
+        .{ "zig_build", "timeout_ms", 3_600_001, "above_maximum" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}.{s}={d}\n", .{ case[0], case[1], case[2] });
+        try std.testing.expectEqualStrings(case[3], (try singleArgCode(allocator, case[0], case[1], .{ .integer = case[2] })).?);
+    }
 }

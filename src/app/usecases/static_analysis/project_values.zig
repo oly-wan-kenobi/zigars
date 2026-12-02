@@ -4,13 +4,29 @@ const std = @import("std");
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
 const support = @import("../usecase_support.zig");
+const toolchain_awareness = @import("toolchain_awareness.zig");
+const build_flags = @import("../../../domain/zig/build_flags.zig");
 const zig_analysis = @import("../../../domain/zig/analysis.zig");
-const compiler_output = @import("../../../domain/zig/compiler_output.zig");
 
 /// Default build read limit used when the caller omits an explicit value.
 pub const default_build_read_limit: usize = 1024 * 1024;
 /// Default source read limit used when the caller omits an explicit value.
 pub const default_source_read_limit: usize = 512 * 1024;
+
+// Compiler-output evidence extracted to project_values/compiler_insights.zig.
+const compiler_insights = @import("project_values/compiler_insights.zig");
+const ownedString = compiler_insights.ownedString;
+pub const compilerErrorIndexValue = compiler_insights.compilerErrorIndexValue;
+pub const CompilerLine = compiler_insights.CompilerLine;
+pub const compilerInsightsValue = compiler_insights.compilerInsightsValue;
+pub const collectCompilerLines = compiler_insights.collectCompilerLines;
+pub const compilerLineValue = compiler_insights.compilerLineValue;
+pub const compilerNextCommand = compiler_insights.compilerNextCommand;
+pub const compilerNextActions = compiler_insights.compilerNextActions;
+pub const appendLineRecord = compiler_insights.appendLineRecord;
+const appendUniqueCommand = compiler_insights.appendUniqueCommand;
+pub const commandString = compiler_insights.commandString;
+pub const argvContains = compiler_insights.argvContains;
 
 /// Carries dependency record data across use case and port boundaries.
 pub const DependencyRecord = struct {
@@ -22,7 +38,7 @@ pub const DependencyRecord = struct {
 };
 
 /// Error set returned by static project workflow failures.
-pub const StaticProjectError = std.mem.Allocator.Error || ports.PortError || error{ InvalidArguments, MissingCommandRunner };
+pub const StaticProjectError = std.mem.Allocator.Error || ports.PortError || error{ InvalidArguments, MissingCommandRunner, UnsafeBuildFlag };
 
 /// Carries test failure triage request data across use case and port boundaries.
 pub const TestFailureTriageRequest = struct {
@@ -373,7 +389,9 @@ pub fn buildOptionsValue(allocator: std.mem.Allocator, context: app_context.Stat
     }
     try commands.append(try ownedString(allocator, "zig build --help"));
     if (has_target) try commands.append(try ownedString(allocator, "zig build -Dtarget=<triple>"));
-    if (has_optimize) try commands.append(try ownedString(allocator, "zig build -Doptimize=Debug|ReleaseSafe|ReleaseFast|ReleaseSmall"));
+    // Zig 0.17 renamed the optimize values (debug|safe|fast|small); spell
+    // them for the project's Zig release.
+    if (has_optimize) try commands.append(.{ .string = try std.fmt.allocPrint(allocator, "zig build -Doptimize={s}", .{try toolchain_awareness.projectOptimizeModeChoices(allocator, context)}) });
 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
@@ -728,7 +746,9 @@ pub fn appendDependencyRecord(allocator: std.mem.Allocator, deps: *std.json.Arra
     }
 }
 
-/// Serializes test map fields into an allocator-owned JSON value; allocation failures propagate.
+/// `zig_test_discover` engine=heuristic body: maps every workspace test
+/// declaration to its file, name, likely symbols, and command. Returns an
+/// allocator-owned value; allocation failures propagate.
 pub fn testMapValue(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, limit: usize) ports.PortError!std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var tests = std.json.Array.init(allocator);
@@ -782,7 +802,8 @@ pub fn testMapValue(allocator: std.mem.Allocator, context: app_context.StaticAna
 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zig_test_map" });
+    try obj.put(allocator, "kind", .{ .string = "zig_test_discover" });
+    try obj.put(allocator, "engine", .{ .string = "heuristic" });
     try obj.put(allocator, "tests", .{ .array = tests });
     try obj.put(allocator, "test_files", .{ .array = files });
     try obj.put(allocator, "commands", .{ .array = commands });
@@ -818,6 +839,17 @@ pub fn testFailureTriageValue(allocator: std.mem.Allocator, stderr: []const u8, 
     return .{ .object = obj };
 }
 
+/// Returns the first `request.args` token that the shared build-flag policy
+/// rejects when triage runs a command, or null. `zig test <file>` is checked in
+/// compiler mode, `zig build test` in build mode. The split tokens are
+/// allocated from `allocator` and not freed, so pass an arena; the returned
+/// rejection borrows them.
+pub fn testFailureTriageArgsRejection(allocator: std.mem.Allocator, request: TestFailureTriageRequest) StaticProjectError!?build_flags.Rejection {
+    if (request.text != null) return null;
+    const extra = try splitArgs(allocator, request.args);
+    return build_flags.check(if (request.file != null) .compiler else .build, extra);
+}
+
 /// Triages a test failure either from pre-captured `request.text` or by running
 /// `zig test` (per-file when `request.file` is given, else `zig build test`)
 /// through the command port. A requested file is sandbox-resolved before it
@@ -851,6 +883,7 @@ pub fn testFailureTriageFromWorkspaceValue(allocator: std.mem.Allocator, context
     }
     const extra = try splitArgs(allocator, request.args);
     defer freeStringList(allocator, extra);
+    if (build_flags.check(if (request.file != null) .compiler else .build, extra) != null) return error.UnsafeBuildFlag;
     try argv.appendSlice(allocator, extra);
     const run = try runner.run(allocator, .{
         .argv = argv.items,
@@ -1035,7 +1068,8 @@ pub fn workspaceSymbolIndexValue(allocator: std.mem.Allocator, context: app_cont
     }
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zig_workspace_symbol_cache" });
+    try obj.put(allocator, "kind", .{ .string = "zig_semantic_index_build" });
+    try obj.put(allocator, "engine", .{ .string = "heuristic" });
     try obj.put(allocator, "files", .{ .array = files });
     try obj.put(allocator, "file_count", .{ .integer = @intCast(seen) });
     try obj.put(allocator, "declaration_count", .{ .integer = @intCast(total_decls) });
@@ -1176,13 +1210,15 @@ pub fn testSelectValue(allocator: std.mem.Allocator, context: app_context.Static
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = "zig_test_select" });
+    try obj.put(allocator, "mode", .{ .string = "heuristic" });
     try obj.put(allocator, "commands", .{ .array = commands });
     try obj.put(allocator, "reasons", .{ .array = reasons });
     try obj.put(allocator, "fallback", .{ .string = "zig build test" });
     return .{ .object = obj };
 }
 
-/// Diffs the `pub` declaration surface of two source snapshots into added,
+/// `zig_api_check` mode=git body: diffs the `pub` declaration surface of two
+/// source snapshots into added,
 /// removed, and signature-changed sets, flagging `breaking_change_risk` when
 /// anything was removed or changed. Returns an allocator-owned result object.
 pub fn publicApiDiffValue(allocator: std.mem.Allocator, file: ?[]const u8, before: []const u8, after: []const u8) !std.json.Value {
@@ -1196,7 +1232,8 @@ pub fn publicApiDiffValue(allocator: std.mem.Allocator, file: ?[]const u8, befor
 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zig_public_api_diff" });
+    try obj.put(allocator, "kind", .{ .string = "zig_api_check" });
+    try obj.put(allocator, "mode", .{ .string = "git" });
     if (file) |path| try obj.put(allocator, "file", try ownedString(allocator, path)) else try obj.put(allocator, "file", .null);
     try obj.put(allocator, "before", before_decls);
     try obj.put(allocator, "after", after_decls);
@@ -1204,7 +1241,6 @@ pub fn publicApiDiffValue(allocator: std.mem.Allocator, file: ?[]const u8, befor
     try obj.put(allocator, "removed", .{ .array = removed });
     try obj.put(allocator, "changed", .{ .array = changed });
     try obj.put(allocator, "breaking_change_risk", .{ .bool = removed.items.len > 0 or changed.items.len > 0 });
-    try support.putSamplingUnavailable(allocator, &obj, "MCP sampling is not invoked by this deterministic public API diff; raw added, removed, and changed declarations are returned directly.");
     return .{ .object = obj };
 }
 
@@ -1309,245 +1345,6 @@ pub fn likelySymbolsFromTestNameValue(allocator: std.mem.Allocator, name: []cons
         if (std.ascii.isUpper(token[0])) try symbols.append(try ownedString(allocator, token));
     }
     return .{ .array = symbols };
-}
-
-/// Serializes compiler error index fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn compilerErrorIndexValue(allocator: std.mem.Allocator, stderr: []const u8, stdout: []const u8, argv: []const []const u8) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const insights = try compilerInsightsValue(allocator, stdout, stderr, argv);
-    const insights_obj = switch (insights) {
-        .object => |o| o,
-        else => return insights,
-    };
-    var files = std.json.Array.init(allocator);
-    const findings = switch (insights_obj.get("findings") orelse .null) {
-        .array => |a| a,
-        else => std.json.Array.init(allocator),
-    };
-    for (findings.items) |finding| {
-        const finding_obj = switch (finding) {
-            .object => |o| o,
-            else => continue,
-        };
-        const path = switch (finding_obj.get("path") orelse .null) {
-            .string => |s| s,
-            else => "(unlocated)",
-        };
-        var found_index: ?usize = null;
-        for (files.items, 0..) |file_value, index| {
-            const file_obj = switch (file_value) {
-                .object => |o| o,
-                else => continue,
-            };
-            const existing = switch (file_obj.get("path") orelse .null) {
-                .string => |s| s,
-                else => continue,
-            };
-            if (std.mem.eql(u8, existing, path)) {
-                found_index = index;
-                break;
-            }
-        }
-        if (found_index) |index| {
-            var file_obj = files.items[index].object;
-            var file_findings = file_obj.get("findings").?.array;
-            try file_findings.append(finding);
-            try file_obj.put(allocator, "findings", .{ .array = file_findings });
-            try file_obj.put(allocator, "count", .{ .integer = @intCast(file_findings.items.len) });
-            files.items[index] = .{ .object = file_obj };
-        } else {
-            var file_findings = std.json.Array.init(allocator);
-            try file_findings.append(finding);
-            var file_obj = std.json.ObjectMap.empty;
-            try file_obj.put(allocator, "path", try ownedString(allocator, path));
-            try file_obj.put(allocator, "count", .{ .integer = 1 });
-            try file_obj.put(allocator, "findings", .{ .array = file_findings });
-            try files.append(.{ .object = file_obj });
-        }
-    }
-
-    var obj = std.json.ObjectMap.empty;
-    errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zig_compile_error_index" });
-    try obj.put(allocator, "summary", insights);
-    try obj.put(allocator, "files", .{ .array = files });
-    try obj.put(allocator, "file_count", .{ .integer = @intCast(files.items.len) });
-    return .{ .object = obj };
-}
-
-/// Shared compiler line result type used by this workflow module.
-pub const CompilerLine = compiler_output.CompilerLine;
-
-/// Serializes compiler insights fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn compilerInsightsValue(allocator: std.mem.Allocator, stdout: []const u8, stderr: []const u8, argv: []const []const u8) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var findings = std.json.Array.init(allocator);
-    var error_count: i64 = 0;
-    var warning_count: i64 = 0;
-    var note_count: i64 = 0;
-    var primary: ?CompilerLine = null;
-
-    try collectCompilerLines(allocator, &findings, stderr, &primary, &error_count, &warning_count, &note_count);
-    try collectCompilerLines(allocator, &findings, stdout, &primary, &error_count, &warning_count, &note_count);
-
-    var obj = std.json.ObjectMap.empty;
-    errdefer obj.deinit(allocator);
-    try obj.put(allocator, "finding_count", .{ .integer = @intCast(findings.items.len) });
-    try obj.put(allocator, "error_count", .{ .integer = error_count });
-    try obj.put(allocator, "warning_count", .{ .integer = warning_count });
-    try obj.put(allocator, "note_count", .{ .integer = note_count });
-    try obj.put(allocator, "findings", .{ .array = findings });
-    if (primary) |p| {
-        try obj.put(allocator, "primary", try compilerLineValue(allocator, p));
-        try obj.put(allocator, "category", .{ .string = compiler_output.classifyDiagnosticMessage(p.message) });
-        try obj.put(allocator, "next_command", try compilerNextCommand(allocator, p, argv));
-        try obj.put(allocator, "next_actions", try compilerNextActions(allocator, p, note_count));
-    } else {
-        try obj.put(allocator, "primary", .null);
-        try obj.put(allocator, "category", .{ .string = "none" });
-        try obj.put(allocator, "next_command", .null);
-        try obj.put(allocator, "next_actions", .{ .array = std.json.Array.init(allocator) });
-    }
-    return .{ .object = obj };
-}
-
-/// Collects compiler lines data into caller-provided output storage without taking ownership of inputs.
-pub fn collectCompilerLines(
-    allocator: std.mem.Allocator,
-    findings: *std.json.Array,
-    text_value: []const u8,
-    primary: *?CompilerLine,
-    error_count: *i64,
-    warning_count: *i64,
-    note_count: *i64,
-) !void {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var lines = std.mem.splitScalar(u8, text_value, '\n');
-    while (lines.next()) |raw_line| {
-        const line = std.mem.trim(u8, raw_line, "\r");
-        const parsed = compiler_output.parseCompilerLine(line) orelse continue;
-        if (std.mem.eql(u8, parsed.severity, "error")) {
-            error_count.* += 1;
-            if (primary.* == null) primary.* = parsed;
-        } else if (std.mem.eql(u8, parsed.severity, "warning")) {
-            warning_count.* += 1;
-            if (primary.* == null) primary.* = parsed;
-        } else if (std.mem.eql(u8, parsed.severity, "note")) {
-            note_count.* += 1;
-        }
-        try findings.append(try compilerLineValue(allocator, parsed));
-    }
-}
-
-/// Serializes compiler line fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn compilerLineValue(allocator: std.mem.Allocator, parsed: CompilerLine) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var obj = std.json.ObjectMap.empty;
-    errdefer obj.deinit(allocator);
-    try obj.put(allocator, "severity", .{ .string = parsed.severity });
-    try obj.put(allocator, "message", try ownedString(allocator, parsed.message));
-    try obj.put(allocator, "raw", try ownedString(allocator, parsed.raw));
-    if (parsed.path) |path| {
-        try obj.put(allocator, "path", try ownedString(allocator, path));
-    } else {
-        try obj.put(allocator, "path", .null);
-    }
-    if (parsed.line) |line_no| {
-        try obj.put(allocator, "line", .{ .integer = line_no });
-    } else {
-        try obj.put(allocator, "line", .null);
-    }
-    if (parsed.column) |col_no| {
-        try obj.put(allocator, "column", .{ .integer = col_no });
-    } else {
-        try obj.put(allocator, "column", .null);
-    }
-    return .{ .object = obj };
-}
-
-/// Suggests the next command for a diagnostic: for a `.zig` primary it picks
-/// `zig test <file>` when the run was a test, else `zig ast-check <file>`;
-/// otherwise it echoes the original argv. Returns an allocator-owned string value.
-pub fn compilerNextCommand(allocator: std.mem.Allocator, primary: CompilerLine, argv: []const []const u8) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const zig = if (argv.len > 0) argv[0] else "zig";
-    const path = primary.path orelse return .{ .string = try commandString(allocator, argv) };
-    if (path.len > 0 and std.mem.endsWith(u8, path, ".zig")) {
-        if (argvContains(argv, "test")) {
-            return .{ .string = try std.fmt.allocPrint(allocator, "{s} test {s}", .{ zig, path }) };
-        }
-        return .{ .string = try std.fmt.allocPrint(allocator, "{s} ast-check {s}", .{ zig, path }) };
-    }
-    return .{ .string = try commandString(allocator, argv) };
-}
-
-/// Implements compiler next actions workflow logic using caller-owned inputs.
-pub fn compilerNextActions(allocator: std.mem.Allocator, primary: CompilerLine, note_count: i64) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var actions = std.json.Array.init(allocator);
-    if (primary.path) |path| {
-        if (primary.line) |line_no| {
-            if (primary.column) |col_no| {
-                try actions.append(.{ .string = try std.fmt.allocPrint(allocator, "Open {s}:{d}:{d} and address the primary {s}: {s}", .{ path, line_no, col_no, primary.severity, primary.message }) });
-            } else {
-                try actions.append(.{ .string = try std.fmt.allocPrint(allocator, "Open {s}:{d} and address the primary {s}: {s}", .{ path, line_no, primary.severity, primary.message }) });
-            }
-        } else {
-            try actions.append(.{ .string = try std.fmt.allocPrint(allocator, "Inspect {s} and address the primary {s}: {s}", .{ path, primary.severity, primary.message }) });
-        }
-    } else {
-        try actions.append(.{ .string = try std.fmt.allocPrint(allocator, "Address the primary {s}: {s}", .{ primary.severity, primary.message }) });
-    }
-    if (note_count > 0) {
-        try actions.append(try ownedString(allocator, "Review compiler note entries before editing; Zig often puts the fix-relevant type or declaration context there."));
-    }
-    if (std.mem.eql(u8, compiler_output.classifyDiagnosticMessage(primary.message), "missing_file_or_import")) {
-        try actions.append(try ownedString(allocator, "Run zig_import_resolve for the failing @import name, then check build.zig addImport and build.zig.zon dependency wiring."));
-    }
-    try actions.append(try ownedString(allocator, "Rerun the next_command after the focused edit."));
-    return .{ .array = actions };
-}
-
-/// Appends line record data into caller-provided storage, propagating allocation failures.
-pub fn appendLineRecord(allocator: std.mem.Allocator, array: *std.json.Array, line_no: usize, text_value: []const u8) !void {
-    var obj = std.json.ObjectMap.empty;
-    try obj.put(allocator, "line", .{ .integer = @intCast(line_no) });
-    try obj.put(allocator, "text", try ownedString(allocator, text_value));
-    try array.append(.{ .object = obj });
-}
-
-/// Appends unique command data into caller-provided storage, propagating allocation failures.
-fn appendUniqueCommand(allocator: std.mem.Allocator, commands: *std.json.Array, command_text: []const u8) !void {
-    // Append in deterministic order so completion and snapshot output remain stable.
-    for (commands.items) |item| {
-        const existing = switch (item) {
-            .string => |s| s,
-            else => continue,
-        };
-        if (std.mem.eql(u8, existing, command_text)) return;
-    }
-    try commands.append(try ownedString(allocator, command_text));
-}
-
-/// Formats argv entries into display command text.
-pub fn commandString(allocator: std.mem.Allocator, argv: []const []const u8) ![]u8 {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    if (argv.len == 0) return allocator.dupe(u8, "");
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    for (argv, 0..) |arg, index| {
-        if (index > 0) try out.append(allocator, ' ');
-        try out.appendSlice(allocator, arg);
-    }
-    return out.toOwnedSlice(allocator);
-}
-
-/// Reads the argv contains argument from JSON input without taking ownership of borrowed strings.
-pub fn argvContains(argv: []const []const u8, needle: []const u8) bool {
-    for (argv) |arg| {
-        if (std.mem.eql(u8, arg, needle)) return true;
-    }
-    return false;
 }
 
 /// Identity key for a declaration snapshot entry: its `name` field, or null.
@@ -1788,9 +1585,4 @@ fn finishArg(allocator: std.mem.Allocator, list: *std.ArrayList([]const u8), cur
 fn freeStringList(allocator: std.mem.Allocator, values: []const []const u8) void {
     for (values) |value| allocator.free(value);
     allocator.free(values);
-}
-
-/// Copies the provided string into allocator-owned storage.
-fn ownedString(allocator: std.mem.Allocator, value: []const u8) !std.json.Value {
-    return .{ .string = try allocator.dupe(u8, value) };
 }

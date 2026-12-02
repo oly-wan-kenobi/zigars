@@ -31,16 +31,16 @@ pub fn checkStaticAnalysisDocs(allocator: Allocator, io: Io) !bool {
         "optional ZLint/zwanzig-backed",
         "zig_dead_decl_candidates",
         "reference checks before deletion",
-        "zig_public_api_diff",
+        "zig_api_check",
         "comparison basis",
         "zig_test_select",
         "recommendations",
     })) and ok;
     ok = (try checkDocNeedles(allocator, io, "docs/tool-index.generated.md", &.{
         "## Static Analysis Capability Tiers",
-        "zig_ast_decl_summary",
+        "zig_decl_summary",
         "parser_backed",
-        "zig_lint",
+        "zig_zwanzig",
         "zwanzig_backed",
     })) and ok;
     return ok;
@@ -78,7 +78,7 @@ pub fn checkAgentWorkflowDocs(allocator: Allocator, io: Io) !bool {
         "heuristic text/import scan",
         "zigars_setup_guidance",
         "elicitation/create",
-        "summarize=true",
+        "deterministic evidence only",
         "zigars_context_pack -> zigars_next_action",
     });
 }
@@ -188,7 +188,7 @@ pub fn checkFoundationContractDocs(allocator: Allocator, io: Io) !bool {
         "zigars_artifact_index",
         "result_shape",
         "omitted_sections",
-        "zigars_metrics_v2",
+        "zigars_metrics",
         "zigars_docs_drift_check",
     })) and ok;
     ok = (try checkDocNeedles(allocator, io, "docs/trust.md", &.{
@@ -204,7 +204,7 @@ pub fn checkFoundationContractDocs(allocator: Allocator, io: Io) !bool {
     })) and ok;
     ok = (try checkDocNeedles(allocator, io, "docs/tool-index.generated.md", &.{
         "zigars_artifact_index",
-        "zigars_metrics_v2",
+        "zigars_metrics",
         "zigars_trust_report",
         "zigars_result_shape",
         "zigars_docs_drift_check",
@@ -233,7 +233,7 @@ pub fn checkPublicAdoptionDocs(allocator: Allocator, io: Io) !bool {
         "zigars_conformance_report",
         "Protocol Feature Fallbacks",
         "outputSchema",
-        "sampling/createMessage",
+        "never sends `sampling/createMessage` or `roots/list`",
     })) and ok;
     return ok;
 }

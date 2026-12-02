@@ -5,10 +5,14 @@
 //! echo back the expected_preimages captured during preview (a hash check that
 //! refuses the write if the file changed underneath, guarding against TOCTOU),
 //! and apply additionally requests MCP elicitation so the client can confirm.
-//! When elicitation is unavailable the apply=true + expected_preimages pair
-//! remains the fallback safety contract. Generated/vendored paths are routed,
-//! not edited.
+//! A 2025-era session gets an `elicitation/create` request; a 2026-07-28
+//! request gets an `input_required` result asking for the `confirm_apply`
+//! input, and only a retry whose verified answer accepts with `confirm: true`
+//! writes. When elicitation is unavailable the apply=true + expected_preimages
+//! pair remains the fallback safety contract. Generated/vendored paths are
+//! routed, not edited.
 const std = @import("std");
+const command_timeouts = @import("../../../domain/command_timeouts.zig");
 const mcp = @import("mcp");
 
 const app_context = @import("../../../app/context.zig");
@@ -183,20 +187,6 @@ pub fn zigExtractDecl(allocator: std.mem.Allocator, context: app_context.Context
     return structuredScratch(allocator, scratch, editing_workflows.extractDeclValue(scratch, context.editing() catch |err| return transactionalError(allocator, "zig_extract_decl", "build_app_context", err), file, target_file, @intCast(start_line), @intCast(end_line), argBool(args, "apply", false)) catch |err| return transactionalError(allocator, "zig_extract_decl", "run_workflow", err));
 }
 
-/// Reports that batched ZLS code-action application is not yet supported. A
-/// stopped ZLS returns a backend_error; a running ZLS still returns an
-/// `unsupported_state` result, since the batch workflow is intentionally unwired
-/// rather than performing edits.
-pub fn zigCodeActionBatch(allocator: std.mem.Allocator, context: app_context.Context, _: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    if (!context.zls_state.running) return backendUnavailableResult(allocator, "zls", "zig_code_action_batch", context.tool_paths.zls, context.zls_state.status, "Start or repair ZLS, then retry code action batching.");
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    const scratch = arena.allocator();
-    // Even with ZLS running this returns the unavailable/unsupported value: batch
-    // code-action application is deliberately not implemented (no source writes).
-    return structuredScratch(allocator, scratch, editing_workflows.codeActionBatchUnavailableValue(scratch) catch |err| return transactionalError(allocator, "zig_code_action_batch", "run_workflow", err));
-}
-
 /// Handles patch-session preview/apply requests that share replacement parsing.
 fn patchSessionReplacementTool(allocator: std.mem.Allocator, context: app_context.Context, args: ?std.json.Value, tool_name: []const u8, apply: bool) mcp.tools.ToolError!mcp.tools.ToolResult {
     const raw_edits = argString(args, "edits") orelse return mcp_errors.missingArgument(allocator, tool_name, "edits", "JSON array of {file, content} replacements");
@@ -217,7 +207,8 @@ fn patchSessionReplacementTool(allocator: std.mem.Allocator, context: app_contex
         // proceeds; a decline/cancel/timeout returns a non-applied result so the
         // source files are never touched. An absent client falls through (the
         // expected_preimages check is then the sole guard).
-        elicitation_response = requestApplyElicitation(scratch, editing_context.protocol_client, session_id_value, replacements.items.len);
+        const binding = try applyConfirmationBinding(scratch, session_id_value, replacements.items, expected);
+        elicitation_response = requestApplyElicitation(scratch, editing_context.protocol_client, session_id_value, replacements.items.len, binding);
         if (elicitationBlocksApply(elicitation_response.?)) {
             return structuredScratch(allocator, scratch, try applyDeclinedValue(scratch, session_id_value, expected, elicitation_response.?));
         }
@@ -440,12 +431,39 @@ fn elicitationBlocksApply(response: ports.ProtocolResponse) bool {
     return response.status != .accepted;
 }
 
+/// `inputRequests` key of the apply confirmation in an MCP 2026-07-28
+/// `input_required` result.
+pub const confirm_apply_input_key = "confirm_apply";
+
+/// The arguments an apply confirmation is bound to: the session id and every
+/// edited file with the digest of its new content and its expected preimage.
+/// A 2026-07-28 confirmation only counts on a retry with this same binding.
+/// Fields are length-prefixed so different argument sets never collide.
+fn applyConfirmationBinding(allocator: std.mem.Allocator, session_id: []const u8, replacements: []const editing.Replacement, expected: []const editing.ExpectedPreimage) ![]const u8 {
+    var out = std.ArrayList(u8).empty;
+    try out.print(allocator, "zigars_patch_session_apply;{d}:{s};{d}", .{ session_id.len, session_id, replacements.len });
+    for (replacements) |replacement| {
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(replacement.content, &digest, .{});
+        const hex = std.fmt.bytesToHex(digest, .lower);
+        try out.print(allocator, ";{d}:{s}={s}", .{ replacement.file.len, replacement.file, &hex });
+    }
+    try out.print(allocator, ";{d}", .{expected.len});
+    for (expected) |preimage| {
+        const hash = preimage.identity.sha256 orelse "";
+        try out.print(allocator, ";{d}:{s}={d}/{d}/{d}:{s}", .{ preimage.file.len, preimage.file, @intFromBool(preimage.identity.exists), preimage.identity.bytes, hash.len, hash });
+    }
+    return out.toOwnedSlice(allocator);
+}
+
 /// Requests client confirmation for a source-mutating patch-session apply via
-/// MCP elicitation/create. A null client returns an `unsupported` response
-/// (apply falls back to the preimage contract). Any failure while building the
-/// request returns a `malformed` response, which blocks the apply: confirmation
-/// failures fail closed rather than silently proceeding with the write.
-fn requestApplyElicitation(allocator: std.mem.Allocator, client: ?ports.ProtocolClient, session_id: []const u8, file_count: usize) ports.ProtocolResponse {
+/// MCP elicitation/create (for a 2026-07-28 request, as the `confirm_apply`
+/// input of an `input_required` result bound to `binding`). A null client
+/// returns an `unsupported` response (apply falls back to the preimage
+/// contract). Any failure while building the request returns a `malformed`
+/// response, which blocks the apply: confirmation failures fail closed rather
+/// than silently proceeding with the write.
+fn requestApplyElicitation(allocator: std.mem.Allocator, client: ?ports.ProtocolClient, session_id: []const u8, file_count: usize, binding: []const u8) ports.ProtocolResponse {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const protocol_client = client orelse return .{
         .supported = false,
@@ -453,26 +471,14 @@ fn requestApplyElicitation(allocator: std.mem.Allocator, client: ?ports.Protocol
         .status = .unsupported,
         .unavailable_reason = elicitation_apply_fallback_reason,
     };
-    var params = std.json.ObjectMap.empty;
-    params.put(allocator, "message", .{ .string = "Apply this zigars patch session to workspace source files?" }) catch return protocolFailureResponse();
-    var requested_schema = std.json.ObjectMap.empty;
-    requested_schema.put(allocator, "type", .{ .string = "object" }) catch return protocolFailureResponse();
-    var properties = std.json.ObjectMap.empty;
-    var confirm = std.json.ObjectMap.empty;
-    confirm.put(allocator, "type", .{ .string = "boolean" }) catch return protocolFailureResponse();
-    confirm.put(allocator, "description", .{ .string = "Set true to permit this apply=true source mutation." }) catch return protocolFailureResponse();
-    properties.put(allocator, "confirm", .{ .object = confirm }) catch return protocolFailureResponse();
-    requested_schema.put(allocator, "properties", .{ .object = properties }) catch return protocolFailureResponse();
-    var required = std.json.Array.init(allocator);
-    required.append(.{ .string = "confirm" }) catch return protocolFailureResponse();
-    requested_schema.put(allocator, "required", .{ .array = required }) catch return protocolFailureResponse();
-    params.put(allocator, "requestedSchema", .{ .object = requested_schema }) catch return protocolFailureResponse();
-    params.put(allocator, "session_id", .{ .string = session_id }) catch return protocolFailureResponse();
-    params.put(allocator, "changed_file_count", .{ .integer = @intCast(file_count) }) catch return protocolFailureResponse();
+    const params = applyElicitationParams(allocator, session_id, file_count) catch return protocolFailureResponse();
     return protocol_client.request(allocator, .{
         .feature = .elicitation,
         .method = "elicitation/create",
-        .params = .{ .object = params },
+        .params = params,
+        .input_key = confirm_apply_input_key,
+        .binding = binding,
+        .confirm_field = "confirm",
     }) catch |err| switch (err) {
         error.OutOfMemory => protocolFailureResponse(),
         else => .{
@@ -482,6 +488,39 @@ fn requestApplyElicitation(allocator: std.mem.Allocator, client: ?ports.Protocol
             .unavailable_reason = "MCP elicitation request failed before a client response was available.",
         },
     };
+}
+
+/// `_meta` key carrying the patch session an apply elicitation asks about.
+pub const patch_session_meta_key = "dev.zigars/patchSession";
+
+/// Builds form-mode `elicitation/create` params for a patch-session apply. The
+/// session id and file count are spelled out in `message` for the person
+/// answering and carried for clients under `_meta["dev.zigars/patchSession"]`;
+/// the params hold no fields the MCP schema does not define.
+fn applyElicitationParams(allocator: std.mem.Allocator, session_id: []const u8, file_count: usize) !std.json.Value {
+    var params = std.json.ObjectMap.empty;
+    try params.put(allocator, "mode", .{ .string = "form" });
+    const message = try std.fmt.allocPrint(allocator, "Apply zigars patch session {s} to {d} workspace source file{s}?", .{ session_id, file_count, if (file_count == 1) "" else "s" });
+    try params.put(allocator, "message", .{ .string = message });
+    var requested_schema = std.json.ObjectMap.empty;
+    try requested_schema.put(allocator, "type", .{ .string = "object" });
+    var properties = std.json.ObjectMap.empty;
+    var confirm = std.json.ObjectMap.empty;
+    try confirm.put(allocator, "type", .{ .string = "boolean" });
+    try confirm.put(allocator, "description", .{ .string = "Set true to permit this apply=true source mutation." });
+    try properties.put(allocator, "confirm", .{ .object = confirm });
+    try requested_schema.put(allocator, "properties", .{ .object = properties });
+    var required = std.json.Array.init(allocator);
+    try required.append(.{ .string = "confirm" });
+    try requested_schema.put(allocator, "required", .{ .array = required });
+    try params.put(allocator, "requestedSchema", .{ .object = requested_schema });
+    var session = std.json.ObjectMap.empty;
+    try session.put(allocator, "session_id", .{ .string = session_id });
+    try session.put(allocator, "changed_file_count", .{ .integer = @intCast(file_count) });
+    var meta = std.json.ObjectMap.empty;
+    try meta.put(allocator, patch_session_meta_key, .{ .object = session });
+    try params.put(allocator, "_meta", .{ .object = meta });
+    return .{ .object = params };
 }
 
 /// Fail-closed response for local allocation/construction failures: status
@@ -523,6 +562,7 @@ fn protocolStatusName(status: ports.ProtocolResponseStatus) []const u8 {
         .timeout => "timeout",
         .unsupported => "unsupported",
         .error_response => "error_response",
+        .input_required => "input_required",
     };
 }
 
@@ -821,7 +861,7 @@ fn argIntOptional(args: ?std.json.Value, name: []const u8) ?i64 {
 
 /// Clamps requested timeout to the supported command timeout range.
 fn timeoutMs(context: app_context.Context, args: ?std.json.Value) i64 {
-    return @max(1, @min(argInt(args, "timeout_ms", context.timeouts.command_ms), 60 * 60 * 1000));
+    return command_timeouts.clampPerCall(argInt(args, "timeout_ms", context.timeouts.command_ms));
 }
 
 /// Returns the SHA-256 digest as lowercase hexadecimal text.
@@ -886,12 +926,6 @@ test "transactional editing adapter covers create validate revert and code actio
     defer mcp_result.deinitToolResult(allocator, validation_failed);
     try std.testing.expectEqualStrings("tool_error", validation_failed.structuredContent.?.object.get("kind").?.string);
     try std.testing.expectEqual(@as(usize, 1), workspace.writeCalls().len);
-
-    var zls_running = context;
-    zls_running.zls_state = .{ .running = true, .status = "connected" };
-    const batch = try zigCodeActionBatch(allocator, zls_running, null);
-    defer mcp_result.deinitToolResult(allocator, batch);
-    try std.testing.expectEqualStrings("unsupported_state", batch.structuredContent.?.object.get("error_kind").?.string);
 
     try workspace.verify();
     try commands.verify();
@@ -966,6 +1000,54 @@ test "transactional editing adapter helper parsers and errors are explicit" {
     });
     try std.testing.expect(!declined.object.get("applied").?.bool);
     try std.testing.expectEqualStrings("declined", declined.object.get("elicitation_status").?.string);
+}
+
+test "apply elicitation params keep vendor fields under _meta and use form mode" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+
+    const params = (try applyElicitationParams(scratch, "patch-abc", 3)).object;
+    try std.testing.expectEqualStrings("form", params.get("mode").?.string);
+    try std.testing.expectEqualStrings("Apply zigars patch session patch-abc to 3 workspace source files?", params.get("message").?.string);
+    // Only fields from the MCP ElicitRequestFormParams schema sit at the top level.
+    for (params.keys()) |key| {
+        const allowed = [_][]const u8{ "mode", "message", "requestedSchema", "_meta" };
+        var known = false;
+        for (allowed) |name| known = known or std.mem.eql(u8, key, name);
+        try std.testing.expect(known);
+    }
+    const session = params.get("_meta").?.object.get(patch_session_meta_key).?.object;
+    try std.testing.expectEqualStrings("patch-abc", session.get("session_id").?.string);
+    try std.testing.expectEqual(@as(i64, 3), session.get("changed_file_count").?.integer);
+    try std.testing.expectEqualStrings("confirm", params.get("requestedSchema").?.object.get("required").?.array.items[0].string);
+
+    const single = (try applyElicitationParams(scratch, "patch-one", 1)).object;
+    try std.testing.expectEqualStrings("Apply zigars patch session patch-one to 1 workspace source file?", single.get("message").?.string);
+}
+
+test "apply confirmation binding changes with every bound argument" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+
+    const replacements = [_]editing.Replacement{.{ .file = "src/main.zig", .content = "const x = 3;\n" }};
+    const expected = [_]editing.ExpectedPreimage{.{ .file = "src/main.zig", .identity = .{ .exists = true, .bytes = 13, .sha256 = "abc" } }};
+    const base = try applyConfirmationBinding(scratch, "session-1", &replacements, &expected);
+    try std.testing.expectEqualStrings(base, try applyConfirmationBinding(scratch, "session-1", &replacements, &expected));
+
+    const other_content = [_]editing.Replacement{.{ .file = "src/main.zig", .content = "const x = 4;\n" }};
+    const other_file = [_]editing.Replacement{.{ .file = "src/other.zig", .content = "const x = 3;\n" }};
+    const other_preimage = [_]editing.ExpectedPreimage{.{ .file = "src/main.zig", .identity = .{ .exists = true, .bytes = 13, .sha256 = "abd" } }};
+    const variants = [_][]const u8{
+        try applyConfirmationBinding(scratch, "session-2", &replacements, &expected),
+        try applyConfirmationBinding(scratch, "session-1", &other_content, &expected),
+        try applyConfirmationBinding(scratch, "session-1", &other_file, &expected),
+        try applyConfirmationBinding(scratch, "session-1", &replacements, &other_preimage),
+        try applyConfirmationBinding(scratch, "session-1", &replacements, &.{}),
+    };
+    for (variants) |variant| try std.testing.expect(!std.mem.eql(u8, base, variant));
+    try std.testing.expectEqualStrings("input_required", protocolStatusName(.input_required));
 }
 
 /// Creates transactional test context from the ports required by the adapter.

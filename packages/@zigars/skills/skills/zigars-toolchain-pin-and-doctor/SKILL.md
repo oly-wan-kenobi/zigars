@@ -16,15 +16,18 @@ to scaffolding new projects or refactoring existing source.
 1. Run `zigars_doctor` with `probe_backends: false` first to capture current
    toolchain, ZLS, workspace facts, and profile state without slow probes.
 2. For first-time configuration, call `zigars_setup_guidance`; for narrower
-   prompts use `zigars_profile_guidance` and `zigars_backend_guidance`. These
-   return questions and unknowns rather than blocking on interactive input.
-3. Generate or update the project profile with `zigars_project_profile_v2`
+   prompts pass `topic: "profile"` or `topic: "backend"`. It returns questions
+   and unknowns rather than blocking on interactive input.
+3. Generate or update the project profile with `zigars_project_profile`
    (preview, then `apply: true`). Validate with `zigars_profile_validate`;
    compare against an existing profile with `zigars_profile_diff` when
    relevant.
 4. Pin the Zig toolchain with `zig_toolchain_pin` and confirm ZLS alignment
-   with `zig_zls_match_check`. Resolve mismatches by upgrading ZLS, downgrading
-   Zig, or recording the gap in the profile.
+   with `zig_zls_match_check`. ZLS tracks Zig by major.minor (ZLS 0.17.x with
+   Zig 0.17.x, ZLS 0.16.x with Zig 0.16.x); zigars supports projects on both
+   lines, and the result's `pairing` names the validated ZLS release for the
+   configured Zig. Resolve mismatches by installing that ZLS, moving Zig to
+   the ZLS line, or recording the gap in the profile.
 5. For optional backends, request a plan from `zigars_backend_install_plan`,
    install per the plan, then verify with `zigars_backend_conformance` to bind
    backend identity to a known version.

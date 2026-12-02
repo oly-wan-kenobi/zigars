@@ -45,7 +45,7 @@ case "$use_pinned_backend_setup" in
     bash .github/scripts/setup-real-backends.sh
     # shellcheck disable=SC1090
     source "$real_backend_dir/env.sh"
-    export ZIGARS_ZWANZIG_PATH ZIGARS_ZFLAME_PATH ZIGARS_DIFF_FOLDED_PATH
+    export ZIGARS_ZLS_PATH ZIGARS_ZWANZIG_PATH ZIGARS_ZFLAME_PATH ZIGARS_DIFF_FOLDED_PATH
     backend_setup_evidence_dir="$report_dir/backend-provisioning"
     mkdir -p "$backend_setup_evidence_dir"
     cp "$real_backend_dir/real_backend_pins.json" "$backend_setup_evidence_dir/real_backend_pins.json"

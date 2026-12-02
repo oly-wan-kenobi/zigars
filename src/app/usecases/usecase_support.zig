@@ -1,6 +1,10 @@
 //! Shared helpers for usecase execution: workspace access, command launching,
 //! and common JSON/argument utilities across tool handlers.
 const std = @import("std");
+const artifact_paths = @import("../../domain/artifact_paths.zig");
+const backend_paths = @import("../../domain/backend_paths.zig");
+const build_flags = @import("../../domain/zig/build_flags.zig");
+const command_timeouts = @import("../../domain/command_timeouts.zig");
 
 const ports = @import("../ports.zig");
 const zig_analysis = @import("../../domain/zig/analysis.zig");
@@ -300,12 +304,6 @@ pub fn putElicitationUnavailable(allocator: std.mem.Allocator, obj: *std.json.Ob
     try obj.put(allocator, "elicitation_unavailable_reason", .{ .string = reason });
 }
 
-/// Adds deterministic Phase 6 sampling fallback metadata to an object result.
-pub fn putSamplingUnavailable(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, reason: []const u8) !void {
-    try obj.put(allocator, "sampling_used", .{ .bool = false });
-    try obj.put(allocator, "summary_unavailable_reason", .{ .string = reason });
-}
-
 /// Reads an optional string field from object-shaped tool args.
 pub fn argString(args: ?std.json.Value, name: []const u8) ?[]const u8 {
     const value = argValue(args, name) orelse return null;
@@ -354,7 +352,7 @@ fn argValue(args: ?std.json.Value, name: []const u8) ?std.json.Value {
 
 /// Returns a bounded timeout from tool args or the app default.
 pub fn toolTimeout(app: anytype, args: ?std.json.Value) i64 {
-    return @max(1, @min(argInt(args, "timeout_ms", app.config.timeout_ms), 60 * 60 * 1000));
+    return command_timeouts.clampPerCall(argInt(args, "timeout_ms", app.config.timeout_ms));
 }
 
 /// Copies a facade while swapping in a scratch allocator.
@@ -367,12 +365,64 @@ pub fn scratchApp(app: anytype, allocator: std.mem.Allocator) @TypeOf(app.*) {
 
 /// Builds a structured missing-argument error result.
 pub fn missingArgumentResult(allocator: std.mem.Allocator, tool_name: []const u8, field: []const u8, expected: []const u8) !Result {
-    return structuredError(allocator, try argumentValue(allocator, tool_name, "missing_required_argument", field, expected, "missing"));
+    var value = try argumentValue(allocator, tool_name, "missing_required_argument", field, expected, "missing");
+    // structuredError deep-copies; the temporary map only borrows its strings.
+    defer value.object.deinit(allocator);
+    return structuredError(allocator, value);
 }
 
 /// Builds a structured invalid-argument error result.
 pub fn invalidArgumentResult(allocator: std.mem.Allocator, tool_name: []const u8, field: []const u8, expected: []const u8, actual: []const u8, resolution: []const u8) !Result {
-    return structuredError(allocator, try invalidArgumentValue(allocator, tool_name, field, expected, actual, resolution));
+    var value = try invalidArgumentValue(allocator, tool_name, field, expected, actual, resolution);
+    defer value.object.deinit(allocator);
+    return structuredError(allocator, value);
+}
+
+/// Builds the structured invalid-argument result for a forwarded zig argument
+/// that the shared build-flag policy rejected. Same shape as the MCP adapter's
+/// `zigArgumentRejected`: field/expected/actual plus the denied flag, policy
+/// reason code, and zig parse mode.
+pub fn zigArgumentRejectedResult(allocator: std.mem.Allocator, tool_name: []const u8, rejection: build_flags.Rejection) !Result {
+    var value = try invalidArgumentValue(allocator, tool_name, "args", rejection.reason.expected(), rejection.arg, rejection.reason.resolution());
+    // structuredError deep-copies; the temporary map only borrows its strings.
+    defer value.object.deinit(allocator);
+    try value.object.put(allocator, "denied_flag", .{ .string = rejection.flag });
+    try value.object.put(allocator, "policy_reason", .{ .string = rejection.reason.code() });
+    try value.object.put(allocator, "zig_parse_mode", .{ .string = rejection.mode.text() });
+    return structuredError(allocator, value);
+}
+
+/// Returns the executable to run for optional backend `backend` (a name from
+/// src/domain/backend_paths.zig): the server-configured path, or null when the
+/// per-call `field` argument names anything else. Callers report null with
+/// `backendArgRejectedResult` and must not run anything.
+pub fn backendArg(app: anytype, args: ?std.json.Value, field: []const u8, backend: []const u8) ?[]const u8 {
+    return backend_paths.resolve(app.context.tool_paths.backends, backend, argString(args, field));
+}
+
+/// Returns the server-configured executable for optional backend `backend`.
+pub fn configuredBackendPath(app: anytype, backend: []const u8) []const u8 {
+    return backend_paths.configuredPath(app.context.tool_paths.backends, backend);
+}
+
+/// Builds the structured invalid-argument result for a per-call backend path
+/// that does not equal the server-configured one. The error names the
+/// configured path and the `--backend-path` flag that changes it.
+pub fn backendArgRejectedResult(app: anytype, allocator: std.mem.Allocator, tool_name: []const u8, args: ?std.json.Value, field: []const u8, backend: []const u8) !Result {
+    const configured = configuredBackendPath(app, backend);
+    const expected = try std.fmt.allocPrint(allocator, "the server-configured {s} executable ({s}), or omit {s}", .{ backend, configured, field });
+    defer allocator.free(expected);
+    const resolution = try std.fmt.allocPrint(allocator, "zigars runs only executables configured at server startup. Omit {s} to use the configured {s}, or restart zigars with {s} {s}=<path>.", .{ field, backend, backend_paths.flag, backend });
+    defer allocator.free(resolution);
+    const configure_with = try std.fmt.allocPrint(allocator, "{s} {s}=<path>", .{ backend_paths.flag, backend });
+    defer allocator.free(configure_with);
+    var value = try invalidArgumentValue(allocator, tool_name, field, expected, argString(args, field) orelse "", resolution);
+    // structuredError deep-copies; the temporary map only borrows its strings.
+    defer value.object.deinit(allocator);
+    try value.object.put(allocator, "backend", .{ .string = backend });
+    try value.object.put(allocator, "configured_path", .{ .string = configured });
+    try value.object.put(allocator, "configure_with", .{ .string = configure_with });
+    return structuredError(allocator, value);
 }
 
 /// Converts shell-style argument splitting failures into structured errors.
@@ -406,10 +456,11 @@ pub fn workspacePathErrorResult(app: anytype, allocator: std.mem.Allocator, tool
     try obj.put(allocator, "ok", .{ .bool = false });
     try obj.put(allocator, "tool", .{ .string = tool_name });
     try obj.put(allocator, "operation", .{ .string = "resolve_workspace_path" });
-    try obj.put(allocator, "phase", .{ .string = if (err == error.EmptyPath) "validate_path" else "workspace_boundary" });
-    try obj.put(allocator, "code", .{ .string = if (err == error.EmptyPath) "empty_path" else "path_outside_workspace" });
+    const shape = artifact_paths.pathErrorShape(@errorName(err));
+    try obj.put(allocator, "phase", .{ .string = shape.phase });
+    try obj.put(allocator, "code", .{ .string = shape.code });
     try obj.put(allocator, "category", .{ .string = "workspace_path" });
-    try obj.put(allocator, "resolution", .{ .string = "Run zigars_workspace_info to confirm the active workspace, then retry with a workspace-relative path inside that root." });
+    try obj.put(allocator, "resolution", .{ .string = shape.resolution });
     try obj.put(allocator, "path", .{ .string = path });
     try obj.put(allocator, "workspace", .{ .string = app.workspace.root });
     try obj.put(allocator, "error", .{ .string = @errorName(err) });
@@ -420,6 +471,9 @@ pub fn workspacePathErrorResult(app: anytype, allocator: std.mem.Allocator, tool
 /// Allocates a human-readable workspace path error message.
 pub fn workspacePathErrorMessage(allocator: std.mem.Allocator, tool_name: []const u8, path: []const u8, root: []const u8, err: anyerror) ![]u8 {
     // Normalize and constrain path handling here before any downstream filesystem action.
+    if (err == error.ProtectedSourcePath) {
+        return std.fmt.allocPrint(allocator, "{s}: refused to write `{s}` because it is source.\n\n{s}", .{ tool_name, path, artifact_paths.protected_source_resolution });
+    }
     if (err == error.EmptyPath) {
         return std.fmt.allocPrint(
             allocator,
@@ -482,7 +536,7 @@ fn argumentValue(allocator: std.mem.Allocator, tool_name: []const u8, code: []co
     try obj.put(allocator, "code", .{ .string = code });
     try obj.put(allocator, "category", .{ .string = "argument" });
     try obj.put(allocator, "retryable", .{ .bool = false });
-    try obj.put(allocator, "resolution", .{ .string = "Inspect the tools/list inputSchema or zigars_schema catalog, then retry with the registered argument names and JSON types." });
+    try obj.put(allocator, "resolution", .{ .string = "Inspect the tools/list inputSchema or the zigars_capabilities arguments view, then retry with the registered argument names and JSON types." });
     try obj.put(allocator, "field", .{ .string = field });
     try obj.put(allocator, "expected", .{ .string = expected });
     try obj.put(allocator, "actual", .{ .string = actual });
@@ -542,7 +596,7 @@ fn kindForError(err: anyerror) []const u8 {
         error.FileNotFound => "not_found",
         error.AccessDenied, error.PermissionDenied => "permission",
         error.StreamTooLong => "output_limit",
-        error.PathOutsideWorkspace, error.EmptyPath => "workspace_path",
+        error.PathOutsideWorkspace, error.EmptyPath, error.ProtectedSourcePath, error.UnsafeWindowsPath => "workspace_path",
         error.InvalidArguments => "invalid_data",
         else => "execution_failed",
     };

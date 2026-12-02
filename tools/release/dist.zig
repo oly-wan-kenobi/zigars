@@ -119,7 +119,7 @@ fn validateReleasePackageInputs(io: ?Io, packages: []const PackageInput) !void {
         return error.InvalidArguments;
     }
 
-    var seen = [_]bool{false} ** release_targets.all.len;
+    var seen: [release_targets.all.len]bool = @splat(false);
     for (packages) |package| {
         const index = release_targets.indexByPackageName(package.name) orelse {
             if (io) |output| try stderrPrint(output, "dist package is not a configured release target: {s}\n", .{package.name});

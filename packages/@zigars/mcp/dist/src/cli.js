@@ -36,6 +36,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.FORWARDED_SIGNALS = void 0;
 exports.formatUsage = formatUsage;
 exports.run = run;
 exports.main = main;
@@ -62,13 +63,43 @@ function signalExitCode(signal) {
     const signalNumber = node_os_1.default.constants.signals[signal];
     return typeof signalNumber === "number" ? 128 + signalNumber : 1;
 }
-function waitForChild(child) {
+/** Termination signals the launcher relays to the zigars child. */
+exports.FORWARDED_SIGNALS = Object.freeze(["SIGINT", "SIGTERM", "SIGHUP"]);
+// MCP clients usually stop a server by signalling the process they started,
+// which is this launcher. Installing a handler also stops Node from exiting on
+// the signal, so the launcher stays up until zigars has exited and reports its
+// status instead of leaving an orphaned server behind.
+function forwardSignals(child, source, platform) {
+    const handlers = exports.FORWARDED_SIGNALS.map((signal) => {
+        const handler = () => {
+            if (child.exitCode === null && child.signalCode === null) {
+                try {
+                    // Windows has no POSIX signals: Node rejects SIGHUP there and
+                    // terminates the process for SIGTERM, so always send SIGTERM.
+                    child.kill(platform === "win32" ? "SIGTERM" : signal);
+                }
+                catch {
+                    // The child exited between the check and the kill.
+                }
+            }
+        };
+        source.on(signal, handler);
+        return [signal, handler];
+    });
+    return () => {
+        for (const [signal, handler] of handlers) {
+            source.removeListener(signal, handler);
+        }
+    };
+}
+function waitForChild(child, signalSource, platform) {
+    const stopForwarding = forwardSignals(child, signalSource, platform);
     return new Promise((resolve, reject) => {
         child.once("error", reject);
         child.once("exit", (code, signal) => {
             resolve(code ?? signalExitCode(signal));
         });
-    });
+    }).finally(stopForwarding);
 }
 async function run(argv, options = {}) {
     const stderr = options.stderr ?? process.stderr;
@@ -97,12 +128,13 @@ async function run(argv, options = {}) {
             platform: options.platform,
             spawnSync: options.spawnSync,
             stderr,
+            downloadTimeouts: options.downloadTimeouts,
         });
         const child = (options.spawn ?? childProcess.spawn)(executablePath, zigarsArgs, {
             shell: false,
             stdio: options.stdio ?? "inherit",
         });
-        return await waitForChild(child);
+        return await waitForChild(child, options.signalSource ?? process, target.platform);
     }
     catch (error) {
         if (error instanceof targets_1.UnsupportedTargetError) {

@@ -17,21 +17,23 @@ workspace.
 1. Snapshot the current session with `zigars_session_snapshot`: goal, changed
    files, validation status, profile state, workspace facts. Treat the snapshot
    as a hint, not a lock.
-2. Summarize retained evidence with `zigars_validation_history`,
-   `zig_test_flake_history`, and `zig_failure_history`. These are summaries of
-   supplied or zigars-written JSONL, not a CI database.
-3. Bundle the handoff with `zigars_handoff_pack` so a new client can read
-   workspace facts and recommended next steps without re-running discovery.
-4. Plan the resume sequence with `zigars_tool_sequence_plan` for the current
-   goal; this returns an ordered tool list with execution-risk markers and a
-   stop condition.
+2. Summarize retained evidence with `zigars_validation_history`: the default
+   `view: "runs"`, then `view: "failures"` and `view: "flakes"` for recurring
+   failures and flake candidates. These are summaries of supplied or
+   zigars-written JSONL, not a CI database.
+3. Bundle the handoff with `zigars_session_snapshot` and `handoff: true` so a
+   new client can read workspace facts and recommended next steps without
+   re-running discovery.
+4. Plan the resume sequence with `zigars_next_action` and `mode: "sequence"`
+   for the current goal; this returns an ordered tool list with
+   execution-risk markers and a stop condition.
 5. For decisions worth preserving, preview and apply `zigars_decision_record`
    (`apply: true` required) so the workspace-local journal captures why the
    choice was made.
-6. Surface relevant existing context with `zigars_project_notes` (query and
-   category filters) and `zigars_project_memory` for the built-in zigars
-   policies the next agent must respect (apply gates, generated-path rules,
-   workspace boundary).
+6. Surface relevant existing context with `zigars_project_memory` (query and
+   category filters); it also returns the built-in zigars policies the next
+   agent must respect (apply gates, generated-path rules, workspace boundary)
+   unless `include_builtins: false`.
 7. When resuming someone else's session, start with the snapshot and bundle,
    then run `zigars_doctor` and `zigars_context_pack` independently before
    acting; never act solely on a handoff bundle.

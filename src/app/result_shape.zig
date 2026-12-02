@@ -45,8 +45,8 @@ pub const ResultShapeMode = enum {
 
 /// Parses a mode name, returning null for caller-specific error handling.
 pub fn parseMode(raw: []const u8) ?ResultShapeMode {
-    inline for (std.meta.fields(ResultShapeMode)) |field| {
-        if (std.mem.eql(u8, raw, field.name)) return @field(ResultShapeMode, field.name);
+    inline for (comptime std.meta.fieldNames(ResultShapeMode)) |field_name| {
+        if (std.mem.eql(u8, raw, field_name)) return @field(ResultShapeMode, field_name);
     }
     return null;
 }
@@ -60,8 +60,8 @@ pub fn supportedModesText() []const u8 {
 pub fn supportedModeNamesValue(allocator: std.mem.Allocator) !std.json.Value {
     var array = std.json.Array.init(allocator);
     errdefer array.deinit();
-    inline for (std.meta.fields(ResultShapeMode)) |field| {
-        try array.append(.{ .string = field.name });
+    inline for (comptime std.meta.fieldNames(ResultShapeMode)) |field_name| {
+        try array.append(.{ .string = field_name });
     }
     return .{ .array = array };
 }
@@ -186,8 +186,8 @@ fn supportedModesValue(allocator: std.mem.Allocator) !std.json.Value {
     var array = std.json.Array.init(allocator);
     var array_owned = true;
     defer if (array_owned) array.deinit();
-    inline for (std.meta.fields(ResultShapeMode)) |field| {
-        const mode = @field(ResultShapeMode, field.name);
+    inline for (comptime std.meta.fieldNames(ResultShapeMode)) |field_name| {
+        const mode = @field(ResultShapeMode, field_name);
         try array.append(try modeMetadataValue(allocator, mode));
     }
     array_owned = false;

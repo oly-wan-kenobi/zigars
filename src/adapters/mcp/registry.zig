@@ -3,6 +3,7 @@ const std = @import("std");
 const mcp = @import("mcp");
 
 const mcp_args = @import("args.zig");
+const json_helpers = @import("server/json_helpers.zig");
 const json_result = @import("result.zig");
 const mcp_server = @import("server.zig");
 const schema_projection = @import("schema.zig");
@@ -28,15 +29,17 @@ pub fn addTool(
 ) !void {
     const RuntimePtr = @TypeOf(runtime);
     const schema_value = try schema_projection.buildInputSchema(allocator, spec.input_schema);
-    const output_schema_value = if (spec.output_schema) |output_schema|
+    errdefer json_helpers.deinitBorrowedJsonContainers(allocator, schema_value);
+    const output_schema_value: ?std.json.Value = if (spec.output_schema) |output_schema|
         try schema_projection.buildOutputSchema(allocator, output_schema)
     else
         null;
+    errdefer if (output_schema_value) |value| json_helpers.deinitBorrowedJsonContainers(allocator, value);
     // The registered callback owns the ToolResult memory contract via deinit_result.
     try server.addTool(.{
         .name = spec.name,
         .description = spec.description,
-        .title = spec.name,
+        .title = spec.title,
         .inputSchema = schema_value,
         .outputSchema = output_schema_value,
         .schema_allocator = allocator,
@@ -46,16 +49,23 @@ pub fn addTool(
         .cancellable = manifest.riskFor(spec.id).executes_user_command or
             manifest.riskFor(spec.id).executes_project_code or
             manifest.riskFor(spec.id).executes_backend,
-        .annotations = .{
-            .readOnlyHint = manifest.readOnlyHintFor(spec),
-            .idempotentHint = manifest.idempotentHintFor(spec),
-            .destructiveHint = manifest.destructiveHintFor(spec),
-            .openWorldHint = false,
-        },
+        .annotations = annotationsFor(spec),
         .handler = mcpHandler(RuntimePtr, spec, handler, record_call),
         .deinit_result = json_result.deinitToolResult,
         .user_data = runtime,
     });
+}
+
+/// MCP tool annotations derived from manifest risk metadata. Shared by
+/// registration (tools/list) and `zigars_tool_search`, so a searched tool
+/// advertises exactly the hints it would carry when registered.
+pub fn annotationsFor(spec: manifest.ToolMeta) mcp.tools.ToolAnnotations {
+    return .{
+        .readOnlyHint = manifest.readOnlyHintFor(spec),
+        .idempotentHint = manifest.idempotentHintFor(spec),
+        .destructiveHint = manifest.destructiveHintFor(spec),
+        .openWorldHint = manifest.openWorldHintFor(spec),
+    };
 }
 
 /// Wraps adapter handlers with runtime lookup, arg validation, and call recording.
@@ -81,10 +91,21 @@ fn mcpHandler(
                 .resolution = "Restart zigars; the MCP server registered this tool without attaching runtime state.",
             })));
             const started_ns = std.Io.Clock.now(.real, io).nanoseconds;
-            if (try mcp_args.validateToolArgs(allocator, spec, args)) |validation_error| {
-                record_call(runtime, spec.name, elapsedMs(io, started_ns), validation_error.is_error, server.active_correlation);
-                return validation_error;
-            }
+            // Validation, then array arguments that still accept their legacy
+            // string form reach the handler as that string, so one handler
+            // parses both shapes. `zigars_tool_call` runs the same pipeline.
+            // `allocator` is the per-call arena (see `normalizeListArgs`).
+            const prepared = mcp_args.prepareToolArgs(allocator, spec, args) catch |err| {
+                record_call(runtime, spec.name, elapsedMs(io, started_ns), true, server.currentCorrelation());
+                return err;
+            };
+            const call_args = switch (prepared) {
+                .rejected => |validation_error| {
+                    record_call(runtime, spec.name, elapsedMs(io, started_ns), validation_error.is_error, server.currentCorrelation());
+                    return validation_error;
+                },
+                .ready => |ready| ready,
+            };
             // Expose this call's protocol client and cancellation token on the
             // runtime for the handler's duration, then clear them. The defers
             // MUST sit at function scope (not inside the comptime `if` blocks):
@@ -104,11 +125,19 @@ fn mcpHandler(
             defer if (comptime runtimeHasActiveCancellation(RuntimePtr)) {
                 runtime.active_cancellation = null;
             };
-            const result = handler(runtime, allocator, args) catch |err| {
-                record_call(runtime, spec.name, elapsedMs(io, started_ns), true, server.active_correlation);
+            // Commands this call spawns join the request's W3C trace, when it
+            // declared one in `_meta.traceparent`.
+            if (comptime runtimeHasField(RuntimePtr, "active_trace")) {
+                runtime.active_trace = if (server.currentCorrelation()) |context| context.traceEnvironment() else null;
+            }
+            defer if (comptime runtimeHasField(RuntimePtr, "active_trace")) {
+                runtime.active_trace = null;
+            };
+            const result = handler(runtime, allocator, call_args) catch |err| {
+                record_call(runtime, spec.name, elapsedMs(io, started_ns), true, server.currentCorrelation());
                 return err;
             };
-            record_call(runtime, spec.name, elapsedMs(io, started_ns), result.is_error, server.active_correlation);
+            record_call(runtime, spec.name, elapsedMs(io, started_ns), result.is_error, server.currentCorrelation());
             return result;
         }
     }.call;
@@ -128,6 +157,14 @@ fn runtimeHasActiveCancellation(comptime RuntimePtr: type) bool {
     const info = @typeInfo(RuntimePtr);
     if (info != .pointer) return false;
     return @hasField(info.pointer.child, "active_cancellation");
+}
+
+/// Returns true when the registered runtime has a per-call field `name`.
+/// Duck-typed so test runtimes can opt out by omitting it.
+fn runtimeHasField(comptime RuntimePtr: type, comptime name: []const u8) bool {
+    const info = @typeInfo(RuntimePtr);
+    if (info != .pointer) return false;
+    return @hasField(info.pointer.child, name);
 }
 
 /// Returns non-negative elapsed wall time in milliseconds. The real clock is not
@@ -163,4 +200,37 @@ test "mcp handler records thrown handler failures" {
     try std.testing.expectError(error.ExecutionFailed, handler(&runtime, &server, std.testing.io, std.testing.allocator, null));
     try std.testing.expectEqual(@as(usize, 1), runtime.calls);
     try std.testing.expect(runtime.last_error);
+}
+
+test "mcp handler exposes the request trace to the runtime for the call only" {
+    const app_ports = @import("../../app/ports.zig");
+    const Runtime = struct {
+        active_trace: ?app_ports.TraceEnvironment = null,
+        seen: ?[55]u8 = null,
+    };
+    const Stub = struct {
+        fn handler(runtime: *Runtime, _: std.mem.Allocator, _: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
+            runtime.seen = if (runtime.active_trace) |trace| trace.traceparent_buf else null;
+            const content = comptime [_]mcp.types.ContentBlock{.{ .text = .{ .text = "ok" } }};
+            return .{ .content = &content };
+        }
+
+        fn record(_: *Runtime, _: []const u8, _: u64, _: bool, _: anytype) void {}
+    };
+
+    var runtime = Runtime{};
+    const spec = manifest.entries[0].meta;
+    var server = mcp_server.Server.init(std.testing.allocator, .{ .name = "test", .version = "1" });
+    defer server.deinit();
+    try server.addTool(.{ .name = spec.name, .handler = mcpHandler(*Runtime, spec, Stub.handler, Stub.record), .user_data = &runtime });
+    const frame = try std.fmt.allocPrint(std.testing.allocator, "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"{s}\",\"_meta\":{{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{{}},\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}}}}}}", .{spec.name});
+    defer std.testing.allocator.free(frame);
+    try server.handleMessage(std.testing.io, std.testing.allocator, frame);
+
+    const seen = runtime.seen orelse return error.TestExpectedEqual;
+    try std.testing.expectEqualStrings("00-0af7651916cd43dd8448eb211c80319c-", seen[0..36]);
+    try std.testing.expect(!std.mem.eql(u8, "b7ad6b7169203331", seen[36..52]));
+    try std.testing.expectEqualStrings("-01", seen[52..55]);
+    // Cleared once the call returns, so the next call cannot inherit it.
+    try std.testing.expect(runtime.active_trace == null);
 }

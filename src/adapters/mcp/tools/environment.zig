@@ -16,29 +16,15 @@ pub fn zigarsSetupGuidance(allocator: std.mem.Allocator, context: app_context.En
     return invokeEnvironment(allocator, context, args, "zigars_setup_guidance", environment.zigarsSetupGuidance);
 }
 
-/// Handles MCP `zigars_profile_guidance` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsProfileGuidance(allocator: std.mem.Allocator, context: app_context.EnvironmentContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return invokeEnvironment(allocator, context, args, "zigars_profile_guidance", environment.zigarsProfileGuidance);
-}
-
-/// Handles MCP `zigars_backend_guidance` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsBackendGuidance(allocator: std.mem.Allocator, context: app_context.EnvironmentContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return invokeEnvironment(allocator, context, args, "zigars_backend_guidance", environment.zigarsBackendGuidance);
-}
-
-/// Handles MCP `zigars_project_profile_v2` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsProjectProfileV2(allocator: std.mem.Allocator, context: app_context.EnvironmentContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return invokeEnvironment(allocator, context, args, "zigars_project_profile_v2", environment.zigarsProjectProfileV2);
+/// Handles MCP `zigars_project_profile` requests: mode=generate (default)
+/// previews or writes the profile v2, mode=read reads a profile file.
+pub fn zigarsProjectProfile(allocator: std.mem.Allocator, context: app_context.EnvironmentContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
+    return invokeEnvironment(allocator, context, args, "zigars_project_profile", environment.zigarsProjectProfile);
 }
 
 /// Handles MCP `zigars_profile_validate` requests by delegating to app logic and shaping owned results/errors.
 pub fn zigarsProfileValidate(allocator: std.mem.Allocator, context: app_context.EnvironmentContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
     return invokeEnvironment(allocator, context, args, "zigars_profile_validate", environment.zigarsProfileValidate);
-}
-
-/// Handles MCP `zigars_profile_read` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsProfileRead(allocator: std.mem.Allocator, context: app_context.EnvironmentContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return invokeEnvironment(allocator, context, args, "zigars_profile_read", environment.zigarsProfileRead);
 }
 
 /// Handles MCP `zigars_profile_bootstrap` requests by delegating to app logic and shaping owned results/errors.
@@ -252,13 +238,20 @@ test "environment adapter covers guidance and structured error wrappers" {
     try std.testing.expectEqualStrings("zigars_setup_guidance", setup_guidance.structuredContent.?.object.get("kind").?.string);
     try std.testing.expectEqual(false, setup_guidance.structuredContent.?.object.get("elicitation_used").?.bool);
 
-    const profile_guidance = try zigarsProfileGuidance(allocator, context, null);
+    var profile_topic = std.json.ObjectMap.empty;
+    defer profile_topic.deinit(allocator);
+    try profile_topic.put(allocator, "topic", .{ .string = "profile" });
+    const profile_guidance = try zigarsSetupGuidance(allocator, context, .{ .object = profile_topic });
     defer mcp_result.deinitToolResult(allocator, profile_guidance);
-    try std.testing.expectEqualStrings("zigars_profile_guidance", profile_guidance.structuredContent.?.object.get("kind").?.string);
+    try std.testing.expectEqualStrings("zigars_setup_guidance", profile_guidance.structuredContent.?.object.get("kind").?.string);
+    try std.testing.expectEqualStrings("profile", profile_guidance.structuredContent.?.object.get("topic").?.string);
 
-    const backend_guidance = try zigarsBackendGuidance(allocator, context, null);
+    var backend_topic = std.json.ObjectMap.empty;
+    defer backend_topic.deinit(allocator);
+    try backend_topic.put(allocator, "topic", .{ .string = "backend" });
+    const backend_guidance = try zigarsSetupGuidance(allocator, context, .{ .object = backend_topic });
     defer mcp_result.deinitToolResult(allocator, backend_guidance);
-    try std.testing.expectEqualStrings("zigars_backend_guidance", backend_guidance.structuredContent.?.object.get("kind").?.string);
+    try std.testing.expectEqualStrings("backend", backend_guidance.structuredContent.?.object.get("topic").?.string);
 
     const missing_import = try zigarsProfileImport(allocator, context, null);
     defer mcp_result.deinitToolResult(allocator, missing_import);

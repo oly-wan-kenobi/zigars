@@ -1,9 +1,11 @@
 # zigars Skills
 
 `@zigars/skills` ships client-consumable agent skills that teach MCP clients how
-to use zigars effectively. The package has no install side effects: it does not
-start the MCP server, configure a client, or copy files into a user profile. It
-distributes workflow guidance that clients reference as skill directories.
+to use zigars effectively. Installing the package has no side effects: it does
+not configure a client or copy files into a user profile. It distributes
+workflow guidance that clients reference as skill directories, plus Claude Code
+plugin and Gemini CLI extension manifests that also declare the zigars MCP
+server (see [Bundled MCP server](#bundled-mcp-server)).
 
 ```sh
 npx -y @zigars/skills@0.2.0 list          # list shipped skills
@@ -14,6 +16,43 @@ npx -y @zigars/skills@0.2.0 root          # print the package root
 Each skill carries portable metadata so the same directory works with Codex
 (OpenAI), Claude Code (plugin), and Gemini CLI (extension). See
 [docs/agent-clients.md](agent-clients.md) for per-client wiring.
+
+## Bundled MCP server
+
+When Claude Code loads the package root as a plugin, or Gemini CLI loads it as
+an extension, the client also starts zigars for the open project through the
+npm launcher of the same release:
+
+| Client | Manifest | Workspace argument |
+| --- | --- | --- |
+| Claude Code | `.claude-plugin/plugin.json` `mcpServers.zigars` | `--workspace ${CLAUDE_PROJECT_DIR}` (the project root Claude Code substitutes in plugin MCP server `args`) |
+| Gemini CLI | `gemini-extension.json` `mcpServers.zigars` | `--workspace ${workspacePath}` (the current workspace Gemini CLI substitutes in extension manifests) |
+
+Both run `npx -y @zigars/mcp@<version> --profile core --workspace ...`, where
+`<version>` is the skills package version, so the server and the skills that
+name its tools come from one release. The first start downloads and verifies
+the zigars binary, which needs Node.js 18 or newer and network access to npm
+and GitHub Releases. zigars refuses to start on a filesystem root or the home
+directory, so open a project directory. For another profile, a pinned
+`--zig-path`, or a different workspace, turn the bundled server off (Claude
+Code: `/mcp`; Gemini CLI: define your own `zigars` server in
+`settings.json`, which takes precedence) and configure zigars directly as in
+[docs/agent-clients.md](agent-clients.md). Codex reads only the skill folders,
+so add the server to Codex by hand.
+
+## Tool profiles
+
+Skills name tools from every zigars tool group, but the server registers only
+the `core` profile (75 tools) by default. When a skill names a tool the client
+does not list, find it with `zigars_tool_search` and run it with
+`zigars_tool_call` if it is read-only; otherwise restart zigars with the
+`--profile` that `zigars_tool_search` reports (`standard` for static analysis,
+lint, API, CI-report, and trust tools; `full` for toolchain, dependency,
+release, profiling, performance, and runtime-diagnostics tools). Skills that
+lean on those groups (`zigars-dependency-steward`,
+`zigars-performance-regression-investigator`, `zigars-runtime-crash-forensics`,
+`zigars-memory-fuzz-forensics`, `zigars-release-claim-auditor`,
+`zigars-cross-target-artifact-auditor`) work best with `--profile full`.
 
 ## Shipped skills
 
@@ -57,7 +96,7 @@ backend, or CI evidence as described in [docs/evidence-tiers.md](evidence-tiers.
 | `zigars-dependency-steward` | Adding, removing, upgrading, or auditing dependencies for provenance, license, SBOM, OSV/ZAT, lock state, or cache health. |
 | `zigars-zon-hash-sync` | `build.zig.zon` emits a hash mismatch or you are stuck in the "bogus hash, build, copy hash, rerun" loop. |
 | `zigars-toolchain-pin-and-doctor` | Pinning Zig/ZLS versions, repairing `.zigars/profile.json`, or conforming optional backends. |
-| `zigars-zig-version-migrator` | Bumping a project across toolchain versions for non-`std.Io` changes (build.zig, re-paths, langref drift). |
+| `zigars-zig-version-migrator` | Bumping a project across toolchain versions for non-`std.Io` changes (the 0.16 → 0.17 `zig_io_migration_scan` table, build.zig, re-paths, langref drift). |
 | `zigars-io-016-migration` | Migrating 0.15 → 0.16 `std.Io`/`std.net`/`std.time`/`std.fs`/`std.posix` call sites. |
 
 ### CI, docs, and release

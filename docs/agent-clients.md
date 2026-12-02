@@ -26,6 +26,29 @@ Use a pinned `--workspace` for one-project configs. For current-workspace
 configs, omit `--workspace` only when the client starts the MCP server with the
 active project as its process working directory.
 
+## Tool Profiles
+
+zigars registers the `core` tool profile unless you pass `--profile`. Pick
+the profile by how many tools you want the client to see in `tools/list`:
+
+| `--profile` | Tools | `tools/list` size | Adds |
+|---|---|---|---|
+| `core` (default) | 75 | about 68 KB | discovery, build/test/check, formatting and edits, ZLS, docs, agent workflows |
+| `standard` | 142 | about 157 KB | static analysis, ZLint/zwanzig lint, public API lifecycle, CI reports, trust/safety |
+| `full` | 262 | about 281 KB | toolchain/environment, dependencies, releases, profiling and performance, runtime diagnostics, artifacts, observability, rollout |
+
+Add the flag to the server `args`, for example
+`"--profile", "standard"`. The tool list is fixed at startup, so restart the
+client's server after changing it. In every profile, `zigars_tool_search`
+finds any zigars tool (with its `inputSchema`, annotations, and the smallest
+profile that registers it) and `zigars_tool_call` runs a read-only one by
+name. `zigars_tool_call` refuses tools that write, change ZLS state, or run
+project code, user commands, or backends, returning a `tool_requires_profile`
+error with the `--profile` to restart with; those tools are only reachable
+through `tools/call` under a profile that registers them, so the client's
+permission prompt keeps applying. Clients with a small tool budget (for
+example opencode or Claude Desktop) should keep `core`.
+
 `zigars_client_config_generate` can preview client config content before you
 write it. Use `apply=false` to inspect the generated MCP JSON, Codex TOML,
 Claude JSON, Gemini JSON, or Markdown notes; use `apply=true` only after the
@@ -41,41 +64,164 @@ When working on Zig code, prefer zigars MCP tools for Zig version/env, build,
 check, test, formatting, ZLS diagnostics, symbols, references, docs, static
 analysis, and profiling before falling back to direct shell commands. Source
 writes require apply=true. Use tools/list schemas for arguments; query
-zigars_schema when you need grouping, risk, planning, backend setup, or discovery
-keywords.
+zigars_capabilities when you need grouping or discovery keywords (view=index),
+risk (view=arguments), planning (view=planning), or backend setup (view=full).
+When a zigars tool you need is not listed, find it with zigars_tool_search and
+run it with zigars_tool_call if it is read-only.
 ```
 
-After connection, useful first calls are:
+After connection, useful first calls are (the last two are `full`-profile
+tools; call them directly when the server runs with `--profile full`):
 
 ```text
 zigars_context_pack {"mode":"standard"}
-zigars_agent_guide_v2 {"client":"generic"}
+zigars_agent_guide {"client":"generic"}
 zigars_next_action {"goal":"orient in this Zig repository"}
-zigars_workspace_map {}
-zigars_prompt_pack {}
+zigars_tool_call {"name":"zigars_workspace_map","arguments":{}}
+zigars_tool_call {"name":"zigars_prompt_pack","arguments":{}}
 ```
 
-`zigars_agent_guide_v2` and `zigars_client_guide` accept client labels such as
-`codex`, `claude`, `gemini`, and `generic`. Clients that support completions can
+`zigars_agent_guide` accepts the client labels `codex`, `claude`, `gemini`,
+`hermes`, and `generic`, and a `topic`: `tools` (default) for rules and tool
+aliases, `runtime` for runtime principles and core sequences, or `mcp` for MCP
+surface guidance. `zigars_workspace_map` and `zigars_prompt_pack` are read-only
+`full`-profile tools, so the examples above run them through
+`zigars_tool_call`; with `--profile full`, call them directly. Clients that
+support completions can
 use `completion/complete` for workflow names, resource URIs, command names, and
 client names.
+
+## Protocol Revisions
+
+One stdio process serves both MCP eras, request by request:
+
+- **2025-11-25 and earlier** (the handshake era): the client sends
+  `initialize` and `notifications/initialized`, and the session keeps the
+  negotiated version, client capabilities, and log level. Every method
+  described in this guide is available, including `ping`, `logging/setLevel`,
+  resource subscriptions, and `tasks/*`.
+- **2026-07-28**: there is no handshake. Every request carries
+  `params._meta["io.modelcontextprotocol/protocolVersion"]` and
+  `params._meta["io.modelcontextprotocol/clientCapabilities"]` (optionally
+  `clientInfo` and `logLevel`). `server/discover` returns the supported
+  versions (2026-07-28 first, then 2025-11-25, 2025-06-18, 2025-03-26, and
+  2024-11-05), capabilities, instructions, and cache hints. Results carry
+  `resultType: "complete"` and `_meta["io.modelcontextprotocol/serverInfo"]`;
+  `tools/list`, `prompts/list`, and `resources/templates/list` are cacheable
+  for an hour and public, `resources/list` for an hour and private, and
+  `resources/read` is private and immediately stale (`ttlMs: 0`) except for
+  the tool catalog resources, which do not change while the process runs.
+
+A 2026-07-28 request may use `server/discover`, `subscriptions/listen`,
+`tools/list`, `tools/call`, `resources/list`, `resources/read`,
+`resources/templates/list`, `prompts/list`, `prompts/get`, and
+`completion/complete`. Everything else, including `ping`, `logging/setLevel`,
+`resources/subscribe`, and `resources/unsubscribe` (removed in 2026-07-28),
+and the tasks methods, is method-not-found (-32601) for that request while it
+keeps working for a handshake session. An unknown version, or a handshake-era
+version sent in `_meta`, gets `UnsupportedProtocolVersionError` (-32022)
+listing every supported version; a missing or malformed required `_meta` field
+gets -32602. A 2026-07-28 request never receives a server-to-client request;
+when a tool needs the client, the call ends with an `input_required` result
+instead (multi round-trip requests, described under Protocol Feature
+Fallbacks below).
+Dual-era clients find all this through `server/discover`; the TypeScript SDK
+v2 client (`@modelcontextprotocol/client` 2.4.0) negotiates only with
+`versionNegotiation: { mode: "auto" }`, over stdio and over the HTTP
+transport, which serves 2026-07-28 requests without a session (see below).
+
+`subscriptions/listen` over stdio opens a stream: zigars sends
+`notifications/subscriptions/acknowledged` with
+`_meta["io.modelcontextprotocol/subscriptionId"]` set to the listen request
+id and the part of the `notifications` filter it honors, then
+`notifications/resources/updated` with the same `_meta` whenever a requested
+resource changes. It honors `resourceSubscriptions` for `zigars://jobs`,
+`zigars://run/events`, and `zigars://metrics`, which change when a tool call
+starts or finishes a job, records run events, or runs a command, and checks
+them after every `tools/call`. It never honors `toolsListChanged`,
+`promptsListChanged`, or `resourcesListChanged`: those lists are fixed while
+the process runs, so the acknowledgment leaves them out and nothing is ever
+sent for them. The stream occupies no request slot and blocks nothing else.
+Send `notifications/cancelled` with the listen id to close it (no response
+follows); when the server exits it answers each open stream with
+`{"resultType":"complete","_meta":{"io.modelcontextprotocol/subscriptionId":
+<id>}}`. Up to 16 streams may be open; a malformed filter is -32602, and a
+reused open id, a string id over 128 bytes, or a 17th stream is -32600.
+
+Log messages are per request in 2026-07-28. A request that carries
+`_meta["io.modelcontextprotocol/logLevel"]` receives, as
+`notifications/message` with a `zigars/<component>` logger, the runtime log
+lines zigars writes while handling it on that request's own thread (ZLS
+session restarts and document-sync failures), at or above that level and
+before its response. Lines from background threads, such as ZLS's own
+stderr, belong to no request and go only to a 2025-era session. A request
+without the key never receives one, whatever level a 2025-era session on the
+same process set. Logging is deprecated in 2026-07-28 and zigars always
+writes its diagnostics to stderr, so this is a convenience, not the place to
+look for errors.
+
+Requests in either era may carry W3C trace context in `params._meta`:
+`traceparent`, `tracestate`, and `baggage` (reserved for OpenTelemetry in
+2026-07-28). With a valid `traceparent`, the request joins the caller's
+trace: `_meta["dev.zigars/correlation"]` on its result carries the caller's
+trace id, the caller's span as `parent_span_id`, a fresh random `span_id`,
+and `trace_source: "traceparent"` (`"zigars"` when the server minted the
+trace), and the commands the call spawns (Zig, optional backends, project
+build and test runs, but not the long-lived ZLS process) get `TRACEPARENT`
+with that span as parent plus the request's `tracestate` as `TRACESTATE`. Malformed values are ignored rather than
+rejected, as W3C Trace Context asks: an invalid `traceparent` also voids its
+`tracestate`, and an invalid `tracestate` alone is dropped. `baggage` is
+validated and kept with the request but never passed to a process.
+
+zigars does not implement the `io.modelcontextprotocol/tasks` extension:
+`server/discover` lists no extensions and `tasks/*` is method-not-found for a
+2026-07-28 request. Long-running commands are ordinary `tools/call` requests
+that report `notifications/progress` when given a progress token and stop on
+`notifications/cancelled`; `zigars_job_start` also keeps the result under a
+job id for `zigars_job_status` and `zigars_job_result`.
 
 ## Protocol Feature Fallbacks
 
 Zigars publishes richer MCP metadata when a client can use it, but keeps older
 clients functional. Clients may ignore `outputSchema` and `resource_link`
 content blocks and still consume normal text plus `structuredContent` results.
-`zigars_patch_session_apply` can request `elicitation/create` confirmation for
-`apply=true` patch writes when the active client advertises elicitation support;
-the existing `apply=true` argument, workspace guard, generated/vendor policy,
-and stale-preimage checks remain mandatory. Clients without elicitation support
-keep the older apply-gated behavior.
+`zigars_patch_session_apply` asks the client to confirm `apply=true` patch
+writes when the client supports elicitation; the existing `apply=true`
+argument, workspace guard, generated/vendor policy, and stale-preimage checks
+remain mandatory. Clients without elicitation support keep the older
+apply-gated behavior.
 
-`zigars_failure_fusion` can request `sampling/createMessage` when called with
-`summarize=true` and the client advertises sampling support. If sampling is
-unsupported, declined, or times out, zigars returns deterministic failure
-evidence and structured fallback fields instead of treating summarization as a
-hard dependency.
+- A 2025-era stdio session that declared `elicitation` in `initialize`
+  receives an `elicitation/create` request; only an accept writes, and a
+  decline, cancel, malformed answer, or timeout leaves the files untouched.
+  A 2025-era HTTP session never does: the HTTP transport has no stream for
+  server-to-client requests, so it takes the apply-gated path whatever the
+  session declared.
+- A 2026-07-28 request that declares form elicitation in
+  `_meta["io.modelcontextprotocol/clientCapabilities"]` (`"elicitation": {}`
+  or `{"form": {}}`) gets, instead of the tool result,
+  `{"resultType":"input_required","inputRequests":{"confirm_apply":{"method":
+  "elicitation/create","params":{...}}},"requestState":"..."}` and nothing
+  is written. Retry the same call with the same arguments plus
+  `"inputResponses":{"confirm_apply":{"action":"accept","content":
+  {"confirm":true}}}` and the `requestState` copied unchanged: only then is
+  the patch applied. A decline, cancel, `confirm: false`, or a missing
+  `confirm` returns the not-applied result. `requestState` is protected
+  with HMAC-SHA256 under a key that never leaves the server process and
+  binds the tool, the session id, the edited files with their content
+  digests, the expected preimages, and a 10-minute expiry; a retry with
+  altered or expired state, with state issued for another tool, or with
+  different arguments is rejected with -32602, and an `inputResponses`
+  entry sent without valid state is ignored (the confirmation is requested
+  again). A request that does not declare form elicitation takes the
+  apply-gated path without confirmation.
+
+zigars never sends `sampling/createMessage` or `roots/list`, in either era.
+MCP 2026-07-28 deprecates sampling and roots: sampled summaries would make
+results non-deterministic, so `zigars_failure_fusion` returns the fused
+evidence only, and the workspace is the `--workspace` directory, with paths
+passed as tool arguments. A client may still declare `sampling` or `roots`;
+zigars ignores both, and `notifications/roots/list_changed` changes nothing.
 
 ## Codex
 
@@ -88,8 +234,8 @@ Codex uses TOML config. Keep using the focused setup guide and examples:
 Use:
 
 ```text
-zigars_agent_guide_v2 {"client":"codex"}
-zigars_client_guide {"client":"codex"}
+zigars_agent_guide {"client":"codex","topic":"runtime"}
+zigars_agent_guide {"client":"codex","topic":"mcp"}
 ```
 
 ## Claude Code And Claude Desktop
@@ -130,8 +276,8 @@ Use absolute executable paths when the desktop app does not inherit the shell
 Use:
 
 ```text
-zigars_agent_guide_v2 {"client":"claude"}
-zigars_client_guide {"client":"claude"}
+zigars_agent_guide {"client":"claude","topic":"runtime"}
+zigars_agent_guide {"client":"claude","topic":"mcp"}
 ```
 
 ## Gemini CLI
@@ -163,8 +309,8 @@ Template: [examples/gemini-settings.json](../examples/gemini-settings.json).
 Use:
 
 ```text
-zigars_agent_guide_v2 {"client":"gemini"}
-zigars_client_guide {"client":"gemini"}
+zigars_agent_guide {"client":"gemini","topic":"runtime"}
+zigars_agent_guide {"client":"gemini","topic":"mcp"}
 ```
 
 ## Hermes And Skill-Based Agents
@@ -180,15 +326,65 @@ For wrappers that prefer an HTTP process, start zigars explicitly:
 zigars --transport http --host 127.0.0.1 --port 8080 --workspace /absolute/path/to/zig/project
 ```
 
-The HTTP transport accepts MCP JSON-RPC requests at `/`. zigars supports it as a
-local loopback endpoint; non-loopback bind hosts are rejected instead of being
-treated as an unauthenticated remote mode.
+The HTTP transport implements MCP Streamable HTTP for both protocol eras
+(2026-07-28 requests and 2025-11-25 sessions) in JSON-response mode at any
+path, for example `http://127.0.0.1:8080/mcp`. zigars supports it as a local
+loopback endpoint; non-loopback bind hosts are rejected. Clients should expect
+the following:
+
+- Every request must send `Authorization: Bearer <token>`. zigars generates
+  the token per launch and writes it, owner-only, to
+  `<cache-dir>/http-<port>.token` (by default
+  `<workspace>/.zigars-cache/http-8080.token`); stderr prints that path, never
+  the token. For a client config with a fixed header, start zigars with
+  `--http-token-file <path>` and put the same token in the client's headers,
+  for example `"headers": {"Authorization": "Bearer <token>"}`. A request
+  without the token, or with a wrong one, gets 401 with
+  `WWW-Authenticate: Bearer realm="zigars"`. `--http-no-auth` turns the check
+  off for local testing only.
+
+- A 2026-07-28 request (its `params._meta` carries
+  `io.modelcontextprotocol/protocolVersion`) needs no session: zigars ignores
+  a sent `Mcp-Session-Id` and never returns one. It must carry
+  `MCP-Protocol-Version` equal to that `_meta` version and `Mcp-Method` equal
+  to the body `method`, plus `Mcp-Name` equal to `params.name` for
+  `tools/call` and `prompts/get` and to `params.uri` for `resources/read`
+  (plain visible ASCII, or `=?base64?<Base64 of the UTF-8 value>?=`). A
+  missing, repeated, malformed, or mismatched header gets 400 with
+  `HeaderMismatch` (-32020) and the request id. An unsupported version gets
+  400 with -32022 and the supported versions, a malformed `_meta` envelope
+  400 with -32602, and a method 2026-07-28 does not serve (such as `ping`)
+  404 with -32601; every other answer, including a tool's own errors, is
+  200. These modern error bodies let a dual-era client detect zigars on its
+  first request. A 2026-07-28 notification needs none of the headers and
+  gets 202, except that one naming an unsupported version gets 400 with
+  -32022, the supported versions, and `"id": null`, and one whose
+  `MCP-Protocol-Version` differs from its `_meta` version gets 400 with
+  -32020. `MCP-Protocol-Version: 2026-07-28` on a body without the `_meta`
+  envelope is a malformed request (400, -32602).
+- `initialize` returns an `Mcp-Session-Id` header. Send it on every later
+  request: a request without it gets 400, and an unknown or ended session gets
+  404 (start a new session with `initialize`). `DELETE` with the header ends the
+  session. Each session has its own handshake state, client capabilities, and
+  log level; all sessions share one tool runtime.
+- POST bodies must be `Content-Type: application/json`, framed by
+  `Content-Length` or chunked transfer encoding, and at most 4 MiB. A
+  notification or client response gets `202 Accepted` with no body.
+- In a session, `MCP-Protocol-Version`, when sent, must be a supported
+  revision (2025-11-25, 2025-06-18, 2025-03-26, or 2024-11-05). Without it,
+  2025-03-26 is assumed.
+- `GET` returns 405 with `Allow: POST, DELETE`. There is no server-sent event
+  stream, so server-to-client requests and notifications are not delivered over
+  HTTP.
+- Requests whose `Origin` is not the server's own origin (`http://`, a loopback
+  host, and the bound port) get 403. Requests whose `Host` is not loopback get
+  403 too.
 
 Use:
 
 ```text
-zigars_agent_guide_v2 {"client":"generic"}
-zigars_client_guide {"client":"generic"}
+zigars_agent_guide {"client":"generic","topic":"runtime"}
+zigars_agent_guide {"client":"generic","topic":"mcp"}
 ```
 
 If an agent can only run shell commands and cannot speak MCP, zigars currently
@@ -198,7 +394,7 @@ or a small MCP bridge for that client rather than parsing zigars server stdout.
 ## Client Validation
 
 Before recommending a client profile publicly, capture a short smoke transcript
-for that client: startup, `tools/list`, `zigars_schema`, `zigars_workspace_info`,
+for that client: startup, `tools/list`, `zigars_capabilities`, `zigars_workspace_info`,
 one read-only Zig command, one docs/static-analysis call, and one preview-first
 source-write tool without `apply=true`. The transcript should show the command
 path, workspace path, and whether the client preserved structured MCP result
@@ -220,6 +416,9 @@ client's behavior.
 - Restart the client after changing MCP config so it refreshes `tools/list`.
 - Use absolute paths for `zigars`, `zig`, `zls`, and optional backends when the
   client process does not inherit an interactive shell environment.
+- Keep `--zls-path` on the `--zig-path` release line: ZLS 0.17.x with Zig
+  0.17.x, ZLS 0.16.x with Zig 0.16.x. zigars supports projects on both lines;
+  `zig_zls_match_check` confirms the pairing.
 - Call `zigars_workspace_info` first when paths resolve unexpectedly.
 - Call `zigars_doctor {"probe_backends":true,"timeout_ms":1000}` when backend
   tools are missing or executable paths are unclear.
@@ -228,6 +427,7 @@ client's behavior.
   response.
 - Use `zigars_resource_query` or `resources/read` for `zigars://jobs`,
   `zigars://run/events`, `zigars://workspace/roots`, and dynamic
-  `zigars://file/{path}/...` resources.
+  `zigars://file/{+path}/...` resources (raw `src/main.zig` or encoded
+  `src%2Fmain.zig` paths both work).
 - Keep source writes explicit: source-mutating tools remain preview-first until
   `apply=true` is present in the tool arguments.

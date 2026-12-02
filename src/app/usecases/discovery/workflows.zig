@@ -3,13 +3,17 @@
 //! Functions project existing app context into allocator-owned JSON without
 //! mutating source files.
 const std = @import("std");
+const command_timeouts = @import("../../../domain/command_timeouts.zig");
 
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
 const backend_contracts = @import("../../../domain/zig/backend_contracts.zig");
+const build_flags = @import("../../../domain/zig/build_flags.zig");
 const backend_catalog = @import("../environment/backend_catalog.zig");
 const env_doctor = @import("../environment/doctor.zig");
 const static_project = @import("../static_analysis/project_values.zig");
+const toolchain_awareness = @import("../static_analysis/toolchain_awareness.zig");
+const parser_toolchain = @import("../../../domain/zig/parser_toolchain.zig");
 
 /// Error set returned by toolchain workflow failures.
 pub const ToolchainError = std.mem.Allocator.Error || ports.PortError || app_context.ContextError;
@@ -64,6 +68,64 @@ pub fn catalogText(allocator: std.mem.Allocator, context: app_context.Context) !
     return try allocator.dupe(u8, rendered.text);
 }
 
+/// Catalog projections served by `zigars_capabilities`.
+pub const CatalogView = enum {
+    /// Groups, common intents, keywords, safety notes, and counts.
+    index,
+    /// Per-tool argument schemas and risk metadata.
+    arguments,
+    /// Per-tool planning contracts.
+    planning,
+    /// Static-analysis evidence contracts.
+    contracts,
+    /// Every catalog section, including backend setup metadata.
+    full,
+};
+
+/// Catalog sections left out of the index view because they are per-tool maps
+/// (or backend setup data) that the narrower views serve on request.
+const catalog_detail_sections = [_][]const u8{ "registry_tool_arguments", "registry_tool_planning", "registry_static_analysis_contracts", "backend_setup" };
+
+/// Sections every non-index view keeps so a client can still tell which
+/// catalog and version it is reading.
+const catalog_identity_sections = [_][]const u8{ "name", "version", "schema_version", "registered_tool_count" };
+
+/// Projects the enriched tool catalog onto one view and tags it with
+/// `kind: zigars_capabilities` and `view`. The returned top-level map is owned
+/// by `allocator`; its values borrow from `catalog`, which must outlive it.
+/// A non-object catalog is returned unchanged.
+pub fn catalogViewValue(allocator: std.mem.Allocator, catalog: std.json.Value, view: CatalogView) !std.json.Value {
+    if (catalog != .object) return catalog;
+    var obj = std.json.ObjectMap.empty;
+    errdefer obj.deinit(allocator);
+    try obj.put(allocator, "kind", .{ .string = "zigars_capabilities" });
+    try obj.put(allocator, "view", .{ .string = @tagName(view) });
+    var it = catalog.object.iterator();
+    while (it.next()) |entry| {
+        const key = entry.key_ptr.*;
+        if (std.mem.eql(u8, key, "kind") or std.mem.eql(u8, key, "view")) continue;
+        if (catalogViewKeeps(view, key)) try obj.put(allocator, key, entry.value_ptr.*);
+    }
+    return .{ .object = obj };
+}
+
+/// Returns whether a catalog section belongs in `view`.
+fn catalogViewKeeps(view: CatalogView, key: []const u8) bool {
+    for (catalog_identity_sections) |section| {
+        if (std.mem.eql(u8, key, section)) return true;
+    }
+    return switch (view) {
+        .full => true,
+        .index => for (catalog_detail_sections) |section| {
+            if (std.mem.eql(u8, key, section)) break false;
+        } else true,
+        .arguments => std.mem.eql(u8, key, "registry_tool_arguments") or std.mem.eql(u8, key, "tool_argument_scope") or
+            std.mem.eql(u8, key, "tools_list_schema_note") or std.mem.eql(u8, key, "registry_tool_schema_source"),
+        .planning => std.mem.eql(u8, key, "registry_tool_planning"),
+        .contracts => std.mem.eql(u8, key, "registry_static_analysis_contracts"),
+    };
+}
+
 /// Serializes backend catalog fields into an allocator-owned JSON value; allocation failures propagate.
 pub fn backendCatalogValue(allocator: std.mem.Allocator, context: app_context.Context, include_configured_paths: bool) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
@@ -101,6 +163,10 @@ pub fn doctorValue(allocator: std.mem.Allocator, context: app_context.Context, p
         try appendProbeCheck(allocator, &checks, "diff_folded_probe", context, .diff_folded, context.tool_paths.diff_folded, probe_timeout_ms);
     }
     try appendZigVersionPreflightCheck(allocator, &checks, context, probe_backends, probe_timeout_ms);
+    // The doctor only spawns `zig version` when asked to probe backends;
+    // otherwise it reports the cached answer (or none yet).
+    const toolchain = try toolchain_awareness.detect(allocator, toolchain_awareness.fromContext(context, probe_backends));
+    try checks.append(try parserToolchainCheckValue(allocator, toolchain));
 
     var obj = std.json.ObjectMap.empty;
     var obj_owned = true;
@@ -116,9 +182,49 @@ pub fn doctorValue(allocator: std.mem.Allocator, context: app_context.Context, p
     try obj.put(allocator, "diff_folded_path", .{ .string = context.tool_paths.diff_folded });
     try obj.put(allocator, "timeout_ms", .{ .integer = context.timeouts.command_ms });
     try obj.put(allocator, "zls_timeout_ms", .{ .integer = context.timeouts.zls_ms });
+    try obj.put(allocator, "toolchain", try toolchain_awareness.toolchainValue(allocator, toolchain));
+    try obj.put(allocator, "toolchain_mismatch", .{ .bool = toolchain.assessment.mismatch() });
     try obj.put(allocator, "checks", .{ .array = checks });
     obj_owned = false;
     return .{ .object = obj };
+}
+
+/// Serializes the parser/toolchain comparison as a doctor check: `ok` is
+/// null while the project version is unknown.
+fn parserToolchainCheckValue(allocator: std.mem.Allocator, toolchain: toolchain_awareness.Detection) !std.json.Value {
+    const assessment = toolchain.assessment;
+    const status: []const u8 = if (assessment.match) |match| (if (match) "match" else "mismatch") else "unknown";
+    var obj = std.json.ObjectMap.empty;
+    try obj.put(allocator, "name", .{ .string = "parser_toolchain" });
+    try obj.put(allocator, "ok", if (assessment.match) |match| .{ .bool = match } else .null);
+    try obj.put(allocator, "status", .{ .string = status });
+    try obj.put(allocator, "resolution", .{ .string = try parserToolchainResolution(allocator, toolchain) });
+    try obj.put(allocator, "parser_zig_version", .{ .string = assessment.parser_version });
+    try obj.put(allocator, "project_zig_version", if (assessment.project_version) |version| .{ .string = version } else .null);
+    return .{ .object = obj };
+}
+
+/// Operator-facing explanation of the parser/toolchain comparison.
+fn parserToolchainResolution(allocator: std.mem.Allocator, toolchain: toolchain_awareness.Detection) ![]const u8 {
+    const assessment = toolchain.assessment;
+    const match = assessment.match orelse return std.fmt.allocPrint(
+        allocator,
+        "The project Zig version is unknown ({s}); run zigars_doctor with probe_backends=true or declare minimum_zig_version in build.zig.zon so parser-backed results can report toolchain mismatches.",
+        .{toolchain.unavailable_reason orelse toolchain.lookup_status},
+    );
+    const project = assessment.project_version orelse "unknown";
+    const source = parser_toolchain.sourceLabel(assessment.source);
+    const window_note: []const u8 = if (assessment.in_supported_window == false) " The project Zig is outside the supported window (" ++ parser_toolchain.supported_window_text ++ ")." else "";
+    if (match) return std.fmt.allocPrint(
+        allocator,
+        "zigars parses with the Zig {s} std.zig.Ast parser and the project uses Zig {s} (from {s}); parser-backed results need no toolchain caveat.{s}",
+        .{ assessment.parser_version, project, source, window_note },
+    );
+    return std.fmt.allocPrint(
+        allocator,
+        "zigars parses with the Zig {s} std.zig.Ast parser, but the project uses Zig {s} (from {s}). Parser-backed results are flagged toolchain_mismatch, drop one confidence tier, and carry a `zig ast-check` syntax_crosscheck; a zigars binary built with the project's Zig minor release gives full-confidence parser evidence.{s}",
+        .{ assessment.parser_version, project, source, window_note },
+    );
 }
 
 /// Serializes workspace info fields into an allocator-owned JSON value; allocation failures propagate.
@@ -147,6 +253,11 @@ pub fn workspaceInfoValue(allocator: std.mem.Allocator, context: app_context.Con
     try obj.put(allocator, "workspace_boundary", .{ .string = "realpath" });
     try obj.put(allocator, "symlink_escapes", .{ .string = "rejected" });
     try obj.put(allocator, "backend_probe_cache", try probeCacheValue(allocator, context.trust_probe_cache));
+    // Workspace info never spawns: the project Zig comes from the version
+    // cache (seeded at startup and by parser-backed tools) or build.zig.zon.
+    const toolchain = try toolchain_awareness.detect(allocator, toolchain_awareness.fromContext(context, false));
+    try obj.put(allocator, "toolchain", try toolchain_awareness.toolchainValue(allocator, toolchain));
+    try obj.put(allocator, "toolchain_mismatch", .{ .bool = toolchain.assessment.mismatch() });
     obj_owned = false;
     return .{ .object = obj };
 }
@@ -157,6 +268,8 @@ pub fn metricsValue(allocator: std.mem.Allocator, context: app_context.Context) 
     var obj = std.json.ObjectMap.empty;
     var obj_owned = true;
     defer if (obj_owned) obj.deinit(allocator);
+    try obj.put(allocator, "kind", .{ .string = "zigars_metrics" });
+    try obj.put(allocator, "view", .{ .string = "summary" });
     try obj.put(allocator, "command_calls", .{ .integer = if (context.counters.command_calls) |counter| @intCast(counter.*) else 0 });
     try obj.put(allocator, "zls_requests", .{ .integer = if (context.counters.zls_requests) |counter| @intCast(counter.*) else 0 });
     try obj.put(allocator, "tool_errors", .{ .integer = if (context.counters.tool_errors) |counter| @intCast(counter.*) else 0 });
@@ -179,7 +292,9 @@ pub fn httpStatusValue(allocator: std.mem.Allocator, context: app_context.Contex
     try obj.put(allocator, "host", .{ .string = context.workspace.host });
     try obj.put(allocator, "port", .{ .integer = context.workspace.port });
     try obj.put(allocator, "http_available", .{ .bool = true });
-    try obj.put(allocator, "reason", .{ .string = "HTTP transport and rich tools/list schemas are enabled through mcp.zig 0.0.5; zigars only supports loopback HTTP by default and stdio remains the safest default for Codex" });
+    try obj.put(allocator, "authentication", .{ .string = context.workspace.http_auth.mode });
+    try obj.put(allocator, "token_file", if (context.workspace.http_auth.token_file) |path| .{ .string = path } else .null);
+    try obj.put(allocator, "reason", .{ .string = "HTTP transport and rich tools/list schemas are enabled through mcp.zig 0.0.5; zigars only supports loopback HTTP, every HTTP request must send Authorization: Bearer <token> unless the server runs with --http-no-auth, and stdio remains the safest default for Codex" });
     obj_owned = false;
     return .{ .object = obj };
 }
@@ -266,6 +381,11 @@ pub fn toolchainResolveValue(
     if (zls == null or zls.?.effectiveTerm().failed()) {
         try issues.append(try ownedString(allocator, "configured --zls-path is unavailable; ZLS-backed tools will be limited"));
     }
+    const active_zls: []const u8 = if (zls) |r| (if (r.effectiveTerm().failed()) "" else std.mem.trim(u8, if (r.stdout.len > 0) r.stdout else r.stderr, " \t\r\n")) else "";
+    const zls_pairing_status = zlsPairingStatus(active_zig, active_zls);
+    if (zls_pairing_status == .mismatch) {
+        try issues.append(.{ .string = try zlsPairingIssue(allocator, active_zig, active_zls) });
+    }
 
     var obj = std.json.ObjectMap.empty;
     var obj_owned = true;
@@ -282,6 +402,7 @@ pub fn toolchainResolveValue(
     try obj.put(allocator, "version_match", .{ .bool = version_match });
     try obj.put(allocator, "zig_hint_count", .{ .integer = @intCast(zig_hint_count) });
     try obj.put(allocator, "version_status", .{ .string = version_status });
+    try obj.put(allocator, "zls_pairing_status", .{ .string = @tagName(zls_pairing_status) });
     try obj.put(allocator, "managers", try versionManagersValue(allocator, runner, context.workspace.root, probe_managers, timeout_ms));
     try obj.put(allocator, "issues", .{ .array = issues });
     try obj.put(allocator, "resolution", .{ .string = "Use an existing manager such as mise, asdf, zvm, or zigup to install/select the expected Zig version, then restart zigars with matching --zig-path and --zls-path." });
@@ -289,26 +410,38 @@ pub fn toolchainResolveValue(
     return .{ .object = obj };
 }
 
-/// Builds the `zig_command_plan` result: an exact argv/cwd/timeout plan for
-/// command-backed tools, or an "unsupported" payload pointing at `zig_tool_plan`
-/// for every other plan kind. Plans only: no command is executed here. Returns
-/// MissingTool when `request.tool` is null and UnknownTool when it is not
-/// registered. The value is owned by `allocator`.
-pub fn commandPlanValue(allocator: std.mem.Allocator, context: app_context.Context, request: PlanRequest) PlanError!std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const tool_name = request.tool orelse return error.MissingTool;
-    const catalog = try context.requireToolManifest();
-    const entry = catalog.find(tool_name) orelse return error.UnknownTool;
-    return switch (entry.plan) {
-        .exact_command => |plan| try exactCommandPlanValue(allocator, context, request, entry, plan, "zig_command_plan"),
-        else => try commandPlanUnsupportedValue(allocator, catalog, entry),
-    };
+/// Whether the active ZLS is on the active Zig's major.minor release line.
+const ZlsPairingStatus = enum { match, mismatch, unknown };
+
+/// Compares the active Zig and ZLS versions by major.minor; `unknown` when
+/// either version is missing or unparsable.
+fn zlsPairingStatus(zig_version: []const u8, zls_version: []const u8) ZlsPairingStatus {
+    const zig = parser_toolchain.parseMajorMinor(zig_version) orelse return .unknown;
+    const zls = parser_toolchain.parseMajorMinor(zls_version) orelse return .unknown;
+    return if (zig[0] == zls[0] and zig[1] == zls[1]) .match else .mismatch;
 }
 
-/// Builds the `zig_tool_plan` result: an exact argv plan for command-backed
-/// tools, otherwise a typed policy describing how the tool is dispatched (ZLS
-/// request, apply-gated mutation, workspace artifact, pure analysis, or not
-/// plannable). Same MissingTool/UnknownTool semantics as `commandPlanValue`.
+/// Builds the caller-owned issue for a ZLS release that does not pair with the
+/// active Zig, naming the validated ZLS release when the Zig line is supported.
+fn zlsPairingIssue(allocator: std.mem.Allocator, zig_version: []const u8, zls_version: []const u8) ![]const u8 {
+    if (backend_catalog.zlsPairingFor(zig_version)) |pairing| return std.fmt.allocPrint(
+        allocator,
+        "configured ZLS `{s}` does not pair with active zig `{s}`; {s} Use ZLS {s}.x (zigars CI validates ZLS {s}) with this Zig.",
+        .{ zls_version, zig_version, backend_catalog.zls_pairing_rule, pairing.line, pairing.zls_version },
+    );
+    return std.fmt.allocPrint(
+        allocator,
+        "configured ZLS `{s}` does not pair with active zig `{s}`; {s}",
+        .{ zls_version, zig_version, backend_catalog.zls_pairing_rule },
+    );
+}
+
+/// Builds the `zig_tool_plan` result: an exact argv/cwd/timeout plan for
+/// command-backed tools, otherwise a typed policy describing how the tool is
+/// dispatched (ZLS request, apply-gated mutation, workspace artifact, pure
+/// analysis, or not plannable). Plans only: no command is executed here.
+/// Returns MissingTool when `request.tool` is null and UnknownTool when it is
+/// not registered. The value is owned by `allocator`.
 pub fn toolPlanValue(allocator: std.mem.Allocator, context: app_context.Context, request: PlanRequest) PlanError!std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const tool_name = request.tool orelse return error.MissingTool;
@@ -367,6 +500,10 @@ fn exactCommandPlanValue(
     }
     const extra = splitArgs(allocator, request.args) catch return error.InvalidExtraArgs;
     defer freeArgList(allocator, extra);
+    // The parse mode comes from the zigars-built prefix (`zig build ...` vs a
+    // direct compiler command), before caller tokens are appended.
+    const arg_mode = build_flags.modeForArgv(list.items);
+    const rejection = build_flags.check(arg_mode, extra);
     try list.appendSlice(allocator, extra);
 
     var obj = std.json.ObjectMap.empty;
@@ -377,24 +514,28 @@ fn exactCommandPlanValue(
     try obj.put(allocator, "argv_exact", .{ .bool = true });
     try obj.put(allocator, "cwd", .{ .string = context.workspace.root });
     try obj.put(allocator, "argv", try argvValue(allocator, list.items));
-    try obj.put(allocator, "timeout_ms", .{ .integer = @max(1, @min(request.timeout_ms, 60 * 60 * 1000)) });
+    try obj.put(allocator, "timeout_ms", .{ .integer = command_timeouts.clampPerCall(request.timeout_ms) });
+    try obj.put(allocator, "args_policy", try argsPolicyValue(allocator, arg_mode, rejection));
     obj_owned = false;
     return .{ .object = obj };
 }
 
-/// Serializes command plan unsupported fields into an allocator-owned JSON value; allocation failures propagate.
-fn commandPlanUnsupportedValue(allocator: std.mem.Allocator, catalog: ports.ToolManifestCatalog, entry: ports.ToolManifestEntry) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+/// Serializes the shared build-flag policy verdict for a planned argv: whether
+/// the tool would accept the caller's extra args, and if not, which token was
+/// denied and why. The real tool call returns an argument error for the same
+/// tokens. Strings are duplicated because the split tokens are freed after
+/// planning. The value is owned by `allocator`.
+fn argsPolicyValue(allocator: std.mem.Allocator, mode: build_flags.Mode, rejection: ?build_flags.Rejection) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
-    var obj_owned = true;
-    defer if (obj_owned) obj.deinit(allocator);
-    try putPlanningBase(allocator, &obj, "zig_command_plan", entry, false);
-    try obj.put(allocator, "command_backed", .{ .bool = false });
-    try obj.put(allocator, "argv_exact", .{ .bool = false });
-    try obj.put(allocator, "reason", .{ .string = "zig_command_plan only returns exact argv/cwd/timeout plans for command-backed tools." });
-    try obj.put(allocator, "use", .{ .string = "zig_tool_plan" });
-    try obj.put(allocator, "supported_tools", try supportedCommandToolsValue(allocator, catalog));
-    obj_owned = false;
+    errdefer obj.deinit(allocator);
+    try obj.put(allocator, "allowed", .{ .bool = rejection == null });
+    try obj.put(allocator, "zig_parse_mode", .{ .string = mode.text() });
+    if (rejection) |found| {
+        try obj.put(allocator, "denied_arg", try ownedString(allocator, found.arg));
+        try obj.put(allocator, "denied_flag", .{ .string = found.flag });
+        try obj.put(allocator, "policy_reason", .{ .string = found.reason.code() });
+        try obj.put(allocator, "resolution", .{ .string = found.reason.resolution() });
+    }
     return .{ .object = obj };
 }
 
@@ -415,8 +556,10 @@ fn toolPlanPolicyValue(allocator: std.mem.Allocator, entry: ports.ToolManifestEn
 }
 
 /// Writes the fields that every plan response shares: kind, tool name,
-/// registration state, support flag, plan kind label, group, description, risk
-/// detail object, risk level, source-write flag, and read-only flag.
+/// registration state, support flag, plan kind label, group, description, the
+/// MCP annotations tools/list advertises (derived from risk, not the raw
+/// manifest `read_only` field), risk detail object, risk level, and
+/// source-write flag.
 fn putPlanningBase(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, planner_name: []const u8, entry: ports.ToolManifestEntry, supported: bool) !void {
     // Keep this logic centralized so callers observe one consistent behavior path.
     try obj.put(allocator, "kind", .{ .string = planner_name });
@@ -426,7 +569,7 @@ fn putPlanningBase(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, plann
     try obj.put(allocator, "plan_kind", .{ .string = entry.plan_kind });
     try obj.put(allocator, "group", .{ .string = entry.group });
     try obj.put(allocator, "description", .{ .string = entry.description });
-    try obj.put(allocator, "read_only", .{ .bool = entry.read_only });
+    try obj.put(allocator, "annotations", try annotationsValue(allocator, entry.annotations));
     try obj.put(allocator, "risk", try riskValue(allocator, entry.risk));
     try obj.put(allocator, "risk_level", .{ .string = riskLevel(entry.risk) });
     try obj.put(allocator, "writes_source", .{ .bool = entry.risk.writes_source });
@@ -478,23 +621,6 @@ fn putPlanPolicyDetails(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, 
     }
 }
 
-/// Serializes supported command tools fields into an allocator-owned JSON value; allocation failures propagate.
-fn supportedCommandToolsValue(allocator: std.mem.Allocator, catalog: ports.ToolManifestCatalog) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var array = std.json.Array.init(allocator);
-    var array_owned = true;
-    defer if (array_owned) array.deinit();
-    for (0..catalog.count()) |index| {
-        const entry = catalog.entryAt(index) orelse continue;
-        switch (entry.plan) {
-            .exact_command => try array.append(.{ .string = entry.name }),
-            else => {},
-        }
-    }
-    array_owned = false;
-    return .{ .array = array };
-}
-
 /// Serializes risk fields into an allocator-owned JSON value; allocation failures propagate.
 fn riskValue(allocator: std.mem.Allocator, risk: ports.ToolRisk) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
@@ -508,6 +634,21 @@ fn riskValue(allocator: std.mem.Allocator, risk: ports.ToolRisk) !std.json.Value
     try obj.put(allocator, "executes_project_code", .{ .bool = risk.executes_project_code });
     try obj.put(allocator, "executes_user_command", .{ .bool = risk.executes_user_command });
     try obj.put(allocator, "executes_backend", .{ .bool = risk.executes_backend });
+    try obj.put(allocator, "overwrites_files", .{ .bool = risk.overwrites_files });
+    try obj.put(allocator, "open_world", .{ .bool = risk.open_world });
+    try obj.put(allocator, "mutates_session_state", .{ .bool = risk.mutates_session_state });
+    return .{ .object = obj };
+}
+
+/// Serializes the MCP annotations a tool is advertised with, using the MCP
+/// key names, into an allocator-owned JSON object.
+fn annotationsValue(allocator: std.mem.Allocator, annotations: ports.ToolAnnotations) !std.json.Value {
+    var obj = std.json.ObjectMap.empty;
+    errdefer obj.deinit(allocator);
+    try obj.put(allocator, "readOnlyHint", .{ .bool = annotations.read_only });
+    try obj.put(allocator, "destructiveHint", .{ .bool = annotations.destructive });
+    try obj.put(allocator, "idempotentHint", .{ .bool = annotations.idempotent });
+    try obj.put(allocator, "openWorldHint", .{ .bool = annotations.open_world });
     return .{ .object = obj };
 }
 
@@ -949,7 +1090,10 @@ fn cacheStatusValue(allocator: std.mem.Allocator, cache: app_context.CacheSnapsh
     var obj_owned = true;
     defer if (obj_owned) obj.deinit(allocator);
     try obj.put(allocator, "cached", .{ .bool = cache.cached });
-    try obj.put(allocator, "signature", .{ .integer = @intCast(cache.signature) });
+    // The signature is an opaque u64 hash; half of all values exceed the i64
+    // JSON integer range (and JavaScript's exact-integer range), so it is
+    // reported as 16 lowercase hex digits.
+    try obj.put(allocator, "signature", .{ .string = try std.fmt.allocPrint(allocator, "{x:0>16}", .{cache.signature}) });
     try obj.put(allocator, "hits", .{ .integer = @intCast(cache.hits) });
     try obj.put(allocator, "refreshes", .{ .integer = @intCast(cache.refreshes) });
     try obj.put(allocator, "bytes", .{ .integer = @intCast(cache.bytes) });

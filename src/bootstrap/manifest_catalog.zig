@@ -46,6 +46,12 @@ fn mapEntry(entry: manifest.ToolEntry) ports.ToolManifestEntry {
         .group = manifest.groupName(entry.group),
         .read_only = entry.meta.read_only,
         .mcp_read_only_hint = manifest.readOnlyHintFor(entry.meta),
+        .annotations = .{
+            .read_only = manifest.readOnlyHintFor(entry.meta),
+            .destructive = manifest.destructiveHintFor(entry.meta),
+            .idempotent = manifest.idempotentHintFor(entry.meta),
+            .open_world = manifest.openWorldHintFor(entry.meta),
+        },
         .plan_kind = manifest.planKind(entry.plan),
         .plan = mapPlan(entry.plan),
         .risk = .{
@@ -57,6 +63,9 @@ fn mapEntry(entry: manifest.ToolEntry) ports.ToolManifestEntry {
             .executes_project_code = entry.risk.executes_project_code,
             .executes_user_command = entry.risk.executes_user_command,
             .executes_backend = entry.risk.executes_backend,
+            .overwrites_files = entry.risk.overwrites_files,
+            .open_world = entry.risk.open_world,
+            .mutates_session_state = entry.risk.mutates_session_state,
         },
     };
 }

@@ -18,9 +18,17 @@ test {
     _ = @import("testing/mcp/server_tests.zig");
     _ = @import("testing/mcp/server_internal_tests.zig");
     _ = @import("testing/mcp/server_protocol_tests.zig");
+    _ = @import("testing/mcp/server_era_tests.zig");
+    _ = @import("testing/mcp/server_listen_tests.zig");
+    _ = @import("testing/mcp/server_trace_tests.zig");
+    _ = @import("testing/mcp/server_mrtr_tests.zig");
     _ = @import("testing/mcp/server_task_tests.zig");
+    _ = @import("testing/mcp/server_notification_tests.zig");
     _ = @import("testing/mcp/tool_call_memory_tests.zig");
     _ = @import("testing/mcp/handler_invariants.zig");
+    _ = @import("testing/mcp/meta_tools_tests.zig");
+    _ = @import("testing/mcp/output_schema_conformance_tests.zig");
+    _ = @import("testing/mcp/merged_tool_tests.zig");
     _ = @import("testing/coverage_imports.zig");
     _ = @import("testing/manifest/static_analysis_contracts.zig");
     _ = @import("testing/infra/backend_probe_tests.zig");

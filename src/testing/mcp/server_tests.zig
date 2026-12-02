@@ -172,6 +172,9 @@ test "Server add tool" {
     try server.addTool(tool);
     try std.testing.expect(server.tools.contains("test_tool"));
     try std.testing.expect(server.capabilities.tools != null);
+    // The tool list is fixed per process, so the capability never promises
+    // notifications/tools/list_changed.
+    try std.testing.expect(!server.capabilities.tools.?.listChanged);
 }
 
 test "registered tool validation errors include correlation metadata" {
@@ -286,8 +289,8 @@ test "Server deinit frees registry-owned tool schemas" {
 
     const gate_tool = server.tools.get("zig_bench_regression_gate").?;
     try std.testing.expect(gate_tool.schema_allocator != null);
-    try std.testing.expect(gate_tool.inputSchema.?.required != null);
-    try std.testing.expect(gate_tool.outputSchema.?.required != null);
+    try std.testing.expect(gate_tool.inputSchema.?.object.get("required") != null);
+    try std.testing.expect(gate_tool.outputSchema.?.object.get("required") != null);
 
     // The registry derives Tool.cancellable from manifest risk: a backend/
     // project-code executor is worker-dispatched (cancellable); an artifact-only
@@ -361,23 +364,22 @@ test "Server routes JSON-RPC methods and serializes registered surfaces" {
     server.enableLogging();
     server.enableCompletions();
 
-    var props = std.json.ObjectMap.empty;
-    try props.put(allocator, "flag", .{ .object = .empty });
+    // Schemas are published verbatim: `$defs`, `$ref`, and
+    // `additionalProperties` must reach the client untouched.
+    const input_schema = try std.json.parseFromSliceLeaky(std.json.Value, allocator,
+        \\{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","description":"Tool input",
+        \\"properties":{"flag":{"type":"boolean"},"edit":{"$ref":"#/$defs/edit"}},"required":["flag"],
+        \\"additionalProperties":false,"$defs":{"edit":{"type":"object","properties":{"file":{"type":"string"}}}}}
+    , .{});
+    const output_schema = try std.json.parseFromSliceLeaky(std.json.Value, allocator,
+        \\{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"flag":{}},"required":["kind"]}
+    , .{});
     try server.addTool(.{
         .name = "ok_tool",
         .description = "A routed tool",
         .title = "OK Tool",
-        .inputSchema = .{
-            .@"$schema" = "https://json-schema.org/draft/2020-12/schema",
-            .description = "Tool input",
-            .properties = .{ .object = props },
-            .required = &.{"flag"},
-        },
-        .outputSchema = .{
-            .@"$schema" = "https://json-schema.org/draft/2020-12/schema",
-            .properties = .{ .object = props },
-            .required = &.{"kind"},
-        },
+        .inputSchema = input_schema,
+        .outputSchema = output_schema,
         .execution = .{ .taskSupport = "optional" },
         .annotations = .{ .title = "Annotation", .readOnlyHint = true, .destructiveHint = false, .idempotentHint = true, .openWorldHint = false },
         .handler = okToolHandler,
@@ -396,6 +398,7 @@ test "Server routes JSON-RPC methods and serializes registered surfaces" {
         .size = 12,
         .handler = testResourceHandler,
     }, noopResourceDeinit);
+    try server.allowResourceSubscription("file:///resource");
     server.enableResourceSubscriptions();
     try server.addResourceTemplate(.{
         .uriTemplate = "file:///{name}",
@@ -450,8 +453,8 @@ test "Server routes JSON-RPC methods and serializes registered surfaces" {
     };
     var transport: ScriptTransport = .{ .messages = messages[0..] };
     defer transport.deinit(allocator);
-    try server.pending_requests.put(23, .{ .method = "client/request", .timestamp = 1 });
-    try server.pending_requests.put(24, .{ .method = "client/error", .timestamp = 2 });
+    try server.pending_requests.put(server.allocator, 23, .{ .method = "client/request", .timestamp = 1 });
+    try server.pending_requests.put(server.allocator, 24, .{ .method = "client/error", .timestamp = 2 });
 
     try server.runWithTransport(std.testing.io, allocator, transport.transport());
     try std.testing.expectEqual(ServerState.stopped, server.state);
@@ -460,17 +463,18 @@ test "Server routes JSON-RPC methods and serializes registered surfaces" {
 
     try server.sendLogMessage(std.testing.io, allocator, .debug, "debug log");
     try server.sendProgress(std.testing.io, allocator, .{ .string = "tok" }, 0.5, 1.0, "half");
-    try server.notifyToolsChanged(std.testing.io, allocator);
-    try server.notifyResourcesChanged(std.testing.io, allocator);
-    try server.notifyResourceUpdated(std.testing.io, allocator, "file:///resource");
-    try server.notifyPromptsChanged(std.testing.io, allocator);
+    try server.notifyResourceUpdated(std.testing.io, allocator, "file:///resource", null);
 
     const sent = try joinedSent(allocator, &transport);
     try std.testing.expect(transport.sent.items.len >= 23);
     try std.testing.expect(std.mem.indexOf(u8, sent, "Server not initialized") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"serverInfo\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"tools\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sent, "\"tools\":{\"listChanged\":false}") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"outputSchema\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sent, "\"additionalProperties\":false") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sent, "\"$defs\":{\"edit\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sent, "\"$ref\":\"#/$defs/edit\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"structuredContent\":true") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"_meta\":{\"dev.zigars/correlation\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "\"resource_link\"") != null);
@@ -490,9 +494,11 @@ test "Server routes JSON-RPC methods and serializes registered surfaces" {
     try std.testing.expect(std.mem.indexOf(u8, sent, "zigars_compile_error_workflow") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "compact") != null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "Method not found") != null);
-    try std.testing.expect(std.mem.indexOf(u8, sent, "notifications/tools/list_changed") != null);
+    // Registries never change after startup, so no list_changed is advertised.
+    try std.testing.expect(std.mem.indexOf(u8, sent, "\"resources\":{\"listChanged\":false,\"subscribe\":true}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sent, "\"prompts\":{\"listChanged\":false}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sent, "list_changed") == null);
     try std.testing.expect(std.mem.indexOf(u8, sent, "notifications/resources/updated") != null);
-    try std.testing.expect(std.mem.indexOf(u8, sent, "notifications/prompts/list_changed") != null);
 }
 
 test "Server rejects repeated initialize requests without leaving ready state" {
@@ -592,6 +598,38 @@ test "Server dynamic resources cover fallback handler success and failure" {
     try failure_server.runWithTransport(std.testing.io, allocator, failure_transport.transport());
     const failure_sent = try joinedSent(allocator, &failure_transport);
     try std.testing.expect(std.mem.indexOf(u8, failure_sent, "Dynamic resource not found or could not be read") != null);
+}
+
+test "Server completes resource template variables without offering URIs as values" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var server: Server = .init(allocator, .{ .name = "template-completion-server", .version = "1.0.0" });
+    defer server.deinit();
+    server.enableCompletions();
+    try server.addResourceTemplate(.{ .uriTemplate = "zigars://file/{+path}/imports", .name = "File Imports" });
+    try server.addResourceWithDeinit(.{ .uri = "zigars://jobs", .name = "Jobs", .handler = testResourceHandler }, noopResourceDeinit);
+
+    const messages = [_][]const u8{
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"clientInfo\":{\"name\":\"tester\",\"version\":\"1\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+        // MCP ResourceTemplateReference: complete the `path` variable.
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"completion/complete\",\"params\":{\"ref\":{\"type\":\"ref/resource\",\"uri\":\"zigars://file/{+path}/imports\"},\"argument\":{\"name\":\"path\",\"value\":\"\"}}}",
+        // Completing a URI still lists registered resources and templates.
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"completion/complete\",\"params\":{\"ref\":{\"type\":\"ref/resource\"},\"argument\":{\"name\":\"uri\",\"value\":\"zigars://file\"}}}",
+        // An unregistered template falls back to URI completion.
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"completion/complete\",\"params\":{\"ref\":{\"type\":\"ref/resource\",\"uri\":\"other://{path}\"},\"argument\":{\"name\":\"path\",\"value\":\"zigars://j\"}}}",
+    };
+    var transport: ScriptTransport = .{ .messages = messages[0..] };
+    defer transport.deinit(allocator);
+    try server.runWithTransport(std.testing.io, allocator, transport.transport());
+
+    try std.testing.expectEqual(@as(usize, 4), transport.sent.items.len);
+    try std.testing.expect(std.mem.indexOf(u8, transport.sent.items[1], "\"values\":[]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, transport.sent.items[1], "zigars://jobs") == null);
+    try std.testing.expect(std.mem.indexOf(u8, transport.sent.items[2], "zigars://file/{+path}/imports") != null);
+    try std.testing.expect(std.mem.indexOf(u8, transport.sent.items[3], "zigars://jobs") != null);
 }
 
 test "Server discovery lists follow registration order" {
@@ -725,15 +763,16 @@ test "protocol response builders release response allocations" {
     server.enableLogging();
     server.enableCompletions();
 
+    // Borrowed schema (no schema_allocator): the test owns and frees it.
+    const input_schema = try std.json.parseFromSlice(std.json.Value, allocator,
+        \\{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","description":"Tool input","required":["flag"]}
+    , .{});
+    defer input_schema.deinit();
     try server.addTool(.{
         .name = "ok_tool",
         .description = "A routed tool",
         .title = "OK Tool",
-        .inputSchema = .{
-            .@"$schema" = "https://json-schema.org/draft/2020-12/schema",
-            .description = "Tool input",
-            .required = &.{"flag"},
-        },
+        .inputSchema = input_schema.value,
         .execution = .{ .taskSupport = "optional" },
         .annotations = .{ .title = "Annotation", .readOnlyHint = true, .destructiveHint = false, .idempotentHint = true, .openWorldHint = false },
         .handler = okToolHandler,
@@ -783,7 +822,7 @@ test "protocol response builders release response allocations" {
     try server.runWithTransport(std.testing.io, allocator, transport.transport());
     try server.sendLogMessage(std.testing.io, allocator, .info, "info log");
     try server.sendProgress(std.testing.io, allocator, .{ .string = "tok" }, 0.5, 1.0, "half");
-    try server.notifyResourceUpdated(std.testing.io, allocator, "file:///resource");
+    try server.notifyResourceUpdated(std.testing.io, allocator, "file:///resource", null);
 
     const sent = try joinedSent(allocator, &transport);
     defer allocator.free(sent);

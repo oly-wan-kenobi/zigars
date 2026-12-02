@@ -1,8 +1,26 @@
 //! Optional MCP client protocol helper requests.
+//!
+//! For a handshake-era (2025-11-25 and earlier) request these are
+//! server-to-client JSON-RPC requests. A 2026-07-28 request never gets one:
+//! that revision carries such interactions in `input_required` results
+//! (multi round-trip requests, server/mrtr.zig). A helper called while a
+//! 2026-07-28 `tools/call` runs is answered from the retry's verified
+//! `inputResponses`, or makes the call end with an `InputRequiredResult`
+//! (status `input_required`); one that names no `input_key`, or whose feature
+//! the request did not declare, reports `unsupported` and the tool takes its
+//! deterministic fallback. A handshake-era request over a transport with no
+//! server-to-client channel (the HTTP transport) reports `unsupported` too,
+//! even when the session declared the feature.
+//!
+//! Elicitation (`elicitation/create`) is the only helper. zigars never sends
+//! `sampling/createMessage` or `roots/list`: both features are deprecated in
+//! 2026-07-28, sampling contradicts its deterministic results, and the
+//! workspace comes from `--workspace` and tool arguments.
 const std = @import("std");
 const mcp = @import("mcp");
 
 const app_ports = @import("../../../app/ports.zig");
+const dispatch = @import("dispatch.zig");
 const mcp_result = @import("../result.zig");
 
 const jsonrpc = mcp.jsonrpc;
@@ -11,12 +29,12 @@ const types = mcp.types;
 /// Default deadline applied to a server→client protocol request when the caller
 /// leaves `timeout_ms` unset. The serial transport means a silent or streaming
 /// client would otherwise wedge the whole server (MEDIUM-2); this bounds the
-/// wait. 30s is generous for an interactive elicitation/sampling reply.
+/// wait. 30s is generous for an interactive elicitation reply.
 pub const default_timeout_ms: u64 = 30_000;
 
 /// Stable classifications for protocol-helper peer responses.
 pub const ResponseStatus = enum {
-    /// Client affirmatively answered (elicitation accept / sampling content).
+    /// Client affirmatively answered (elicitation accept).
     accepted,
     /// Client refused, or accepted an elicitation with `confirm: false`.
     declined,
@@ -52,40 +70,26 @@ pub fn classifyElicitationResponse(response: ?std.json.Value) ResponseStatus {
     return .malformed;
 }
 
-/// Classifies a sampling/createMessage response without mutating server state.
-pub fn classifySamplingResponse(response: ?std.json.Value) ResponseStatus {
-    const value = response orelse return .timeout;
-    if (value != .object) return .malformed;
-    if (value.object.get("content")) |_| return .accepted;
-    if (value.object.get("message")) |_| return .accepted;
-    return .malformed;
-}
-
-/// Returns whether the initialized client advertised elicitation support.
+/// Returns whether the initialized client advertised elicitation support and
+/// the active transport can carry the request to it. Always false for a
+/// modern request (see the module comment) and on a transport that delivers
+/// no messages between replies (`Server.deliversNotifications`): the HTTP
+/// transport answers each POST with one JSON body and drops server-to-client
+/// requests, so waiting for an `elicitation/create` reply there could only
+/// time out.
 pub fn supportsElicitation(server: anytype) bool {
+    if (server.requestEra() == .modern) return false;
+    if (!server.deliversNotifications()) return false;
     return server.client_capabilities != null and server.client_capabilities.?.elicitation != null;
 }
 
-/// Returns whether the initialized client advertised sampling support.
-pub fn supportsSampling(server: anytype) bool {
-    return server.client_capabilities != null and server.client_capabilities.?.sampling != null;
-}
+/// Why a helper is unavailable on a transport without a server-to-client
+/// channel.
+pub const no_stream_unsupported_reason = "the active transport answers each request with one JSON body and has no stream for server-to-client requests; continue with the deterministic fallback";
 
-/// Returns whether the initialized client advertised roots support.
-pub fn supportsRoots(server: anytype) bool {
-    return server.client_capabilities != null and server.client_capabilities.?.roots != null;
-}
-
-/// Classifies a roots/list response without mutating server state. Accepted iff
-/// the result carries a `roots` array (possibly empty, which is a valid "no
-/// roots" answer); anything else is malformed, and a null result is a timeout.
-pub fn classifyRootsResponse(response: ?std.json.Value) ResponseStatus {
-    const value = response orelse return .timeout;
-    if (value != .object) return .malformed;
-    const roots = value.object.get("roots") orelse return .malformed;
-    if (roots != .array) return .malformed;
-    return .accepted;
-}
+/// Why a helper is unavailable to a modern request that cannot carry it as
+/// an input request.
+pub const modern_unsupported_reason = "MCP 2026-07-28 requests receive no server-to-client requests, and this helper request cannot be carried as an input_required result; continue with the deterministic fallback";
 
 /// Fire-and-return-handle elicitation/create. When the client advertised
 /// elicitation, sends the request and returns a descriptor with the outbound
@@ -94,49 +98,31 @@ pub fn classifyRootsResponse(response: ?std.json.Value) ResponseStatus {
 /// deadline-bounded round trip.
 pub fn tryElicitationCreate(server: anytype, io: std.Io, allocator: std.mem.Allocator, params: std.json.Value) !std.json.Value {
     if (!supportsElicitation(server)) {
-        return fallbackValue(allocator, "elicitation", "elicitation/create");
+        return fallbackValue(allocator, "elicitation", "elicitation/create", fallbackResolution(server));
     }
     return sendClientRequestValue(server, io, allocator, "elicitation", "elicitation/create", params);
-}
-
-/// Fire-and-return-handle sampling/createMessage; see `tryElicitationCreate`.
-/// Returns a request descriptor when supported, else an "unsupported" fallback.
-pub fn trySamplingCreateMessage(server: anytype, io: std.Io, allocator: std.mem.Allocator, params: std.json.Value) !std.json.Value {
-    if (!supportsSampling(server)) {
-        return fallbackValue(allocator, "sampling", "sampling/createMessage");
-    }
-    return sendClientRequestValue(server, io, allocator, "sampling", "sampling/createMessage", params);
 }
 
 /// Sends a server→client protocol helper request and blocks for its matching
 /// reply, returning a structured outcome instead of erroring on declines/timeouts.
 ///
 /// Returns early (status `unsupported`) when the feature was not advertised or
-/// no transport is attached. Otherwise it allocates an outbound id, sends, and
-/// drains the serial transport against a deadline: frames not matching this id
-/// are dispatched normally (peer responses cleared, notifications handled) and
-/// nested inbound requests are buffered for replay by the message loop, so it
-/// neither deadlocks nor mis-binds a stray frame. An accepted result is cloned
-/// into `allocator` (`owns_result`).
+/// no transport is attached. Otherwise it allocates an outbound id and sends.
+/// On a tool worker thread the dispatcher routes the reply to this call (the
+/// worker never reads the transport). On any other thread it drains inbound
+/// frames itself against a deadline: frames not matching this id are dispatched
+/// normally (peer responses routed, notifications handled) and nested inbound
+/// requests are buffered for replay by the message loop, so it neither
+/// deadlocks nor mis-binds a stray frame. An accepted result is cloned into
+/// `allocator` (`owns_result`).
 pub fn requestClientProtocol(server: anytype, io: std.Io, allocator: std.mem.Allocator, request: app_ports.ProtocolRequest) !app_ports.ProtocolResponse {
+    if (server.requestEra() == .modern) return server.resolveModernInput(allocator, request);
     if (!supportsProtocolFeature(server, request.feature)) {
         return .{
             .supported = false,
             .used = false,
             .status = .unsupported,
-            .unavailable_reason = unsupportedProtocolReason(request.feature),
-        };
-    }
-    // While this tool runs on a cancellation worker thread, the message loop owns
-    // the transport reader; a worker must not also read it (two readers on one
-    // serial stream would race/deadlock). Fall back gracefully — apply-gated tools
-    // still enforce their apply=true gate without the interactive round trip.
-    if (server.worker_active.load(.acquire)) {
-        return .{
-            .supported = true,
-            .used = false,
-            .status = .unsupported,
-            .unavailable_reason = "client protocol requests are unavailable while this tool runs as a cancellable background task",
+            .unavailable_reason = if (server.deliversNotifications()) unsupportedProtocolReason(request.feature) else no_stream_unsupported_reason,
         };
     }
     if (server.transport == null) {
@@ -148,35 +134,69 @@ pub fn requestClientProtocol(server: anytype, io: std.Io, allocator: std.mem.All
         };
     }
 
-    const id = server.next_request_id;
-    server.next_request_id += 1;
-    try server.pending_requests.put(id, .{
-        .method = request.method,
-        .timestamp = @intCast(@divTrunc(std.Io.Clock.now(.real, io).nanoseconds, std.time.ns_per_ms)),
-    });
-    defer _ = server.pending_requests.remove(id);
-
+    const id = try server.registerOutboundRequest(io, request.method);
+    defer server.forgetOutboundRequest(id);
     const json_request = jsonrpc.createRequest(.{ .integer = id }, request.method, request.params);
-    try server.sendResponse(io, allocator, .{ .request = json_request });
 
     // Honor a deadline so a silent or non-matching-frame-streaming client cannot
-    // wedge/live-lock the serial server (MEDIUM-2). `timeout_ms` is the caller's
-    // value or a sane default; the deadline is checked before each receive so a
-    // client that keeps sending non-matching frames still terminates the wait.
-    // (A client that blocks the read syscall indefinitely cannot be preempted by
-    // a userspace check; the deadline bounds the live-lock case.)
+    // wedge/live-lock the server (MEDIUM-2). `timeout_ms` is the caller's value
+    // or a sane default.
     const timeout_ms = request.timeout_ms orelse default_timeout_ms;
+
+    if (dispatch.currentWorker(server) != null) {
+        // Register before sending so even an immediate reply finds its waiter.
+        var waiter: dispatch.Waiter = .{ .id = id };
+        if (!dispatch.armWaiter(server, &waiter)) return .{
+            .supported = true,
+            .used = false,
+            .status = .timeout,
+            .unavailable_reason = "another tool call is awaiting a client protocol response; retry when it finishes",
+        };
+        server.sendResponse(io, allocator, .{ .request = json_request }) catch |err| {
+            dispatch.disarmWaiter(server, &waiter);
+            return err;
+        };
+        return switch (dispatch.awaitWaiter(server, io, &waiter, timeout_ms)) {
+            .frame => |frame| frame: {
+                defer server.allocator.free(frame);
+                break :frame responseFromFrame(allocator, request.feature, frame);
+            },
+            .cancelled => .{
+                .supported = true,
+                .used = false,
+                .status = .cancelled,
+                .unavailable_reason = "the tool call was cancelled while awaiting the client protocol response",
+            },
+            .closed => .{
+                .supported = true,
+                .used = false,
+                .status = .timeout,
+                .unavailable_reason = "client protocol response was not available before the transport closed",
+            },
+            .timeout => .{
+                .supported = true,
+                .used = false,
+                .status = .timeout,
+                .unavailable_reason = "client protocol response was not received before the configured timeout",
+            },
+        };
+    }
+
+    try server.sendResponse(io, allocator, .{ .request = json_request });
     const start_ms = nowMs(io);
     const deadline_ms = start_ms +| timeout_ms;
 
     while (true) {
-        if (nowMs(io) >= deadline_ms) return .{
+        const now_ms = nowMs(io);
+        if (now_ms >= deadline_ms) return .{
             .supported = true,
             .used = false,
             .status = .timeout,
             .unavailable_reason = "client protocol response was not received before the configured timeout",
         };
-        const message_data = server.transport.?.receive(io, allocator) catch |err| switch (err) {
+        // The deadline is re-checked between frames, so a client that keeps
+        // sending non-matching frames still terminates the wait.
+        const next = dispatch.nextPumpFrame(server, io, allocator, deadline_ms - now_ms) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.EndOfStream => return .{
                 .supported = true,
@@ -191,15 +211,20 @@ pub fn requestClientProtocol(server: anytype, io: std.Io, allocator: std.mem.All
                 .unavailable_reason = "client protocol response was not available from the active transport",
             },
         };
-        const data = message_data orelse return .{
-            .supported = true,
-            .used = false,
-            .status = .timeout,
-            .unavailable_reason = "client protocol response was not available on the active transport",
+        const data = switch (next) {
+            .frame => |frame| frame,
+            // The wait slice ended without a frame; the deadline check above decides.
+            .idle => continue,
+            .unavailable => return .{
+                .supported = true,
+                .used = false,
+                .status = .timeout,
+                .unavailable_reason = "client protocol response was not available on the active transport",
+            },
         };
-        // The transport returns caller-owned memory; free this frame on every path
-        // (continue/return). The nested-request arm dupes into `deferred_requests`
-        // separately, so freeing the original frame here is always safe.
+        // The frame is caller-owned; free it on every path (continue/return).
+        // The nested-request arm dupes into `deferred_requests` separately, so
+        // freeing the original frame here is always safe.
         defer allocator.free(data);
         const parsed_message = jsonrpc.parseMessage(allocator, data) catch return .{
             .supported = true,
@@ -212,42 +237,27 @@ pub fn requestClientProtocol(server: anytype, io: std.Io, allocator: std.mem.All
         switch (parsed_message.message) {
             .response => |response| {
                 if (!matchesRequestId(response.id, id)) {
-                    server.handleResponse(response);
+                    // Possibly the reply a tool worker is waiting for.
+                    dispatch.routeResponse(server, io, parsed_message.message, data);
                     continue;
                 }
-                _ = server.pending_requests.remove(id);
-                const status = classifyProtocolResponse(request.feature, response.result);
-                return .{
-                    .supported = true,
-                    .used = status == .accepted,
-                    .status = protocolStatus(status),
-                    .result = if (response.result) |result| try mcp_result.cloneValue(allocator, result) else null,
-                    .owns_result = response.result != null,
-                    .unavailable_reason = unavailableReason(status),
-                };
+                return responseFromMessage(allocator, request.feature, parsed_message.message);
             },
             .error_response => |err| {
                 if (!matchesOptionalRequestId(err.id, id)) {
-                    server.handleErrorResponse(io, err);
+                    dispatch.routeResponse(server, io, parsed_message.message, data);
                     continue;
                 }
-                _ = server.pending_requests.remove(id);
-                return .{
-                    .supported = true,
-                    .used = false,
-                    .status = .error_response,
-                    .unavailable_reason = "client returned an error response for the protocol helper request",
-                };
+                return responseFromMessage(allocator, request.feature, parsed_message.message);
             },
             .request => {
-                // Re-entrant dispatch on the serial transport is unsafe while we
-                // own the reader awaiting a peer reply, so buffer the raw nested
+                // Re-entrant dispatch is unsafe while this thread awaits a peer
+                // reply, so buffer the raw nested
                 // frame for replay by the message loop once this wait returns.
                 // This preserves full-duplex JSON-RPC for clients (e.g. opencode)
                 // that pipeline inbound requests such as `tools/list` while we
-                // await an advisory `roots/list` reply; previously such frames
-                // were rejected with INVALID_REQUEST, which those clients treat
-                // as a hard failure to enumerate tools.
+                // await a client reply; rejecting such frames with
+                // INVALID_REQUEST would fail those clients' tool enumeration.
                 const buffered = try server.allocator.dupe(u8, data);
                 server.deferred_requests.append(server.allocator, buffered) catch {
                     server.allocator.free(buffered);
@@ -256,6 +266,47 @@ pub fn requestClientProtocol(server: anytype, io: std.Io, allocator: std.mem.All
             },
             .notification => |notification| try server.handleNotification(io, notification, data),
         }
+    }
+}
+
+/// Builds the structured outcome for the reply frame that matched a request.
+fn responseFromFrame(allocator: std.mem.Allocator, feature: app_ports.ProtocolFeature, frame: []const u8) !app_ports.ProtocolResponse {
+    const parsed_message = jsonrpc.parseMessage(allocator, frame) catch return .{
+        .supported = true,
+        .used = false,
+        .status = .malformed,
+        .unavailable_reason = "client protocol response was not valid JSON-RPC",
+    };
+    defer parsed_message.deinit();
+    return responseFromMessage(allocator, feature, parsed_message.message);
+}
+
+/// Classifies a matching response or error reply; results are cloned into `allocator`.
+fn responseFromMessage(allocator: std.mem.Allocator, feature: app_ports.ProtocolFeature, message: jsonrpc.Message) !app_ports.ProtocolResponse {
+    switch (message) {
+        .response => |response| {
+            const status = classifyProtocolResponse(feature, response.result);
+            return .{
+                .supported = true,
+                .used = status == .accepted,
+                .status = protocolStatus(status),
+                .result = if (response.result) |result| try mcp_result.cloneValue(allocator, result) else null,
+                .owns_result = response.result != null,
+                .unavailable_reason = unavailableReason(status),
+            };
+        },
+        .error_response => return .{
+            .supported = true,
+            .used = false,
+            .status = .error_response,
+            .unavailable_reason = "client returned an error response for the protocol helper request",
+        },
+        else => return .{
+            .supported = true,
+            .used = false,
+            .status = .malformed,
+            .unavailable_reason = "client protocol response was not a JSON-RPC response",
+        },
     }
 }
 
@@ -289,16 +340,12 @@ pub fn Adapter(comptime ServerType: type) type {
 fn supportsProtocolFeature(server: anytype, feature: app_ports.ProtocolFeature) bool {
     return switch (feature) {
         .elicitation => supportsElicitation(server),
-        .sampling => supportsSampling(server),
-        .roots => supportsRoots(server),
     };
 }
 
 fn classifyProtocolResponse(feature: app_ports.ProtocolFeature, response: ?std.json.Value) ResponseStatus {
     return switch (feature) {
         .elicitation => classifyElicitationResponse(response),
-        .sampling => classifySamplingResponse(response),
-        .roots => classifyRootsResponse(response),
     };
 }
 
@@ -316,8 +363,6 @@ fn protocolStatus(status: ResponseStatus) app_ports.ProtocolResponseStatus {
 fn unsupportedProtocolReason(feature: app_ports.ProtocolFeature) []const u8 {
     return switch (feature) {
         .elicitation => "client did not advertise MCP elicitation support",
-        .sampling => "client did not advertise MCP sampling support",
-        .roots => "client did not advertise MCP roots support",
     };
 }
 
@@ -351,7 +396,7 @@ fn matchesOptionalRequestId(response_id: ?types.RequestId, expected: i64) bool {
     return if (response_id) |id| matchesRequestId(id, expected) else false;
 }
 
-fn fallbackValue(allocator: std.mem.Allocator, feature: []const u8, method: []const u8) !std.json.Value {
+fn fallbackValue(allocator: std.mem.Allocator, feature: []const u8, method: []const u8, resolution: []const u8) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var obj: std.json.ObjectMap = .empty;
     errdefer obj.deinit(allocator);
@@ -359,8 +404,15 @@ fn fallbackValue(allocator: std.mem.Allocator, feature: []const u8, method: []co
     try obj.put(allocator, "feature", .{ .string = feature });
     try obj.put(allocator, "method", .{ .string = method });
     try obj.put(allocator, "supported", .{ .bool = false });
-    try obj.put(allocator, "resolution", .{ .string = "Client did not advertise this optional MCP capability; continue with deterministic zigars arguments and structured tool results." });
+    try obj.put(allocator, "resolution", .{ .string = resolution });
     return .{ .object = obj };
+}
+
+/// `resolution` of a helper fallback for the request running now.
+fn fallbackResolution(server: anytype) []const u8 {
+    if (server.requestEra() == .modern) return modern_unsupported_reason;
+    if (!server.deliversNotifications()) return no_stream_unsupported_reason;
+    return "Client did not advertise this optional MCP capability; continue with deterministic zigars arguments and structured tool results.";
 }
 
 /// Sends one server→client request and returns a descriptor of it (feature,
@@ -368,13 +420,8 @@ fn fallbackValue(allocator: std.mem.Allocator, feature: []const u8, method: []co
 /// in `pending_requests` so a later response is recognized by the main loop.
 fn sendClientRequestValue(server: anytype, io: std.Io, allocator: std.mem.Allocator, feature: []const u8, method: []const u8, params: std.json.Value) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const id = server.next_request_id;
-    server.next_request_id += 1;
-    try server.pending_requests.put(id, .{
-        .method = method,
-        .timestamp = @intCast(@divTrunc(std.Io.Clock.now(.real, io).nanoseconds, std.time.ns_per_ms)),
-    });
-    errdefer _ = server.pending_requests.remove(id);
+    const id = try server.registerOutboundRequest(io, method);
+    errdefer server.forgetOutboundRequest(id);
     const request = jsonrpc.createRequest(.{ .integer = id }, method, params);
     try server.sendResponse(io, allocator, .{ .request = request });
 

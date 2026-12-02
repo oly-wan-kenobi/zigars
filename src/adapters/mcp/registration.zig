@@ -7,8 +7,10 @@ const registry = @import("registry.zig");
 const resources = @import("resources.zig");
 
 /// Registers the manifest-listed tools admitted by `runtime.config.profile`
-/// using compile-time handler resolution. The default `full` profile registers
-/// every tool; a narrower profile skips tools whose group it excludes.
+/// using compile-time handler resolution. `full` registers every tool; the
+/// default `core` and the middle `standard` profile skip tools whose group
+/// they exclude. Every profile registers the meta-tools, which reach the
+/// unregistered tools (src/adapters/mcp/meta_tools.zig).
 /// `runtime.allocator` backs the projected schemas, which the server retains
 /// for its whole lifetime and frees in `Server.deinit`, so it must stay alive
 /// until then. `record_call` is the per-invocation metrics hook threaded

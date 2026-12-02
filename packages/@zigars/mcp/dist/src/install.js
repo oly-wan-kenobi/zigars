@@ -36,12 +36,14 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.InstallError = void 0;
+exports.DEFAULT_DOWNLOAD_TIMEOUTS = exports.InstallError = void 0;
 exports.userCacheRoot = userCacheRoot;
 exports.installDirFor = installDirFor;
 exports.verifiedCachedExecutable = verifiedCachedExecutable;
+exports.resolveDownloadTimeouts = resolveDownloadTimeouts;
 exports.isContainedWithin = isContainedWithin;
 exports.assertContainedRegularFile = assertContainedRegularFile;
+exports.tarCommand = tarCommand;
 exports.installZigars = installZigars;
 const childProcess = __importStar(require("node:child_process"));
 const node_fs_1 = __importDefault(require("node:fs"));
@@ -61,6 +63,10 @@ class InstallError extends Error {
     }
 }
 exports.InstallError = InstallError;
+exports.DEFAULT_DOWNLOAD_TIMEOUTS = Object.freeze({
+    checksumMs: 30_000,
+    archiveMs: 300_000,
+});
 function userCacheRoot(env = process.env, platform = process.platform, stderr) {
     if (env.ZIGARS_MCP_CACHE_DIR) {
         if (node_path_1.default.isAbsolute(env.ZIGARS_MCP_CACHE_DIR)) {
@@ -140,47 +146,120 @@ function parseContentLength(value) {
     const parsed = Number(normalized);
     return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
-async function readResponse(url, fetchImpl, read) {
-    let lastError;
-    for (let attempt = 1; attempt <= MAX_FETCH_ATTEMPTS; attempt++) {
-        let response;
+/**
+ * Resolves the per-attempt download limits from explicit options, then the
+ * ZIGARS_MCP_DOWNLOAD_TIMEOUT_MS archive override, then the defaults.
+ */
+function resolveDownloadTimeouts(overrides = {}, env = process.env, stderr) {
+    let archiveMs = exports.DEFAULT_DOWNLOAD_TIMEOUTS.archiveMs;
+    const envValue = env.ZIGARS_MCP_DOWNLOAD_TIMEOUT_MS;
+    if (envValue !== undefined && envValue.length > 0) {
+        const parsed = /^\d+$/.test(envValue.trim()) ? Number(envValue.trim()) : Number.NaN;
+        if (Number.isSafeInteger(parsed) && parsed > 0) {
+            archiveMs = parsed;
+        }
+        else {
+            stderr?.write("zigars-mcp: ZIGARS_MCP_DOWNLOAD_TIMEOUT_MS must be a positive integer of milliseconds; ignoring it.\n");
+        }
+    }
+    return {
+        checksumMs: overrides.checksumMs ?? exports.DEFAULT_DOWNLOAD_TIMEOUTS.checksumMs,
+        archiveMs: overrides.archiveMs ?? archiveMs,
+    };
+}
+function downloadTimeoutError(url, timeoutMs) {
+    return new InstallError(`Timed out after ${timeoutMs} ms downloading ${url}`, {
+        code: "ERR_ZIGARS_DOWNLOAD_TIMEOUT",
+    });
+}
+// Like AbortSignal.timeout(), but the timer stays referenced: AbortSignal.timeout()
+// uses an unref'd timer, so a download stalled without an open socket would let
+// Node exit with status 0 mid-install instead of failing with a timeout error.
+function attemptDeadline(timeoutMs) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+        controller.abort(new DOMException(`The operation timed out after ${timeoutMs} ms`, "TimeoutError"));
+    }, timeoutMs);
+    return { signal: controller.signal, clear: () => clearTimeout(timer) };
+}
+// Settles with `promise` unless `signal` aborts first. A fetch implementation
+// that ignores its signal, or a body read the runtime cannot cancel, must not
+// hold the launcher (and the MCP client waiting on it) open past the limit.
+function untilAborted(promise, signal) {
+    if (signal.aborted) {
+        return Promise.reject(signal.reason);
+    }
+    return new Promise((resolve, reject) => {
+        const onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+        promise.then((value) => {
+            signal.removeEventListener("abort", onAbort);
+            resolve(value);
+        }, (error) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(error);
+        });
+    });
+}
+// Runs one download attempt. Returns the value, or the error to retry after;
+// throws errors that retrying cannot fix.
+async function downloadAttempt(url, fetchImpl, timeoutMs, signal, read) {
+    let response;
+    try {
+        response = await untilAborted(fetchImpl(url, { signal }), signal);
+    }
+    catch (error) {
+        return { done: false, retryError: signal.aborted ? downloadTimeoutError(url, timeoutMs) : error };
+    }
+    if (response.ok) {
         try {
-            response = await fetchImpl(url);
+            return { done: true, value: await untilAborted(read(response), signal) };
         }
         catch (error) {
-            lastError = error;
-            if (attempt < MAX_FETCH_ATTEMPTS) {
-                await sleep(FETCH_BACKOFF_BASE_MS * 2 ** (attempt - 1));
-                continue;
+            // Size-cap and other install errors are final; a stalled or reset body is retried.
+            if (error instanceof InstallError) {
+                throw error;
             }
-            break;
+            return { done: false, retryError: signal.aborted ? downloadTimeoutError(url, timeoutMs) : error };
         }
-        if (response.ok) {
-            return await read(response);
+    }
+    const httpError = new InstallError(`Failed to download ${url}: HTTP ${response.status}`, {
+        code: "ERR_ZIGARS_DOWNLOAD",
+    });
+    if (!isRetriableStatus(response.status)) {
+        throw httpError;
+    }
+    return { done: false, retryError: httpError };
+}
+async function readResponse(url, fetchImpl, timeoutMs, read) {
+    let lastError;
+    for (let attempt = 1; attempt <= MAX_FETCH_ATTEMPTS; attempt++) {
+        // One deadline covers the request and the body read of a single attempt.
+        const deadline = attemptDeadline(timeoutMs);
+        let outcome;
+        try {
+            outcome = await downloadAttempt(url, fetchImpl, timeoutMs, deadline.signal, read);
         }
-        if (isRetriableStatus(response.status)) {
-            lastError = new InstallError(`Failed to download ${url}: HTTP ${response.status}`, {
-                code: "ERR_ZIGARS_DOWNLOAD",
-            });
-            if (attempt < MAX_FETCH_ATTEMPTS) {
-                await sleep(FETCH_BACKOFF_BASE_MS * 2 ** (attempt - 1));
-                continue;
-            }
-            break;
+        finally {
+            deadline.clear();
         }
-        throw new InstallError(`Failed to download ${url}: HTTP ${response.status}`, {
-            code: "ERR_ZIGARS_DOWNLOAD",
-        });
+        if (outcome.done) {
+            return outcome.value;
+        }
+        lastError = outcome.retryError;
+        if (attempt < MAX_FETCH_ATTEMPTS) {
+            await sleep(FETCH_BACKOFF_BASE_MS * 2 ** (attempt - 1));
+        }
     }
     throw lastError instanceof InstallError
         ? lastError
         : new InstallError(`Failed to download ${url}: ${lastError instanceof Error ? lastError.message : String(lastError)}`, { code: "ERR_ZIGARS_DOWNLOAD", cause: lastError });
 }
-async function fetchText(url, fetchImpl) {
-    return readResponse(url, fetchImpl, (response) => response.text());
+async function fetchText(url, fetchImpl, timeoutMs) {
+    return readResponse(url, fetchImpl, timeoutMs, (response) => response.text());
 }
-async function fetchBuffer(url, fetchImpl) {
-    return readResponse(url, fetchImpl, async (response) => {
+async function fetchBuffer(url, fetchImpl, timeoutMs) {
+    return readResponse(url, fetchImpl, timeoutMs, async (response) => {
         const declaredLength = parseContentLength(response.headers?.get("content-length"));
         if (declaredLength !== null && declaredLength > MAX_ARCHIVE_BYTES) {
             throw new InstallError(`Archive at ${url} reports ${declaredLength} bytes, exceeding the ${MAX_ARCHIVE_BYTES}-byte cap`, { code: "ERR_ZIGARS_DOWNLOAD_TOO_LARGE" });
@@ -237,11 +316,31 @@ function scrubArchivePath(stderrText, sensitivePath) {
     const escaped = sensitivePath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     return stderrText.replace(new RegExp(escaped, "g"), "<cachedir>");
 }
-function extractArchive(archivePath, destination, spawnSyncImpl = childProcess.spawnSync) {
-    const result = spawnSyncImpl("tar", ["-xzf", archivePath, "-C", destination], {
+/**
+ * Returns the tar executable to run. On Windows a bare "tar" is resolved by
+ * CreateProcess, which searches the launching process's current directory
+ * before System32, so a tar.exe planted in the MCP client's working directory
+ * would run. Windows therefore always uses the absolute System32 bsdtar
+ * (shipped since Windows 10 1803). Elsewhere "tar" is looked up on PATH.
+ */
+function tarCommand(platform, env = process.env) {
+    if (platform !== "win32") {
+        return "tar";
+    }
+    const configuredRoot = env.SystemRoot ?? env.SYSTEMROOT ?? env.windir ?? env.WINDIR;
+    const systemRoot = configuredRoot && node_path_1.default.win32.isAbsolute(configuredRoot) && /^[A-Za-z]:[\\/]/.test(configuredRoot)
+        ? configuredRoot
+        : "C:\\Windows";
+    return node_path_1.default.win32.join(systemRoot, "System32", "tar.exe");
+}
+function extractArchive(archivePath, destination, workDir, tar, spawnSyncImpl = childProcess.spawnSync) {
+    // cwd is the private install temp dir, never the client's working directory.
+    const result = spawnSyncImpl(tar, ["-xzf", archivePath, "-C", destination], {
+        cwd: workDir,
         shell: false,
         stdio: "pipe",
         encoding: "utf8",
+        windowsHide: true,
     });
     if (result.error) {
         throw new InstallError(`Failed to extract zigars archive: ${result.error.message}`, {
@@ -287,18 +386,20 @@ async function installZigars(target, options = {}) {
             code: "ERR_ZIGARS_FETCH_UNAVAILABLE",
         });
     }
-    const fetchImpl = options.fetch ?? ((url) => globalThis.fetch(url));
+    const fetchImpl = options.fetch ?? ((url, init) => globalThis.fetch(url, init));
     const stderrSink = options.stderr ?? process.stderr;
-    const cacheRoot = options.cacheRoot ?? userCacheRoot(options.env ?? process.env, options.platform ?? process.platform, stderrSink);
+    const env = options.env ?? process.env;
+    const timeouts = resolveDownloadTimeouts(options.downloadTimeouts, env, stderrSink);
+    const cacheRoot = options.cacheRoot ?? userCacheRoot(env, options.platform ?? process.platform, stderrSink);
     const installDir = installDirFor(cacheRoot, version, target);
     const cached = await verifiedCachedExecutable(installDir, version, target, fsp, stderrSink);
     if (cached) {
         return cached;
     }
     await fsp.mkdir(cacheRoot, { recursive: true });
-    const checksumsText = await fetchText((0, releases_1.checksumUrl)(version), fetchImpl);
+    const checksumsText = await fetchText((0, releases_1.checksumUrl)(version), fetchImpl, timeouts.checksumMs);
     const expectedChecksum = (0, checksums_1.checksumForArchive)((0, checksums_1.parseChecksums)(checksumsText), target.archiveName);
-    const archiveBuffer = await fetchBuffer((0, releases_1.releaseAssetUrl)(version, target.archiveName), fetchImpl);
+    const archiveBuffer = await fetchBuffer((0, releases_1.releaseAssetUrl)(version, target.archiveName), fetchImpl, timeouts.archiveMs);
     (0, checksums_1.verifySha256)(archiveBuffer, expectedChecksum, target.archiveName);
     const tempRoot = await fsp.mkdtemp(node_path_1.default.join(cacheRoot, ".install-"));
     const extractedDir = node_path_1.default.join(tempRoot, "extracted");
@@ -308,7 +409,7 @@ async function installZigars(target, options = {}) {
         await fsp.mkdir(extractedDir);
         await fsp.mkdir(stagedDir);
         await fsp.writeFile(archivePath, archiveBuffer);
-        extractArchive(archivePath, extractedDir, options.spawnSync ?? childProcess.spawnSync);
+        extractArchive(archivePath, extractedDir, tempRoot, tarCommand(target.platform, env), options.spawnSync ?? childProcess.spawnSync);
         const extractedExecutable = await findExecutable(extractedDir, target.executableName, fsp);
         if (!extractedExecutable) {
             throw new InstallError(`Archive did not contain ${target.executableName}`, {

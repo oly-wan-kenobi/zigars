@@ -6,6 +6,7 @@ const mcp = @import("mcp");
 const analysis_contract = @import("../../../domain/zig/static_analysis_contracts.zig");
 const app_context = @import("../../../app/context.zig");
 const source_summary_usecase = @import("../../../app/usecases/static_analysis/source_summary.zig");
+const toolchain_awareness = @import("../../../app/usecases/static_analysis/toolchain_awareness.zig");
 const zig_analysis = @import("../../../domain/zig/analysis.zig");
 const ports = @import("../../../app/ports.zig");
 const mcp_errors = @import("../errors.zig");
@@ -18,61 +19,93 @@ pub const ReadSourceError = source_summary_usecase.SourceError || error{
     MissingFile,
 };
 
-/// Returns a heuristic declaration summary. Defaults to human-readable `text`
-/// (the line-scan family); with `output_format=json` it returns the machine
-/// shaped declaration payload. Reads `file` through the workspace sandbox.
+/// Handles MCP `zig_decl_summary` requests. engine=ast (default) returns the
+/// parser-backed (std.zig.Ast) declaration list; engine=heuristic returns the
+/// line-scan summary as text, or as JSON with `output_format=json`.
+/// `public_only=true` keeps only `pub` declarations in either engine. Reads
+/// `file` through the workspace sandbox.
 pub fn zigDeclSummary(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
     args: ?std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    const engine = argString(args, "engine") orelse "ast";
+    const public_only = argBool(args, "public_only");
+    if (std.mem.eql(u8, engine, "ast")) return astDeclSummary(allocator, context, args, public_only);
+    if (std.mem.eql(u8, engine, "heuristic")) return heuristicDeclSummary(allocator, context, args, public_only);
+    return mcp_errors.invalidArgument(allocator, "zig_decl_summary", "engine", "one of ast, heuristic", engine, "Set engine to ast (parser-backed, default) or heuristic (line scan), or omit it.");
+}
+
+/// `zig_decl_summary` engine=heuristic: line-scan text summary (default) or
+/// the JSON declaration list with `output_format=json`.
+fn heuristicDeclSummary(
+    allocator: std.mem.Allocator,
+    context: app_context.StaticAnalysisContext,
+    args: ?std.json.Value,
+    public_only: bool,
+) mcp.tools.ToolError!mcp.tools.ToolResult {
     const source = readSourceFromArgs(allocator, context, args) catch |err| return readSourceArgError(allocator, context, "zig_decl_summary", args, err);
     defer source.deinit(allocator);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
     if (wantsJson(args)) {
         var declarations = source_summary_usecase.heuristicDeclarations(allocator, .{ .file = source.file, .contents = source.bytes }) catch return error.OutOfMemory;
         defer declarations.deinit(allocator);
-        var arena = std.heap.ArenaAllocator.init(allocator);
-        defer arena.deinit();
-        return mcp_result.structured(allocator, declSummaryValue(arena.allocator(), source.file, declarations) catch return error.OutOfMemory);
+        return mcp_result.structured(allocator, declSummaryValue(arena.allocator(), source.file, declarations, public_only) catch return error.OutOfMemory);
     }
-    const output = source_summary_usecase.textSummary(allocator, .decl_summary, .{ .file = source.file, .contents = source.bytes }) catch return error.OutOfMemory;
+    const kind: source_summary_usecase.SourceTextKind = if (public_only) .public_api else .decl_summary;
+    const output = source_summary_usecase.textSummary(allocator, kind, .{ .file = source.file, .contents = source.bytes }) catch return error.OutOfMemory;
     defer allocator.free(output);
-    return staticTextResult(allocator, "zig_decl_summary", output);
+    var value = staticTextValueWithContract(arena.allocator(), "zig_decl_summary", heuristicDeclContract(public_only), output) catch return error.OutOfMemory;
+    putDeclSelectors(arena.allocator(), &value.object, "heuristic", public_only) catch return error.OutOfMemory;
+    return mcp_result.structured(allocator, value);
 }
 
-/// Handles MCP `zig_ast_imports` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigAstImports(
+/// `zig_decl_summary` engine=ast: parser-backed declarations plus
+/// parse-status and parser/toolchain metadata.
+fn astDeclSummary(
+    allocator: std.mem.Allocator,
+    context: app_context.StaticAnalysisContext,
+    args: ?std.json.Value,
+    public_only: bool,
+) mcp.tools.ToolError!mcp.tools.ToolResult {
+    const source = readSourceFromArgs(allocator, context, args) catch |err| return readSourceArgError(allocator, context, "zig_decl_summary", args, err);
+    defer source.deinit(allocator);
+    var summary = source_summary_usecase.parserSummary(allocator, .{ .file = source.file, .contents = source.bytes }) catch |err| return analysisToolError(allocator, "zig_decl_summary", "parse_ast_declarations", err);
+    defer summary.deinit(allocator);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const value = astDeclSummaryValue(arena.allocator(), source.file, summary, public_only) catch return error.OutOfMemory;
+    return parserBackedResult(allocator, arena.allocator(), context, value, source.file, summary.parse);
+}
+
+/// Evidence-contract key of a heuristic `zig_decl_summary` result.
+fn heuristicDeclContract(public_only: bool) []const u8 {
+    return if (public_only) "zig_decl_summary/heuristic_public" else "zig_decl_summary/heuristic";
+}
+
+/// Records which engine ran and whether the result is limited to `pub` declarations.
+fn putDeclSelectors(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, engine: []const u8, public_only: bool) !void {
+    try obj.put(allocator, "engine", .{ .string = engine });
+    try obj.put(allocator, "public_only", .{ .bool = public_only });
+}
+
+/// Runs `zig_imports` mode=file: the parser-backed @import calls of one
+/// file. Called by the static-analysis adapter's `zigImports`.
+pub fn zigImportsFile(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
     args: ?std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const source = readSourceFromArgs(allocator, context, args) catch |err| return readSourceArgError(allocator, context, "zig_ast_imports", args, err);
+    const source = readSourceFromArgs(allocator, context, args) catch |err| return readSourceArgError(allocator, context, "zig_imports", args, err);
     defer source.deinit(allocator);
-    var summary = source_summary_usecase.parserSummary(allocator, .{ .file = source.file, .contents = source.bytes }) catch |err| return analysisToolError(allocator, "zig_ast_imports", "parse_ast_imports", err);
+    var summary = source_summary_usecase.parserSummary(allocator, .{ .file = source.file, .contents = source.bytes }) catch |err| return analysisToolError(allocator, "zig_imports", "parse_ast_imports", err);
     defer summary.deinit(allocator);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    return mcp_result.structured(allocator, astImportsValue(arena.allocator(), source.file, summary) catch return error.OutOfMemory);
-}
-
-/// Returns a parser-backed declaration summary (std.zig.Ast) as structured JSON,
-/// including per-decl name/kind/depth/comptime and parser-fidelity metadata. A
-/// hard parse failure surfaces as an analysis error rather than a partial list.
-pub fn zigAstDeclSummary(
-    allocator: std.mem.Allocator,
-    context: app_context.StaticAnalysisContext,
-    args: ?std.json.Value,
-) mcp.tools.ToolError!mcp.tools.ToolResult {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const source = readSourceFromArgs(allocator, context, args) catch |err| return readSourceArgError(allocator, context, "zig_ast_decl_summary", args, err);
-    defer source.deinit(allocator);
-    var summary = source_summary_usecase.parserSummary(allocator, .{ .file = source.file, .contents = source.bytes }) catch |err| return analysisToolError(allocator, "zig_ast_decl_summary", "parse_ast_declarations", err);
-    defer summary.deinit(allocator);
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    return mcp_result.structured(allocator, astDeclSummaryValue(arena.allocator(), source.file, summary) catch return error.OutOfMemory);
+    const value = astImportsValue(arena.allocator(), source.file, summary) catch return error.OutOfMemory;
+    return parserBackedResult(allocator, arena.allocator(), context, value, source.file, summary.parse);
 }
 
 /// Handles MCP `zig_allocations` requests by delegating to app logic and shaping owned results/errors.
@@ -103,20 +136,6 @@ pub fn zigErrorSets(
     return staticTextResult(allocator, "zig_error_sets", output);
 }
 
-/// Handles MCP `zig_public_api` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigPublicApi(
-    allocator: std.mem.Allocator,
-    context: app_context.StaticAnalysisContext,
-    args: ?std.json.Value,
-) mcp.tools.ToolError!mcp.tools.ToolResult {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const source = readSourceFromArgs(allocator, context, args) catch |err| return readSourceArgError(allocator, context, "zig_public_api", args, err);
-    defer source.deinit(allocator);
-    const output = source_summary_usecase.textSummary(allocator, .public_api, .{ .file = source.file, .contents = source.bytes }) catch return error.OutOfMemory;
-    defer allocator.free(output);
-    return staticTextResult(allocator, "zig_public_api", output);
-}
-
 /// Handles MCP `zig_dead_decl_candidates` requests by delegating to app logic and shaping owned results/errors.
 pub fn zigDeadDeclCandidates(
     allocator: std.mem.Allocator,
@@ -131,20 +150,44 @@ pub fn zigDeadDeclCandidates(
     return staticTextResult(allocator, "zig_dead_decl_candidates", output);
 }
 
-/// Handles MCP `zig_ast_tests` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigAstTests(
+/// Runs `zig_test_discover` engine=ast: the parser-backed test declarations
+/// of one file. Called by the static-analysis adapter's `zigTestDiscover`.
+pub fn zigTestDiscoverAst(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
     args: ?std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const source = readSourceFromArgs(allocator, context, args) catch |err| return readSourceArgError(allocator, context, "zig_ast_tests", args, err);
+    const source = readSourceFromArgs(allocator, context, args) catch |err| return readSourceArgError(allocator, context, "zig_test_discover", args, err);
     defer source.deinit(allocator);
-    var summary = source_summary_usecase.parserSummary(allocator, .{ .file = source.file, .contents = source.bytes }) catch |err| return analysisToolError(allocator, "zig_ast_tests", "parse_ast_tests", err);
+    var summary = source_summary_usecase.parserSummary(allocator, .{ .file = source.file, .contents = source.bytes }) catch |err| return analysisToolError(allocator, "zig_test_discover", "parse_ast_tests", err);
     defer summary.deinit(allocator);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    return mcp_result.structured(allocator, astTestsValue(arena.allocator(), source.file, summary) catch return error.OutOfMemory);
+    const value = astTestsValue(arena.allocator(), source.file, summary) catch return error.OutOfMemory;
+    return parserBackedResult(allocator, arena.allocator(), context, value, source.file, summary.parse);
+}
+
+/// Stamps parser/toolchain metadata onto a single-file parser result and
+/// wraps it. On a parser/toolchain release mismatch the project toolchain
+/// cross-checks `file` with `zig ast-check` (see toolchain_awareness.zig).
+fn parserBackedResult(
+    allocator: std.mem.Allocator,
+    scratch: std.mem.Allocator,
+    context: app_context.StaticAnalysisContext,
+    value: std.json.Value,
+    file: []const u8,
+    parse: zig_analysis.ParseMetadata,
+) mcp.tools.ToolError!mcp.tools.ToolResult {
+    var mutable = value;
+    switch (mutable) {
+        .object => |*obj| toolchain_awareness.stamp(scratch, obj, toolchain_awareness.fromStatic(context), .{ .file = .{
+            .path = file,
+            .parser_ok = parse.status == .ok,
+        } }) catch return error.OutOfMemory,
+        else => {},
+    }
+    return mcp_result.structured(allocator, mutable);
 }
 
 /// Reads the `file` argument's source text through the workspace port. The path
@@ -167,24 +210,37 @@ pub fn staticTextValue(
     tool_name: []const u8,
     body: []const u8,
 ) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    return staticTextValueWithContract(allocator, tool_name, tool_name, body);
+}
+
+/// Text result for `tool_name` stamped with the `contract_key` evidence
+/// contract (a tool id or a `<tool>/<variant>` key).
+pub fn staticTextValueWithContract(
+    allocator: std.mem.Allocator,
+    tool_name: []const u8,
+    contract_key: []const u8,
+    body: []const u8,
+) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = tool_name });
-    try analysis_contract.putMetadata(allocator, &obj, tool_name);
+    try analysis_contract.putMetadata(allocator, &obj, contract_key);
     try obj.put(allocator, "text", .{ .string = body });
     return .{ .object = obj };
 }
 
-/// Serializes `decl_summary_value` data into the stable JSON object returned by adapter tests and tools.
+/// Serializes the heuristic `zig_decl_summary` JSON payload (engine=heuristic,
+/// output_format=json), keeping only `pub` declarations when `public_only`.
 pub fn declSummaryValue(
     allocator: std.mem.Allocator,
     file: []const u8,
     declarations: zig_analysis.DeclarationList,
+    public_only: bool,
 ) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var decls = std.json.Array.init(allocator);
     for (declarations.items) |decl| {
+        if (public_only and !decl.public) continue;
         var item = std.json.ObjectMap.empty;
         try item.put(allocator, "line", .{ .integer = @intCast(decl.line) });
         try item.put(allocator, "kind", try ownedString(allocator, decl.kind));
@@ -195,13 +251,15 @@ pub fn declSummaryValue(
 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
+    try obj.put(allocator, "kind", .{ .string = "zig_decl_summary" });
     try obj.put(allocator, "file", try ownedString(allocator, file));
-    try analysis_contract.putMetadata(allocator, &obj, "zig_decl_summary");
+    try analysis_contract.putMetadata(allocator, &obj, heuristicDeclContract(public_only));
+    try putDeclSelectors(allocator, &obj, "heuristic", public_only);
     try obj.put(allocator, "declarations", .{ .array = decls });
     return .{ .object = obj };
 }
 
-/// Serializes `ast_imports_value` data into the stable JSON object returned by adapter tests and tools.
+/// Serializes the `zig_imports` mode=file payload (parser-backed @import calls).
 pub fn astImportsValue(
     allocator: std.mem.Allocator,
     file: []const u8,
@@ -221,9 +279,10 @@ pub fn astImportsValue(
 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zig_ast_imports" });
+    try obj.put(allocator, "kind", .{ .string = "zig_imports" });
+    try obj.put(allocator, "mode", .{ .string = "file" });
     try obj.put(allocator, "file", try ownedString(allocator, file));
-    try analysis_contract.putMetadata(allocator, &obj, "zig_ast_imports");
+    try analysis_contract.putMetadata(allocator, &obj, "zig_imports/file");
     try putParseMetadata(allocator, &obj, summary.parse);
     try obj.put(allocator, "imports", .{ .array = imports });
     try obj.put(allocator, "skipped_files", .{ .array = std.json.Array.init(allocator) });
@@ -231,15 +290,18 @@ pub fn astImportsValue(
     return .{ .object = obj };
 }
 
-/// Serializes `ast_decl_summary_value` data into the stable JSON object returned by adapter tests and tools.
+/// Serializes the parser-backed `zig_decl_summary` payload (engine=ast),
+/// keeping only `pub` declarations when `public_only`.
 pub fn astDeclSummaryValue(
     allocator: std.mem.Allocator,
     file: []const u8,
     summary: zig_analysis.SourceSummary,
+    public_only: bool,
 ) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var declarations = std.json.Array.init(allocator);
     for (summary.declarations) |decl| {
+        if (public_only and !decl.public) continue;
         var item = std.json.ObjectMap.empty;
         try item.put(allocator, "line", .{ .integer = @intCast(decl.line) });
         try item.put(allocator, "kind", try ownedString(allocator, decl.kind));
@@ -253,9 +315,10 @@ pub fn astDeclSummaryValue(
 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zig_ast_decl_summary" });
+    try obj.put(allocator, "kind", .{ .string = "zig_decl_summary" });
     try obj.put(allocator, "file", try ownedString(allocator, file));
-    try analysis_contract.putMetadata(allocator, &obj, "zig_ast_decl_summary");
+    try analysis_contract.putMetadata(allocator, &obj, "zig_decl_summary");
+    try putDeclSelectors(allocator, &obj, "ast", public_only);
     try putParseMetadata(allocator, &obj, summary.parse);
     try obj.put(allocator, "declarations", .{ .array = declarations });
     try obj.put(allocator, "skipped_files", .{ .array = std.json.Array.init(allocator) });
@@ -263,7 +326,7 @@ pub fn astDeclSummaryValue(
     return .{ .object = obj };
 }
 
-/// Serializes `ast_tests_value` data into the stable JSON object returned by adapter tests and tools.
+/// Serializes the `zig_test_discover` engine=ast payload (parser-backed test declarations).
 pub fn astTestsValue(
     allocator: std.mem.Allocator,
     file: []const u8,
@@ -283,9 +346,10 @@ pub fn astTestsValue(
 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = "zig_ast_tests" });
+    try obj.put(allocator, "kind", .{ .string = "zig_test_discover" });
+    try obj.put(allocator, "engine", .{ .string = "ast" });
     try obj.put(allocator, "file", try ownedString(allocator, file));
-    try analysis_contract.putMetadata(allocator, &obj, "zig_ast_tests");
+    try analysis_contract.putMetadata(allocator, &obj, "zig_test_discover/ast");
     try putParseMetadata(allocator, &obj, summary.parse);
     try obj.put(allocator, "tests", .{ .array = tests });
     try obj.put(allocator, "skipped_files", .{ .array = std.json.Array.init(allocator) });
@@ -321,6 +385,11 @@ fn argString(args: ?std.json.Value, key: []const u8) ?[]const u8 {
     };
 }
 
+/// Reads a boolean argument; false when absent or not a boolean.
+fn argBool(args: ?std.json.Value, key: []const u8) bool {
+    return mcp.tools.getBoolean(args, key) orelse false;
+}
+
 /// True when the caller requested the structured JSON payload via
 /// `output_format=json`; folds the former `zig_decl_summary_json` twin in.
 fn wantsJson(args: ?std.json.Value) bool {
@@ -344,7 +413,7 @@ fn readSourceArgError(
     // Preserve a single error-shaping path so callers receive consistent metadata.
     return switch (err) {
         error.InvalidArguments, error.MissingFile => mcp_errors.missingArgument(allocator, tool_name, "file", "workspace-relative Zig source path"),
-        error.PathOutsideWorkspace, error.EmptyPath => if (argString(args, "file")) |file|
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => if (argString(args, "file")) |file|
             mcp_errors.workspacePath(allocator, tool_name, file, context.workspace.root, err)
         else
             mcp_errors.missingArgument(allocator, tool_name, "file", "workspace-relative Zig source path"),
@@ -434,35 +503,44 @@ test "static source summary adapters read workspace source and return structured
     const context = staticSummaryContext(workspace.port(), scanner.port());
 
     inline for (.{
+        "zig_decl_summary engine=heuristic",
+        "zig_decl_summary engine=heuristic output_format=json",
+        "zig_imports mode=file",
         "zig_decl_summary",
-        "zig_decl_summary",
-        "zig_ast_imports",
-        "zig_ast_decl_summary",
         "zig_allocations",
         "zig_error_sets",
-        "zig_public_api",
+        "zig_decl_summary engine=heuristic public_only=true",
         "zig_dead_decl_candidates",
-        "zig_ast_tests",
+        "zig_test_discover engine=ast",
+        "zig_decl_summary public_only=true",
     }) |_| {
         try workspace.expectRead(.{ .path = "src/main.zig", .max_bytes = source_summary_usecase.default_source_read_limit, .provenance = source_summary_usecase.provenance }, source);
     }
 
-    const decl_text = try zigDeclSummary(allocator, context, args.value);
+    const heuristic_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"file\":\"src/main.zig\",\"engine\":\"heuristic\"}", .{});
+    const decl_text = try zigDeclSummary(allocator, context, heuristic_args.value);
     try expectStructuredKind(decl_text, "zig_decl_summary");
     try std.testing.expect(std.mem.indexOf(u8, decl_text.structuredContent.?.object.get("text").?.string, "Thing") != null);
+    try std.testing.expectEqualStrings("heuristic", decl_text.structuredContent.?.object.get("engine").?.string);
+    try std.testing.expectEqualStrings("heuristic_declaration_scan", decl_text.structuredContent.?.object.get("analysis_kind").?.string);
 
-    const decl_json_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"file\":\"src/main.zig\",\"output_format\":\"json\"}", .{});
+    const decl_json_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"file\":\"src/main.zig\",\"engine\":\"heuristic\",\"output_format\":\"json\"}", .{});
     const decl_json = try zigDeclSummary(allocator, context, decl_json_args.value);
     try std.testing.expectEqualStrings("src/main.zig", decl_json.structuredContent.?.object.get("file").?.string);
     try std.testing.expect(decl_json.structuredContent.?.object.get("declarations").?.array.items.len > 0);
+    try expectStructuredKind(decl_json, "zig_decl_summary");
 
-    const imports = try zigAstImports(allocator, context, args.value);
-    try expectStructuredKind(imports, "zig_ast_imports");
+    const imports = try zigImportsFile(allocator, context, args.value);
+    try expectStructuredKind(imports, "zig_imports");
+    try std.testing.expectEqualStrings("parser_backed", imports.structuredContent.?.object.get("capability_tier").?.string);
     try std.testing.expect(imports.structuredContent.?.object.get("imports").?.array.items.len > 0);
 
-    const ast_decls = try zigAstDeclSummary(allocator, context, args.value);
-    try expectStructuredKind(ast_decls, "zig_ast_decl_summary");
-    try std.testing.expect(ast_decls.structuredContent.?.object.get("declarations").?.array.items.len > 0);
+    const ast_decls = try zigDeclSummary(allocator, context, args.value);
+    try expectStructuredKind(ast_decls, "zig_decl_summary");
+    try std.testing.expectEqualStrings("ast", ast_decls.structuredContent.?.object.get("engine").?.string);
+    try std.testing.expectEqualStrings("parser_backed", ast_decls.structuredContent.?.object.get("capability_tier").?.string);
+    const all_ast_decls = ast_decls.structuredContent.?.object.get("declarations").?.array.items.len;
+    try std.testing.expect(all_ast_decls > 0);
 
     const allocations = try zigAllocations(allocator, context, args.value);
     try expectStructuredKind(allocations, "zig_allocations");
@@ -472,20 +550,82 @@ test "static source summary adapters read workspace source and return structured
     try expectStructuredKind(errors, "zig_error_sets");
     try std.testing.expect(std.mem.indexOf(u8, errors.structuredContent.?.object.get("text").?.string, "Failure") != null);
 
-    const public_api = try zigPublicApi(allocator, context, args.value);
-    try expectStructuredKind(public_api, "zig_public_api");
+    const public_text_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"file\":\"src/main.zig\",\"engine\":\"heuristic\",\"public_only\":true}", .{});
+    const public_api = try zigDeclSummary(allocator, context, public_text_args.value);
+    try expectStructuredKind(public_api, "zig_decl_summary");
     try std.testing.expect(std.mem.indexOf(u8, public_api.structuredContent.?.object.get("text").?.string, "pub const Thing") != null);
+    try std.testing.expectEqualStrings("heuristic_public_decl_scan", public_api.structuredContent.?.object.get("analysis_kind").?.string);
 
     const dead_decls = try zigDeadDeclCandidates(allocator, context, args.value);
     try expectStructuredKind(dead_decls, "zig_dead_decl_candidates");
     try std.testing.expect(std.mem.indexOf(u8, dead_decls.structuredContent.?.object.get("text").?.string, "privateThing") != null);
 
-    const tests = try zigAstTests(allocator, context, args.value);
-    try expectStructuredKind(tests, "zig_ast_tests");
+    const tests = try zigTestDiscoverAst(allocator, context, args.value);
+    try expectStructuredKind(tests, "zig_test_discover");
+    try std.testing.expectEqualStrings("ast", tests.structuredContent.?.object.get("engine").?.string);
     try std.testing.expect(tests.structuredContent.?.object.get("tests").?.array.items.len > 0);
+
+    // public_only keeps the pub declarations and drops `privateThing`.
+    const public_ast_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"file\":\"src/main.zig\",\"public_only\":true}", .{});
+    const public_ast = try zigDeclSummary(allocator, context, public_ast_args.value);
+    const public_decls = public_ast.structuredContent.?.object.get("declarations").?.array.items;
+    try std.testing.expect(public_decls.len > 0 and public_decls.len < all_ast_decls);
+    for (public_decls) |decl| try std.testing.expect(decl.object.get("public").?.bool);
+    try std.testing.expect(public_ast.structuredContent.?.object.get("public_only").?.bool);
+
+    const bad_engine_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"file\":\"src/main.zig\",\"engine\":\"clang\"}", .{});
+    const bad_engine = try zigDeclSummary(allocator, context, bad_engine_args.value);
+    try std.testing.expect(bad_engine.is_error);
 
     try workspace.verify();
     try scanner.verify();
+}
+
+test "parser-backed summaries report a toolchain mismatch and the project toolchain verdict" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner.deinit();
+    var runner = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer runner.deinit();
+    var version: fakes.FakeToolchainVersion = .{ .parser_version = "0.17.1", .version = "0.16.0" };
+    // Valid for Zig 0.16 (array repetition), rejected by a Zig 0.17 parser.
+    const source = "pub const zeros = [_]u8{0} ** 4;\n";
+    try workspace.expectRead(.{ .path = "src/legacy.zig", .max_bytes = source_summary_usecase.default_source_read_limit, .provenance = source_summary_usecase.provenance }, source);
+    try workspace.expectRead(.{ .path = "build.zig.zon", .max_bytes = 256 * 1024, .provenance = "static_analysis.toolchain_minimum" }, ".{ .minimum_zig_version = \"0.16.0\" }\n");
+    try workspace.expectResolve(.{ .path = "src/legacy.zig", .provenance = "static_analysis.syntax_crosscheck" }, "/repo/src/legacy.zig");
+    try runner.expectRun(.{
+        .argv = &.{ "zig", "ast-check", "/repo/src/legacy.zig" },
+        .cwd = "/repo",
+        .timeout_ms = toolchain_awareness.crosscheck_timeout_ms,
+        .max_stdout_bytes = 16 * 1024,
+        .max_stderr_bytes = 16 * 1024,
+        .provenance = "static_analysis.syntax_crosscheck",
+    }, .{});
+    var context = staticSummaryContext(workspace.port(), scanner.port());
+    context.command_runner = runner.port();
+    context.toolchain_version = version.port();
+    const args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"file\":\"src/legacy.zig\"}", .{});
+
+    const result = try zigDeclSummary(allocator, context, args.value);
+    const obj = result.structuredContent.?.object;
+    try std.testing.expect(obj.get("toolchain_mismatch").?.bool);
+    try std.testing.expectEqualStrings("medium", obj.get("confidence").?.string);
+    const toolchain = obj.get("toolchain").?.object;
+    try std.testing.expectEqualStrings("0.17.1", toolchain.get("parser_zig_version").?.string);
+    try std.testing.expectEqualStrings("0.16.0", toolchain.get("project_zig_version").?.string);
+    try std.testing.expect(!toolchain.get("match").?.bool);
+    const crosscheck = obj.get("syntax_crosscheck").?.object;
+    try std.testing.expect(crosscheck.get("ok").?.bool);
+    try std.testing.expectEqualStrings("parser_rejects_toolchain_accepts", crosscheck.get("agreement").?.string);
+    // Whatever this binary's parser makes of `**`, the verdict is explicit.
+    try std.testing.expectEqualStrings(obj.get("parse_status").?.string, crosscheck.get("parser_status").?.string);
+    try workspace.verify();
+    try runner.verify();
 }
 
 test "static source summary argument errors cover missing skipped workspace and analysis failures" {
@@ -525,7 +665,7 @@ test "static source summary argument errors cover missing skipped workspace and 
     try std.testing.expect(argString(.{ .string = "not-object" }, "file") == null);
     try std.testing.expect(argString(null, "file") == null);
 
-    const analysis_error = try analysisToolError(allocator, "zig_ast_imports", "parse_ast_imports", error.InvalidRequest);
+    const analysis_error = try analysisToolError(allocator, "zig_imports", "parse_ast_imports", error.InvalidRequest);
     try std.testing.expect(analysis_error.is_error);
 }
 
@@ -546,7 +686,8 @@ fn exerciseStaticSummaryValueBuilders(backing_allocator: std.mem.Allocator) !voi
     var decls = [_]zig_analysis.Declaration{
         .{ .line = 1, .kind = "const", .name = "Thing", .public = true, .signature = "pub const Thing = struct {};" },
     };
-    _ = try declSummaryValue(allocator, "src/main.zig", .{ .items = decls[0..] });
+    _ = try declSummaryValue(allocator, "src/main.zig", .{ .items = decls[0..] }, false);
+    _ = try declSummaryValue(allocator, "src/main.zig", .{ .items = decls[0..] }, true);
 
     var imports = [_]zig_analysis.Import{
         .{ .file = "src/main.zig", .line = 1, .import = "std", .alias = "std", .declaration = "const std = @import(\"std\");" },
@@ -564,7 +705,7 @@ fn exerciseStaticSummaryValueBuilders(backing_allocator: std.mem.Allocator) !voi
         .tests = tests[0..],
     };
     _ = try astImportsValue(allocator, "src/main.zig", summary);
-    _ = try astDeclSummaryValue(allocator, "src/main.zig", summary);
+    _ = try astDeclSummaryValue(allocator, "src/main.zig", summary, false);
     _ = try astTestsValue(allocator, "src/main.zig", summary);
 }
 
@@ -590,7 +731,7 @@ fn exerciseAstValueBuilderFixedBufferFailures() !void {
     var storage: [4096]u8 = undefined;
     for (0..storage.len) |cap| {
         var fba = std.heap.FixedBufferAllocator.init(storage[0..cap]);
-        _ = astDeclSummaryValue(fba.allocator(), "src/main.zig", summary) catch |err| switch (err) {
+        _ = astDeclSummaryValue(fba.allocator(), "src/main.zig", summary, true) catch |err| switch (err) {
             error.OutOfMemory => continue,
         };
     }

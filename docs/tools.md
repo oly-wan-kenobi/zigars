@@ -1,17 +1,55 @@
 # Zigars Tools
 
-`zigars_capabilities`, `zigars_tool_index`, and `zigars_schema` expose the same
-catalog. Tool grouping, discovery keywords, argument schemas, risk metadata,
+`zigars_capabilities` exposes the tool catalog in views: `index` (default:
+groups, common intents, keywords, safety notes, and the tool count),
+`arguments` (per-tool argument schemas and risk), `planning` (per-tool
+planning contracts), `contracts` (static-analysis evidence contracts), and
+`full` (all of them plus backend setup). Tool grouping, discovery keywords,
+argument schemas, risk metadata,
 planning metadata, and handler references are generated from
 the typed manifest under `src/manifest/`; the public MCP tool/resource
 response adds static safety notes and common intents from
 `src/manifest/tool_catalog.json`.
 
 Standard MCP discovery is the first-class path: `tools/list` publishes each
-registered `inputSchema` with `properties`, `required` fields, defaults, enums,
-and zigars path hints. `zigars_schema` and the `zigars://tools/schema` resource
-remain compact catalog views for grouping, risk, planning, and discovery
-keywords.
+registered `inputSchema` as a complete JSON Schema 2020-12 object with
+`properties`, `required` fields, defaults, enums, bounds, typed `items` for
+array arguments, zigars path hints, and `additionalProperties: false` (an
+undeclared argument is rejected with `unknown_argument`). List arguments are
+JSON arrays; their earlier string form (JSON text or comma-, whitespace-, or
+newline-separated text) is still accepted for compatibility. `zigars_capabilities` and the `zigars://tools/schema`
+resource (the full catalog) remain catalog views for grouping, risk, planning,
+and discovery keywords.
+
+## Tool Profiles And Meta-Tools
+
+The `--profile` startup flag decides which tools are registered: `core`
+(default, 75 tools), `standard` (142), or `full` (262). Profiles nest, and the
+registered list never changes while the server runs, so `initialize`
+advertises `tools.listChanged: false`. The catalog views above, and the
+generated [tool index](tool-index.generated.md), cover every tool in every
+profile and name the profile of each group.
+
+Two discovery tools are registered in every profile:
+
+- `zigars_tool_search` searches all tools by keyword (`query`), `group`, and
+  `limit`. Every keyword must match the tool name, description, group, or group
+  keywords; name matches rank first. Each hit carries the same `name`, `title`,
+  `description`, `inputSchema`, and `annotations` a registered tool has in
+  `tools/list`, plus `group`, `registered`, `profile` (the smallest profile
+  that registers it), and `callable_via_tool_call`.
+- `zigars_tool_call` takes `name` and an `arguments` object and runs that tool
+  through its own argument validation, timeout defaults, and error envelopes,
+  returning its result unchanged. It only runs tools whose `readOnlyHint` is
+  true, that is, tools that write nothing, leave ZLS state alone, and run no
+  project code, user command, or backend. Any other tool is refused before it
+  runs with `code: "tool_requires_profile"` (or `tool_requires_direct_call` when
+  this server already registers it), `required_profile`, `restart_argument`
+  such as `--profile full`, and the `blocking_capabilities` that ruled it out.
+  Those tools stay behind a direct `tools/call`, where the client's permission
+  prompt applies.
+
+Both meta-tools are advertised read-only, idempotent, and non-destructive.
 
 ## Evidence Labels
 
@@ -24,6 +62,11 @@ Public feature claims use this vocabulary:
   target measurements, and reports the argv, target, Zig version, cache path,
   output limits, and whether project imports, build.zig, or target binaries were
   executed.
+- Compiler-backed build configuration: on Zig 0.17+ the build graph, targets,
+  and options tools read the step graph and `-D` options that
+  `zig build --print-configuration` resolved. That command executes the
+  project's build.zig with default options; results say so in
+  `compiler_probe` and fall back to the heuristic scan otherwise.
 - LSP-backed: ZLS provided the result for that call; unsupported capabilities
   and missing sessions are structured results.
 - Parser-backed: zigars parsed Zig source with `std.zig.Ast`; this is syntactic,
@@ -41,8 +84,8 @@ Public feature claims use this vocabulary:
 
 ## Public Contract Compatibility
 
-Treat `tools/list`, `zigars_schema`, `zigars_tool_index`, and
-`zigars://tools/schema` as client-visible API. Tool names, argument fields,
+Treat `tools/list`, `zigars_capabilities`, and `zigars://tools/schema` as
+client-visible API. Tool names, argument fields,
 required sets, enum values, defaults, risk flags, discovery keywords, backend
 setup entries, and capability tiers are compatibility-sensitive. Additive fields
 are usually safe; removals, renames, risk changes, or stronger/weaker precision
@@ -80,15 +123,19 @@ the public tool-handler modules.
 Registry-derived argument hints also include a `risk` object. The MCP
 `readOnlyHint` remains useful for client UI, but zigars' risk fields are more
 specific: source writes, artifact writes, apply-gated writes, preview-by-default
-behavior, LSP-state mutation, backend execution, project-code execution, and
-arbitrary user-command execution are tracked independently.
+behavior, LSP-state mutation, session-state changes, backend execution,
+project-code execution, arbitrary user-command execution, and open-world
+(network) reach are tracked independently. The same object carries the derived
+`mcp_read_only_hint`, `mcp_destructive_hint`, `mcp_idempotent_hint`, and
+`mcp_open_world_hint` values that tools/list advertises, and `zig_tool_plan`
+reports them as an `annotations` object with the MCP key names.
 
-Planning support is also registry-derived. Use `zig_tool_plan` for the broad
-answer for any registered tool: exact command, runtime-dependent backend, ZLS
-request, apply-gated mutation, workspace artifact, pure analysis, or explicitly
-unsupported. `zig_command_plan` is intentionally narrower: it returns exact
-`argv`/`cwd`/`timeout_ms` only for command-backed tools and returns a structured
-unsupported response for other known tools instead of `InvalidArguments`.
+Planning support is also registry-derived. `zig_tool_plan` answers for any
+registered tool: command-backed tools get the exact `argv`, `cwd`,
+`timeout_ms`, and build-flag verdict (`argv_exact: true`); every other tool
+gets how it is dispatched instead: runtime-dependent backend command, ZLS
+request, apply-gated mutation, workspace artifact, pure analysis, or not
+plannable. Nothing runs.
 
 ## Artifact registry and provenance
 
@@ -116,18 +163,19 @@ Environment profile tools make setup state explicit and reproducible. The
 profile contract is `.zigars/profile.json` with `schema_version: 2`; it records
 workspace facts, source sets, generated directories, targets, tests, toolchain
 paths, optional backend policy, unresolved unknowns, and verification tools.
-`zigars_project_profile_v2` previews or writes that file, and
-`zigars_profile_bootstrap`, `zigars_profile_import`, `zigars_profile_diff`,
-`zigars_profile_validate`, and `zigars_profile_read` cover generation, import,
-comparison, validation, and bounded reads. Writes are preview-first and require
-`apply=true`.
+`zigars_project_profile` previews or writes that file (`mode: "generate"`,
+the default) and reads it back with validation (`mode: "read"`);
+`zigars_profile_bootstrap`, `zigars_profile_import`, `zigars_profile_diff`, and
+`zigars_profile_validate` cover generation, import, comparison, and
+validation. Writes are preview-first and require `apply=true`.
 
-`zigars_setup_guidance`, `zigars_profile_guidance`, and
-`zigars_backend_guidance` return detected facts, questions, and unknowns for
-advisory setup. They do not issue MCP protocol elicitation and do not block
-deterministic non-interactive flows; unresolved ambiguity stays visible in the
-result so a client can either ask a human or continue with conservative
-defaults. The older `_elicit` names remain registered as compatibility aliases.
+`zigars_setup_guidance` returns detected facts, questions, and unknowns for
+advisory setup: `topic: "setup"` (default) for all setup questions,
+`topic: "profile"` for project-profile and toolchain-pin policy, and
+`topic: "backend"` for optional backend claims, paths, and verification. It
+does not issue MCP protocol elicitation and does not block deterministic
+non-interactive flows; unresolved ambiguity stays visible in the result so a
+client can either ask a human or continue with conservative defaults.
 
 `zigars_env_pack` returns a reproducible environment pack with configured Zig,
 ZLS, optional backend paths, probe argv, optional executable hashes, project
@@ -139,8 +187,12 @@ the current environment pack. `zig_zls_match_check` compares observed Zig and
 ZLS release prefixes when probes are enabled and reports `unknown` rather than
 claiming compatibility when version evidence is missing.
 
-ZVM tools are inert by default. `zigars_zvm_probe` runs bounded read-only ZVM
-commands, while `zigars_zvm_install_plan` and `zigars_zvm_switch_plan` return
+ZVM tools never install or switch Zig. `zigars_zvm_probe` runs the
+server-configured ZVM (`--backend-path zvm=<path>`, or `zvm` from `PATH`) for
+bounded `version`, `current`, `ls`, and `where` commands; a `zvm_path` that
+differs from the configured one is refused before anything runs. Because it
+executes a backend, it is not advertised with `readOnlyHint`.
+`zigars_zvm_install_plan` and `zigars_zvm_switch_plan` return
 exact argv plans with `plan_only=true`, `mutates_environment=false`, and
 `requires_user_execution=true`. They never install Zig or switch the developer
 environment.
@@ -204,8 +256,9 @@ mode or higher bounded limit.
 
 ## Observability
 
-`zigars_metrics_v2` reports in-memory runtime counters for the current server
-process: command calls, ZLS requests, runtime tool errors, observed tool
+`zigars_metrics` with `view: "full"` reports in-memory runtime counters for the
+current server process (the default `view: "summary"` returns only the
+counters, ZLS session, and cache state): command calls, ZLS requests, runtime tool errors, observed tool
 dispatch calls/errors, analysis-cache state, artifact registry counts, bounded
 artifact scan counts, backend health history, ZLS timeline, tool latency, and
 observed command durations. `zigars_backend_health_history`,
@@ -244,7 +297,8 @@ and `zig_perf_evidence_pack` write workspace artifacts only when applied.
 `zig_profile_regression` plans follow-up profiling from comparison evidence; it
 does not start a profiler.
 
-Samply tools use per-call `samply_path` and never install profiler tools.
+Samply tools run the server-configured `samply` (`--backend-path samply=<path>`,
+or `samply` from `PATH`) and never install profiler tools.
 `zig_samply_record` previews or runs `samply record` with explicit unavailable
 and unsupported-platform states. `zig_samply_summary` summarizes supplied
 Samply/Firefox profile JSON, `zig_samply_import` previews or writes a normalized
@@ -271,14 +325,14 @@ debuggers, fuzzers, emulators, or project commands.
 Debugging tools plan and capture LLDB-oriented evidence. `zig_debug_plan`
 returns a debugger workflow and optional LLDB probe. `zig_lldb_backtrace` and
 `zig_core_inspect` preview LLDB argv and run only with `apply=true`, with
-explicit unavailable or unsupported-platform results. `zig_debug_frame_summary`
-parses supplied debugger, sanitizer, or symbolized frames without invoking a
-backend.
+explicit unavailable or unsupported-platform results.
 
-Crash fusion tools are read-only parsers for supplied evidence.
-`zig_sanitizer_fusion`, `zig_panic_trace_analyze`, and `zig_crash_repro_plan`
-classify sanitizer, panic, and crash text, extract frames, return stable crash
-identity fields, and list follow-up verification steps.
+Crash evidence tools are read-only parsers for supplied evidence.
+`zig_panic_trace_analyze` classifies Zig panic traces (`mode: "panic"`, the
+default), fuses sanitizer and crash logs (`mode: "sanitizer"`), or summarizes
+debugger and symbolized stack frames (`mode: "frames"`); with
+`zig_crash_repro_plan` it extracts frames, returns stable crash identity
+fields, and lists follow-up verification steps without invoking a backend.
 
 Memory and fuzzing tools never install optional backends. `zig_heaptrack_run`,
 `zig_valgrind_memcheck`, `zig_callgrind_report`, `zig_afl_run`, and
@@ -305,10 +359,10 @@ and target guidance. `zig_flash_plan` may probe a selected flash tool with
 ## Runtime Jobs, Resources, And Client Guides
 
 Runtime UX tools expose process-local state for clients that want richer MCP
-interaction without weakening the workspace guard. `zigars_job_start` and
-`zigars_run_stream` run allow-listed Zig commands (`build`, `build-test`,
-`test`, `check`, and `fmt-check`) without a shell, retain a bounded job record,
-and return output tails, event cursors, and a job id. `zigars_job_status`,
+interaction without weakening the workspace guard. `zigars_job_start` runs
+allow-listed Zig commands (`build`, `build-test`, `test`, `check`, and
+`fmt-check`) without a shell, retains a bounded job record, and returns output
+tails and a job id; `include_events: true` adds the first page of run events. `zigars_job_status`,
 `zigars_job_result`, `zigars_run_events`, `zigars_job_cancel`, and
 `zigars_cancel_status` read or update that retained state. Jobs and events are
 bounded, process-local, and not persisted across server restarts; cancellation
@@ -317,42 +371,108 @@ already completed.
 
 MCP task support is advertised for clients that use `tasks/list`, `tasks/get`,
 `tasks/result`, and `tasks/cancel`. The task surface is backed by the same
-retained zigars job records as the tools above, so task ids are job ids.
+retained zigars job records as the tools above, so task ids are job ids. Task
+`createdAt` and `lastUpdatedAt` are RFC 3339 UTC timestamps
+(`2026-01-02T03:04:05.678Z`) recorded from the wall clock when the job starts
+and on each status change. zigars does not advertise task-augmented
+`tools/call` (`tasks.requests.tools.call`): no tool declares
+`execution.taskSupport`, so `tools/call` always answers synchronously and
+retained jobs are started explicitly with `zigars_job_start`.
 
 `zigars_resource_query` reads registered runtime resources and dynamic file
 resources. The server exposes `zigars://trust/manifest` for the connection-time
 trust manifest, plus `zigars://jobs`, `zigars://run/events`, and
 `zigars://workspace/roots`, and the dynamic templates
-`zigars://file/{path}/symbols`, `zigars://file/{path}/diagnostics`, and
-`zigars://file/{path}/imports`. Dynamic file resources remain workspace-bound.
+`zigars://file/{+path}/symbols`, `zigars://file/{+path}/diagnostics`, and
+`zigars://file/{+path}/imports`. The templates use RFC 6570 reserved expansion,
+so `src/main.zig` expands to `zigars://file/src/main.zig/imports`; the
+percent-encoded form a simple `{path}` expansion produces
+(`zigars://file/src%2Fmain.zig/imports`) is accepted too. The path segment is
+percent-decoded exactly once, malformed escapes and `%00` are rejected, and the
+decoded path still resolves through the workspace sandbox. Dynamic file
+resources remain workspace-bound.
 Symbols and imports use parser-backed Zig source analysis; diagnostics are
 read-only static placeholders with explicit cross-check guidance for compiler or
 ZLS-backed diagnostics.
+`resources/list` and `resources/templates/list` give each entry an
+identifier-style `name` (`trust-manifest`, `jobs`, `run-events`, `metrics`,
+`zls-status`, `file-imports`, ...) and a display `title`.
 
-Resource subscriptions are acknowledged through MCP and inspectable through
-`zigars_resource_subscribe` and `zigars_resource_unsubscribe`. They are
-process-local subscription records for client coordination; they do not start a
-filesystem watcher. `zigars_roots_sync`, `zigars_workspace_map`, and
+MCP resource subscriptions cover the runtime-state resources `zigars://jobs`,
+`zigars://run/events`, and `zigars://metrics`. After each `tools/call` or
+`tasks/cancel`, zigars re-reads every resource the client subscribed to and
+sends `notifications/resources/updated` for each one whose content changed,
+after the reply to that request. Subscribing to any other resource is refused
+with an `invalid params` error that lists the subscribable ones: zigars does
+not watch the filesystem, so it could not report changes to files or static
+documents. `zigars_resource_subscribe` and `zigars_resource_unsubscribe` keep
+separate, inspectable process-local subscription records for client
+coordination.
+
+Server capabilities depend on the transport. Over stdio, `initialize`
+advertises `logging` and `resources.subscribe`: runtime log lines (ZLS session
+warnings, ZLS stderr at `debug`, document sync failures) reach the client as
+`notifications/message` with `logger` set to `zigars/<component>`, filtered by
+`logging/setLevel` (default `info`); per-request protocol tracing stays on
+stderr. The built-in HTTP transport answers each POST with one JSON body and
+offers no SSE stream, so it cannot deliver notifications: it omits `logging`,
+reports `resources.subscribe: false`, and refuses `resources/subscribe`
+(`logging/setLevel` is still accepted). Registries never change after
+startup, so every `listChanged` flag is `false`.
+
+Long tool calls report progress over stdio. When a `tools/call` carries
+`params._meta.progressToken` (a string or an integer) and the tool runs a
+command (the cancellable tools: builds, tests, backends, project code), zigars
+sends `notifications/progress` for that token at most every 2 seconds while
+the command runs: `progress` is the elapsed time of the call in seconds and
+always increases, `total` is omitted because the end is unknown, and `message`
+names the command with its elapsed time and stdout/stderr line counts, for
+example `zig build: 6.0s, stdout 0 lines, stderr 5 lines`. Progress stops
+before the reply. Clients that reset their request timeout on progress (the
+TypeScript SDK's `resetTimeoutOnProgress`) can then wait out builds longer than
+their default timeout. Tools that do not run a command, calls without a token,
+and HTTP calls get no progress.
+
+While such a call runs over stdio, a call to a read-only tool (annotation
+`readOnlyHint: true`: no writes, no commands, no ZLS) is answered right away
+instead of waiting behind it, as long as no other call is already queued; up
+to two run at once. Other calls still wait their turn. See
+[architecture.md](architecture.md#request-concurrency).
+
+`zigars_roots_sync`, `zigars_workspace_map`, and
 `zigars_workspace_select` expose client root guidance while file tools continue
 to resolve paths inside the configured zigars workspace.
 
 `completion/complete` returns values for prompt names, resource URIs, workflow
-names, allow-listed command names, and client names. `zigars_agent_guide_v2`,
-`zigars_client_guide`, and `zigars_prompt_pack` summarize shipped workflows for
+names, allow-listed command names, and client names. A resource-template
+reference (`ref/resource` with `uri` set to a registered template such as
+`zigars://file/{+path}/imports`) that asks for a template variable like `path`
+returns an empty list rather than URI strings, which are never valid variable
+values. `zigars_agent_guide` (with `topic: "runtime"` or `"mcp"`) and
+`zigars_prompt_pack` summarize shipped workflows for
 compile errors, tests, refactors, API changes, releases, and performance work.
 
 MCP protocol enhancements are capability-gated. `tools/list` publishes declared
 `outputSchema` metadata, large artifact-producing results can include
 `resource_link` blocks, and older clients can ignore both while still reading
-the text and `structuredContent` fallback. `zigars_patch_session_apply` may issue
+the text and `structuredContent` fallback. Every success and error
+`structuredContent` of a tool that declares an `outputSchema` validates against
+it, so clients that enforce output schemas accept the result; array properties
+declare typed `items`, and analysis results report `limitations` as an array of
+strings. `zigars_patch_session_apply` may issue
 `elicitation/create` when `apply=true` and the active client advertises
-elicitation support; accepted responses still must pass the existing
+elicitation support (for a 2026-07-28 request, as the `confirm_apply` input
+of an `input_required` result that the client answers by retrying with
+`inputResponses` and the echoed `requestState`; see
+[agent-clients.md](agent-clients.md)); accepted responses still must pass the existing
 `apply=true`, workspace, generated/vendor, and stale-preimage checks. Declined,
 cancelled, malformed, or timed-out elicitation responses block the write.
-Clients without elicitation support continue to use the existing apply-gated
-path. `zigars_failure_fusion` accepts `summarize=true` and may issue
-`sampling/createMessage` when the client supports sampling; unsupported clients
-receive the deterministic failure evidence plus structured fallback metadata.
+Clients without elicitation support, and 2025-era HTTP sessions (the HTTP
+transport cannot carry server-to-client requests), continue to use the
+existing apply-gated path. zigars never sends `sampling/createMessage` or `roots/list`: both are
+deprecated in MCP 2026-07-28, `zigars_failure_fusion` returns deterministic
+failure evidence only, and the workspace comes from `--workspace` and tool
+arguments (`zigars_roots_sync` takes roots as its `roots` argument).
 
 ## Validation Workflow State
 
@@ -371,23 +491,28 @@ command vocabulary as runtime jobs and reports argv, cwd, timeout, stdout/stderr
 tails, diagnostic summaries, test failures, timing rows, confidence, and
 limitations.
 
-`zigars_validation_history`, `zig_test_flake_history`, and
-`zig_failure_history` read supplied history text or workspace-local JSONL
-history and summarize last runs, recurring failure fingerprints, slow phases,
-and history availability. They are workflow memory over observed records, not a
+`zigars_validation_history` reads supplied history text or workspace-local
+JSONL history and summarizes it as `view: "runs"` (default: last runs and a
+failure summary), `view: "failures"` (recurring failure fingerprints), or
+`view: "flakes"` (flake candidates with a confidence level), with history
+availability. They are workflow memory over observed records, not a
 replacement for CI logs.
 
-`zigars_session_snapshot` and `zigars_handoff_pack` package current goal,
-changed files, validation state, profile state, workspace metadata, recommended
-next steps, and limitations for client handoff. `zigars_decision_record`
+`zigars_session_snapshot` packages current goal, changed files, validation
+state, profile state, workspace metadata, a recommended next action, and
+limitations; `handoff: true` wraps it in a portable handoff pack with
+recommended next steps. `zigars_decision_record`
 previews or appends structured decision records only with `apply=true`;
-`zigars_project_notes` and `zigars_project_memory` read those records and expose
-built-in zigars policies such as generated-path and apply-gate rules.
+`zigars_project_memory` reads those records and, unless
+`include_builtins: false`, exposes built-in zigars policies such as
+generated-path and apply-gate rules.
 
-`zigars_capability_match` ranks registered zigars tools for a goal, error, or
-diff using manifest descriptions, keywords, risk, and confidence metadata.
-`zigars_tool_sequence_plan` returns an ordered tool sequence with execution-risk
-markers and stop conditions. Both are read-only routing aids.
+`zigars_next_action` routes a goal, error, or diff to zigars tools:
+`mode: "route"` (default) returns the next tool steps, `mode: "match"` ranks
+registered tools using manifest descriptions, keywords, risk, and confidence
+metadata, and `mode: "sequence"` returns an ordered tool sequence with
+execution-risk markers and a stop condition. All modes are read-only routing
+aids.
 
 ## Transactional Editing And Refactors
 
@@ -414,8 +539,9 @@ Refactor helpers are intentionally conservative and diff-first.
 `zig_move_decl` moves a heuristic top-level declaration between files, and
 `zig_extract_decl` extracts an explicit line range to another file. Each writes
 only with `apply=true` and returns limitations plus validation guidance.
-`zig_code_action_batch` reports ZLS unavailability or unsupported transaction
-state rather than guessing when safe batch code actions are not available.
+Batched code actions are not offered: inspect actions with `zig_code_actions`
+and preview them one at a time with `zig_code_action_preview`, which returns
+the selected action's edits without writing source.
 
 ## CI, Release, And API Evidence
 
@@ -439,8 +565,10 @@ publish, or mark skipped checks as passed.
 API lifecycle tools use public-declaration snapshots as review evidence.
 `zig_api_baseline_init` previews or writes a `.zigars-cache` baseline artifact
 only with `apply=true` and reports artifact/preimage identities. `zig_api_check`
-and `zig_api_diff_baseline` compare a supplied or workspace baseline with
-current source and report added, removed, changed, and likely breaking entries.
+compares a supplied or workspace baseline with current source (`mode:
+"baseline"`, the default) or one file with a git revision or inline before
+text (`mode: "git"`) and reports added, removed, changed, and likely breaking
+entries.
 `zig_api_docs_diff` checks public declaration names against supplied docs text
 or a docs file. These are source-text and snapshot checks, not ABI or behavior
 proofs.
@@ -449,12 +577,12 @@ proofs.
 
 Docs-oracle tools expose local documentation evidence without network access.
 `zig_docs_index_build` and `zig_docs_query` scan README, docs files, and source
-comments with source-family labels and skipped-file counts. `zig_std_signature`
-and `zig_langref_item` wrap local Zig stdlib and language-reference lookup with
-the same evidence/limitations envelope. `zig_autodoc_ingest` normalizes supplied
-autodoc JSON or text into response-local entries, and
-`zig_project_docs_query` can query that inline autodoc together with workspace
-docs.
+comments with source-family labels and skipped-file counts; its `autodoc`
+argument adds inline autodoc text to the query. `zig_std_item` with
+`mode: "signature"` and `zig_lang_ref_search` with `mode: "item"` wrap local
+Zig stdlib and language-reference lookup in the same evidence/limitations
+envelope. `zig_autodoc_ingest` normalizes supplied autodoc JSON or text into
+response-local entries.
 
 Example-validation tools parse text but do not execute it.
 `zig_doc_example_check` extracts fenced Zig snippets from supplied docs content
@@ -490,15 +618,103 @@ Structured results include `analysis_kind`, `capability_tier`, `confidence`,
 `evidence_basis`, `cross_check`, and a `recommended_cross_check`. Text results
 carry the same metadata beside their human-readable body. Treat
 `advisory_orientation` tools as navigation aids: `zig_dead_decl_candidates`
-still needs reference checks before deletion, `zig_public_api_diff` has a public
+still needs reference checks before deletion, `zig_api_check` has a public
 declaration line comparison basis with known blind spots, and `zig_test_select`
 returns recommendations unless a stronger dependency model validates them. Use
-`parser_backed` tools such as `zig_ast_decl_summary`, `zig_ast_imports`,
-`zig_ast_tests`, `zig_semantic_index_build`, `zig_semantic_query`,
-`zig_semantic_decl`, `zig_impact_semantic`, and
-`zig_test_select_semantic` when syntactic precision matters. Parser-backed results
+`parser_backed` tools such as `zig_decl_summary`, `zig_imports` (`mode: "file"`),
+`zig_test_discover` (`engine: "ast"`), `zig_semantic_index_build`, `zig_semantic_query`,
+`zig_semantic_decl`, `zigars_impact` (`mode: "semantic"`), and
+`zig_test_select` (`mode: "semantic"`) when syntactic precision matters. Parser-backed results
 expose `parse_status`, `partial_result`, `result_complete`, and
-`parse_error_count` so malformed source cannot look complete. The semantic
+`parse_error_count` so malformed source cannot look complete.
+
+Parser-backed results also name the two Zig releases involved. zigars parses
+with the `std.zig.Ast` compiled into its own binary, while the project builds
+with the configured `zig`, and syntax changes between minor releases (Zig 0.17
+removed the `**` array repetition operator, for example). Every parser-backed
+result carries `toolchain` (`parser_zig_version`, `project_zig_version`,
+`project_version_source`, `minimum_zig_version`, `match`, `supported_window`,
+`project_in_supported_window`) and `toolchain_mismatch`. The project version
+comes from `zig version` of the configured Zig, cached per zig path, PATH, and
+resolved executable (a version manager that re-points its shim invalidates the
+entry), with build.zig.zon `minimum_zig_version` as the fallback. When the
+major.minor releases differ, the result gains a limitation, its `confidence`
+drops one tier, and `syntax_crosscheck` reports the project toolchain's own
+`zig ast-check` verdict (`ok`, `stderr_excerpt`, `agreement`, `note`) for the
+analyzed file, or for a bounded sample of workspace files (files the in-process
+parser rejects first) for workspace tools. When the two verdicts disagree the
+result says so explicitly in `syntax_crosscheck.note` and `limitations`, for
+example "the in-process Zig 0.17.1 parser reported syntax errors in
+src/legacy.zig, but the project toolchain (Zig 0.16.0) accepts the file".
+Because of the version probe and cross-check, parser-backed tools declare
+`executes_backend` and are not advertised as `readOnlyHint`; they never run
+builds, tests, or project code. `zig_snippet_check`, `zig_doc_example_check`,
+and the `zigars://file/{+path}/symbols` and `.../imports` resources report the
+same metadata from the version cache only and never spawn a cross-check.
+`zigars_workspace_info` shows the cached comparison, and `zigars_doctor`
+reports it as the `parser_toolchain` check (it runs `zig version` only with
+`probe_backends=true`). zigars supports projects on Zig 0.16.x and 0.17.x.
+
+`zig_build_graph`, `zig_build_targets`, and `zig_build_options` are
+compiler-backed on Zig 0.17+. When `zig version` reports 0.17 or newer they
+run exactly `zig build --print-configuration` in the workspace root and read
+the configuration the compiler resolved: every step with its owner (`root` or
+a dependency package) and dependency edges, top-level step descriptions and
+the default step, compile artifacts (kind, root name, whether and how they are
+installed, which top-level steps reach them), tests and the run steps that
+execute them, and the registered `-D` options with types and descriptions.
+Those results report `evidence_source: compiler_backed` and
+`capability_tier: compiler_backed`. Running that command executes the
+project's `build.zig`, can fetch missing build.zig.zon dependencies, and
+writes `.zig-cache`, so the three tools declare `executes_project_code` and
+take `timeout_ms` (default 300000). The configuration has no module table, so
+modules, imports, and source-file owners still come from the build.zig text
+scan (`heuristic_fields` lists them). On Zig 0.16 or an unknown version, when
+the configure run fails or times out, or with `source: "heuristic"`, the tools
+return the heuristic text scan (`evidence_source: heuristic`,
+`capability_tier: advisory_orientation`) and `compiler_probe` says why:
+`status` (`used`, `skipped`, `failed`), `reason`, `project_zig_version`,
+`print_configuration_support`, `executed_build_script`, `exit_code`, and a
+bounded `stderr_excerpt` (for example a build.zig compile error). The reason
+is also appended to `limitations`. `zig_build_options` merges build.zig line
+references into compiler-backed options by name and lists options the text
+scan found that the configure run did not register under
+`unregistered_scanned_options`. The Zig 0.17 build server protocol
+(`zig build --listen=-`) is evaluated in
+[build-server-protocol.md](build-server-protocol.md).
+
+Generated build hints follow the project's Zig release too. Zig 0.17 renamed
+the `-Doptimize` values to `debug`, `safe`, `fast`, and `small`; it still
+accepts the `Debug`, `ReleaseSafe`, `ReleaseFast`, and `ReleaseSmall` spellings
+that Zig 0.16 requires. `zig_build_options` and `zig_io_migration_scan` spell
+the values for the cached project version and fall back to the 0.16 spelling,
+which both releases accept, when the version is unknown. Zig 0.17 also replaced
+`--zig-lib-dir` with `--zig-lib=`; forwarded build and compiler arguments
+reject both because either would swap the configured toolchain's library.
+
+`zig_io_migration_scan` keeps its name but now covers two migrations, chosen
+with `migration`: `0.15-0.16` (std.io to std.Io) or `0.16-0.17`. Without the
+argument it uses the migration that ends at the project's Zig release, read
+from the version cache or build.zig.zon without spawning: `0.15-0.16` for a
+0.16 project, and `0.16-0.17` for a 0.17 project or an unknown version.
+`migration_selection` says which applied. The 0.16-0.17 table covers the
+removed `**` repetition operator (a one-element `[_]T{x} ** N` becomes
+`@as([N]T, @splat(x))`), `@intFromEnum` to `@backingInt`, `@enumFromInt` to
+`@fromBackingInt(@intCast(x))`, `std.meta.fields` and the parallel-array type
+info (`field_names`, `field_types`, `decl_names`, `param_types`,
+`param_attrs`), `std.meta.declarations` returning names, the removed
+`std.builtin.Type` helper structs, `Allocator.dupeZ` to `dupeSentinel`,
+`std.zig.Ast.parse` options, `b.args` to `run.addPassthruArgs()`, `@cImport`
+to a build.zig translate-c module, `std.builtin` to `std.lang`, and the removed
+`zig build` flags `--zig-lib-dir`, `--global-cache-dir`, and
+`--build-runner`. Every finding has `rule_id`, `line`, `column`, `pattern`,
+`suggested_replacement`, `confidence` (`exact`, `likely`, `manual_review`), a
+per-file `verification_command`, and `fmt_auto_migrates`; the result lists the
+whole `rules` table. Zig 0.17 `zig fmt` migrates the two builtin renames by
+itself. Matching is line based on comment- and string-masked source, so flag
+rules only see `.zig` files and multi-line constructs can be missed.
+
+The semantic
 index cache records declarations, imports, tests, source locations, cache hits,
 refreshes, and evidence sources; `zig_code_index_export` and `zig_scip_export`
 preview workspace-local JSON artifacts and write only with `apply=true`.
@@ -513,7 +729,7 @@ source scans with explicit limits.
 ZLint-backed tools are optional and separate from zwanzig. `zig_zlint` runs a
 configured ZLint-compatible executable and normalizes diagnostics into findings
 with rule, severity, location, fingerprint, and summary fields.
-`zig_zlint_sarif` converts those normalized findings to SARIF 2.1.0, and
+`format: "sarif"` converts those normalized findings to SARIF 2.1.0, and
 `zig_zlint_rules` normalizes rule metadata when the installed binary exposes a
 rule-catalog flag; otherwise it reports a capability fallback. `zig_zlint_fix`
 previews the exact ZLint `--fix` argv and runs it only with `apply=true`.
@@ -538,19 +754,47 @@ tools, or unclear executable-path failures. Probe results are cached for the
 server process and surfaced through `zigars_workspace_info` and `zigars_metrics`.
 
 Docs tools are intentionally split by source, and each source reports
-provenance/completeness. `zig_builtin_*` uses curated zigars data, records the
-active Zig version when `zig env` is available, and is marked
-`partial_curated`. Builtin metadata includes `drift_check_status` and, when the
-active toolchain source is available, `active_builtin_source_path`.
+provenance/completeness. Bundled builtin and language-reference data is keyed
+by Zig release (0.16 and 0.17). The release is chosen from the project's Zig
+version: `zig env` of the configured Zig first, then the cached `zig version`
+or build.zig.zon `minimum_zig_version`, and the newest bundled release when the
+version is unknown. `index_metadata` reports `selected_release`,
+`release_match` (`exact`, `project_older_than_bundled`,
+`project_newer_than_bundled`, or `project_version_unknown`),
+`project_zig_version`, and `project_version_source`.
+
+`zig_builtin_*` records the active Zig version from `zig env` and lists the
+configured toolchain's own builtin names when its
+`std/zig/BuiltinFn.zig` is readable (source `toolchain_builtin_source`,
+`source_scan`, versioned with the `zig env` version). Otherwise it lists the
+bundled catalog of the selected release (source `bundled_zig_builtins`,
+`partial_curated`, version `0.16` or `0.17`). Each bundled name set was taken
+from that release's `BuiltinFn.zig` (Zig 0.16.0 and 0.17.1); signatures and
+summaries are curated by zigars. Zig 0.17 adds `@backingInt`,
+`@fromBackingInt`, `@divCeil`, and `@SpirvType` and removes `@cImport`,
+`@cInclude`, `@cDefine`, and `@cUndef`. It keeps `@intFromEnum` and
+`@enumFromInt` only as deprecated aliases, which Zig 0.17 `zig fmt` rewrites to
+`@backingInt(x)` and `@fromBackingInt(@intCast(x))`. Entries carry `status`
+(`available` or `deprecated_alias`) and, where relevant, `replacement`,
+`previous_name`, `introduced_in`, and `removed_in`. `zig_builtin_doc` reports
+`other_release_matches` with `no_result_reason`
+`builtin_not_in_selected_release` when a builtin exists only in the other
+bundled release. Builtin metadata includes `drift_check_status`, which compares
+the toolchain's names with the bundled catalog of the selected release, and
+`active_builtin_source_path`.
 `zig_std_search` scans local Zig standard-library `.zig` source files and is
 marked `source_scan`. `zig_std_item` extracts adjacent triple-slash doc comments
 for declaration matches and returns `qualified_name`, `import_hint`, and
 `source_scan_limitations`. `zig_lang_ref_search` searches language-reference
-sections, reports whether it used `installed_langref_html` or
-`bundled_langref_index`, marks bundled fallback data as `partial_curated`, and
-does not scan Zig autodoc implementation files. Installed language-reference
-metadata includes `installed_doc_available`, `fallback_reason`, and
-`parse_failure_count` so fallback mode is explicit rather than silent.
+sections and reports whether it used `installed_langref_html` (versioned with
+the project toolchain) or `bundled_langref_index` (versioned with the selected
+release and marked `partial_curated`). It probes paths under the toolchain lib
+directory, including `../doc/langref.html` where official release archives
+install it; pip and some distribution packages ship no language reference, so
+those use the bundled index. It does not scan Zig autodoc implementation files.
+Installed language-reference metadata includes `installed_doc_available`,
+`fallback_reason`, and `parse_failure_count` so fallback mode is explicit
+rather than silent.
 
 Structured docs outputs use the same contract across builtin, stdlib source, std
 item, and language-reference workflows: `source`, `completeness_level`, `query`,
@@ -614,11 +858,11 @@ Source-mutating tools are preview-first and require `apply=true` to write:
 - `zig_extract_decl`
 - `zig_update_imports`
 - `zig_organize_imports`
-- `zig_code_action_batch`
-- `zig_rename`
-- `zig_code_action_apply`
 - `zig_zlint_fix`
 - `zigars_project_profile`
+
+`zig_rename` and `zig_code_action_preview` return ZLS workspace edits as
+previews and never write source.
 
 Generated output tools such as `zig_code_index_export`, `zig_scip_export`,
 `zig_lint_baseline`, `zig_api_baseline_init`, `zig_sbom`,
@@ -640,4 +884,10 @@ emulator, and flash semantics remain with the selected backend.
 argv/backend/probe/compatibility metadata with the SVG path.
 `zig_flamegraph_diff` also reports the diff-folded intermediate, defaulting to
 `.zigars-cache/profile/diff-<n>.folded` unless an explicit workspace-local
-`intermediate` path is supplied.
+`intermediate` path is supplied. Without `apply=true`, `zig_flamegraph` and
+`zig_flamegraph_diff` write only `.svg` (and `.folded`) files under
+`.zigars-cache/` or `zig-out/`, and `zig_analysis_graphs` writes only into a
+directory under them; any other location returns
+`artifact_output_requires_apply`. No artifact writer overwrites Zig, ZON, or
+C-family source or `.git/`, even with `apply=true`; such a target returns
+`protected_source_path`.

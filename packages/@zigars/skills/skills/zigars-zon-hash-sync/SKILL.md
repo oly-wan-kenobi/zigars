@@ -19,14 +19,19 @@ steward.
    reported.
 2. Confirm `build.zig.zon` is workspace-local and not on a generated or vendor
    path with `zigars_patch_guard`.
-3. Call `zig_zon_dep_sync` with `apply: false` and, when narrowing, an explicit
-   `dependency` or `url`. Read `current_url`, `current_hash`, `fetched_hash`,
-   `match`, `replacement_zon_fragment`, `preimage_identity`, `unified_diff`,
-   and any unresolved entries.
-4. Cross-check the fetched URL against the intended source; if multiple
-   dependencies were resolved, confirm each one was expected before applying.
-5. Apply with `apply: true` only after the preview matches `expected_preimages`
-   and the URL is the intended source.
+3. Call `zig_zon_dep_sync` with `apply: false` and the `dependency` name (plus
+   `url` to override the declared one). The preview runs nothing: read
+   `current_manifest_entry`, `url`, and `planned_fetch_command`, the exact
+   `zig fetch` argv that apply would run. Only `https://`, `http://`, and
+   `git+https://` URLs are accepted; `file://` URLs and bare paths are refused
+   because `zig fetch` would read them from outside the workspace. Use a
+   `.path` dependency for a local package.
+4. Cross-check the URL against the intended source before applying; apply
+   makes a network request to it and writes the global package cache.
+5. Apply with `apply: true` (and `expected_preimage_sha256` to pin the manifest
+   you reviewed). Apply runs the fetch, then replaces the hash behind the
+   patch-session preimage check; read `fetched_hash`, `unified_diff`,
+   `fetch_command`, and `applied`.
 6. Re-run the failing build (or `zigars_validation_run` for the dependency
    resolution phase) to confirm the new hash resolves.
 7. For deeper dependency provenance, license, mirror, or security review,

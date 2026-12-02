@@ -10,7 +10,7 @@ const GroupSpec = types.GroupSpec;
 
 /// Ordered keyword metadata for every `ToolGroup` value. Order matches the
 /// enum declaration in `types.zig`; add keywords liberally to aid discovery,
-/// but keep the entry count equal to `std.meta.fields(ToolGroup).len`.
+/// but keep the entry count equal to `std.meta.fieldNames(ToolGroup).len`.
 pub const group_specs = [_]GroupSpec{
     .{ .group = .discovery, .keywords = &.{ "capabilities", "tool index", "schema", "doctor", "health", "workspace", "backend setup", "backend catalog", "optional backends", "context pack", "agent guide", "next action", "toolchain", "version manager", "mise", "asdf", "zvm", "zigup", "fmt", "formatter", "formatting", "zig fmt" } },
     .{ .group = .agent_workflows, .keywords = &.{ "agent", "agent client", "mcp client", "codex", "claude", "gemini", "hermes", "context pack", "next action", "validate patch", "patch session", "transactional editing", "validation plan", "validation run", "build events", "test events", "validation history", "flake history", "failure history", "handoff", "project memory", "capability match", "tool sequence", "failure fusion", "impact analysis", "project profile", "patch guard", "done check", "readiness" } },
@@ -31,7 +31,7 @@ pub const group_specs = [_]GroupSpec{
     .{ .group = .runtime_ux, .keywords = &.{ "job", "task", "run stream", "events", "cancellation", "resource query", "subscription", "completion", "roots", "workspace map", "prompt pack", "client guide" } },
     .{ .group = .release_intelligence, .keywords = &.{ "release", "semver", "release notes", "evidence pack", "release readiness", "changelog", "ci evidence", "docs evidence" } },
     .{ .group = .api_lifecycle, .keywords = &.{ "api lifecycle", "api baseline", "api check", "api docs diff", "breaking change", "public api review" } },
-    .{ .group = .dependency_security, .keywords = &.{ "dependency update", "dependency fetch", "lock audit", "sbom", "cyclonedx", "security scan", "osv", "zat", "license", "dependency submission", "provenance", "build.zig.zon mutation", "zig fetch hash", "dependency add", "dependency remove", "dependency upgrade", "dependency migration", "package search", "zigistry", "direct url", "registry provider" } },
+    .{ .group = .dependency_security, .keywords = &.{ "dependency update", "dependency fetch", "lock audit", "sbom", "cyclonedx", "security scan", "osv", "zat", "license", "dependency submission", "provenance", "build.zig.zon mutation", "zig fetch hash", "dependency add", "dependency remove", "dependency upgrade", "dependency migration", "direct url" } },
     .{ .group = .performance_workflows, .keywords = &.{ "coverage", "coverage baseline", "coverage budget", "benchmark", "bench baseline", "performance budget", "profile regression", "samply", "tracy", "profile artifact", "performance evidence" } },
     .{ .group = .runtime_diagnostics, .keywords = &.{ "debug", "lldb", "core dump", "sanitizer", "panic trace", "crash repro", "heaptrack", "valgrind", "callgrind", "fuzz", "afl", "libfuzzer", "binary size", "objdump", "dwarf", "symbolize", "qemu", "cross target", "embedded", "microzig", "board", "flash" } },
     .{ .group = .public_rollout, .keywords = &.{ "adoption", "client config", "mcp config", "codex", "claude", "gemini", "smoke plan", "conformance report", "public claims", "evidence basis", "rollout" } },

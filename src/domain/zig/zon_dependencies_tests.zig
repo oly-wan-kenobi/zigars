@@ -4,6 +4,16 @@ const std = @import("std");
 
 const zon = @import("zon_dependencies.zig");
 
+/// Comptime string repetition (the `**` operator was removed in Zig 0.17).
+fn repeated(comptime pattern: []const u8, comptime count: usize) *const [pattern.len * count]u8 {
+    return comptime blk: {
+        var out: [pattern.len * count]u8 = undefined;
+        for (0..count) |index| @memcpy(out[index * pattern.len ..][0..pattern.len], pattern);
+        const final = out;
+        break :blk &final;
+    };
+}
+
 const manifest =
     \\.{
     \\    .name = .fixture,
@@ -213,4 +223,99 @@ test "zon dependency parse frees partial toOwnedSlice results on allocation fail
             try std.testing.expectEqual(error.OutOfMemory, err);
         }
     }
+}
+
+test "checkFetchUrl accepts only the schemes zigars forwards to zig fetch" {
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, null), zon.checkFetchUrl("https://example.invalid/pkg.tar.gz"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, null), zon.checkFetchUrl("http://127.0.0.1:18950/pkg.tar.gz"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, null), zon.checkFetchUrl("git+https://example.invalid/repo#v1"));
+    // Zig compares schemes case-insensitively; so does the policy.
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, null), zon.checkFetchUrl("HTTPS://example.invalid/pkg.tar.gz"));
+
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .empty), zon.checkFetchUrl(""));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .flag_like), zon.checkFetchUrl("--global-cache-dir=/tmp/escape"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .flag_like), zon.checkFetchUrl("-h"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .control_character), zon.checkFetchUrl("https://example.invalid/a b"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .control_character), zon.checkFetchUrl("https://example.invalid/a\nb"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .missing_scheme), zon.checkFetchUrl("vendor/pkg"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .missing_scheme), zon.checkFetchUrl("/etc/passwd"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .missing_scheme), zon.checkFetchUrl("://example.invalid"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .unsupported_scheme), zon.checkFetchUrl("git+http://example.invalid/repo"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .unsupported_scheme), zon.checkFetchUrl("ftp://example.invalid/pkg.tar.gz"));
+    try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .unsupported_scheme), zon.checkFetchUrl("ssh://git@example.invalid/repo"));
+}
+
+test "checkFetchUrl refuses file URLs because zig fetch reads any host path" {
+    // zig fetch ignores the URL host and opens the path anywhere on the host,
+    // then extracts it into the workspace, so no file:// form is accepted.
+    const refused = [_][]const u8{
+        "file:///etc/passwd",
+        "file:///etc/ssl/certs/ca.tar.gz",
+        "file:///tmp/outside/secret.tar.gz",
+        "file://localhost/etc/passwd",
+        "file://evil.invalid/etc/passwd",
+        "FILE:///etc/passwd",
+        "File:///workspace/vendor/pkg.tar.gz",
+        "file:///%65tc/passwd",
+        "file:relative.tar.gz://x",
+        "file:/etc/passwd",
+    };
+    for (refused) |url| {
+        try std.testing.expectEqual(@as(?zon.FetchUrlRejection, .local_file), zon.checkFetchUrl(url));
+    }
+    try std.testing.expect(std.mem.indexOf(u8, zon.FetchUrlRejection.local_file.message(), ".path dependency") != null);
+    for (zon.fetch_url_schemes) |scheme| try std.testing.expect(!std.ascii.eqlIgnoreCase(scheme, "file"));
+}
+
+test "fetchedHashFromOutput reads the bare hash zig fetch prints" {
+    // Zig 0.16 and 0.17 print only the hash, newline-terminated, on stdout.
+    try std.testing.expectEqualStrings(
+        "foo-1.0.0-AmyDTowAAABb720_VYJS_nSk2fHn88pC2O6US1roYeFT",
+        zon.fetchedHashFromOutput("foo-1.0.0-AmyDTowAAABb720_VYJS_nSk2fHn88pC2O6US1roYeFT\n", "").?,
+    );
+    // A package without a name and version gets the `N-V-__8` prefix.
+    try std.testing.expectEqualStrings(
+        "N-V-__8AAAoAAAB9IeI0oeqOWQQvRjk6TfeZQLQK300SPBxY",
+        zon.fetchedHashFromOutput("N-V-__8AAAoAAAB9IeI0oeqOWQQvRjk6TfeZQLQK300SPBxY\n", "").?,
+    );
+    // Prerelease versions and base64url digests containing '-' still parse.
+    try std.testing.expectEqualStrings(
+        "my_pkg-0.2.0-dev.3+abc-Ab-cD_efGhIjKlMnOpQrStUvWxYz0123456789-_AbCd",
+        zon.fetchedHashFromOutput("\r\n  my_pkg-0.2.0-dev.3+abc-Ab-cD_efGhIjKlMnOpQrStUvWxYz0123456789-_AbCd  \r\n", "").?,
+    );
+    // Stderr warnings next to a bare stdout hash do not matter.
+    try std.testing.expectEqualStrings(
+        "foo-1.0.0-3yMLSbIAAAAso3IwgfvKxBYQHFG82QOH2MvIyE7bBSpK",
+        zon.fetchedHashFromOutput(
+            "foo-1.0.0-3yMLSbIAAAAso3IwgfvKxBYQHFG82QOH2MvIyE7bBSpK\n",
+            "warning(fetch): failed to delete temporary directory /tmp/x: DirNotEmpty\n",
+        ).?,
+    );
+    // Pre-0.14 multihash output.
+    const multihash = "1220" ++ comptime repeated("0123456789abcdef", 4);
+    try std.testing.expectEqualStrings(multihash, zon.fetchedHashFromOutput(multihash ++ "\n", "").?);
+}
+
+test "fetchedHashFromOutput keeps the labelled forms and rejects everything else" {
+    const hash = "remote-1.1.0-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+    try std.testing.expectEqualStrings(hash, zon.fetchedHashFromOutput("hash: " ++ hash ++ "\n", "").?);
+    try std.testing.expectEqualStrings(hash, zon.fetchedHashFromOutput("", "info: fetched\n.hash = \"" ++ hash ++ "\",\n").?);
+
+    try std.testing.expect(zon.fetchedHashFromOutput("", "") == null);
+    try std.testing.expect(zon.fetchedHashFromOutput("\n\n", "") == null);
+    // Error text, a bare word, or a bare hash only on stderr are not hashes.
+    try std.testing.expect(zon.fetchedHashFromOutput("", "error: unable to connect\n") == null);
+    try std.testing.expect(zon.fetchedHashFromOutput("ok\n", "") == null);
+    try std.testing.expect(zon.fetchedHashFromOutput("", hash ++ "\n") == null);
+    // Only the first non-empty stdout line may hold the bare form.
+    try std.testing.expect(zon.fetchedHashFromOutput("note: something\n" ++ hash ++ "\n", "") == null);
+    // Wrong digest length, missing name/version, or unsafe characters.
+    try std.testing.expect(zon.fetchedHashFromOutput("foo-1.0.0-short\n", "") == null);
+    try std.testing.expect(zon.fetchedHashFromOutput("-AmyDTowAAABb720_VYJS_nSk2fHn88pC2O6US1roYeFT\n", "") == null);
+    try std.testing.expect(zon.fetchedHashFromOutput("foo-AmyDTowAAABb720_VYJS_nSk2fHn88pC2O6US1roYeFT\n", "") == null);
+    try std.testing.expect(zon.fetchedHashFromOutput("foo-1.0.0-AmyDTowAAABb720_VYJS_nSk2fHn88pC2O6US1ro\"eFT\n", "") == null);
+    try std.testing.expect(zon.fetchedHashFromOutput("hash: \n", "") == null);
+    try std.testing.expect(zon.fetchedHashFromOutput("hash: a\"b\n", "") == null);
+    try std.testing.expect(!zon.isPackageHash("1220" ++ comptime repeated("zz", 32)));
+    try std.testing.expect(!zon.isPackageHash(comptime repeated("x", 300)));
 }

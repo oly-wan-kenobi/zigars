@@ -68,15 +68,15 @@ pub fn run(allocator: std.mem.Allocator, io: Io, port: u16, expected: JsonValue,
 
     try assertToolFields(allocator, io, port, 147, "zig_api_baseline_init", &.{ str("content", "pub fn alpha() void {}\n"), str("file", "src/lib.zig"), boolv("apply", false) }, expected, "phase6_api_baseline_init_paths", scenario_count);
     try assertToolFields(allocator, io, port, 148, "zig_api_check", &.{ str("content", "pub fn new() void {}\n"), str("file", "src/lib.zig"), str("baseline", api_baseline) }, expected, "phase6_api_check_paths", scenario_count);
-    try assertToolFields(allocator, io, port, 149, "zig_api_diff_baseline", &.{ str("content", "pub fn new() void {}\n"), str("file", "src/lib.zig"), str("baseline", api_baseline) }, expected, "phase6_api_diff_baseline_paths", scenario_count);
+    try assertToolFields(allocator, io, port, 149, "zig_api_check", &.{ str("mode", "baseline"), str("content", "pub fn new() void {}\n"), str("file", "src/lib.zig"), str("baseline", api_baseline) }, expected, "phase6_api_diff_baseline_paths", scenario_count);
     try assertToolFields(allocator, io, port, 150, "zig_api_docs_diff", &.{ str("content", "pub fn visible() void {}\n"), str("file", "src/lib.zig"), str("docs_content", "No public API docs here.") }, expected, "phase6_api_docs_diff_paths", scenario_count);
 
     try assertToolFields(allocator, io, port, 151, "zig_docs_index_build", &.{ str("scope", "docs"), intv("limit", 1) }, expected, "phase6_docs_index_build_paths", scenario_count);
     try assertToolFields(allocator, io, port, 152, "zig_docs_query", &.{ str("query", "zigars"), str("scope", "all"), intv("limit", 1) }, expected, "phase6_docs_query_paths", scenario_count);
-    try assertToolFields(allocator, io, port, 153, "zig_std_signature", &.{ str("name", "std.mem.eql"), intv("limit", 1) }, expected, "phase6_std_signature_paths", scenario_count);
-    try assertToolFields(allocator, io, port, 154, "zig_langref_item", &.{ str("query", "defer"), intv("limit", 1) }, expected, "phase6_langref_item_paths", scenario_count);
+    try assertToolFields(allocator, io, port, 153, "zig_std_item", &.{ str("mode", "signature"), str("name", "std.mem.eql"), intv("limit", 1) }, expected, "phase6_std_signature_paths", scenario_count);
+    try assertToolFields(allocator, io, port, 154, "zig_lang_ref_search", &.{ str("mode", "item"), str("query", "defer"), intv("limit", 1) }, expected, "phase6_langref_item_paths", scenario_count);
     try assertToolFields(allocator, io, port, 155, "zig_autodoc_ingest", &.{ str("content", autodoc_json), intv("limit", 5) }, expected, "phase6_autodoc_ingest_paths", scenario_count);
-    try assertToolFields(allocator, io, port, 156, "zig_project_docs_query", &.{ str("query", "FixtureSymbol"), str("scope", "docs"), str("autodoc", "FixtureSymbol docs"), intv("limit", 5) }, expected, "phase6_project_docs_query_paths", scenario_count);
+    try assertToolFields(allocator, io, port, 156, "zig_docs_query", &.{ str("query", "FixtureSymbol"), str("scope", "docs"), str("autodoc", "FixtureSymbol docs"), intv("limit", 5) }, expected, "phase6_project_docs_query_paths", scenario_count);
     try assertToolFields(allocator, io, port, 157, "zig_doc_example_check", &.{str("content", docs_example)}, expected, "phase6_doc_example_check_paths", scenario_count);
     try assertToolFields(allocator, io, port, 158, "zig_snippet_check", &.{str("content", "pub fn bad() void { const x = ; _ = x; }")}, expected, "phase6_snippet_check_paths", scenario_count);
     try assertToolFields(allocator, io, port, 159, "zig_readme_command_check", &.{str("content", readme_commands)}, expected, "phase6_readme_command_check_paths", scenario_count);
@@ -95,8 +95,6 @@ pub fn run(allocator: std.mem.Allocator, io: Io, port: u16, expected: JsonValue,
     try assertToolFields(allocator, io, port, 171, "zig_deps_add", &.{ str("manifest", dependency_manifest), str("dependency", "new_dep"), str("url", "https://example.com/new-dep.tar.gz"), str("hash", "1220newhash"), boolv("apply", false) }, expected, "phase6_deps_add_paths", scenario_count);
     try assertToolFields(allocator, io, port, 172, "zig_deps_remove", &.{ str("manifest", dependency_manifest), str("dependency", "local_dep"), boolv("apply", false) }, expected, "phase6_deps_remove_paths", scenario_count);
     try assertToolFields(allocator, io, port, 173, "zig_deps_upgrade", &.{ str("manifest", dependency_manifest), str("dependency", "dep_a"), str("url", "https://example.com/dep-a-v2.tar.gz"), str("hash", "1220hashv2"), boolv("apply", false) }, expected, "phase6_deps_upgrade_paths", scenario_count);
-    try assertToolFields(allocator, io, port, 174, "zig_pkg_search", &.{ str("provider", "direct"), str("url", "https://example.com/dep-a.tar.gz") }, expected, "phase6_pkg_search_paths", scenario_count);
-    try assertToolFields(allocator, io, port, 175, "zig_pkg_info", &.{ str("provider", "zigistry"), str("query", "dep_a"), boolv("offline", true) }, expected, "phase6_pkg_info_paths", scenario_count);
     try assertToolFields(allocator, io, port, 176, "zig_dependency_migrate", &.{ str("manifest", dependency_manifest), str("dependency", "dep_a"), str("target_url", "https://example.com/dep-a-v2.tar.gz"), boolv("apply", false) }, expected, "phase6_dependency_migrate_paths", scenario_count);
 }
 

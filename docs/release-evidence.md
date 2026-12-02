@@ -12,9 +12,8 @@ Scope:
 
 - Reconcile public docs, package README text, and skill guidance with the
   shipped Phase 1-6 surface.
-- Keep `zigars_setup_guidance`, `zigars_profile_guidance`, and
-  `zigars_backend_guidance` as the primary setup names while preserving
-  `_elicit` aliases for older clients.
+- Keep `zigars_setup_guidance` (with `topic: "setup"`, `"profile"`, or
+  `"backend"`) as the primary setup guidance name.
 - Document shipped protocol fallbacks: declared `outputSchema`, artifact
   `resource_link` blocks, `zigars_patch_session_apply` protocol elicitation, and
   `zigars_failure_fusion summarize=true` protocol sampling.

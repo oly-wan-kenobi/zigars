@@ -17,7 +17,13 @@ zigars cli doctor --workspace /absolute/path/to/zig/project --probe-backends=fal
 ```
 
 `--workspace` uses the same workspace canonicalization and cache-root policy as
-the MCP server. If it is omitted, the current directory is used.
+the MCP server. If it is omitted, the current directory is used. Unlike server
+mode, the read-only CLI reports do not refuse a home-directory or
+filesystem-root workspace.
+
+Probe commands get the same allowlisted child environment as in server mode.
+`--inherit-env` passes the full environment instead (see
+[security-model.md](security-model.md)).
 
 Successful command output is minified JSON on stdout. Diagnostics, help, and
 errors go to stderr. The JSON object is the same shape as the corresponding MCP
@@ -28,6 +34,26 @@ without running optional backend probes. `--probe-backends=true` runs the same
 bounded backend probes used by `zigars_doctor`. Doctor findings can report
 `ok=false` inside JSON while the process still exits successfully when the
 command itself ran.
+
+## Server Mode Tool Profile
+
+`--profile` applies to server mode only; the CLI commands above ignore it.
+In server mode it fixes which MCP tools are registered for the life of the
+process:
+
+```sh
+zigars --workspace /absolute/path/to/zig/project                     # core (default): 75 tools
+zigars --workspace /absolute/path/to/zig/project --profile standard  # 142 tools
+zigars --workspace /absolute/path/to/zig/project --profile full      # 262 tools
+```
+
+`core` registers discovery, build/test/check, formatting and edits, ZLS, docs,
+and agent workflow tools; `standard` adds static analysis, lint, public API,
+CI-report, and trust tools; `full` registers every tool. Every profile
+registers `zigars_tool_search` (searches all tools) and `zigars_tool_call`
+(runs read-only tools the profile does not register). An unknown value exits
+with `--profile accepts core (the default), standard, or full`. See
+[Tool Profiles](../README.md#tool-profiles).
 
 ## Exit Codes
 

@@ -7,6 +7,7 @@ const handler_refs = @import("handler_refs.zig");
 const manifest = @import("../../manifest/mod.zig");
 const mcp_errors = @import("errors.zig");
 const mcp_result = @import("result.zig");
+const meta_tools = @import("meta_tools.zig");
 const patch_sessions = @import("../../app/usecases/editing/patch_sessions.zig");
 const registry = @import("registry.zig");
 
@@ -80,7 +81,30 @@ fn handler(
         .trust => adapterHandler(mcp_tools.environment, tool_name, ref.name, RuntimePtr, RuntimePorts, RuntimePortOptions, .{ .record_command_observability = true }),
         .validation_workflows => adapterHandler(mcp_tools.project_intelligence, tool_name, ref.name, RuntimePtr, RuntimePorts, RuntimePortOptions, .{ .workspace_read_resolution = .input }),
         .zwanzig => adapterHandler(mcp_tools.static_analysis, tool_name, ref.name, RuntimePtr, RuntimePorts, RuntimePortOptions, .{ .workspace_read_resolution = .input }),
+        .meta => metaHandler(ref.name, RuntimePtr, RuntimePorts, RuntimePortOptions),
     };
+}
+
+/// Returns a meta-tool handler (src/adapters/mcp/meta_tools.zig). The
+/// `zigars_tool_call` dispatch table resolves each tool it may run through
+/// `handlerFor` with the same runtime types registration uses, so a
+/// meta-dispatched call reuses the registered tool's handler instance: the
+/// same context projection, timeout options, and error envelopes, with no
+/// second instantiation of any handler.
+fn metaHandler(
+    comptime name: []const u8,
+    comptime RuntimePtr: type,
+    comptime RuntimePorts: type,
+    comptime RuntimePortOptions: type,
+) registry.ToolHandler(RuntimePtr) {
+    if (comptime std.mem.eql(u8, name, "zigarsToolSearch")) return meta_tools.searchHandler(RuntimePtr);
+    if (comptime std.mem.eql(u8, name, "zigarsToolCall")) return meta_tools.callHandler(RuntimePtr, struct {
+        /// Resolves the registered handler for a tool the meta-call may run.
+        pub fn resolve(comptime id: manifest.ToolId) registry.ToolHandler(RuntimePtr) {
+            return handlerFor(id, RuntimePtr, RuntimePorts, RuntimePortOptions);
+        }
+    });
+    @compileError("unknown meta-tool handler " ++ name);
 }
 
 /// Adapts two- or three-parameter tool helpers to the MCP callback signature.
@@ -99,7 +123,7 @@ fn adapterHandler(
 ) registry.ToolHandler(RuntimePtr) {
     const adapter_fn = @field(module, name);
     const info = @typeInfo(@TypeOf(adapter_fn)).@"fn";
-    if (info.params.len == 2) {
+    if (info.param_types.len == 2) {
         return struct {
             /// Bridges the typed helper into the callback signature expected by the MCP adapter.
             fn call(_: RuntimePtr, allocator: std.mem.Allocator, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
@@ -109,11 +133,12 @@ fn adapterHandler(
     }
 
     // Three-parameter adapters receive a typed app context synthesized from runtime ports.
-    const ContextType = info.params[1].type.?;
+    const ContextType = info.param_types[1].?;
+    const runtime_options = comptime withToolTimeout(RuntimePortOptions, options, tool_name);
     return struct {
         /// Bridges the typed helper into the callback signature expected by the MCP adapter.
         fn call(app: RuntimePtr, allocator: std.mem.Allocator, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-            var runtime_ports = RuntimePorts.init(app, options);
+            var runtime_ports = RuntimePorts.init(app, runtime_options);
             runtime_ports.refreshDerivedPorts();
             const context = buildContext(ContextType, &runtime_ports) catch |err| {
                 return contextError(ContextType, allocator, tool_name, err);
@@ -121,6 +146,36 @@ fn adapterHandler(
             return adapter_fn(allocator, context, args);
         }
     }.call;
+}
+
+/// Adds the tool's manifest default timeout (long-running tools) to the
+/// per-module runtime port options, so its context and command runner default
+/// to that timeout instead of the server `--timeout-ms`.
+/// Options types without that field (test fixtures) and names that are not
+/// manifest tools are passed through unchanged.
+fn withToolTimeout(comptime RuntimePortOptions: type, comptime options: RuntimePortOptions, comptime tool_name: []const u8) RuntimePortOptions {
+    // Registration instantiates every handler in one comptime evaluation, so
+    // the manifest lookups below need more than the default branch quota.
+    @setEvalBranchQuota(1_000_000);
+    if (!@hasField(RuntimePortOptions, "tool_default_timeout_ms")) return options;
+    if (!@hasField(manifest.ToolId, tool_name)) return options;
+    var result = options;
+    result.tool_default_timeout_ms = manifest.defaultTimeoutMsFor(@field(manifest.ToolId, tool_name));
+    return result;
+}
+
+test "tool timeout options follow the manifest timeout class" {
+    const Options = struct { tool_default_timeout_ms: ?i64 = null, other: bool = false };
+    const build = comptime withToolTimeout(Options, .{ .other = true }, "zig_build");
+    try std.testing.expectEqual(@as(?i64, 300_000), build.tool_default_timeout_ms);
+    try std.testing.expect(build.other);
+    const check = comptime withToolTimeout(Options, .{}, "zig_check");
+    try std.testing.expect(check.tool_default_timeout_ms == null);
+    const fixture = comptime withToolTimeout(Options, .{}, "not_a_manifest_tool");
+    try std.testing.expect(fixture.tool_default_timeout_ms == null);
+    const Bare = struct { other: bool = false };
+    const bare = comptime withToolTimeout(Bare, .{ .other = true }, "zig_build");
+    try std.testing.expect(bare.other);
 }
 
 /// Projects runtime ports into the context type required by a tool handler.
@@ -229,12 +284,12 @@ fn coreOptions(comptime RuntimePortOptions: type, comptime name: []const u8) Run
 }
 
 /// Enables runtime UX state ports for handlers that read jobs, events, or roots.
-/// Only the two handlers that actually launch background work (job start and run
-/// stream) record command observability; the rest just read process-local state.
+/// Only the job start handler actually launches work and records command
+/// observability; the rest just read process-local state.
 fn runtimeUxOptions(comptime RuntimePortOptions: type, comptime name: []const u8) RuntimePortOptions {
     return .{
         .workspace_read_resolution = .input,
-        .record_command_observability = std.mem.eql(u8, name, "zigarsJobStart") or std.mem.eql(u8, name, "zigarsRunStream"),
+        .record_command_observability = std.mem.eql(u8, name, "zigarsJobStart"),
     };
 }
 
@@ -324,14 +379,10 @@ const migrated_phase6 = struct {
     pub const zigReleaseEvidencePack = mcp_tools.release.zigReleaseEvidencePack;
     pub const zigApiBaselineInit = mcp_tools.release.zigApiBaselineInit;
     pub const zigApiCheck = mcp_tools.release.zigApiCheck;
-    pub const zigApiDiffBaseline = mcp_tools.release.zigApiDiffBaseline;
     pub const zigApiDocsDiff = mcp_tools.release.zigApiDocsDiff;
     pub const zigDocsIndexBuild = mcp_tools.release.zigDocsIndexBuild;
     pub const zigDocsQuery = mcp_tools.release.zigDocsQuery;
-    pub const zigStdSignature = mcp_tools.release.zigStdSignature;
-    pub const zigLangrefItem = mcp_tools.release.zigLangrefItem;
     pub const zigAutodocIngest = mcp_tools.release.zigAutodocIngest;
-    pub const zigProjectDocsQuery = mcp_tools.release.zigProjectDocsQuery;
     pub const zigDocExampleCheck = mcp_tools.release.zigDocExampleCheck;
     pub const zigSnippetCheck = mcp_tools.release.zigSnippetCheck;
     pub const zigReadmeCommandCheck = mcp_tools.release.zigReadmeCommandCheck;
@@ -350,30 +401,23 @@ const migrated_phase6 = struct {
     pub const zigDepsAdd = mcp_tools.dependencies.zigDepsAdd;
     pub const zigDepsRemove = mcp_tools.dependencies.zigDepsRemove;
     pub const zigDepsUpgrade = mcp_tools.dependencies.zigDepsUpgrade;
-    pub const zigPkgSearch = mcp_tools.dependencies.zigPkgSearch;
-    pub const zigPkgInfo = mcp_tools.dependencies.zigPkgInfo;
-    pub const zigPkgVersions = mcp_tools.dependencies.zigPkgVersions;
-    pub const zigPkgReadme = mcp_tools.dependencies.zigPkgReadme;
     pub const zigDependencyMigrate = mcp_tools.dependencies.zigDependencyMigrate;
 };
 
 /// Manifest lookup table for migrated static-analysis handlers.
 const migrated_static_analysis = struct {
-    pub const zigImportGraph = mcp_tools.static_analysis.zigImportGraph;
+    pub const zigImports = mcp_tools.static_analysis.zigImports;
     pub const zigImportCycles = mcp_tools.static_analysis.zigImportCycles;
     pub const zigBuildGraph = mcp_tools.static_analysis.zigBuildGraph;
     pub const zigBuildTargets = mcp_tools.static_analysis.zigBuildTargets;
     pub const zigBuildOptions = mcp_tools.static_analysis.zigBuildOptions;
     pub const zigFileOwner = mcp_tools.static_analysis.zigFileOwner;
-    pub const zigImportResolve = mcp_tools.static_analysis.zigImportResolve;
     pub const zigTestDiscover = mcp_tools.static_analysis.zigTestDiscover;
     pub const zigTestNameResolve = mcp_tools.static_analysis.zigTestNameResolve;
     pub const zigTestFixtureInventory = mcp_tools.static_analysis.zigTestFixtureInventory;
     pub const zigSafetySiteCatalog = mcp_tools.static_analysis.zigSafetySiteCatalog;
-    pub const zigTestForSymbol = mcp_tools.static_analysis.zigTestForSymbol;
     pub const zigModuleSurface = mcp_tools.static_analysis.zigModuleSurface;
     pub const zigSymbolDossier = mcp_tools.static_analysis.zigSymbolDossier;
-    pub const zigChangeRiskAudit = mcp_tools.static_analysis.zigChangeRiskAudit;
     pub const zigInsertionSites = mcp_tools.static_analysis.zigInsertionSites;
     pub const zigIoMigrationScan = mcp_tools.static_analysis.zigIoMigrationScan;
     pub const zigLeakTriage = mcp_tools.static_analysis.zigLeakTriage;
@@ -385,22 +429,13 @@ const migrated_static_analysis = struct {
     pub const zigDependencyInspect = mcp_tools.static_analysis.zigDependencyInspect;
     pub const zigTargetMatrixPlan = mcp_tools.static_analysis.zigTargetMatrixPlan;
     pub const zigTestFailureTriage = mcp_tools.static_analysis.zigTestFailureTriage;
-    pub const zigWorkspaceSymbolCache = mcp_tools.static_analysis.zigWorkspaceSymbolCache;
     pub const zigPackageCacheDoctor = mcp_tools.static_analysis.zigPackageCacheDoctor;
-    pub const zigTestMap = mcp_tools.static_analysis.zigTestMap;
-    pub const zigTestSelect = mcp_tools.static_analysis.zigTestSelect;
-    pub const zigPublicApiDiff = mcp_tools.static_analysis.zigPublicApiDiff;
     pub const zigDeclSummary = mcp_tools.static_source_summary.zigDeclSummary;
-    pub const zigAstImports = mcp_tools.static_source_summary.zigAstImports;
-    pub const zigAstDeclSummary = mcp_tools.static_source_summary.zigAstDeclSummary;
     pub const zigAllocations = mcp_tools.static_source_summary.zigAllocations;
     pub const zigErrorSets = mcp_tools.static_source_summary.zigErrorSets;
-    pub const zigPublicApi = mcp_tools.static_source_summary.zigPublicApi;
     pub const zigDeadDeclCandidates = mcp_tools.static_source_summary.zigDeadDeclCandidates;
-    pub const zigAstTests = mcp_tools.static_source_summary.zigAstTests;
     pub const zigSemanticIndexBuild = mcp_tools.static_analysis.zigSemanticIndexBuild;
     pub const zigSemanticIndexStatus = mcp_tools.static_analysis.zigSemanticIndexStatus;
-    pub const zigSemanticIndexRefresh = mcp_tools.static_analysis.zigSemanticIndexRefresh;
     pub const zigSemanticQuery = mcp_tools.static_analysis.zigSemanticQuery;
     pub const zigSemanticRefs = mcp_tools.static_analysis.zigSemanticRefs;
     pub const zigSemanticDecl = mcp_tools.static_analysis.zigSemanticDecl;
@@ -409,7 +444,6 @@ const migrated_static_analysis = struct {
     pub const zigCodeIndexExport = mcp_tools.static_analysis.zigCodeIndexExport;
     pub const zigScipExport = mcp_tools.static_analysis.zigScipExport;
     pub const zigZlint = mcp_tools.static_analysis.zigZlint;
-    pub const zigZlintSarif = mcp_tools.static_analysis.zigZlintSarif;
     pub const zigZlintRules = mcp_tools.static_analysis.zigZlintRules;
     pub const zigZlintFix = mcp_tools.static_analysis.zigZlintFix;
     pub const zigLintCompare = mcp_tools.static_analysis.zigLintCompare;

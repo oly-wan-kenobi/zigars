@@ -5,6 +5,7 @@
 //! and output-schema presence assertions over the shared `StdioClient` transport.
 
 const std = @import("std");
+const smoke = @import("../smoke_support.zig");
 
 /// Exercises runtime UX, MCP protocol ergonomics, and job/task tool paths.
 /// Requires a live server with the fixture workspace already configured.
@@ -16,16 +17,23 @@ pub fn run(client: anytype) !void {
     const resource_templates = try client.request("resources/templates/list", null);
     defer client.allocator.free(resource_templates);
     if (std.mem.indexOf(u8, resource_templates, "zigars://artifacts/{sha}") == null) return error.AssertionFailed;
+    if (std.mem.indexOf(u8, resource_templates, "zigars://file/{+path}/symbols") == null) return error.AssertionFailed;
 
     const dynamic_resource = try client.request("resources/read", "{\"uri\":\"zigars://file/src/tests.zig/symbols\"}");
     defer client.allocator.free(dynamic_resource);
     if (std.mem.indexOf(u8, dynamic_resource, "zigars_dynamic_file_resource") == null) return error.AssertionFailed;
+    // The RFC 6570 {path} percent-encoded spelling reads the same file.
+    const encoded_resource = try client.request("resources/read", "{\"uri\":\"zigars://file/src%2Ftests.zig/symbols\"}");
+    defer client.allocator.free(encoded_resource);
+    if (std.mem.indexOf(u8, encoded_resource, "zigars_dynamic_file_resource") == null) return error.AssertionFailed;
+    // zigars://jobs is subscribable (runtime state); files and documents are not.
     const subscribed = try client.request("resources/subscribe", "{\"uri\":\"zigars://jobs\"}");
     defer client.allocator.free(subscribed);
     if (std.mem.indexOf(u8, subscribed, "{}") == null) return error.AssertionFailed;
-    const unsubscribed = try client.request("resources/unsubscribe", "{\"uri\":\"zigars://jobs\"}");
-    defer client.allocator.free(unsubscribed);
-    if (std.mem.indexOf(u8, unsubscribed, "{}") == null) return error.AssertionFailed;
+    if (client.request("resources/subscribe", "{\"uri\":\"zigars://workspace\"}")) |unexpected| {
+        client.allocator.free(unexpected);
+        return error.AssertionFailed;
+    } else |err| if (err != error.McpError) return err;
 
     const prompts = try client.request("prompts/list", null);
     defer client.allocator.free(prompts);
@@ -59,19 +67,27 @@ pub fn run(client: anytype) !void {
     defer client.allocator.free(prompt_pack);
     try client.expectPathString(prompt_pack, "kind", "zigars_prompt_pack");
     try client.expectPathJson(prompt_pack, "workflow_count", .{ .integer = 1 });
-    const agent_guide_v2 = try client.callTool("zigars_agent_guide_v2", "{\"client\":\"codex\",\"task\":\"test\"}");
+    const agent_guide_v2 = try client.callTool("zigars_agent_guide", "{\"topic\":\"runtime\",\"client\":\"codex\",\"task\":\"test\"}");
     defer client.allocator.free(agent_guide_v2);
-    try client.expectPathString(agent_guide_v2, "kind", "zigars_agent_guide_v2");
-    const client_guide = try client.callTool("zigars_client_guide", "{\"client\":\"codex\"}");
+    try client.expectPathString(agent_guide_v2, "kind", "zigars_agent_guide");
+    try client.expectPathString(agent_guide_v2, "topic", "runtime");
+    const client_guide = try client.callTool("zigars_agent_guide", "{\"topic\":\"mcp\",\"client\":\"codex\"}");
     defer client.allocator.free(client_guide);
-    try client.expectPathString(client_guide, "kind", "zigars_client_guide");
+    try client.expectPathString(client_guide, "kind", "zigars_agent_guide");
+    try client.expectPathString(client_guide, "topic", "mcp");
 
-    const run_stream = try client.callTool("zigars_run_stream", "{\"command\":\"check\",\"file\":\"src/tests.zig\",\"timeout_ms\":10000}");
+    const run_stream = try client.callTool("zigars_job_start", "{\"command\":\"check\",\"file\":\"src/tests.zig\",\"timeout_ms\":10000,\"include_events\":true}");
     defer client.allocator.free(run_stream);
-    try client.expectPathString(run_stream, "kind", "zigars_run_stream");
+    try client.expectPathString(run_stream, "kind", "zigars_job_start");
     try client.expectPathString(run_stream, "status", "completed");
+    try client.expectPathJson(run_stream, "include_events", .{ .bool = true });
     const job_result = try client.callTool("zigars_job_result", "{\"job_id\":\"job-1\",\"limit\":5}");
     defer client.allocator.free(job_result);
+    // The run_stream job changed zigars://jobs, so the subscription fired.
+    if (client.resource_updates == 0) return error.AssertionFailed;
+    const unsubscribed = try client.request("resources/unsubscribe", "{\"uri\":\"zigars://jobs\"}");
+    defer client.allocator.free(unsubscribed);
+    if (std.mem.indexOf(u8, unsubscribed, "{}") == null) return error.AssertionFailed;
     try client.expectPathString(job_result, "kind", "zigars_job_result");
     const tasks = try client.request("tasks/list", "{\"limit\":5}");
     defer client.allocator.free(tasks);
@@ -79,6 +95,12 @@ pub fn run(client: anytype) !void {
     const task = try client.request("tasks/get", "{\"taskId\":\"job-1\"}");
     defer client.allocator.free(task);
     if (std.mem.indexOf(u8, task, "\"taskId\":\"job-1\"") == null) return error.AssertionFailed;
+    {
+        const parsed = try std.json.parseFromSlice(std.json.Value, client.allocator, task, .{});
+        defer parsed.deinit();
+        try smoke.expectRfc3339Utc(client.io, parsed.value.object.get("createdAt").?.string, "stdio tasks/get createdAt");
+        try smoke.expectRfc3339Utc(client.io, parsed.value.object.get("lastUpdatedAt").?.string, "stdio tasks/get lastUpdatedAt");
+    }
     const task_result = try client.request("tasks/result", "{\"taskId\":\"job-1\"}");
     defer client.allocator.free(task_result);
     if (std.mem.indexOf(u8, task_result, "\"job_id\":\"job-1\"") == null) return error.AssertionFailed;

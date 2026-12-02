@@ -174,8 +174,23 @@ fn scanDocsWithAllocator(allocator: std.mem.Allocator) !void {
     try std.testing.expectEqual(@as(usize, 2), paths.paths.len);
 }
 
+/// True when the test process runs with an effective uid of 0. Root bypasses
+/// POSIX directory permission bits, so a chmod 0 directory stays readable and
+/// cannot be used to provoke a walker error.
+fn runningAsRoot() bool {
+    const builtin = @import("builtin");
+    return switch (builtin.os.tag) {
+        .windows => false,
+        .linux => std.os.linux.geteuid() == 0,
+        else => if (builtin.link_libc) std.c.geteuid() == 0 else false,
+    };
+}
+
 test "docs scanner reports walker errors and stops scanning" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    // chmod 0 does not block directory reads for root (common in CI
+    // containers), so the walker never errors there.
+    if (runningAsRoot()) return error.SkipZigTest;
 
     const allocator = std.testing.allocator;
     const io = std.testing.io;
@@ -184,7 +199,7 @@ test "docs scanner reports walker errors and stops scanning" {
 
     try tmp.dir.createDirPath(io, "root/blocked");
     try tmp.dir.writeFile(io, .{ .sub_path = "root/blocked/hidden.zig", .data = "hidden" });
-    try tmp.dir.setFilePermissions(io, "root/blocked", @enumFromInt(0), .{});
+    try tmp.dir.setFilePermissions(io, "root/blocked", @fromBackingInt(0), .{});
     defer tmp.dir.setFilePermissions(io, "root/blocked", .default_dir, .{}) catch {};
 
     const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..], "root" });

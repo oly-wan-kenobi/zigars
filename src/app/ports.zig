@@ -2,6 +2,7 @@
 //! adapters. Owned buffers are explicitly tracked with `owns_*` flags.
 const std = @import("std");
 const cancellation = @import("cancellation");
+const trace_context = @import("../domain/trace_context.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -33,6 +34,11 @@ pub const PortError = error{
     Cancelled,
     PathOutsideWorkspace,
     EmptyPath,
+    /// An artifact write targeted protected source (see WorkspaceWriteIntent).
+    ProtectedSourcePath,
+    /// On Windows, a workspace path named an alternate data stream (`:`) or a
+    /// reserved device name such as `NUL` or `COM1`.
+    UnsafeWindowsPath,
     DocumentTooLarge,
     OpenDocumentLimitExceeded,
     RetainedContentLimitExceeded,
@@ -41,11 +47,13 @@ pub const PortError = error{
     OutOfMemory,
 };
 
-/// Protocol helper feature requested by an app use case through the MCP adapter.
+/// Protocol helper feature requested by an app use case through the MCP
+/// adapter. Elicitation is the only one: sampling and roots are deprecated in
+/// MCP 2026-07-28 and zigars never asks a client for them (it takes the
+/// workspace from `--workspace` and tool arguments and summarizes evidence
+/// deterministically).
 pub const ProtocolFeature = enum {
     elicitation,
-    sampling,
-    roots,
 };
 
 /// Normalized response status for server-to-client protocol helper requests.
@@ -57,6 +65,11 @@ pub const ProtocolResponseStatus = enum {
     timeout,
     unsupported,
     error_response,
+    /// MCP 2026-07-28 (multi round-trip requests): the request is answered
+    /// with an `input_required` result that carries this helper request, and
+    /// the client retries it with the answer. The caller must return without
+    /// side effects; the server replaces the tool result.
+    input_required,
 };
 
 /// Protocol helper request sent from a use case to the active MCP client.
@@ -65,6 +78,17 @@ pub const ProtocolRequest = struct {
     method: []const u8,
     params: std.json.Value,
     timeout_ms: ?u64 = null,
+    /// Key of this request in an MCP 2026-07-28 `inputRequests` map. Empty:
+    /// the request is not offered to 2026-07-28 clients (`unsupported`).
+    input_key: []const u8 = "",
+    /// Salient arguments of the operation awaiting the answer. A 2026-07-28
+    /// answer counts only on a retry whose binding is byte-identical, so a
+    /// confirmation cannot be replayed onto different arguments.
+    binding: []const u8 = "",
+    /// For a 2026-07-28 elicitation: the boolean `content` field that must be
+    /// true for an `accept` to count as accepted (`false` is declined, a
+    /// missing or non-boolean field malformed).
+    confirm_field: ?[]const u8 = null,
 };
 
 /// Protocol helper response with allocator-owned result when owns_result is true.
@@ -118,15 +142,52 @@ pub const max_observability_startup_phases = 24;
 /// Maximum cancellation event rows returned by a bounded observability snapshot.
 pub const max_observability_cancellation_events = 32;
 
-/// Environment policy for a spawned child process.
-/// `inherit` keeps the parent process environment unchanged (the default for
-/// trusted internal commands). `allowlist` starts from an empty environment and
-/// copies only the named variables from the parent, dropping everything else so
-/// that secrets in the server's environment never reach the child. Names absent
-/// from the parent are simply skipped.
-pub const EnvPolicy = union(enum) {
-    inherit,
-    allowlist: []const []const u8,
+/// Environment policy for a spawned child process. Every command starts from
+/// the shared allowlist in src/domain/process_env.zig (PATH, HOME, locale,
+/// temp/cache dirs, ZIG_*, ...) instead of the server's full environment, so
+/// secrets in the server environment are not passed on.
+pub const EnvPolicy = enum {
+    /// zigars-managed command (toolchain, backends, project build/test): the
+    /// allowlisted environment, or the full parent environment when the
+    /// operator started zigars with --inherit-env.
+    managed,
+    /// Agent-chosen command (zig_profile_run): always the allowlisted
+    /// environment, even under --inherit-env.
+    untrusted,
+};
+
+/// W3C trace context a spawned command joins: its environment gets these
+/// `TRACEPARENT` and `TRACESTATE` values in place of any inherited ones
+/// (`TRACESTATE` is removed when there is none). The MCP adapter sets one
+/// per tool call when the request carried a valid `_meta.traceparent`.
+/// Values are copied, so the struct outlives the request params.
+pub const TraceEnvironment = struct {
+    traceparent_buf: [trace_context.traceparent_len]u8,
+    tracestate_buf: [trace_context.max_propagated_tracestate]u8 = undefined,
+    tracestate_len: usize = 0,
+
+    /// Copies `traceparent` and, when it fits the propagation bound,
+    /// `tracestate`; a longer `tracestate` is not propagated.
+    pub fn init(traceparent_value: [trace_context.traceparent_len]u8, tracestate_value: ?[]const u8) TraceEnvironment {
+        var out: TraceEnvironment = .{ .traceparent_buf = traceparent_value };
+        if (tracestate_value) |value| {
+            if (value.len > 0 and value.len <= out.tracestate_buf.len) {
+                @memcpy(out.tracestate_buf[0..value.len], value);
+                out.tracestate_len = value.len;
+            }
+        }
+        return out;
+    }
+
+    /// The `TRACEPARENT` value.
+    pub fn traceparent(self: *const TraceEnvironment) []const u8 {
+        return &self.traceparent_buf;
+    }
+
+    /// The `TRACESTATE` value, or null when the command gets none.
+    pub fn tracestate(self: *const TraceEnvironment) ?[]const u8 {
+        return if (self.tracestate_len == 0) null else self.tracestate_buf[0..self.tracestate_len];
+    }
 };
 
 /// Command invocation requested by app use cases.
@@ -138,10 +199,9 @@ pub const CommandRequest = struct {
     max_stdout_bytes: ?usize = null,
     max_stderr_bytes: ?usize = null,
     provenance: []const u8 = "",
-    /// Child-process environment policy. Defaults to full inheritance so every
-    /// existing internal command caller is unchanged; only callers running an
-    /// untrusted user command opt into an allowlist scrub.
-    env: EnvPolicy = .inherit,
+    /// Child-process environment policy. Defaults to the managed-command
+    /// policy; callers running an agent-chosen command use `.untrusted`.
+    env: EnvPolicy = .managed,
 };
 
 /// Normalized process termination kind.
@@ -261,6 +321,21 @@ pub const WorkspaceReadResult = struct {
     }
 };
 
+/// What a workspace write is for; decides whether it may touch source.
+pub const WorkspaceWriteIntent = enum {
+    /// Generated output: caches, sessions, reports, baselines, generated
+    /// configs, rendered graphs. The adapter refuses a target that
+    /// `domain/artifact_paths.zig` classifies as protected source (Zig, ZON,
+    /// C-family sources outside the artifact roots, or anything under `.git/`)
+    /// with `error.ProtectedSourcePath`. This is the default, so a new writer
+    /// cannot overwrite source by accident.
+    artifact,
+    /// An apply-gated source mutation (patch-session apply or revert, a
+    /// formatter or patch-preview apply). Only usecases that have already
+    /// checked apply=true and the edit path policy may use it.
+    source_mutation,
+};
+
 /// Workspace write request for already-buffered content.
 pub const WorkspaceWriteRequest = struct {
     path: []const u8,
@@ -268,6 +343,7 @@ pub const WorkspaceWriteRequest = struct {
     create_parent_dirs: bool = true,
     replace_existing: bool = true,
     provenance: []const u8 = "",
+    intent: WorkspaceWriteIntent = .artifact,
 };
 
 /// Workspace write outcome.
@@ -401,6 +477,7 @@ pub const WorkspaceStore = struct {
     /// Writes bytes after the adapter resolves the path under the workspace
     /// sandbox. This port does not enforce the source-mutation apply gate; that
     /// is a usecase-layer decision made before any write request reaches here.
+    /// It does refuse an `.artifact` write to protected source.
     pub fn write(self: WorkspaceStore, request: WorkspaceWriteRequest) PortError!WorkspaceWriteResult {
         return self.vtable.write(self.ptr, request);
     }
@@ -476,6 +553,71 @@ pub const ToolchainEnv = struct {
     /// Reads one environment-derived value.
     pub fn get(self: ToolchainEnv, allocator: Allocator, request: ToolchainEnvRequest) PortError!ToolchainEnvValue {
         return self.vtable.get(self.ptr, allocator, request);
+    }
+};
+
+/// How a project toolchain version lookup may obtain the version.
+pub const ToolchainVersionMode = enum {
+    /// Return the cached version while its key (zig path, PATH, and the
+    /// resolved executable's identity) still matches; otherwise run
+    /// `zig version` once and cache the answer.
+    probe,
+    /// Never spawn a process: return the cached version when its key still
+    /// matches, or `not_probed` otherwise.
+    cached_only,
+};
+
+/// Project toolchain version lookup request.
+pub const ToolchainVersionRequest = struct {
+    mode: ToolchainVersionMode = .probe,
+    timeout_ms: ?u64 = null,
+    provenance: []const u8 = "",
+};
+
+/// How a toolchain version lookup was answered.
+pub const ToolchainVersionStatus = enum {
+    /// `zig version` ran for this request.
+    fresh,
+    /// A cached answer whose key still matches was returned.
+    cached,
+    /// `cached_only` found no matching cache entry.
+    not_probed,
+    /// The configured Zig could not report a version.
+    unavailable,
+};
+
+/// Project toolchain version; slices are borrowed unless owns_memory is set.
+pub const ToolchainVersionResult = struct {
+    status: ToolchainVersionStatus,
+    /// Zig release of the `std.zig.Ast` parser compiled into zigars (a
+    /// static string; never owned).
+    parser_version: []const u8 = "unknown",
+    /// Trimmed `zig version` output when known.
+    version: ?[]const u8 = null,
+    unavailable_reason: ?[]const u8 = null,
+    owns_memory: bool = false,
+
+    /// Frees the version and reason only when ownership was transferred.
+    pub fn deinit(self: ToolchainVersionResult, allocator: Allocator) void {
+        if (!self.owns_memory) return;
+        if (self.version) |value| allocator.free(value);
+        if (self.unavailable_reason) |value| allocator.free(value);
+    }
+};
+
+/// Vtable-backed project toolchain version probe with a process-wide cache.
+pub const ToolchainVersionProbe = struct {
+    ptr: *anyopaque,
+    vtable: *const VTable,
+
+    /// Adapter callbacks implementing the version lookup.
+    pub const VTable = struct {
+        zig_version: *const fn (*anyopaque, Allocator, ToolchainVersionRequest) PortError!ToolchainVersionResult,
+    };
+
+    /// Returns the configured Zig's version, cached per zig path and PATH.
+    pub fn zigVersion(self: ToolchainVersionProbe, allocator: Allocator, request: ToolchainVersionRequest) PortError!ToolchainVersionResult {
+        return self.vtable.zig_version(self.ptr, allocator, request);
     }
 };
 
@@ -1124,6 +1266,20 @@ pub const ToolRisk = struct {
     executes_project_code: bool = false,
     executes_user_command: bool = false,
     executes_backend: bool = false,
+    /// Writes to a caller-chosen path and may replace an existing file there.
+    overwrites_files: bool = false,
+    /// May reach the network or other systems zigars does not control.
+    open_world: bool = false,
+    /// Changes only zigars' process-local session state.
+    mutates_session_state: bool = false,
+};
+
+/// MCP behavior hints a tool is advertised with in tools/list.
+pub const ToolAnnotations = struct {
+    read_only: bool = true,
+    destructive: bool = false,
+    idempotent: bool = true,
+    open_world: bool = false,
 };
 
 /// Command argument policy for tools with optional file inputs.
@@ -1166,6 +1322,8 @@ pub const ToolManifestEntry = struct {
     group: []const u8 = "",
     read_only: bool = true,
     mcp_read_only_hint: bool = true,
+    /// The derived MCP hints, exactly as tools/list advertises them.
+    annotations: ToolAnnotations = .{},
     plan_kind: []const u8 = "pure_analysis",
     plan: PlanPolicy = .{ .pure_analysis = "" },
     risk: ToolRisk = .{},
@@ -1238,13 +1396,13 @@ pub const ObservabilityToolStats = struct {
     max_latency_ms: u64 = 0,
     last_latency_ms: u64 = 0,
     last_error: bool = false,
-    latency_samples: [max_observability_latency_samples]u64 = [_]u64{0} ** max_observability_latency_samples,
+    latency_samples: [max_observability_latency_samples]u64 = @splat(0),
     latency_sample_count: u64 = 0,
 };
 
 /// Aggregated MCP request method metrics for one method.
 pub const ObservabilityMethodStats = struct {
-    name: [64]u8 = [_]u8{0} ** 64,
+    name: [64]u8 = @splat(0),
     name_len: usize = 0,
     name_truncated: bool = false,
     calls: u64 = 0,
@@ -1253,7 +1411,7 @@ pub const ObservabilityMethodStats = struct {
     max_latency_ms: u64 = 0,
     last_latency_ms: u64 = 0,
     last_error: bool = false,
-    latency_samples: [max_observability_latency_samples]u64 = [_]u64{0} ** max_observability_latency_samples,
+    latency_samples: [max_observability_latency_samples]u64 = @splat(0),
     latency_sample_count: u64 = 0,
 
     /// Returns the retained method name.
@@ -1268,13 +1426,13 @@ pub const ObservabilityToolCallCorrelation = struct {
     tool_name: []const u8 = "",
     is_error: bool = false,
     mcp_request_id_type: []const u8 = "null",
-    mcp_request_id_value: [max_observability_request_id_value_len]u8 = [_]u8{0} ** max_observability_request_id_value_len,
+    mcp_request_id_value: [max_observability_request_id_value_len]u8 = @splat(0),
     mcp_request_id_value_len: usize = 0,
     mcp_request_id_truncated: bool = false,
-    trace_id: [32]u8 = [_]u8{'0'} ** 32,
-    span_id: [16]u8 = [_]u8{'0'} ** 16,
+    trace_id: [32]u8 = @splat('0'),
+    span_id: [16]u8 = @splat('0'),
     parent_span_id: ?[16]u8 = null,
-    tool_call_id: [22]u8 = [_]u8{0} ** 22,
+    tool_call_id: [22]u8 = @splat(0),
     tool_call_id_len: usize = 0,
 
     /// Returns the retained request-id value, or null when the request had no id.
@@ -1344,10 +1502,10 @@ pub const ObservabilityCancellationEvent = struct {
     sequence: u64 = 0,
     status: []const u8 = "",
     mcp_request_id_type: []const u8 = "null",
-    mcp_request_id_value: [max_observability_request_id_value_len]u8 = [_]u8{0} ** max_observability_request_id_value_len,
+    mcp_request_id_value: [max_observability_request_id_value_len]u8 = @splat(0),
     mcp_request_id_value_len: usize = 0,
     mcp_request_id_truncated: bool = false,
-    method: [64]u8 = [_]u8{0} ** 64,
+    method: [64]u8 = @splat(0),
     method_len: usize = 0,
     method_truncated: bool = false,
 
@@ -1378,7 +1536,7 @@ pub const ObservabilitySnapshot = struct {
     total_mcp_requests: u64 = 0,
     total_mcp_request_errors: u64 = 0,
     total_command_duration_ms: u64 = 0,
-    command_latency_samples: [max_observability_latency_samples]u64 = [_]u64{0} ** max_observability_latency_samples,
+    command_latency_samples: [max_observability_latency_samples]u64 = @splat(0),
     command_latency_sample_count: u64 = 0,
     tool_call_correlation_count: u64 = 0,
     command_event_count: u64 = 0,

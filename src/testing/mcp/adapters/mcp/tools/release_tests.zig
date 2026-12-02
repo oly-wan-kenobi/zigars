@@ -13,12 +13,31 @@ const app_context = @import("../../../../../app/context.zig");
 
 test "snippet check projection preserves public structured shape" {
     const allocator = std.testing.allocator;
+    const fakes = @import("../../../../fakes/root.zig");
     const parsed = try std.json.parseFromSlice(std.json.Value, allocator,
         \\{"content":"pub fn main() void {\n}\n"}
     , .{});
     defer parsed.deinit();
 
-    const result = try release.zigSnippetCheck(allocator, undefined, parsed.value);
+    var workspace = fakes.FakeWorkspaceStore.init(allocator);
+    defer workspace.deinit();
+    var toolchain = fakes.FakeToolchainEnv.init(allocator);
+    defer toolchain.deinit();
+    var scanner = fakes.FakeDocsScanner.init(allocator);
+    defer scanner.deinit();
+    // A project on the other minor release than the in-process parser.
+    var version: fakes.FakeToolchainVersion = .{ .parser_version = "0.17.1", .version = "0.16.0" };
+    const context = app_context.ReleaseDocsContext{
+        .workspace = .{ .root = "/workspace" },
+        .tool_paths = .{},
+        .timeouts = .{},
+        .workspace_store = workspace.port(),
+        .toolchain_env = toolchain.port(),
+        .docs_scanner = scanner.port(),
+        .toolchain_version = version.port(),
+    };
+
+    const result = try release.zigSnippetCheck(allocator, context, parsed.value);
     defer mcp_result.deinitToolResult(allocator, result);
 
     const obj = result.structuredContent.?.object;
@@ -28,6 +47,17 @@ test "snippet check projection preserves public structured shape" {
     try std.testing.expectEqualStrings("ok", snippet.get("parse_status").?.string);
     try std.testing.expect(snippet.get("ok").?.bool);
     try std.testing.expectEqual(@as(i64, 0), snippet.get("parse_error_count").?.integer);
+
+    // Snippet checks are pure analysis: cache-only version lookup, no
+    // cross-check, but a release mismatch still lowers confidence.
+    try std.testing.expectEqual(@as(usize, 0), version.probe_calls);
+    try std.testing.expectEqual(@as(usize, 1), version.cached_only_calls);
+    try std.testing.expect(obj.get("toolchain_mismatch").?.bool);
+    try std.testing.expectEqualStrings("0.17.1", obj.get("toolchain").?.object.get("parser_zig_version").?.string);
+    try std.testing.expectEqualStrings("medium", obj.get("confidence").?.string);
+    const crosscheck = obj.get("syntax_crosscheck").?.object;
+    try std.testing.expect(!crosscheck.get("ran").?.bool);
+    try std.testing.expect(std.mem.indexOf(u8, crosscheck.get("reason").?.string, "parsed in memory") != null);
 }
 
 test "autodoc ingest projection renders hash as JSON-safe hex" {
@@ -146,10 +176,13 @@ test "release docs adapters exercise public wrappers through ports" {
     var signature_args = std.json.ObjectMap.empty;
     defer signature_args.deinit(allocator);
     try signature_args.put(allocator, "name", .{ .string = "std.mem.Allocator" });
+    try signature_args.put(allocator, "mode", .{ .string = "signature" });
     try expectStdScan(&toolchain, &scanner, "release_docs.std_item", std_source);
-    const signature = try release.zigStdSignature(allocator, context, .{ .object = signature_args });
+    const signature = try release.zigStdItem(allocator, context, .{ .object = signature_args });
     defer mcp_result.deinitToolResult(allocator, signature);
-    try expectStructuredKind(signature, "zig_std_signature");
+    try expectStructuredKind(signature, "zig_std_item");
+    try std.testing.expectEqualStrings("signature", signature.structuredContent.?.object.get("mode").?.string);
+    try std.testing.expect(signature.structuredContent.?.object.get("source").? == .object);
 
     const langref_probe = "Zig Language Reference";
     const langref_html =
@@ -175,10 +208,13 @@ test "release docs adapters exercise public wrappers through ports" {
     var langref_item_args = std.json.ObjectMap.empty;
     defer langref_item_args.deinit(allocator);
     try langref_item_args.put(allocator, "query", .{ .string = "Pointer" });
+    try langref_item_args.put(allocator, "mode", .{ .string = "item" });
     try expectLangref(&toolchain, &scanner, langref_probe, langref_html);
-    const langref_item = try release.zigLangrefItem(allocator, context, .{ .object = langref_item_args });
+    const langref_item = try release.zigLangRefSearch(allocator, context, .{ .object = langref_item_args });
     defer mcp_result.deinitToolResult(allocator, langref_item);
-    try expectStructuredKind(langref_item, "zig_langref_item");
+    try expectStructuredKind(langref_item, "zig_lang_ref_search");
+    try std.testing.expectEqualStrings("item", langref_item.structuredContent.?.object.get("mode").?.string);
+    try std.testing.expect(langref_item.structuredContent.?.object.get("item").? == .object);
 
     var index_args = std.json.ObjectMap.empty;
     defer index_args.deinit(allocator);
@@ -207,9 +243,9 @@ test "release docs adapters exercise public wrappers through ports" {
     try project_query_args.put(allocator, "autodoc", .{ .string = "Autodoc match" });
     try scanner.expectWorkspaceScan(.{ .max_files = docs_domain.default_path_scan_limit, .provenance = "release_docs.workspace_docs_scan" }, &.{"README.md"});
     try workspace.expectRead(.{ .path = "README.md", .max_bytes = docs_domain.std_source_read_limit, .provenance = "release_docs.workspace_docs_read" }, "No match\n");
-    const project_query = try release.zigProjectDocsQuery(allocator, context, .{ .object = project_query_args });
+    const project_query = try release.zigDocsQuery(allocator, context, .{ .object = project_query_args });
     defer mcp_result.deinitToolResult(allocator, project_query);
-    try expectStructuredKind(project_query, "zig_project_docs_query");
+    try expectStructuredKind(project_query, "zig_docs_query");
 
     var autodoc_args = std.json.ObjectMap.empty;
     defer autodoc_args.deinit(allocator);
@@ -268,4 +304,86 @@ fn expectLangref(toolchain: anytype, scanner: anytype, probe: []const u8, html: 
     try toolchain.expectGet(.{ .key = "lib_dir", .provenance = "release_docs.langref" }, "/zig/lib");
     try scanner.expectRead(.{ .path = "/zig/lib/doc/langref.html", .max_bytes = docs_domain.langref_probe_read_limit, .provenance = "release_docs.langref_probe" }, probe);
     try scanner.expectRead(.{ .path = "/zig/lib/doc/langref.html", .max_bytes = docs_domain.langref_html_read_limit, .provenance = "release_docs.langref_read" }, html);
+}
+
+test "builtin tools report the selected Zig release and release-aware entries" {
+    const allocator = std.testing.allocator;
+    const fakes = @import("../../../../fakes/root.zig");
+
+    var workspace = fakes.FakeWorkspaceStore.init(allocator);
+    defer workspace.deinit();
+    var toolchain = fakes.FakeToolchainEnv.init(allocator);
+    defer toolchain.deinit();
+    var scanner = fakes.FakeDocsScanner.init(allocator);
+    defer scanner.deinit();
+    const context = app_context.ReleaseDocsContext{
+        .workspace = .{ .root = "/workspace" },
+        .tool_paths = .{},
+        .timeouts = .{},
+        .workspace_store = workspace.port(),
+        .toolchain_env = toolchain.port(),
+        .docs_scanner = scanner.port(),
+    };
+
+    // Zig 0.17 toolchain with a readable BuiltinFn.zig: names come from the toolchain.
+    try toolchain.expectGet(.{ .key = "version", .provenance = "release_docs.builtin_version" }, "0.17.1");
+    try toolchain.expectGet(.{ .key = "std_dir", .provenance = "release_docs.builtin_source" }, "/zig/lib/std");
+    try scanner.expectRead(.{ .path = "/zig/lib/std/zig/BuiltinFn.zig", .max_bytes = docs_domain.std_source_read_limit, .provenance = "release_docs.builtin_source" },
+        \\pub const list = list: { break :list .{
+        \\    .{ "@backingInt", .{} }, .{ "@intFromEnum", .{} }, .{ "@import", .{} },
+        \\}); };
+    );
+    var list_args = std.json.ObjectMap.empty;
+    defer list_args.deinit(allocator);
+    try list_args.put(allocator, "output_format", .{ .string = "json" });
+    const list = try release.zigBuiltinList(allocator, context, .{ .object = list_args });
+    defer mcp_result.deinitToolResult(allocator, list);
+    const list_obj = list.structuredContent.?.object;
+    try std.testing.expectEqualStrings("toolchain_builtin_source", list_obj.get("source").?.object.get("id").?.string);
+    try std.testing.expectEqualStrings("0.17.1", list_obj.get("source").?.object.get("version").?.string);
+    try std.testing.expectEqualStrings("available", list_obj.get("source").?.object.get("version_status").?.string);
+    const metadata = list_obj.get("index_metadata").?.object;
+    try std.testing.expectEqualStrings("0.17", metadata.get("selected_release").?.string);
+    try std.testing.expectEqualStrings("exact", metadata.get("release_match").?.string);
+    try std.testing.expectEqualStrings("zig_env", metadata.get("project_version_source").?.string);
+    try std.testing.expectEqual(@as(i64, 3), list_obj.get("count").?.integer);
+    const backing = list_obj.get("builtins").?.array.items[0].object;
+    try std.testing.expectEqualStrings("@backingInt", backing.get("name").?.string);
+    try std.testing.expectEqualStrings("@intFromEnum", backing.get("previous_name").?.string);
+    try std.testing.expectEqualStrings("0.17", backing.get("introduced_in").?.string);
+    const deprecated = list_obj.get("builtins").?.array.items[2].object;
+    try std.testing.expectEqualStrings("@intFromEnum", deprecated.get("name").?.string);
+    try std.testing.expectEqualStrings("deprecated_alias", deprecated.get("status").?.string);
+    try std.testing.expectEqualStrings("@backingInt", deprecated.get("replacement").?.string);
+
+    // Zig 0.16 toolchain without std_dir: the bundled 0.16 catalog, which lacks @backingInt.
+    try toolchain.expectGet(.{ .key = "version", .provenance = "release_docs.builtin_version" }, "0.16.0");
+    try toolchain.expectGetError(.{ .key = "std_dir", .provenance = "release_docs.builtin_source" }, error.FileNotFound);
+    var doc_args = std.json.ObjectMap.empty;
+    defer doc_args.deinit(allocator);
+    try doc_args.put(allocator, "query", .{ .string = "backingInt" });
+    try doc_args.put(allocator, "output_format", .{ .string = "json" });
+    const doc = try release.zigBuiltinDoc(allocator, context, .{ .object = doc_args });
+    defer mcp_result.deinitToolResult(allocator, doc);
+    const doc_obj = doc.structuredContent.?.object;
+    try std.testing.expectEqualStrings("builtin_not_in_selected_release", doc_obj.get("no_result_reason").?.string);
+    try std.testing.expectEqualStrings("bundled_zig_builtins", doc_obj.get("source").?.object.get("id").?.string);
+    try std.testing.expectEqualStrings("0.16", doc_obj.get("source").?.object.get("version").?.string);
+    try std.testing.expectEqualStrings("bundled", doc_obj.get("source").?.object.get("version_status").?.string);
+    try std.testing.expectEqualStrings("@backingInt", doc_obj.get("other_release_matches").?.array.items[0].object.get("name").?.string);
+
+    // Text output names the release and the other-release hint.
+    try toolchain.expectGet(.{ .key = "version", .provenance = "release_docs.builtin_version" }, "0.16.0");
+    try toolchain.expectGetError(.{ .key = "std_dir", .provenance = "release_docs.builtin_source" }, error.FileNotFound);
+    var text_args = std.json.ObjectMap.empty;
+    defer text_args.deinit(allocator);
+    try text_args.put(allocator, "query", .{ .string = "backingInt" });
+    const text = try release.zigBuiltinDoc(allocator, context, .{ .object = text_args });
+    defer mcp_result.deinitToolResult(allocator, text);
+    const body = text.structuredContent.?.object.get("text").?.string;
+    try std.testing.expect(std.mem.indexOf(u8, body, "Selected Zig release: 0.16 (exact)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, body, "`@backingInt` exists in Zig 0.17.") != null);
+
+    try toolchain.verify();
+    try scanner.verify();
 }

@@ -6,6 +6,8 @@ const definitions = @import("definitions.zig");
 
 /// Zig compiler version this backend catalog is validated against.
 pub const supported_zig_version = definitions.supported_zig_version;
+/// Project Zig releases zigars supports, oldest first.
+pub const supported_zig_window = definitions.supported_zig_window;
 /// Backend metadata row type re-exported for callers.
 pub const Backend = definitions.Backend;
 /// Optional configured executable paths for catalog rendering.
@@ -25,6 +27,7 @@ pub fn value(allocator: std.mem.Allocator, paths: Paths, include_configured_path
     defer if (obj_owned) obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = "backend_setup_catalog" });
     try obj.put(allocator, "supported_zig_version", .{ .string = supported_zig_version });
+    try obj.put(allocator, "supported_zig_window", try stringArrayValue(allocator, &supported_zig_window));
     try obj.put(allocator, "packaging_model", .{ .string = "zigars ships backend metadata and probes; optional backends remain external executables pinned by each project or CI image" });
     var array = std.json.Array.init(allocator);
     var array_owned = true;

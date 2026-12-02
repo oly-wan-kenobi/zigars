@@ -26,7 +26,7 @@ test "flamegraph diff run reports late input parent and render failures" {
         try workspace.expectResolve(.{ .path = "diff.folded", .for_output = true, .provenance = "profiling output path resolution" }, "/workspace/diff.folded");
         try workspace.expectRead(.{ .path = "before.folded", .max_bytes = 0, .provenance = "zig_flamegraph_diff input readability" }, "");
         try workspace.expectReadError(.{ .path = "after.folded", .max_bytes = 0, .provenance = "zig_flamegraph_diff input readability" }, error.AccessDenied);
-        var result = try flamegraph_diff.run(allocator, context, .{ .before = "before.folded", .after = "after.folded", .output = "diff.svg", .intermediate = "diff.folded" });
+        var result = try flamegraph_diff.run(allocator, context, .{ .before = "before.folded", .after = "after.folded", .output = "diff.svg", .intermediate = "diff.folded", .apply = true });
         defer result.deinit(allocator);
         try std.testing.expectEqual(.err, std.meta.activeTag(result));
         try std.testing.expectEqual(.workspace_input_read_failed, std.meta.activeTag(result.err.failure));
@@ -48,7 +48,7 @@ test "flamegraph diff run reports late input parent and render failures" {
         try workspace.expectRead(.{ .path = "before.folded", .max_bytes = 0, .provenance = "zig_flamegraph_diff input readability" }, "");
         try workspace.expectRead(.{ .path = "after.folded", .max_bytes = 0, .provenance = "zig_flamegraph_diff input readability" }, "");
         try workspace.expectEnsureDirError(.{ .path = "cache", .provenance = "zig_flamegraph_diff intermediate parent" }, error.AccessDenied);
-        var result = try flamegraph_diff.run(allocator, context, .{ .before = "before.folded", .after = "after.folded", .output = "diff.svg", .intermediate = "cache/diff.folded" });
+        var result = try flamegraph_diff.run(allocator, context, .{ .before = "before.folded", .after = "after.folded", .output = "diff.svg", .intermediate = "cache/diff.folded", .apply = true });
         defer result.deinit(allocator);
         try std.testing.expectEqual(.err, std.meta.activeTag(result));
         try std.testing.expectEqual(.workspace_parent_prepare_failed, std.meta.activeTag(result.err.failure));
@@ -88,7 +88,7 @@ test "flamegraph diff run reports late input parent and render failures" {
             .max_stderr_bytes = flamegraph.command_output_limit,
             .provenance = "zig_flamegraph zflame render",
         }, .{ .stdout = "not svg\n" });
-        var result = try flamegraph_diff.run(allocator, context, .{ .before = "before.folded", .after = "after.folded", .output = "diff.svg", .intermediate = "cache/diff.folded" });
+        var result = try flamegraph_diff.run(allocator, context, .{ .before = "before.folded", .after = "after.folded", .output = "diff.svg", .intermediate = "cache/diff.folded", .apply = true });
         defer result.deinit(allocator);
         try std.testing.expectEqual(.err, std.meta.activeTag(result));
         try std.testing.expectEqual(.render_failed, std.meta.activeTag(result.err.failure));

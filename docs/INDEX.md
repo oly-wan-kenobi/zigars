@@ -14,6 +14,7 @@ should read [QUICKSTART.md](../QUICKSTART.md) first; the full
 - [cli.md](cli.md) — thin JSON CLI, exit codes, follow-up commands
 - [tools.md](tools.md) — tool reference and evidence-tier overview
 - [tool-index.generated.md](tool-index.generated.md) — generated catalog of every tool
+- [tool-migration.md](tool-migration.md) — old tool calls and their merged or removed replacements
 - [skills.md](skills.md) — the 19 shipped `@zigars/skills`
 - [backends.md](backends.md) — optional backend setup (ZLS, ZLint, zwanzig, zflame, diff-folded)
 - [troubleshooting.md](troubleshooting.md) — common errors and fixes
@@ -32,6 +33,7 @@ should read [QUICKSTART.md](../QUICKSTART.md) first; the full
 - [testing.md](testing.md) — test suites, fuzzing, coverage
 - [perf.md](perf.md) — performance and benchmarking
 - [ci-artifacts.md](ci-artifacts.md) — CI ingestion tooling
+- [build-server-protocol.md](build-server-protocol.md) — Zig 0.17 `zig build --listen=-` protocol evaluation
 - [dogfooding.md](dogfooding.md) — developing zigars with zigars
 
 ## For release managers

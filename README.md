@@ -12,7 +12,8 @@
 [![Release Date](https://img.shields.io/github/release-date/oly-wan-kenobi/zigars)](https://github.com/oly-wan-kenobi/zigars/releases)
 [![License: MIT](https://img.shields.io/github/license/oly-wan-kenobi/zigars)](https://github.com/oly-wan-kenobi/zigars/blob/main/LICENSE)
 [![Language](https://img.shields.io/github/languages/top/oly-wan-kenobi/zigars)](https://github.com/oly-wan-kenobi/zigars)
-[![Zig 0.16.0](https://img.shields.io/badge/Zig-0.16.0-f7a41d?logo=zig&logoColor=white)](https://ziglang.org/)
+[![Zig 0.17.1](https://img.shields.io/badge/Zig-0.17.1-f7a41d?logo=zig&logoColor=white)](https://ziglang.org/)
+[![Zig projects 0.16.x and 0.17.x](https://img.shields.io/badge/Zig_projects-0.16.x_%7C_0.17.x-f7a41d?logo=zig&logoColor=white)](docs/backends.md#zig-and-zls-release-lines)
 
 [![MCP Server](https://img.shields.io/badge/MCP-server-5b5bd6)](https://modelcontextprotocol.io/)
 [![Coverage: KCov](https://img.shields.io/badge/coverage-kcov-4c1)](https://github.com/SimonKagstrom/kcov)
@@ -55,7 +56,8 @@ npx -y @zigars/mcp@0.2.0 --workspace /absolute/path/to/zig/project
 Minimum prerequisites:
 
 - Bun 1.3 or newer, or Node.js 18 or newer with npm/npx, Yarn dlx, or pnpm dlx
-- Zig `0.16.0` available on `PATH` or passed with `--zig-path`
+- Zig `0.17.1` (recommended) or a Zig `0.16.x` release on `PATH` or passed
+  with `--zig-path`; zigars supports projects on Zig 0.16.x and 0.17.x
 - A supported host release asset: Linux x64/arm64, macOS x64/arm64, or Windows
   x64/arm64
 - An MCP client that can launch a stdio server
@@ -105,17 +107,42 @@ not have `src/main.zig`, substitute an existing workspace-relative Zig file.
 ```text
 zigars_workspace_info
 zigars_doctor {"probe_backends":false}
-zig_ast_imports {"file":"src/main.zig"}
+zig_check {"file":"src/main.zig"}
 zig_format {"file":"src/main.zig","apply":false}
-zigars_trust_report
+zigars_tool_search {"query":"import cycles","limit":3}
+zigars_tool_call {"name":"zig_import_cycles","arguments":{"limit":20}}
 resources/read {"uri":"zigars://trust/manifest"}
 ```
 
 This sequence verifies the served workspace, basic server health without
-optional backend probes, one parser-backed read-only insight, the preview-first
-source-write gate, the process trust posture, and the connection-time trust
-manifest linked from MCP `initialize`. The guided walkthrough is
-[docs/getting-started.md](docs/getting-started.md).
+optional backend probes, a compiler-backed syntax check, the preview-first
+source-write gate, reaching a read-only tool outside the default tool profile,
+and the connection-time trust manifest linked from MCP `initialize`. The guided
+walkthrough is [docs/getting-started.md](docs/getting-started.md).
+
+## Tool Profiles
+
+`--profile` picks which tools zigars registers. The list is fixed when the
+server starts and stays the same for every client and request.
+
+| Profile | Tools | `tools/list` size | Registers |
+|---|---|---|---|
+| `core` (default) | 75 | about 68 KB | discovery, build/test/check, formatting and transactional edits, ZLS code intelligence, docs, and agent workflows |
+| `standard` | 142 | about 157 KB | `core` plus static analysis, ZLint/zwanzig lint, public API lifecycle, CI reports, and trust/safety audits |
+| `full` | 262 | about 281 KB | every tool, adding toolchain and environment profiles, dependencies and security, releases, profiling and performance, runtime diagnostics, artifacts, observability, and rollout |
+
+Every profile registers two meta-tools. `zigars_tool_search` searches all
+tools, registered or not, and returns each one's name, description,
+`inputSchema`, annotations, group, and the smallest profile that registers it.
+`zigars_tool_call` runs a tool by name through the same argument validation,
+timeouts, and error envelopes as a direct call, but only when its
+`readOnlyHint` is true: it never runs a tool that writes, changes ZLS state, or
+runs project code, user commands, or backends. For any other tool it returns a
+structured `tool_requires_profile` error naming the `--profile` that registers
+it, so your client's own permission prompt still applies to those tools.
+Pass `--profile standard` or `--profile full` to register more tools directly.
+The per-group profile is listed in
+[docs/tool-index.generated.md](docs/tool-index.generated.md).
 
 ## Thin CLI Mode
 
@@ -198,14 +225,22 @@ zigars-windows-x64.mcpb
 ```
 
 The MCPB path bundles the zigars server binary directly and runs it with
-`--transport stdio --workspace <configured directory>`. It still requires Zig
-`0.16.0` on `PATH`; optional backends such as ZLS can be configured through the
-npm shim or a direct binary setup when needed.
+`--transport stdio --workspace <dir> --zig-path <zig> --profile <profile>`.
+The install dialog asks for:
+
+| Setting | Default | Notes |
+|---|---|---|
+| Zig workspace | none (required) | Pick the Zig project directory itself. zigars refuses to start on your home directory, a directory that contains it, or a drive root. |
+| Zig executable | `zig` | Zig `0.17.1` (projects on Zig `0.16.x` are also supported). Claude Desktop launched from the Dock, Finder, or Start menu usually does not see your shell `PATH`, so pick the zig binary (for example `/opt/homebrew/bin/zig` or `C:\zig\zig.exe`) unless zig is on the `PATH` Claude Desktop sees. |
+| Tool profile | `core` | `core` registers the everyday build, test, format, ZLS, docs, and agent workflow tools; `standard` adds static analysis, lint, API, CI-report, and trust tools; `full` registers every tool. See [Tool Profiles](#tool-profiles). |
+
+Optional backends such as ZLS can be configured through the npm shim or a
+direct binary setup when needed.
 
 ## Status
 
-`zigars` is ready for public use with Zig 0.16.0 over stdio and local HTTP MCP
-transports. Major feature areas are documented against the clean A rubric in
+`zigars` is ready for public use over stdio and local HTTP MCP transports. It
+is built with Zig 0.17.1 and supports projects on Zig 0.16.x and 0.17.x. Major feature areas are documented against the clean A rubric in
 [docs/maturity.md](docs/maturity.md), and the release-facing trust checklist is
 kept in [docs/trust.md](docs/trust.md). A release should claim clean A only from
 a clean-tree `Release Readiness` evidence package for the exact tagged commit.
@@ -213,8 +248,10 @@ The current package version is `0.2.0`; see [CHANGELOG.md](CHANGELOG.md).
 
 Known limitations:
 
-- `mcp.zig` is consumed as a pinned URL dependency without local patches.
-  `zig-pkg/` is a local cache/artifact directory and is ignored.
+- The MCP protocol types and stdio transport come from a trimmed copy of
+  `mcp.zig` 0.0.5 vendored under `src/adapters/mcp/protocol/` (MIT; see
+  [NOTICE.md](NOTICE.md)). zigars has no Zig package dependencies, and
+  `zig-pkg/` is a local cache/artifact directory that is ignored.
 - ZLS, ZLint, zwanzig, zflame, and diff-folded are optional runtime backends. Tools
   that need a missing backend return an explicit error, and public real-backend
   claims come from generated conformance evidence.
@@ -234,9 +271,12 @@ Known limitations:
 
 ## Requirements
 
-- Zig `0.16.0`
+- Zig `0.17.1` to build zigars from source; at runtime zigars drives projects
+  on Zig `0.16.x` and `0.17.x` through `--zig-path`
 - An MCP client that supports stdio servers
-- Optional: `zls` `0.16.0` for language-server-backed tools
+- Optional: `zls` on the project Zig's release line for language-server-backed
+  tools: ZLS `0.17.0` with Zig 0.17.x, ZLS `0.16.1` with Zig 0.16.x (ZLS tracks
+  Zig by major.minor; zigars hands an absolute `--zig-path` to ZLS)
 - Optional: `zlint` for ZLint-backed diagnostics, AST reference evidence,
   apply-gated fixes, rules when exposed by the installed binary, and SARIF
   conversion
@@ -251,13 +291,18 @@ Known limitations:
 Optional backend setup, verification commands, and failure triage are documented
 in [docs/backends.md](docs/backends.md). Cataloged backend setup for Zig, ZLS,
 ZLint, zwanzig, zflame, and diff-folded is available at runtime through
-`zigars_backend_catalog` and in `zigars_schema` under `backend_setup`; profiler
+`zigars_backend_catalog` and in `zigars_capabilities` `view: "full"` under
+`backend_setup`; profiler
 and runtime diagnostic backend paths are supplied per tool call.
 Release candidates that claim real optional-backend coverage should also run the
 manual `Release Readiness` workflow with the exact backend versions, clean-tree
 source metadata, and generated backend compatibility matrix. Maintainers can use
-the repo-pinned setup in `tools/real_backend_pins.json` through
-`.github/scripts/setup-real-backends.sh`.
+the repo-pinned setup in `tools/release/real_backend_pins.json` (ZLS 0.17.0 and
+0.16.1, zwanzig, zflame, diff-folded) through
+`.github/scripts/setup-real-backends.sh`. The `ZLS Conformance` workflow runs
+on every push and pull request with those pinned ZLS releases: a Zig 0.17.1
+lane with ZLS 0.17.0 and a support-window lane where the Zig 0.17.1-built
+zigars drives a Zig 0.16.0 project with ZLS 0.16.1.
 
 ## Install
 
@@ -293,7 +338,8 @@ pnpm add -g @zigars/mcp@0.2.0
 zigars-mcp --workspace /absolute/path/to/zig/project
 ```
 
-Build from source:
+Build from source (requires Zig 0.17.1; build.zig.zon declares
+`minimum_zig_version = "0.17.0"`):
 
 ```sh
 git clone https://github.com/oly-wan-kenobi/zigars.git
@@ -395,13 +441,72 @@ Options:
 --transport stdio|http
 --host 127.0.0.1
 --port 8080
+--http-token-file <path>       (HTTP: read the bearer token from a file)
+--http-no-auth                 (HTTP: no bearer token; local testing only)
 --cache-dir <path>
 --timeout-ms <n>
 --zls-timeout-ms <n>
+--profile core|standard|full   (default core; see Tool Profiles)
+--inherit-env
+--allow-broad-workspace
+--backend-path <name>=<path>   (repeatable)
+--extra-zig-path <path>        (repeatable)
 ```
+
+The server refuses to start, with a stderr diagnostic and exit code 3, when the
+workspace (`--workspace`, or the current directory when it is omitted) is a
+filesystem root, your home directory, or a directory that contains your home
+directory: every file under the workspace is inside the sandbox.
+`--allow-broad-workspace` serves the home directory anyway, with a warning;
+filesystem roots are always refused.
 
 Use `--transport stdio` for local agent clients. `--transport http` is available
 only as a loopback endpoint for clients or wrappers that need local HTTP.
+
+Every HTTP request must send `Authorization: Bearer <token>`. By default zigars
+generates a token per launch and writes it, owner-only (mode 0600), to
+`<cache-dir>/http-<port>.token`, which is
+`<workspace>/.zigars-cache/http-8080.token` unless you pass `--cache-dir` or
+`--port`. stderr prints the file's path, never the token, and a clean shutdown
+removes the file. Requests without the token get 401 with
+`WWW-Authenticate: Bearer realm="zigars"`:
+
+```sh
+zigars --transport http --port 8080 --workspace /path/to/zig/project &
+curl -H "Authorization: Bearer $(cat /path/to/zig/project/.zigars-cache/http-8080.token)" \
+  -H 'Content-Type: application/json' http://127.0.0.1:8080/mcp \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
+```
+
+For a client config that needs a stable token, put one (32-512 characters:
+letters, digits, `-._~+/`, trailing `=`) in a private file and start zigars
+with `--http-token-file <path>`. `--http-no-auth` turns the check off for local
+testing only: any local process or user that can reach the port can then call
+every tool. See [docs/security-model.md](docs/security-model.md).
+
+`--timeout-ms` (default 30000) is the default command timeout for quick tools.
+Long-running tools that compile, fetch, or run project code (`zig_build`,
+`zig_test`, `zig_translate_c`, validation runs, and similar) default to 300000
+ms, or to `--timeout-ms` when that is larger. A per-call `timeout_ms` argument
+overrides both, up to 3600000 (1 hour). When a command times out or is
+cancelled, zigars stops the whole process tree it started.
+
+Commands zigars spawns (Zig, ZLS, optional backends, project builds) receive an
+allowlisted environment: `PATH`, `HOME`, user/locale/terminal settings, temp
+and cache directories, `ZIG_*`, trace context, and the Windows system/profile
+variables. Other variables such as tokens, credentials, and proxy settings are
+dropped. Pass `--inherit-env` to give zigars-managed commands the full server
+environment; `zig_profile_run` always uses the allowlist. See
+[docs/security-model.md](docs/security-model.md).
+
+zigars runs only executables chosen at startup. `--backend-path <name>=<path>`
+configures an optional per-call backend such as `zvm`, `lldb`, `samply`, or
+`qemu-aarch64`; unconfigured backends run by name from `PATH`. Per-call
+arguments such as `zvm_path` or `lldb_path` must equal the configured path, or
+the call fails with an argument error. `--extra-zig-path` adds a Zig toolchain
+that `zig_matrix_check` may run. Forwarded `args` cannot carry Zig flags that
+redirect output, caches, the toolchain, build or test logic, or system roots
+outside the workspace. See [docs/backends.md](docs/backends.md).
 
 ## Agent Client Configuration
 
@@ -458,7 +563,9 @@ startup_timeout_sec = 10.0
 For a global Codex configuration, omit `--workspace` only if your MCP client
 starts servers with the active project as the process working directory. If a
 tool returns a workspace sandbox error, call `zigars_workspace_info` to confirm
-which project the server is actually serving.
+which project the server is actually serving. If the client starts servers from
+your home directory instead, zigars refuses to start rather than serve it; pin
+`--workspace` in that case.
 
 For a single global Codex entry that serves the current project, keep the
 workspace argument out of the global config and make sure Codex launches the MCP
@@ -493,12 +600,13 @@ orientation aids, external-backend-backed tools report the backend executable
 and probe metadata, and curated fallback means bundled partial data. Real
 optional-backend support is claimed only from a release evidence artifact.
 
-- Discovery/meta: `zigars_capabilities`, `zigars_tool_index`,
-  `zigars_schema`, `zigars_backend_catalog`, `zigars_doctor`,
+- Discovery/meta: `zigars_capabilities`, `zigars_backend_catalog`,
+  `zigars_doctor`,
   `zigars_workspace_info`, `zigars_metrics`, `zigars_http_status`,
-  `zig_command_plan`, `zig_tool_plan`, `zig_toolchain_resolve`
+  `zig_tool_plan`, `zig_toolchain_resolve`, `zigars_tool_search`,
+  `zigars_tool_call`
 - Agent workflows: `zigars_context_pack`, `zigars_next_action`,
-  `zigars_agent_guide_v2`, `zigars_client_guide`, `zigars_validate_patch`,
+  `zigars_agent_guide`, `zigars_validate_patch`,
   `zigars_failure_fusion`,
   `zigars_impact`, `zigars_project_profile`, `zigars_patch_guard`,
   `zigars_validation_plan`, `zigars_validation_run`,
@@ -509,45 +617,46 @@ optional-backend support is claimed only from a release evidence artifact.
 - Formatting and transactional edits: `zig_format`, `zig_format_check`,
   `zig_patch_preview`, `zigars_patch_session_preview`,
   `zigars_patch_session_apply`, `zigars_patch_session_revert`, `zig_move_decl`,
-  `zig_extract_decl`, `zig_update_imports`, `zig_organize_imports`,
-  `zig_code_action_batch`
-- ZLS intelligence: `zig_diagnostics`, `zig_diagnostics_all`,
-  `zig_diagnostics_workspace`, `zig_hover`, `zig_definition`,
-  `zig_references`, `zig_completion`, `zig_signature_help`,
-  `zig_document_symbols`, `zig_workspace_symbols`
+  `zig_extract_decl`, `zig_update_imports`, `zig_organize_imports`
+- ZLS intelligence: `zig_diagnostics`, `zig_diagnostics_workspace`,
+  `zig_hover`, `zig_definition`, `zig_references`, `zig_completion`,
+  `zig_signature_help`, `zig_document_symbols`, `zig_workspace_symbols`
 - ZLS edits/session: `zig_rename`, `zig_code_actions`,
-  `zig_code_action_apply`, `zig_document_open`, `zig_document_change`,
+  `zig_code_action_preview`, `zig_document_open`, `zig_document_change`,
   `zig_document_close`, `zig_document_status`
 - Docs: `zig_builtin_list`, `zig_builtin_doc`, `zig_builtin_list_json`,
   `zig_std_search`, `zig_std_search_json`, `zig_std_item`,
   `zig_lang_ref_search` for language-reference sections
-- Static analysis: `zig_import_graph`, `zig_import_graph_json`,
-  `zig_ast_imports`,
-  `zig_decl_summary`, `zig_decl_summary_json`, `zig_allocations`,
-  `zig_ast_decl_summary`,
-  `zig_error_sets`, `zig_public_api`, `zig_dead_decl_candidates`,
+- Static analysis: `zig_imports` (`mode`: `graph`, `file`, or `resolve`),
+  `zig_decl_summary` (`engine`: `ast` or `heuristic`; `public_only=true` for
+  the public API), `zig_allocations`,
+  `zig_error_sets`, `zig_dead_decl_candidates`,
   `zig_build_graph`, `zig_build_targets`, `zig_build_options`,
-  `zig_file_owner`, `zig_import_resolve`, `zig_test_discover`,
-  `zig_ast_tests`,
-  `zig_test_map`, `zig_test_select`, `zig_public_api_diff`,
+  `zig_file_owner`, `zig_test_discover` (`engine`: `heuristic` workspace test
+  map or `ast` for one file), `zig_test_select`,
   `zig_changed_files_plan`, `zig_dependency_inspect`, `zig_zon_dep_sync`,
   `zig_target_matrix_plan`, `zig_test_failure_triage`,
-  `zig_workspace_symbol_cache`, `zig_package_cache_doctor`,
-  `zig_semantic_index_build`, `zig_semantic_index_status`,
-  `zig_semantic_index_refresh`, `zig_semantic_query`, `zig_semantic_refs`,
+  `zig_package_cache_doctor`,
+  `zig_semantic_index_build` (`engine`: `ast` or `heuristic`; `refresh=true`
+  rebuilds), `zig_semantic_index_status`, `zig_semantic_query`, `zig_semantic_refs`,
   `zig_semantic_decl`, `zig_semantic_callers`, `zig_static_fusion`,
   `zig_code_index_export`, `zig_scip_export`
   (results carry capability tiers, confidence, limitations, and verification
   guidance; fast heuristic tools are `advisory_orientation`, AST variants are
-  `parser_backed`; semantic index exports are preview-first workspace artifacts)
+  `parser_backed`; on Zig 0.17+ the build graph, targets, and options tools
+  are `compiler_backed` because they run `zig build --print-configuration`,
+  which executes `build.zig`, and they fall back to the heuristic scan
+  otherwise or with `source: "heuristic"`; semantic index exports are
+  preview-first workspace artifacts)
 - CI/test artifacts: `zig_ci_annotations`, `zig_junit`, `zig_matrix_check`
   (annotations expose parser confidence and raw output; JUnit is explicitly
   command-level; matrix entries expose direct status fields)
-- ZLint: `zig_zlint`, `zig_zlint_sarif`, `zig_zlint_rules`, `zig_zlint_fix`
-  (`zlint_backed`, optional), plus normalized lint intelligence tools
+- ZLint: `zig_zlint` (`format`: `json` or `sarif`), `zig_zlint_rules`,
+  `zig_zlint_fix` (`zlint_backed`, optional), plus backend-agnostic normalized
+  lint intelligence tools
   `zig_lint_compare`, `zig_lint_profile`, `zig_lint_gate`, `zig_lint_fix_plan`,
   `zig_lint_baseline`, `zig_lint_suppressions`, and `zig_lint_trend`
-- zwanzig: `zig_lint`, `zig_lint_sarif`, `zig_lint_rules`,
+- zwanzig: `zig_zwanzig` (`format`: `json` or `sarif`), `zig_zwanzig_rules`,
   `zig_analysis_graphs` (`zwanzig_backed`, optional)
 - Profiling/zflame: `zig_profile_plan` returns structured external-capture
   plans for `perf`, macOS `sample`/`xctrace`, DTrace, VTune, and already-folded
@@ -572,8 +681,8 @@ optional-backend support is claimed only from a release evidence artifact.
   project code or external profiler commands, always without a shell and with
   preview-first artifact writes.
 - Runtime diagnostics: `zig_debug_plan`, `zig_lldb_backtrace`,
-  `zig_core_inspect`, `zig_debug_frame_summary`, `zig_sanitizer_fusion`,
-  `zig_panic_trace_analyze`, `zig_crash_repro_plan`, `zig_heaptrack_run`,
+  `zig_core_inspect`, `zig_panic_trace_analyze`, `zig_crash_repro_plan`,
+  `zig_heaptrack_run`,
   `zig_heaptrack_summary`, `zig_valgrind_memcheck`, `zig_callgrind_report`,
   `zig_fuzz_plan`, `zig_afl_run`, `zig_libfuzzer_run`,
   `zig_fuzz_crash_minimize`, `zig_fuzz_corpus_summary`, `zig_binary_size`,
@@ -589,7 +698,8 @@ optional-backend support is claimed only from a release evidence artifact.
   `zigars_artifact_prune` expose workspace-local generated artifacts, bounded
   hashes, provenance records, and apply-gated registry cleanup. Pruning removes
   stale registry entries only; it does not delete generated files.
-- Observability: `zigars_metrics_v2`, `zigars_backend_health_history`,
+- Observability: `zigars_metrics` (`view: "full"`),
+  `zigars_backend_health_history`,
   `zigars_zls_timeline`, and `zigars_tool_latency` report in-process counters,
   backend probe history, ZLS status transitions, artifact counts, command
   durations observed by shared helpers, and per-tool dispatch latency.
@@ -612,16 +722,20 @@ optional-backend support is claimed only from a release evidence artifact.
   unobserved optional-backend support.
 
 Standard MCP `tools/list` publishes each registered argument schema with
-properties, required fields, defaults, enums, and path hints. `zigars_schema`
-complements that with compact grouping, risk, planning, discovery keywords, and
-backend setup metadata.
+properties, required fields, defaults, enums, and path hints for the tools the
+active [tool profile](#tool-profiles) registers. `zigars_capabilities`
+complements that with a compact index of groups, intents, and discovery
+keywords for every tool (`view: "index"`, the default) and, on request, risk
+(`view: "arguments"`), planning (`view: "planning"`), and backend setup
+metadata (`view: "full"`). `zigars_tool_search` returns the full `inputSchema`
+of any tool, registered or not.
 
-The server imports the pinned upstream `mcp.zig` package directly for protocol
-types, JSON-RPC helpers, content/resource/prompt types, and transport
-primitives. zigars' first-party MCP adapter owns request routing and releases
-owned `tools/call`, `resources/read`, and `prompts/get` results after JSON-RPC
-responses are serialized, so no patched upstream MCP server is part of the
-build.
+The server imports the vendored `mcp` module (a trimmed copy of `mcp.zig` 0.0.5
+under `src/adapters/mcp/protocol/`) for protocol types, JSON-RPC helpers,
+content/resource/prompt types, and transport primitives. zigars' first-party MCP
+adapter owns request routing and releases owned `tools/call`, `resources/read`,
+and `prompts/get` results after JSON-RPC responses are serialized, so no
+upstream MCP server code is part of the build.
 
 The generated index in [docs/tool-index.generated.md](docs/tool-index.generated.md)
 is built from `src/manifest/tool_catalog.json` plus the typed registry metadata and
@@ -629,12 +743,15 @@ checked in CI.
 
 For agent workflows, see [docs/agent-workflows.md](docs/agent-workflows.md).
 The short version is: start with `zigars_context_pack`, ask
-`zigars_agent_guide_v2` for the client profile, route uncertain work through
+`zigars_agent_guide` for the client profile, route uncertain work through
 `zigars_next_action`, and finish with `zigars_validate_patch`.
 
 ## Safety Model
 
 - Every input and output path is resolved under the canonical `--workspace`.
+- The server refuses a workspace that is a filesystem root, the home
+  directory, or a directory containing it (`--allow-broad-workspace` lifts the
+  home-directory refusal).
 - Existing input paths, existing output paths, and the nearest existing output
   parent are realpathed. Symlinks are supported only when the real target stays
   inside the workspace; symlink escapes are rejected.
@@ -647,7 +764,8 @@ The short version is: start with `zigars_context_pack`, ask
   agents can route changes to source inputs or regeneration commands.
 - Build, test, coverage, benchmark, profiling, and runtime diagnostic commands
   run with the workspace as cwd.
-- `zigars_schema` includes finer-grained tool risk metadata for source writes,
+- `zigars_capabilities` with `view: "arguments"` includes finer-grained tool
+  risk metadata for source writes,
   artifact writes, LSP state mutation, backend execution, project-code
   execution, and user-command execution.
 - MCP `readOnlyHint` is a client UI hint; zigars risk fields are the source of

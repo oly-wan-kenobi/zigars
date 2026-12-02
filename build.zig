@@ -11,11 +11,14 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    const mcp_dep = b.dependency("mcp", .{
+    // The `mcp` module is the vendored subset of mcp.zig 0.0.5 under
+    // src/adapters/mcp/protocol/ (see NOTICE.md); zigars has no package
+    // dependencies.
+    const mcp_mod = b.createModule(.{
+        .root_source_file = b.path("src/adapters/mcp/protocol/root.zig"),
         .target = target,
         .optimize = optimize,
     });
-    const mcp_mod = mcp_dep.module("mcp");
 
     const zigars_mod = addZigarsModule(b, "zigars", target, optimize, mcp_mod, build_options);
     const exe_mod = addZigarsExecutableModule(b, target, optimize, zigars_mod, mcp_mod);
@@ -81,11 +84,11 @@ pub fn build(b: *std.Build) void {
     fuzz_mod.addImport("command", fuzz_command_mod);
 
     const release_optimize: std.builtin.OptimizeMode = .ReleaseSafe;
-    const release_mcp_dep = b.dependency("mcp", .{
+    const release_mcp_mod = b.createModule(.{
+        .root_source_file = b.path("src/adapters/mcp/protocol/root.zig"),
         .target = target,
         .optimize = release_optimize,
     });
-    const release_mcp_mod = release_mcp_dep.module("mcp");
     const release_zigars_mod = addZigarsModule(b, "zigars-release-check", target, release_optimize, release_mcp_mod, build_options);
     const release_exe_mod = addZigarsExecutableModule(b, target, release_optimize, release_zigars_mod, release_mcp_mod);
     const release_exe = b.addExecutable(.{
@@ -96,7 +99,7 @@ pub fn build(b: *std.Build) void {
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| run_cmd.addArgs(args);
+    run_cmd.addPassthruArgs();
 
     const run_step = b.step("run", "Run zigars");
     run_step.dependOn(&run_cmd.step);
@@ -118,11 +121,21 @@ pub fn build(b: *std.Build) void {
     });
     const run_fuzz_tests = b.addRunArtifact(fuzz_tests);
 
+    // The cancellation primitives are a module of their own, so the other
+    // test binaries do not run their tests.
+    const cancellation_tests = b.addTest(.{
+        .name = "zigars-cancellation-tests",
+        .root_module = b.createModule(.{ .root_source_file = b.path("src/domain/cancellation.zig"), .target = target, .optimize = optimize }),
+        .use_llvm = true,
+    });
+    const run_cancellation_tests = b.addRunArtifact(cancellation_tests);
+
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_lib_tests.step);
     test_step.dependOn(&run_exe_tests.step);
     test_step.dependOn(&run_tools_tests.step);
     test_step.dependOn(&run_fuzz_tests.step);
+    test_step.dependOn(&run_cancellation_tests.step);
 
     const test_bin_dir: std.Build.Step.InstallArtifact.Options.Dir = .{ .override = .{ .custom = "test-bin" } };
     const install_lib_tests = b.addInstallArtifact(lib_tests, .{ .dest_dir = test_bin_dir });
@@ -212,7 +225,7 @@ pub fn build(b: *std.Build) void {
 
     const hex_architecture_inventory_cmd = b.addRunArtifact(tools_exe);
     hex_architecture_inventory_cmd.addArg("hex-architecture-inventory");
-    if (b.args) |args| hex_architecture_inventory_cmd.addArgs(args);
+    hex_architecture_inventory_cmd.addPassthruArgs();
     const hex_architecture_inventory_step = b.step("hex-architecture-inventory", "Inventory hexagonal architecture migration anchors without architecture_guard");
     hex_architecture_inventory_step.dependOn(&hex_architecture_inventory_cmd.step);
 
@@ -239,11 +252,11 @@ pub fn build(b: *std.Build) void {
     dist_cmd.addArgs(&.{ "dist", "--out-dir", "dist", "--version", version });
     for (release_targets.all) |release_target| {
         const dist_target = resolveReleaseTarget(b, release_target.triple);
-        const dist_mcp_dep = b.dependency("mcp", .{
+        const dist_mcp_mod = b.createModule(.{
+            .root_source_file = b.path("src/adapters/mcp/protocol/root.zig"),
             .target = dist_target,
             .optimize = release_optimize,
         });
-        const dist_mcp_mod = dist_mcp_dep.module("mcp");
         const dist_zigars_mod = addZigarsModule(b, b.fmt("zigars-dist-{s}", .{release_target.package_name}), dist_target, release_optimize, dist_mcp_mod, build_options);
         const dist_exe_mod = addZigarsExecutableModule(b, dist_target, release_optimize, dist_zigars_mod, dist_mcp_mod);
         const dist_exe = b.addExecutable(.{

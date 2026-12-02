@@ -94,7 +94,7 @@ test "runtime UX job lifecycle values come from runtime session port" {
         .argv = &.{ "/bin/zig", "build", "test" },
         .cwd = "/repo",
         .timeout_ms = 500,
-        .provenance = "zigars_run_stream",
+        .provenance = "zigars_job_start",
     }, .{
         .exit_code = 0,
         .term = .{ .exited = 0 },
@@ -107,7 +107,7 @@ test "runtime UX job lifecycle values come from runtime session port" {
     defer arena.deinit();
 
     _ = try workflows.runJobValue(arena.allocator(), context, .{
-        .tool_name = "zigars_run_stream",
+        .tool_name = "zigars_job_start",
         .command = "build-test",
         .timeout_ms = 500,
         .include_events = true,
@@ -240,6 +240,52 @@ test "runtime UX dynamic file resources read through workspace store" {
     try workspace.verify();
 }
 
+test "runtime UX dynamic resources decode percent-encoded paths before the sandboxed read" {
+    var commands = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer commands.deinit();
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner.deinit();
+    var session = fakes.FakeRuntimeSession{};
+    defer session.deinit(std.testing.allocator);
+    var catalog = fakes.FakeToolCatalog.init("{}");
+    const context = testContext(&commands, &workspace, &scanner, &session, &catalog);
+
+    // RFC 6570 simple expansion of {path} sends `src%2Fmain.zig`; the workspace
+    // store must see the decoded path, and an encoded traversal decodes to a
+    // path the sandbox (not the decoder) rejects.
+    try workspace.expectRead(.{
+        .path = "src/main.zig",
+        .max_bytes = workflows.max_resource_read,
+        .provenance = "runtime_ux.dynamic_resource",
+    }, "pub fn main() void {}\n");
+    try workspace.expectReadError(.{
+        .path = "../secret.zig",
+        .max_bytes = workflows.max_resource_read,
+        .provenance = "runtime_ux.dynamic_resource",
+    }, error.PathOutsideWorkspace);
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const value = try workflows.dynamicResourceValue(arena.allocator(), context, "zigars://file/src%2Fmain.zig/symbols");
+    try std.testing.expectEqualStrings("src/main.zig", value.object.get("path").?.string);
+    try std.testing.expectEqualStrings("symbols", value.object.get("resource_kind").?.string);
+    try std.testing.expectError(error.PathOutsideWorkspace, workflows.dynamicResourceValue(arena.allocator(), context, "zigars://file/..%2Fsecret.zig/imports"));
+    try std.testing.expectError(error.InvalidArguments, workflows.dynamicResourceValue(arena.allocator(), context, "zigars://file/src%2/imports"));
+    try std.testing.expectError(error.InvalidArguments, workflows.dynamicResourceValue(arena.allocator(), context, "zigars://file/a%00b.zig/imports"));
+    try workspace.verify();
+
+    // Without an arena, a failed read must not leak the decoded path.
+    try workspace.expectReadError(.{
+        .path = "src/gone.zig",
+        .max_bytes = workflows.max_resource_read,
+        .provenance = "runtime_ux.dynamic_resource",
+    }, error.FileNotFound);
+    try std.testing.expectError(error.FileNotFound, workflows.dynamicResourceValue(std.testing.allocator, context, "zigars://file/src%2Fgone.zig/imports"));
+    try workspace.verify();
+}
+
 test "runtime UX guidance, metrics, prompts, and import graph render from app layer" {
     var commands = fakes.FakeCommandRunner.init(std.testing.allocator);
     defer commands.deinit();
@@ -275,9 +321,11 @@ test "runtime UX guidance, metrics, prompts, and import graph render from app la
 
     const agent = try workflows.agentGuideV2Value(arena.allocator(), "codex", "fix");
     try std.testing.expectEqualStrings("codex", agent.object.get("client").?.string);
+    try std.testing.expectEqualStrings("runtime", agent.object.get("topic").?.string);
 
     const client = try workflows.clientGuideValue(arena.allocator(), "mcp", "discover");
     try std.testing.expectEqualStrings("mcp", client.object.get("client").?.string);
+    try std.testing.expectEqualStrings("zigars_agent_guide", client.object.get("kind").?.string);
 
     const pack = try workflows.promptPackValue(arena.allocator(), "zigars_perf_workflow", "deep");
     try std.testing.expectEqual(@as(i64, 1), pack.object.get("workflow_count").?.integer);
@@ -318,7 +366,7 @@ test "runtime UX file command planning and command errors stay behind ports" {
 
     try workspace.expectResolve(.{ .path = "src/main.zig", .provenance = "runtime_ux.run_plan" }, "/repo/src/main.zig");
     try commands.expectRun(.{
-        .argv = &.{ "/bin/zig", "fmt", "--check", "src/main.zig", "--color", "off" },
+        .argv = &.{ "/bin/zig", "fmt", "--check", "/repo/src/main.zig", "--color", "off" },
         .cwd = "/repo",
         .timeout_ms = 250,
         .provenance = "zigars_job_start",
@@ -331,10 +379,10 @@ test "runtime UX file command planning and command errors stay behind ports" {
     });
     try workspace.expectResolve(.{ .path = "src/bad.zig", .provenance = "runtime_ux.run_plan" }, "/repo/src/bad.zig");
     try commands.expectRunError(.{
-        .argv = &.{ "/bin/zig", "ast-check", "src/bad.zig" },
+        .argv = &.{ "/bin/zig", "ast-check", "/repo/src/bad.zig" },
         .cwd = "/repo",
         .timeout_ms = 300,
-        .provenance = "zigars_run_stream",
+        .provenance = "zigars_job_start",
     }, error.RequestTimeout);
 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -351,7 +399,7 @@ test "runtime UX file command planning and command errors stay behind ports" {
     try std.testing.expectEqualStrings("format drift\n", failed.object.get("stderr_tail").?.string);
 
     const command_error = try workflows.runJobValue(arena.allocator(), context, .{
-        .tool_name = "zigars_run_stream",
+        .tool_name = "zigars_job_start",
         .command = "check",
         .file = "src/bad.zig",
         .timeout_ms = 300,
@@ -370,6 +418,54 @@ test "runtime UX file command planning and command errors stay behind ports" {
         .command = "unknown",
         .timeout_ms = 10,
     }));
+
+    try commands.verify();
+    try workspace.verify();
+}
+
+test "runtime UX run plans pass resolved absolute files and reject unsafe zig args" {
+    var commands = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer commands.deinit();
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner.deinit();
+    var session = fakes.FakeRuntimeSession{};
+    defer session.deinit(std.testing.allocator);
+    var catalog = fakes.FakeToolCatalog.init("{}");
+    const context = testContext(&commands, &workspace, &scanner, &session, &catalog);
+
+    // A "file" spelled like a flag resolves inside the workspace and reaches zig
+    // as an absolute path operand, never as `-femit-bin=/x`.
+    try workspace.expectResolve(.{ .path = "-femit-bin=/tmp/escape", .provenance = "runtime_ux.run_plan" }, "/repo/-femit-bin=/tmp/escape");
+    try commands.expectRun(.{
+        .argv = &.{ "/bin/zig", "ast-check", "/repo/-femit-bin=/tmp/escape" },
+        .cwd = "/repo",
+        .timeout_ms = 50,
+        .provenance = "zigars_job_start",
+    }, .{ .exit_code = 1, .term = .{ .exited = 1 }, .stdout = "", .stderr = "error: FileNotFound\n" });
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const ran = try workflows.runJobValue(arena.allocator(), context, .{
+        .tool_name = "zigars_job_start",
+        .command = "check",
+        .file = "-femit-bin=/tmp/escape",
+        .timeout_ms = 50,
+    });
+    try std.testing.expect(!ran.object.get("ok").?.bool);
+
+    // Denied flags fail before anything resolves or runs.
+    const build_request: workflows.RunJobRequest = .{ .tool_name = "zigars_job_start", .command = "build", .extra_args = &.{ "--prefix", "/tmp/escape" }, .timeout_ms = 10 };
+    try std.testing.expectEqualStrings("--prefix", workflows.runJobArgsRejection(build_request).?.arg);
+    try std.testing.expectError(error.UnsafeBuildFlag, workflows.runJobValue(arena.allocator(), context, build_request));
+    const test_request: workflows.RunJobRequest = .{ .tool_name = "zigars_job_start", .command = "test", .file = "src/main.zig", .extra_args = &.{"-Mevil=/tmp/evil.zig"}, .timeout_ms = 10 };
+    try std.testing.expectEqualStrings("-Mevil=/tmp/evil.zig", workflows.runJobArgsRejection(test_request).?.arg);
+    try std.testing.expectError(error.UnsafeBuildFlag, workflows.runJobValue(arena.allocator(), context, test_request));
+    // Run-step arguments after `--` are not zig flags.
+    try std.testing.expect(workflows.runJobArgsRejection(.{ .tool_name = "zigars_job_start", .command = "build", .extra_args = &.{ "run", "--", "-p", "8080" }, .timeout_ms = 10 }) == null);
+    // Unknown commands are left to the command allow-list error.
+    try std.testing.expect(workflows.runJobArgsRejection(.{ .tool_name = "zigars_job_start", .command = "rm", .extra_args = &.{"--prefix"}, .timeout_ms = 10 }) == null);
 
     try commands.verify();
     try workspace.verify();

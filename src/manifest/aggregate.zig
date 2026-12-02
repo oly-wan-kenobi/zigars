@@ -10,6 +10,7 @@ const std = @import("std");
 
 const definitions_mod = @import("definitions.zig");
 const types = @import("types.zig");
+const derivations = @import("derivations.zig");
 
 /// Flattened definition namespace re-exported from `definitions.zig`; the
 /// source-of-truth for all tool field values consumed by the aggregation loop.
@@ -28,6 +29,8 @@ pub const ToolId = buildToolId();
 pub const ToolMeta = struct {
     id: ToolId,
     name: []const u8,
+    /// Human-readable display name (`derivations.titleOf`), never equal to `name`.
+    title: []const u8,
     description: []const u8,
     input_schema: types.tooling.SchemaSpec,
     output_schema: ?types.tooling.OutputSchemaSpec,
@@ -45,6 +48,9 @@ pub const ToolEntry = struct {
     risk: types.ToolRisk,
     plan: types.PlanPolicy,
     static_analysis_tier: ?types.StaticAnalysisTier,
+    timeout_class: types.TimeoutClass,
+    /// Resolved MCP idempotency (see `types.ToolDefinition.idempotent`).
+    idempotent: bool,
 };
 
 /// Ordered table of all registered tool entries. Declaration order matches
@@ -61,32 +67,37 @@ fn buildEntries() [definition_count]ToolEntry {
     // validateDefinition scans each apply-gated schema for an `apply` boolean
     // via comptime string compares; raise the eval branch budget so the
     // cumulative comptime work across every definition stays in bounds.
-    @setEvalBranchQuota(10_000);
+    @setEvalBranchQuota(1_000_000);
     var result: [definition_count]ToolEntry = undefined;
     comptime var index: usize = 0;
     inline for (definition_groups) |group| {
-        inline for (std.meta.declarations(group)) |decl| {
+        inline for (std.meta.declarations(group)) |decl_name| {
             const entry_index = index;
             index += 1;
-            const id = @field(ToolId, decl.name);
-            const definition = @field(group, decl.name);
-            comptime validateDefinition(decl.name, definition);
+            const id = @field(ToolId, decl_name);
+            const definition = @field(group, decl_name);
+            comptime validateDefinition(decl_name, definition);
+            const timeout_class = comptime types.timeoutClassOf(definition);
             const meta = ToolMeta{
                 .id = id,
-                .name = decl.name,
+                .name = decl_name,
+                .title = comptime derivations.titleOf(decl_name, definition),
                 .description = definition.description,
-                .input_schema = definition.input_schema,
+                // Long-running tools advertise their default timeout in the schema.
+                .input_schema = comptime types.tooling.withTimeoutClass(definition.input_schema, timeout_class),
                 .output_schema = definition.output_schema,
                 .read_only = definition.read_only,
             };
             result[entry_index] = .{
                 .id = id,
-                .name = decl.name,
+                .name = decl_name,
                 .meta = meta,
                 .group = definition.group,
                 .risk = definition.risk,
                 .plan = definition.plan,
                 .static_analysis_tier = definition.static_analysis_tier,
+                .timeout_class = timeout_class,
+                .idempotent = comptime derivations.idempotentOf(definition),
             };
         }
     }
@@ -147,6 +158,16 @@ fn validateDefinition(comptime name: []const u8, comptime definition: types.Tool
     if (definition.risk.writes_require_apply and !schemaHasApplyBoolean(definition.input_schema)) {
         @compileError(name ++ ": apply-gated tools must declare an `apply` boolean input field");
     }
+    // A writing tool that takes a caller-chosen output path can replace an
+    // existing file there, so it must say so (and is then advertised with
+    // destructiveHint=true). The flag means nothing on a tool that never writes.
+    const writes = definition.risk.writes_artifacts or definition.risk.writes_source;
+    if (writes and schemaHasOutputPath(definition.input_schema) and !definition.risk.overwrites_files) {
+        @compileError(name ++ ": tools that write a caller-chosen output path must set risk.overwrites_files");
+    }
+    if (definition.risk.overwrites_files and !writes) {
+        @compileError(name ++ ": overwrites_files requires writes_artifacts or writes_source");
+    }
     switch (definition.plan) {
         .apply_gated_mutation => {
             if (!definition.risk.writes_require_apply or !definition.risk.preview_by_default) {
@@ -165,12 +186,74 @@ fn validateDefinition(comptime name: []const u8, comptime definition: types.Tool
         },
         else => {},
     }
+    validateInputFields(name, definition.input_schema);
+    validateAnnotationInputs(name, definition);
+    const title = derivations.titleOf(name, definition);
+    if (title.len == 0 or std.mem.eql(u8, title, name)) @compileError(name ++ ": the display title must differ from the tool id");
     const needs_static_tier = definition.group == .static_analysis or definition.group == .zwanzig;
     if (needs_static_tier and definition.static_analysis_tier == null) {
         @compileError(name ++ ": static-analysis tools must declare a capability tier");
     }
     if (!needs_static_tier and definition.static_analysis_tier != null) {
         @compileError(name ++ ": only static-analysis tools may declare a capability tier");
+    }
+}
+
+/// Compile-time gate for the inputs of the derived MCP annotations: a tool
+/// that runs project code or a user command reaches an open world; a
+/// session-state tool is not read-only; and idempotency is declared on every
+/// tool with a side effect (and never declared false on one without).
+fn validateAnnotationInputs(comptime name: []const u8, comptime definition: types.ToolDefinition) void {
+    const risk = definition.risk;
+    if ((risk.executes_project_code or risk.executes_user_command) and !risk.open_world) {
+        @compileError(name ++ ": tools that execute project code or a user command must set risk.open_world");
+    }
+    if (risk.mutates_session_state and definition.read_only) {
+        @compileError(name ++ ": session-state tools cannot be read-only");
+    }
+    const side_effects = derivations.hasSideEffects(definition);
+    if (side_effects and definition.idempotent == null) {
+        @compileError(name ++ ": tools with side effects must declare idempotent");
+    }
+    if (!side_effects and definition.idempotent == false) {
+        @compileError(name ++ ": a tool without side effects cannot be non-idempotent");
+    }
+}
+
+/// Compile-time JSON Schema gate for one tool's input fields: every field
+/// declares a known JSON type and a description; `array` fields declare an
+/// `items` schema whose element (and object-property) types are known; only
+/// `array` fields may declare `items` or a legacy `list_encoding`.
+fn validateInputFields(comptime name: []const u8, comptime input_schema: types.tooling.SchemaSpec) void {
+    const tooling = types.tooling;
+    for (input_schema.fields) |field| {
+        const label = name ++ "." ++ field[0];
+        if (!tooling.isFieldJsonType(field[1])) @compileError(label ++ " declares unknown JSON type " ++ field[1]);
+        const hint = tooling.hintFor(input_schema, field);
+        if (hint.description.len == 0) @compileError(label ++ " needs a description");
+        const is_array = std.mem.eql(u8, field[1], "array");
+        if (!is_array and hint.items != null) @compileError(label ++ " declares items on a non-array field");
+        if (!is_array and hint.list_encoding != null) @compileError(label ++ " declares a list encoding on a non-array field");
+        if (!is_array) continue;
+        const items = hint.items orelse @compileError(label ++ " is an array without an items schema");
+        if (!tooling.isFieldJsonType(items.type) or std.mem.eql(u8, items.type, "array")) @compileError(label ++ " declares unsupported items type " ++ items.type);
+        if (items.properties.len > 0 and !std.mem.eql(u8, items.type, "object")) @compileError(label ++ " declares item properties on non-object items");
+        for (items.properties) |property| {
+            if (!tooling.isFieldJsonType(property.type) or std.mem.eql(u8, property.type, "array")) @compileError(label ++ "." ++ property.name ++ " declares unsupported item property type " ++ property.type);
+            if (property.description.len == 0) @compileError(label ++ "." ++ property.name ++ " needs a description");
+        }
+        if (hint.list_encoding) |encoding| {
+            if (encoding == .separated_text and !std.mem.eql(u8, items.type, "string")) @compileError(label ++ " joins separated text from non-string items");
+        }
+    }
+    for (input_schema.require_any) |group| {
+        if (group.len < 2) @compileError(name ++ ": a require_any group needs at least two fields");
+        for (group) |field_name| {
+            const field = for (input_schema.fields) |field| {
+                if (std.mem.eql(u8, field[0], field_name)) break field;
+            } else @compileError(name ++ ": require_any names undeclared field " ++ field_name);
+            if (field[2]) @compileError(name ++ ": require_any field " ++ field_name ++ " is already required");
+        }
     }
 }
 
@@ -183,6 +266,20 @@ fn validateDefinition(comptime name: []const u8, comptime definition: types.Tool
 fn schemaHasApplyBoolean(comptime input_schema: types.tooling.SchemaSpec) bool {
     inline for (input_schema.fields) |field| {
         if (std.mem.eql(u8, field[0], "apply") and std.mem.eql(u8, field[1], "boolean")) return true;
+    }
+    return false;
+}
+
+/// Returns whether a schema declares a caller-chosen output path: a field
+/// whose resolved hint has path_kind "output_path" (the default for `output`),
+/// or the flamegraph diff `intermediate` file.
+fn schemaHasOutputPath(comptime input_schema: types.tooling.SchemaSpec) bool {
+    inline for (input_schema.fields) |field| {
+        if (std.mem.eql(u8, field[0], "intermediate")) return true;
+        const hint = types.tooling.hintFor(input_schema, field);
+        if (hint.path_kind) |kind| {
+            if (std.mem.eql(u8, kind, "output_path")) return true;
+        }
     }
     return false;
 }
@@ -213,8 +310,8 @@ fn buildToolId() type {
     comptime var values: [definition_count]IntTag = undefined;
     comptime var index: usize = 0;
     inline for (definition_groups) |group| {
-        inline for (std.meta.declarations(group)) |decl| {
-            names[index] = decl.name;
+        inline for (std.meta.declarations(group)) |decl_name| {
+            names[index] = decl_name;
             values[index] = @intCast(index);
             index += 1;
         }

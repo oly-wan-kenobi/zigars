@@ -27,6 +27,7 @@ pub fn run(client: anytype, workspace: []const u8) !void {
     const panic_trace = try client.callTool("zig_panic_trace_analyze", "{\"content\":\"thread 1 panic: reached unreachable code\\n#0 0x1 in main src/main.zig:1\\n\"}");
     defer client.allocator.free(panic_trace);
     try client.expectPathString(panic_trace, "kind", "zig_panic_trace_analyze");
+    try client.expectPathString(panic_trace, "mode", "panic");
     try client.expectPathString(panic_trace, "failure_kind", "panic");
 
     const binary_size = try client.callTool("zig_binary_size", "{\"path\":\"src/main.zig\"}");
@@ -48,9 +49,9 @@ pub fn run(client: anytype, workspace: []const u8) !void {
     try client.expectZlsUnavailable("zig_signature_help", "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0}");
     try client.expectZlsUnavailable("zig_workspace_symbols", "{\"query\":\"main\"}");
     try client.expectZlsUnavailable("zig_code_actions", "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0}");
-    try client.expectZlsUnavailable("zig_code_action_apply", "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0}");
+    try client.expectZlsUnavailable("zig_code_action_preview", "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0}");
     try client.expectZlsUnavailable("zig_rename", "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0,\"new_name\":\"renamed\"}");
-    try client.expectZlsUnavailable("zig_diagnostics_all", "{\"file\":\"src/main.zig\"}");
+    try client.expectZlsUnavailable("zig_diagnostics", "{\"file\":\"src/main.zig\"}");
     const diagnostics_workspace = try client.callTool("zig_diagnostics_workspace", "{}");
     defer client.allocator.free(diagnostics_workspace);
     try client.expectPathString(diagnostics_workspace, "kind", "zig_diagnostics_workspace");
@@ -74,33 +75,51 @@ pub fn run(client: anytype, workspace: []const u8) !void {
     defer client.allocator.free(guard);
     try client.expectPathJson(guard, "safe", .{ .bool = false });
 
-    const api_diff = try client.callTool("zig_public_api_diff", "{\"before\":\"pub fn oldName() void {}\\n\",\"after\":\"pub fn newName() void {}\\n\"}");
+    const api_diff = try client.callTool("zig_api_check", "{\"mode\":\"git\",\"before\":\"pub fn oldName() void {}\\n\",\"after\":\"pub fn newName() void {}\\n\"}");
     defer client.allocator.free(api_diff);
     try client.expectPathJson(api_diff, "breaking_change_risk", .{ .bool = true });
     try client.expectPathString(api_diff, "capability_tier", "advisory_orientation");
 
-    const ast_decls = try client.callTool("zig_ast_decl_summary", "{\"file\":\"src/tests.zig\"}");
+    // The fixture workspace has no build.zig, so the build graph falls back to
+    // the heuristic scan without running `zig build --print-configuration`.
+    const build_graph = try client.callTool("zig_build_graph", "{\"source\":\"auto\"}");
+    defer client.allocator.free(build_graph);
+    try client.expectPathString(build_graph, "evidence_source", "heuristic");
+    try client.expectPathString(build_graph, "capability_tier", "advisory_orientation");
+    try client.expectPathString(build_graph, "compiler_probe.status", "skipped");
+    try client.expectPathJson(build_graph, "compiler_probe.executed_build_script", .{ .bool = false });
+    const build_graph_source = try client.callTool("zig_build_graph", "{\"source\":\"compiler\"}");
+    defer client.allocator.free(build_graph_source);
+    try client.expectPathString(build_graph_source, "kind", "argument_error");
+    try client.expectPathString(build_graph_source, "field", "source");
+
+    const ast_decls = try client.callTool("zig_decl_summary", "{\"file\":\"src/tests.zig\"}");
     defer client.allocator.free(ast_decls);
     try client.expectPathString(ast_decls, "capability_tier", "parser_backed");
     if (std.mem.indexOf(u8, ast_decls, "Fixture") == null) return error.AssertionFailed;
+    // Parser-backed results name the parser and project Zig releases.
+    try client.expectPathString(ast_decls, "toolchain.supported_window.1", "0.17.x");
+    if (std.mem.indexOf(u8, ast_decls, "\"parser_zig_version\"") == null) return error.AssertionFailed;
+    if (std.mem.indexOf(u8, ast_decls, "\"toolchain_mismatch\"") == null) return error.AssertionFailed;
 
     const annotations = try client.callTool("zig_ci_annotations", "{\"file\":\"src/bad.zig\"}");
     defer client.allocator.free(annotations);
     try client.expectPathString(annotations, "artifact_kind", "ci_annotations");
     try client.expectPathString(annotations, "parser_confidence", "high");
 
-    const lint = try client.callTool("zig_lint", "{\"path\":\"src\",\"config\":\"src/main.zig\",\"rules_do\":\"fake-rule\",\"rules_skip\":\"style\",\"args\":\"--verbose\"}");
+    const lint = try client.callTool("zig_zwanzig", "{\"path\":\"src\",\"config\":\"src/main.zig\",\"rules_do\":\"fake-rule\",\"rules_skip\":\"style\",\"args\":\"--verbose\"}");
     defer client.allocator.free(lint);
     try client.expectPathJson(lint, "ok", .{ .bool = true });
     try client.expectPathString(lint, "capability_tier", "zwanzig_backed");
     if (std.mem.indexOf(u8, lint, "diagnostics") == null) return error.AssertionFailed;
 
-    const sarif = try client.callTool("zig_lint_sarif", "{\"path\":\"src\",\"rules_do\":\"fake-rule\"}");
+    const sarif = try client.callTool("zig_zwanzig", "{\"path\":\"src\",\"format\":\"sarif\",\"rules_do\":\"fake-rule\"}");
     defer client.allocator.free(sarif);
     try client.expectPathJson(sarif, "ok", .{ .bool = true });
+    try client.expectPathString(sarif, "format", "sarif");
     if (std.mem.indexOf(u8, sarif, "fake-zwanzig") == null or std.mem.indexOf(u8, sarif, "--format") == null) return error.AssertionFailed;
 
-    const rules = try client.callTool("zig_lint_rules", "{}");
+    const rules = try client.callTool("zig_zwanzig_rules", "{}");
     defer client.allocator.free(rules);
     if (std.mem.indexOf(u8, rules, "--dump-cfg") == null) return error.AssertionFailed;
 
@@ -109,9 +128,10 @@ pub fn run(client: anytype, workspace: []const u8) !void {
     try client.expectPathString(zlint, "capability_tier", "zlint_backed");
     try client.expectPathString(zlint, "findings.0.rule", "fake.zlint.rule");
 
-    const zlint_sarif = try client.callTool("zig_zlint_sarif", "{\"path\":\"src\"}");
+    const zlint_sarif = try client.callTool("zig_zlint", "{\"path\":\"src\",\"format\":\"sarif\"}");
     defer client.allocator.free(zlint_sarif);
     try client.expectPathString(zlint_sarif, "sarif.version", "2.1.0");
+    try client.expectPathString(zlint_sarif, "analysis_kind", "optional_zlint_sarif_export");
 
     const zlint_rules = try client.callTool("zig_zlint_rules", "{}");
     defer client.allocator.free(zlint_rules);
@@ -132,21 +152,31 @@ pub fn run(client: anytype, workspace: []const u8) !void {
     try client.expectPathString(semantic_refs, "references.0.source", "zlint");
     try client.expectPathJson(semantic_refs, "zlint_ast_files", .{ .integer = 1 });
 
-    const graph = try client.callTool("zig_analysis_graphs", "{\"mode\":\"cfg\",\"path\":\"src/main.zig\",\"output\":\"graphs/cfg\"}");
+    const graph = try client.callTool("zig_analysis_graphs", "{\"mode\":\"cfg\",\"path\":\"src/main.zig\",\"output\":\".zigars-cache/graphs/cfg\"}");
     defer client.allocator.free(graph);
     try client.expectPathString(graph, "kind", "zig_analysis_graphs");
     try client.expectPathString(graph, "mode", "cfg");
-    try expectFileStartsWith(client.allocator, client.io, workspace, "graphs/cfg/fake-cfg.dot", "digraph");
+    try expectFileStartsWith(client.allocator, client.io, workspace, ".zigars-cache/graphs/cfg/fake-cfg.dot", "digraph");
 
-    const flame = try client.callTool("zig_flamegraph", "{\"format\":\"recursive\",\"input\":\"stacks.folded\",\"output\":\"profile.svg\",\"title\":\"fixture\"}");
+    const flame = try client.callTool("zig_flamegraph", "{\"format\":\"recursive\",\"input\":\"stacks.folded\",\"output\":\".zigars-cache/profile/profile.svg\",\"title\":\"fixture\"}");
     defer client.allocator.free(flame);
     try client.expectPathString(flame, "kind", "zig_flamegraph");
-    try expectFileStartsWith(client.allocator, client.io, workspace, "profile.svg", "<svg");
+    try expectFileStartsWith(client.allocator, client.io, workspace, ".zigars-cache/profile/profile.svg", "<svg");
 
-    const diff = try client.callTool("zig_flamegraph_diff", "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\"diff.svg\",\"title\":\"diff fixture\"}");
+    // Artifact tools never overwrite source, even with apply=true.
+    const main_before = try joinedRead(client.allocator, client.io, workspace, "src/main.zig");
+    defer client.allocator.free(main_before);
+    const flame_source = try client.callTool("zig_flamegraph", "{\"format\":\"recursive\",\"input\":\"stacks.folded\",\"output\":\"src/main.zig\",\"apply\":true}");
+    defer client.allocator.free(flame_source);
+    try client.expectPathString(flame_source, "code", "protected_source_path");
+    const main_after = try joinedRead(client.allocator, client.io, workspace, "src/main.zig");
+    defer client.allocator.free(main_after);
+    if (!std.mem.eql(u8, main_before, main_after)) return error.AssertionFailed;
+
+    const diff = try client.callTool("zig_flamegraph_diff", "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\".zigars-cache/profile/diff.svg\",\"title\":\"diff fixture\"}");
     defer client.allocator.free(diff);
     try client.expectPathString(diff, "kind", "zig_flamegraph_diff");
-    try expectFileStartsWith(client.allocator, client.io, workspace, "diff.svg", "<svg");
+    try expectFileStartsWith(client.allocator, client.io, workspace, ".zigars-cache/profile/diff.svg", "<svg");
 }
 
 /// Reads a workspace-relative file and returns caller-owned bytes.

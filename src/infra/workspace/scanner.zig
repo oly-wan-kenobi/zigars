@@ -50,7 +50,9 @@ pub const Scanner = struct {
             self.workspace.resolve(request.path_prefix) catch |err| return filesystem.mapPortError(err);
         defer self.workspace.allocator.free(resolved_prefix);
 
-        var dir = std.Io.Dir.openDirAbsolute(self.io, resolved_prefix, .{ .iterate = true }) catch |err| return filesystem.mapPortError(err);
+        // Contained open: the root itself, or a prefix opened through its
+        // verified parent without following a final-component symlink.
+        var dir = self.workspace.openResolvedDir(self.io, resolved_prefix, true) catch |err| return filesystem.mapPortError(err);
         defer dir.close(self.io);
 
         var walker = dir.walk(allocator) catch return error.OutOfMemory;

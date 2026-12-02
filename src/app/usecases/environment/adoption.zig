@@ -33,6 +33,9 @@ const max_evidence_bytes = 16 * 1024 * 1024;
 const default_config_output = ".zigars-cache/adoption/zigars-mcp.json";
 const default_conformance_input = ".zigars-cache/backend-conformance/report.json";
 const default_conformance_output = ".zigars-cache/adoption/conformance-report.json";
+/// Header value generated HTTP client configs send; the client fills the
+/// variable with the server's bearer token (src/domain/http_auth.zig).
+const http_authorization_header = "Bearer ${ZIGARS_HTTP_TOKEN}";
 
 /// Carries source evidence data across use case and port boundaries.
 const SourceEvidence = struct {
@@ -302,7 +305,7 @@ fn backendSetupStatusValue(allocator: std.mem.Allocator, a: *App, selected: []co
         try obj.put(allocator, "optional", .{ .bool = backend.optional });
         try obj.put(allocator, "configured_path", .{ .string = path });
         try obj.put(allocator, "status", .{ .string = if (std.mem.startsWith(u8, path, "/definitely/missing")) "missing_configured_path" else "not_probed" });
-        try obj.put(allocator, "resolution", .{ .string = if (backend.optional) "Pin the executable in project setup or CI and pass the matching --*-path flag; zigars does not install optional backends." else "Install Zig 0.16.0 or pass --zig-path to a pinned executable." });
+        try obj.put(allocator, "resolution", .{ .string = if (backend.optional) "Pin the executable in project setup or CI and pass the matching --*-path flag; zigars does not install optional backends." else "Install Zig 0.17.1 (projects on Zig 0.16.x remain supported) or pass --zig-path to a pinned executable." });
         try obj.put(allocator, "verify", try stringArrayValue(allocator, backend.verify));
         try array.append(.{ .object = obj });
     }
@@ -332,7 +335,7 @@ fn smokeScenariosValue(allocator: std.mem.Allocator, backend: []const u8, transp
     var array = std.json.Array.init(allocator);
     try array.append(try scenarioValue(allocator, "initialize", "Start the zigars MCP server and complete initialize/initialized.", transport, "server_identity"));
     try array.append(try scenarioValue(allocator, "tools_list", "Call tools/list and confirm the adoption tools and existing public tools are advertised.", transport, "manifest_contract"));
-    try array.append(try scenarioValue(allocator, "schema", "Call zigars_schema for zigars_client_config_generate and zigars_conformance_report.", transport, "schema_contract"));
+    try array.append(try scenarioValue(allocator, "schema", "Call zigars_capabilities with view=arguments for zigars_client_config_generate and zigars_conformance_report.", transport, "schema_contract"));
     try array.append(try scenarioValue(allocator, "workspace", "Call zigars_workspace_info and verify workspace roots remain bounded.", transport, "workspace_roots"));
     try array.append(try scenarioValue(allocator, "doctor", "Call zigars_doctor with probe_backends=false before optional backend probes.", transport, "environment_status"));
     try array.append(try scenarioValue(allocator, "client_config_preview", "Call zigars_client_config_generate with apply=false and verify no file changes.", transport, "apply_gate"));
@@ -539,7 +542,7 @@ fn conformanceBasisValue(allocator: std.mem.Allocator, a: *App, backend: []const
 /// Serializes public claims fields into an allocator-owned JSON value; allocation failures propagate.
 fn publicClaimsValue(allocator: std.mem.Allocator, backend: []const u8, has_evidence: bool) !std.json.Value {
     var array = std.json.Array.init(allocator);
-    try array.append(try claimMappingValue(allocator, "MCP tool contract is shipped", "tool manifest and zigars_schema", true, "high"));
+    try array.append(try claimMappingValue(allocator, "MCP tool contract is shipped", "tool manifest and zigars_capabilities", true, "high"));
     try array.append(try claimMappingValue(allocator, "Generated client config is preview/apply gated", "zigars_client_config_generate artifact identity and preimage", true, "high"));
     try array.append(try claimMappingValue(allocator, "Optional backend support is observed", if (has_evidence) "supplied conformance report" else "missing conformance report", has_evidence and !std.mem.eql(u8, backend, "all"), if (has_evidence) "medium" else "low"));
     return .{ .array = array };
@@ -569,13 +572,22 @@ fn configContent(allocator: std.mem.Allocator, a: *App, client: []const u8, tran
         try server.put(allocator, "args", try support.argvValue(allocator, argv[1..]));
         try server.put(allocator, "transport", .{ .string = transport });
         try server.put(allocator, "workspace", .{ .string = a.workspace.root });
-        if (std.mem.eql(u8, transport, "http")) try server.put(allocator, "url", .{ .string = try std.fmt.allocPrint(allocator, "http://{s}:{d}", .{ a.config.host, a.config.port }) });
+        const http = std.mem.eql(u8, transport, "http");
+        if (http) {
+            try server.put(allocator, "url", .{ .string = try std.fmt.allocPrint(allocator, "http://{s}:{d}", .{ a.config.host, a.config.port }) });
+            var headers = std.json.ObjectMap.empty;
+            try headers.put(allocator, "Authorization", .{ .string = http_authorization_header });
+            try server.put(allocator, "headers", .{ .object = headers });
+        }
         try servers.put(allocator, "zigars", .{ .object = server });
         // mcp-json, claude-json, and gemini-json all nest servers under
         // "mcpServers" (Gemini CLI's ~/.gemini/settings.json uses it too).
         try root.put(allocator, "mcpServers", .{ .object = servers });
         try root.put(allocator, "generated_for", .{ .string = client });
-        try root.put(allocator, "notes", .{ .string = "Review paths before use; zigars does not install backend tools." });
+        try root.put(allocator, "notes", .{ .string = if (http)
+            try std.fmt.allocPrint(allocator, "Review paths before use; zigars does not install backend tools. Every HTTP request needs Authorization: Bearer <token>: set ZIGARS_HTTP_TOKEN to the token zigars writes to {s}/http-{d}.token at each launch, or start zigars with --http-token-file <path> for a fixed token.", .{ a.workspace.cache_root, a.config.port })
+        else
+            "Review paths before use; zigars does not install backend tools." });
         return stringifyAlloc(allocator, .{ .object = root }, .{ .whitespace = .indent_2 });
     }
     if (std.mem.eql(u8, kind, "codex-toml")) return codexTomlContent(allocator, a, transport, server_path);
@@ -727,7 +739,7 @@ fn profileStatusValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
     const exists = workspacePathExists(a, ".zigars/profile.json");
     try obj.put(allocator, "exists", .{ .bool = exists });
     try obj.put(allocator, "path", .{ .string = ".zigars/profile.json" });
-    try obj.put(allocator, "resolution", .{ .string = if (exists) "profile v2 can be validated with zigars_profile_validate" else "run zigars_project_profile_v2 with apply=true after reviewing the preview" });
+    try obj.put(allocator, "resolution", .{ .string = if (exists) "profile v2 can be validated with zigars_profile_validate" else "run zigars_project_profile with apply=true after reviewing the preview" });
     return .{ .object = obj };
 }
 
@@ -1025,6 +1037,9 @@ test "adoption client config and smoke plans cover apply writes and timeout prev
     const generated = try zigarsClientConfigGenerate(&app, allocator, .{ .object = config_args });
     try std.testing.expect(generated.value.object.get("applied").?.bool);
     try std.testing.expect(std.mem.indexOf(u8, generated.value.object.get("content").?.string, "http://127.0.0.1:9090") != null);
+    // Generated HTTP configs carry the bearer header and say where the token is.
+    try std.testing.expect(std.mem.indexOf(u8, generated.value.object.get("content").?.string, "\"Authorization\": \"Bearer ${ZIGARS_HTTP_TOKEN}\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, generated.value.object.get("content").?.string, "/work/.zigars-cache/http-9090.token") != null);
 
     const markdown = try configContent(allocator, &app, "claude", "stdio", "markdown", "zigars");
     try std.testing.expect(std.mem.indexOf(u8, markdown, "Client: claude") != null);

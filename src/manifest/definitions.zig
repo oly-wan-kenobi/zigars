@@ -18,4 +18,5 @@ pub const definition_groups = .{
     @import("definitions/performance.zig"),
     @import("definitions/diagnostics.zig"),
     @import("definitions/adoption.zig"),
+    @import("definitions/meta.zig"),
 };

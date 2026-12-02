@@ -9,6 +9,7 @@ const std = @import("std");
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
 const support = @import("../usecase_support.zig");
+const artifact_paths = @import("../../../domain/artifact_paths.zig");
 const backend_contracts = @import("../../../domain/zig/backend_contracts.zig");
 const compiler_output = @import("../../../domain/zig/compiler_output.zig");
 
@@ -135,12 +136,17 @@ pub const ZwanzigGraphRequest = struct {
     output: []const u8,
     extra: []const []const u8 = &.{},
     timeout_ms: ?u64 = null,
+    /// Allows an output directory outside `.zigars-cache/` and `zig-out/`.
+    apply: bool = false,
 };
 
 /// Represents graph outcome alternatives carried across the workflow boundary.
 pub const GraphOutcome = union(enum) {
     value: std.json.Value,
     error_value: std.json.Value,
+    /// The output directory needs apply=true; nothing ran. Carries the
+    /// caller's `output` argument.
+    output_requires_apply: []const u8,
 };
 
 /// Carries lint profile data across use case and port boundaries.
@@ -331,7 +337,7 @@ pub fn runZwanzigLint(allocator: std.mem.Allocator, context: app_context.StaticA
 /// no dedicated rules dump). Returns an allocator-owned result object.
 pub fn runZwanzigRules(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, timeout_ms: ?u64) LintError!std.json.Value {
     const command_runner = try requireCommandRunner(context);
-    return runZwanzigCommand(allocator, context, command_runner, &.{ context.tool_paths.zwanzig, "--help" }, "zwanzig rules/help", "zig_lint_rules", timeout_ms);
+    return runZwanzigCommand(allocator, context, command_runner, &.{ context.tool_paths.zwanzig, "--help" }, "zwanzig rules/help", "zig_zwanzig_rules", timeout_ms);
 }
 
 /// Shared zwanzig command runner: executes `argv`, normalizes the outcome into a
@@ -381,6 +387,15 @@ pub fn runZwanzigGraph(allocator: std.mem.Allocator, context: app_context.Static
     defer resolved_path.deinit(allocator);
     const resolved_output = try context.workspace_store.resolve(allocator, .{ .path = request.output, .for_output = true, .provenance = "static_analysis.zwanzig_graph_output" });
     defer resolved_output.deinit(allocator);
+    // zwanzig writes DOT files into the directory, so the artifact output
+    // policy runs on the canonical directory before anything is created:
+    // `.git/` is refused outright, and a directory outside the artifact roots
+    // needs apply=true.
+    switch (artifact_paths.checkResolvedOutput(context.workspace.root, resolved_output.path, "", request.apply)) {
+        .allowed => {},
+        .protected_source => return error.ProtectedSourcePath,
+        .requires_apply => return .{ .output_requires_apply = request.output },
+    }
     _ = try context.workspace_store.ensureDir(.{ .path = request.output, .provenance = "static_analysis.zwanzig_graph_output" });
     const argv = try buildZwanzigGraphArgv(allocator, .{
         .executable = context.tool_paths.zwanzig,
@@ -494,7 +509,6 @@ fn lintFindingsResultValue(allocator: std.mem.Allocator, tool_name: []const u8, 
     try obj.put(allocator, "optional_backend", .{ .bool = true });
     try obj.put(allocator, "findings", .{ .array = findings });
     try obj.put(allocator, "summary", try summaryValue(allocator, findings));
-    try support.putSamplingUnavailable(allocator, &obj, "MCP sampling is not invoked by this deterministic lint summary; normalized findings and counts are returned directly.");
     try obj.put(allocator, "evidence_sources", try stringArrayValue(allocator, &.{"zlint"}));
     return .{ .object = obj };
 }
@@ -531,7 +545,6 @@ fn zlintFixAppliedValue(allocator: std.mem.Allocator, argv: []const []const u8, 
     try obj.put(allocator, "stderr_preview", try ownedString(allocator, stderr[0..@min(stderr.len, 4096)]));
     try obj.put(allocator, "findings_after_fix", .{ .array = findings });
     try obj.put(allocator, "summary", try summaryValue(allocator, findings));
-    try support.putSamplingUnavailable(allocator, &obj, "MCP sampling is not invoked by this deterministic lint summary; normalized findings and counts are returned directly.");
     return .{ .object = obj };
 }
 
@@ -645,7 +658,6 @@ fn sarifResultValue(allocator: std.mem.Allocator, tool_name: []const u8, finding
     try obj.put(allocator, "backend", .{ .string = "zlint" });
     try obj.put(allocator, "sarif", .{ .object = sarif });
     try obj.put(allocator, "summary", try summaryValue(allocator, findings));
-    try support.putSamplingUnavailable(allocator, &obj, "MCP sampling is not invoked by this deterministic lint summary; normalized findings and counts are returned directly.");
     return .{ .object = obj };
 }
 
@@ -718,7 +730,6 @@ pub fn lintCompareValue(allocator: std.mem.Allocator, zlint: std.json.Array, zwa
     try obj.put(allocator, "zlint_only", .{ .array = zlint_only });
     try obj.put(allocator, "zwanzig_only", .{ .array = zwanzig_only });
     try obj.put(allocator, "summary", try compareSummaryValue(allocator, consensus, disagreements, zlint_only, zwanzig_only));
-    try support.putSamplingUnavailable(allocator, &obj, "MCP sampling is not invoked by this deterministic lint comparison; consensus and disagreement counts are returned directly.");
     return .{ .object = obj };
 }
 
@@ -1029,7 +1040,7 @@ test "lint backends report failures malformed output and zwanzig command metadat
     }, error.FileNotFound);
     const rules = try runZwanzigRules(allocator, context, 0);
     try std.testing.expectEqualStrings("command_error", rules.object.get("kind").?.string);
-    try std.testing.expectEqualStrings("zig_lint_rules", rules.object.get("tool").?.string);
+    try std.testing.expectEqualStrings("zig_zwanzig_rules", rules.object.get("tool").?.string);
 
     try store.expectResolve(.{ .path = "zwanzig.json", .provenance = "static_analysis.zwanzig_config" }, "/workspace/zwanzig.json");
     try store.expectResolve(.{ .path = "src", .provenance = "static_analysis.zwanzig_path" }, "/workspace/src");
@@ -1046,7 +1057,7 @@ test "lint backends report failures malformed output and zwanzig command metadat
         .stderr_truncated = true,
     });
     const zwanzig = try runZwanzigLint(allocator, context, .{
-        .tool_name = "zig_zwanzig_lint",
+        .tool_name = "zig_zwanzig",
         .format = .json,
         .path = "src",
         .config = "zwanzig.json",

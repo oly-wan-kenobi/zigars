@@ -14,8 +14,9 @@ keeps the apply gate intact while a fix is hypothesized and verified.
 ## Workflow
 
 1. Capture the failure. If the user already supplied build text, pass it to
-   `zig_build_events`; otherwise call `zigars_run_stream` or `zigars_job_start`
-   for the failing command so output is retained.
+   `zig_build_events`; otherwise call `zigars_job_start` (with
+   `include_events: true` for the run events) for the failing command so
+   output is retained.
 2. Extract structured diagnostics with `zig_build_events` or `zig_test_events`,
    then group with `zig_compile_error_index` to see the primary error class and
    the spread across files.

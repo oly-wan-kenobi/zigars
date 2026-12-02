@@ -1,6 +1,7 @@
 //! Runtime-UX MCP adapters for long-running jobs, event pagination, resources,
 //! workspace-root selection, and client prompt guidance.
 const std = @import("std");
+const command_timeouts = @import("../../../domain/command_timeouts.zig");
 const mcp = @import("mcp");
 
 const app_context = @import("../../../app/context.zig");
@@ -9,26 +10,22 @@ const runtime_ux = @import("../../../app/usecases/runtime_ux/workflows.zig");
 const mcp_errors = @import("../errors.zig");
 const mcp_result = @import("../result.zig");
 
-/// Starts a named runtime job and returns its handle without streaming events.
+/// Runs a named runtime job and returns its handle; include_events=true also
+/// returns the first page of the job's run events.
 pub fn zigarsJobStart(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return runJobTool(allocator, context, args, "zigars_job_start", false);
-}
-
-/// Starts a named runtime job and includes initial event-stream state.
-pub fn zigarsRunStream(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return runJobTool(allocator, context, args, "zigars_run_stream", true);
+    return runJobTool(allocator, context, args, "zigars_job_start", argBool(args, "include_events", false));
 }
 
 /// Reads a job status by the job_id returned from start/stream tools.
 pub fn zigarsJobStatus(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    const job_id = argString(args, "job_id") orelse return mcp_errors.missingArgument(allocator, "zigars_job_status", "job_id", "job id returned by zigars_job_start or zigars_run_stream");
+    const job_id = argString(args, "job_id") orelse return mcp_errors.missingArgument(allocator, "zigars_job_status", "job_id", "job id returned by zigars_job_start");
     return structuredUsecase(allocator, runtime_ux.jobStatusValue, context, job_id, "zigars_job_status");
 }
 
 /// Reads paginated job output/result details using cursor and limit args.
 pub fn zigarsJobResult(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const job_id = argString(args, "job_id") orelse return mcp_errors.missingArgument(allocator, "zigars_job_result", "job_id", "job id returned by zigars_job_start or zigars_run_stream");
+    const job_id = argString(args, "job_id") orelse return mcp_errors.missingArgument(allocator, "zigars_job_result", "job_id", "job id returned by zigars_job_start");
     const request = runtime_ux.JobResultRequest{
         .job_id = job_id,
         .cursor = parseCursor(argString(args, "cursor")),
@@ -40,7 +37,7 @@ pub fn zigarsJobResult(allocator: std.mem.Allocator, context: app_context.Runtim
 
 /// Requests cancellation of a running job; side effects are delegated to runtime state.
 pub fn zigarsJobCancel(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    const job_id = argString(args, "job_id") orelse return mcp_errors.missingArgument(allocator, "zigars_job_cancel", "job_id", "job id returned by zigars_job_start or zigars_run_stream");
+    const job_id = argString(args, "job_id") orelse return mcp_errors.missingArgument(allocator, "zigars_job_cancel", "job_id", "job id returned by zigars_job_start");
     const reason = argString(args, "reason") orelse "client requested cancellation";
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -136,22 +133,6 @@ pub fn zigarsWorkspaceSelect(allocator: std.mem.Allocator, context: app_context.
     return mcp_result.structured(allocator, value);
 }
 
-/// Handles MCP `zigars_agent_guide_v2` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsAgentGuideV2(allocator: std.mem.Allocator, _: app_context.RuntimeUxContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    const value = runtime_ux.agentGuideV2Value(arena.allocator(), argString(args, "client") orelse "generic", argString(args, "task") orelse "zig development") catch return error.OutOfMemory;
-    return mcp_result.structured(allocator, value);
-}
-
-/// Handles MCP `zigars_client_guide` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsClientGuide(allocator: std.mem.Allocator, _: app_context.RuntimeUxContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    const value = runtime_ux.clientGuideValue(arena.allocator(), argString(args, "client") orelse "generic", argString(args, "task") orelse "mcp integration") catch return error.OutOfMemory;
-    return mcp_result.structured(allocator, value);
-}
-
 /// Handles MCP `zigars_prompt_pack` requests by delegating to app logic and shaping owned results/errors.
 pub fn zigarsPromptPack(allocator: std.mem.Allocator, _: app_context.RuntimeUxContext, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
     var arena = std.heap.ArenaAllocator.init(allocator);
@@ -180,10 +161,11 @@ fn runJobTool(allocator: std.mem.Allocator, context: app_context.RuntimeUxContex
         .timeout_ms = timeoutMs(context, args),
         .include_events = include_events,
     };
+    if (runtime_ux.runJobArgsRejection(request)) |rejection| return mcp_errors.zigArgumentRejected(allocator, tool_name, rejection);
     const value = runtime_ux.runJobValue(arena.allocator(), context, request) catch |err| switch (err) {
         error.InvalidArguments => return mcp_errors.invalidArgument(allocator, tool_name, "command", "one of build, build-test, test, check, fmt-check", command_name, "Choose an allow-listed command; zigars does not accept arbitrary shell commands here."),
         error.MissingFile => return mcp_errors.missingArgument(allocator, tool_name, "file", "workspace-relative Zig file for test, check, or fmt-check"),
-        error.PathOutsideWorkspace, error.EmptyPath => return mcp_errors.workspacePath(allocator, tool_name, argString(args, "file") orelse "", context.workspace.root, err),
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return mcp_errors.workspacePath(allocator, tool_name, argString(args, "file") orelse "", context.workspace.root, err),
         else => return runtimeError(allocator, context, tool_name, "run_job", "execution", command_name, err),
     };
     return mcp_result.structured(allocator, value);
@@ -229,8 +211,8 @@ fn workspaceMapThunk(allocator: std.mem.Allocator, context: app_context.RuntimeU
 /// Maps resource query error failures to structured MCP errors.
 fn resourceQueryError(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, uri: []const u8, err: anyerror) mcp.tools.ToolError!mcp.tools.ToolResult {
     switch (err) {
-        error.InvalidArguments => return mcp_errors.invalidArgument(allocator, "zigars_resource_query", "uri", "registered zigars URI or zigars://file/{path}/{symbols|diagnostics|imports}", uri, "Use resources/list, resources/templates/list, or zigars_workspace_map to discover supported URIs."),
-        error.PathOutsideWorkspace, error.EmptyPath => return mcp_errors.workspacePath(allocator, "zigars_resource_query", filePathFromUri(uri) orelse uri, context.workspace.root, err),
+        error.InvalidArguments => return mcp_errors.invalidArgument(allocator, "zigars_resource_query", "uri", "registered zigars URI or zigars://file/{+path}/{symbols|diagnostics|imports}", uri, "Use resources/list, resources/templates/list, or zigars_workspace_map to discover supported URIs."),
+        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return mcp_errors.workspacePath(allocator, "zigars_resource_query", filePathFromUri(uri) orelse uri, context.workspace.root, err),
         error.FileNotFound, error.AccessDenied, error.PermissionDenied => return mcp_errors.fromError(allocator, .{
             .tool = "zigars_resource_query",
             .operation = "read_dynamic_file_resource",
@@ -265,7 +247,7 @@ fn runtimeError(allocator: std.mem.Allocator, context: app_context.RuntimeUxCont
 
 /// Returns a structured runtime UX response for an unknown job id.
 fn jobNotFound(allocator: std.mem.Allocator, tool_name: []const u8, job_id: []const u8) mcp.tools.ToolError!mcp.tools.ToolResult {
-    return mcp_errors.invalidArgument(allocator, tool_name, "job_id", "retained zigars job id", job_id, "Use zigars_job_start, zigars_run_stream, zigars_run_events, or zigars://jobs to discover retained job ids.");
+    return mcp_errors.invalidArgument(allocator, tool_name, "job_id", "retained zigars job id", job_id, "Use zigars_job_start, zigars_run_events, or zigars://jobs to discover retained job ids.");
 }
 
 /// Reads a string argument when it is present with the expected type.
@@ -287,7 +269,7 @@ fn argInt(args: ?std.json.Value, name: []const u8, default: i64) i64 {
 /// command timeout. The upper bound caps a single job so a client cannot pin a
 /// dispatch slot open indefinitely.
 fn timeoutMs(context: app_context.RuntimeUxContext, args: ?std.json.Value) i64 {
-    return @max(1, @min(argInt(args, "timeout_ms", context.timeouts.command_ms), 60 * 60 * 1000));
+    return command_timeouts.clampPerCall(argInt(args, "timeout_ms", context.timeouts.command_ms));
 }
 
 /// Parses an opaque pagination cursor; absent or non-numeric values restart from
@@ -304,10 +286,11 @@ fn clampLimit(value: i64, min: usize, max: usize) usize {
     return @intCast(value);
 }
 
-/// Extracts the `{path}` segment from a `zigars://file/{path}/{kind}` resource
-/// URI for use in workspace-path error reporting. The trailing `/{kind}`
-/// selector is dropped at the last slash; returns null for any other URI shape.
-/// The path is still re-resolved under the sandbox by the use case before any IO.
+/// Extracts the raw (still percent-encoded) path segment from a
+/// `zigars://file/{+path}/{kind}` resource URI for use in workspace-path error
+/// reporting. The trailing `/{kind}` selector is dropped at the last slash;
+/// returns null for any other URI shape. The use case decodes the segment and
+/// re-resolves it under the sandbox before any IO.
 fn filePathFromUri(uri: []const u8) ?[]const u8 {
     const prefix = "zigars://file/";
     if (!std.mem.startsWith(u8, uri, prefix)) return null;
@@ -496,7 +479,8 @@ test "runtime UX adapter maps run job and resource query failures" {
     defer outside_args.deinit(allocator);
     try outside_args.put(allocator, "command", .{ .string = "check" });
     try outside_args.put(allocator, "file", .{ .string = "../escape.zig" });
-    const outside = try zigarsRunStream(allocator, context, .{ .object = outside_args });
+    try outside_args.put(allocator, "include_events", .{ .bool = true });
+    const outside = try zigarsJobStart(allocator, context, .{ .object = outside_args });
     defer mcp_result.deinitToolResult(allocator, outside);
     try std.testing.expectEqualStrings("workspace_path_error", outside.structuredContent.?.object.get("kind").?.string);
 

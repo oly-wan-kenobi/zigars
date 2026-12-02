@@ -5,10 +5,21 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
+const artifact_paths = @import("../../domain/artifact_paths.zig");
+const workspace_paths = @import("../../domain/workspace_paths.zig");
+const workspace_scope = @import("../../domain/workspace_scope.zig");
+
 /// Errors raised when workspace-relative paths cannot be made safe.
 pub const WorkspaceError = error{
     PathOutsideWorkspace,
     EmptyPath,
+    /// An artifact output resolved to protected source (see
+    /// domain/artifact_paths.zig): a Zig, ZON, or C-family source file outside
+    /// the artifact roots, or anything under `.git/`.
+    ProtectedSourcePath,
+    /// On Windows, a path below the root names an NTFS alternate data stream
+    /// (contains `:`) or a reserved device such as `NUL` or `COM1`.
+    UnsafeWindowsPath,
 };
 
 /// Owns canonical workspace roots and resolves all file access through them.
@@ -24,16 +35,7 @@ pub const Workspace = struct {
     /// address. cache_input defaults to ".zigars-cache" inside root_input.
     /// Fails with PathOutsideWorkspace if cache_input resolves outside root.
     pub fn init(allocator: std.mem.Allocator, io: std.Io, root_input: []const u8, cache_input: ?[]const u8) !Workspace {
-        // Capture all required dependencies up front so later calls can stay predictable.
-        var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const cwd_len = try std.process.currentPath(io, &cwd_buf);
-        const cwd = cwd_buf[0..cwd_len];
-        const lexical_root = if (std.fs.path.isAbsolute(root_input))
-            try std.fs.path.resolve(allocator, &.{root_input})
-        else
-            try std.fs.path.resolve(allocator, &.{ cwd, root_input });
-        defer allocator.free(lexical_root);
-        const root = try realPathFileAbsoluteOwned(allocator, io, lexical_root);
+        const root = try canonicalRoot(allocator, io, root_input);
         errdefer allocator.free(root);
 
         const cache_root = if (cache_input) |cache|
@@ -71,6 +73,24 @@ pub const Workspace = struct {
         return resolveOutputInsideRoot(self.allocator, self.io, self.root, path);
     }
 
+    /// Resolves an output path for a generated artifact. Same as
+    /// `resolveOutput`, and additionally rejects a canonical target that is
+    /// protected source with ProtectedSourcePath. The check runs on the
+    /// canonical path, so a symlink or `..` that lands on `src/main.zig` is
+    /// refused as well. Returned slice is allocator-owned.
+    pub fn resolveArtifactOutput(self: Workspace, path: []const u8) ![]const u8 {
+        const resolved = try self.resolveOutput(path);
+        errdefer self.allocator.free(resolved);
+        if (self.isProtectedSource(resolved)) return WorkspaceError.ProtectedSourcePath;
+        return resolved;
+    }
+
+    /// True when the canonical absolute `resolved` path is protected source
+    /// relative to this workspace root.
+    pub fn isProtectedSource(self: Workspace, resolved: []const u8) bool {
+        return artifact_paths.isProtectedSource(self.relative(resolved));
+    }
+
     /// Reads a workspace-relative file with a caller-supplied byte limit.
     ///
     /// The final component is opened relative to the canonicalized parent
@@ -79,20 +99,56 @@ pub const Workspace = struct {
     /// outside-pointing symlink before the open is rejected by the kernel
     /// rather than followed (TOCTOU containment).
     pub fn readFileAlloc(self: Workspace, io: std.Io, path: []const u8, max_bytes: usize) ![]u8 {
-        // Keep this logic centralized so callers observe one consistent behavior path.
         const resolved = try self.resolve(path);
         defer self.allocator.free(resolved);
+        return self.readResolvedAlloc(io, self.allocator, resolved, max_bytes);
+    }
 
+    /// Opens a canonical path returned by `resolve` or `resolveOutput` for
+    /// reading through the contained parent handle, without following a
+    /// final-component symlink. Caller closes the file.
+    pub fn openResolvedFile(self: Workspace, io: std.Io, resolved: []const u8) !std.Io.File {
         var contained = try openContainedFinalComponent(io, self.root, resolved, false);
         defer contained.parent.close(io);
-        var file = contained.openFileNoFollow(io) catch |err| return err;
-        defer file.close(io);
+        return contained.openFileNoFollow(io);
+    }
 
+    /// Reads a canonical path returned by `resolve` or `resolveOutput` into
+    /// `allocator`-owned memory, failing with StreamTooLong past `max_bytes`.
+    /// Uses the same contained, no-follow open as `readFileAlloc`.
+    pub fn readResolvedAlloc(self: Workspace, io: std.Io, allocator: std.mem.Allocator, resolved: []const u8, max_bytes: usize) ![]u8 {
+        var file = try self.openResolvedFile(io, resolved);
+        defer file.close(io);
         var file_reader = file.reader(io, &.{});
-        return file_reader.interface.allocRemaining(self.allocator, .limited(max_bytes)) catch |err| switch (err) {
+        return file_reader.interface.allocRemaining(allocator, .limited(max_bytes)) catch |err| switch (err) {
             error.ReadFailed => return file_reader.err.?,
             error.OutOfMemory, error.StreamTooLong => |e| return e,
         };
+    }
+
+    /// Deletes the file at a canonical path returned by `resolve`. The unlink
+    /// runs relative to the contained parent handle, so a parent directory
+    /// swapped for an outside-pointing symlink is never followed; a symlink
+    /// as the final component is removed itself, never its target.
+    pub fn deleteResolvedFile(self: Workspace, io: std.Io, resolved: []const u8) !void {
+        var contained = try openContainedFinalComponent(io, self.root, resolved, false);
+        defer contained.parent.close(io);
+        try contained.parent.deleteFile(io, contained.name);
+    }
+
+    /// Opens the directory at a canonical path returned by `resolve` or
+    /// `resolveOutput`: the root itself, or a child opened through the
+    /// contained parent handle without following a final-component symlink.
+    /// Caller closes the directory.
+    pub fn openResolvedDir(self: Workspace, io: std.Io, resolved: []const u8, iterate: bool) !std.Io.Dir {
+        if (std.mem.eql(u8, resolved, self.root)) return std.Io.Dir.openDirAbsolute(io, self.root, .{ .iterate = iterate });
+        var contained = try openContainedFinalComponent(io, self.root, resolved, false);
+        defer contained.parent.close(io);
+        return contained.parent.openDir(io, contained.name, .{
+            .iterate = iterate,
+            // See ContainedTarget.openFileNoFollow for the Windows exception.
+            .follow_symlinks = builtin.os.tag == .windows,
+        });
     }
 
     /// Atomically writes a workspace-relative output file, creating parents as needed.
@@ -102,11 +158,26 @@ pub const Workspace = struct {
     /// outside-pointing final-component symlink instead of writing through
     /// it. Containment is therefore enforced against the canonical parent
     /// inode rather than a re-walked path string.
+    ///
+    /// This writes source when asked: only apply-gated source mutations may
+    /// call it. Generated output goes through `writeArtifactFile`.
     pub fn writeFile(self: Workspace, io: std.Io, path: []const u8, bytes: []const u8) !void {
-        // Keep this logic centralized so callers observe one consistent behavior path.
         const resolved = try self.resolveOutput(path);
         defer self.allocator.free(resolved);
+        return self.writeResolved(io, resolved, bytes);
+    }
 
+    /// Atomically writes a generated artifact like `writeFile`, but refuses a
+    /// canonical target that is protected source with ProtectedSourcePath.
+    pub fn writeArtifactFile(self: Workspace, io: std.Io, path: []const u8, bytes: []const u8) !void {
+        const resolved = try self.resolveArtifactOutput(path);
+        defer self.allocator.free(resolved);
+        return self.writeResolved(io, resolved, bytes);
+    }
+
+    /// Writes `bytes` to an already-resolved canonical output path.
+    fn writeResolved(self: Workspace, io: std.Io, resolved: []const u8, bytes: []const u8) !void {
+        // Keep this logic centralized so callers observe one consistent behavior path.
         var contained = try openContainedFinalComponent(io, self.root, resolved, true);
         defer contained.parent.close(io);
 
@@ -123,13 +194,47 @@ pub const Workspace = struct {
 
     /// Returns a workspace-relative view when `abs_path` is below the root.
     pub fn relative(self: Workspace, abs_path: []const u8) []const u8 {
-        if (std.mem.eql(u8, abs_path, self.root)) return ".";
-        if (std.mem.startsWith(u8, abs_path, self.root) and abs_path.len > self.root.len and abs_path[self.root.len] == std.fs.path.sep) {
-            return abs_path[self.root.len + 1 ..];
-        }
-        return abs_path;
+        if (!isInside(self.root, abs_path)) return abs_path;
+        if (abs_path.len == self.root.len) return ".";
+        return abs_path[self.root.len + 1 ..];
     }
 };
+
+/// Canonical absolute form of a workspace root argument: resolved against the
+/// process cwd when relative, then realpath'd. `Workspace.init` uses the same
+/// form, so callers can vet a root (see `broadScope`) before serving it.
+/// Returned slice is allocator-owned.
+pub fn canonicalRoot(allocator: std.mem.Allocator, io: std.Io, root_input: []const u8) ![]u8 {
+    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cwd_len = try std.process.currentPath(io, &cwd_buf);
+    const cwd = cwd_buf[0..cwd_len];
+    const lexical_root = if (std.fs.path.isAbsolute(root_input))
+        try std.fs.path.resolve(allocator, &.{root_input})
+    else
+        try std.fs.path.resolve(allocator, &.{ cwd, root_input });
+    defer allocator.free(lexical_root);
+    return realPathFileAbsoluteOwned(allocator, io, lexical_root);
+}
+
+/// Classifies a canonical workspace root (from `canonicalRoot`) as too broad
+/// to serve: a filesystem root, the home directory, or an ancestor of it (see
+/// domain/workspace_scope.zig). `home` is the raw home directory value
+/// (`HOME`, or `USERPROFILE` on Windows); a null, empty, or relative value
+/// skips the home checks. The home directory is realpath'd so a symlinked
+/// home still matches, falling back to its lexical form when it does not exist.
+pub fn broadScope(allocator: std.mem.Allocator, io: std.Io, canonical_root: []const u8, home: ?[]const u8) !?workspace_scope.BroadWorkspace {
+    const platform: workspace_scope.Platform = if (builtin.os.tag == .windows) .windows else .posix;
+    const home_input = home orelse return workspace_scope.classify(canonical_root, null, platform);
+    if (home_input.len == 0 or !std.fs.path.isAbsolute(home_input)) return workspace_scope.classify(canonical_root, null, platform);
+    const lexical_home = try std.fs.path.resolve(allocator, &.{home_input});
+    defer allocator.free(lexical_home);
+    const real_home = realPathFileAbsoluteOwned(allocator, io, lexical_home) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => null,
+    };
+    defer if (real_home) |owned| allocator.free(owned);
+    return workspace_scope.classify(canonical_root, real_home orelse lexical_home, platform);
+}
 
 /// Resolves an existing input path inside root; returned slice is allocator-owned.
 /// Containment is enforced on the canonical path so symlinks that escape the
@@ -145,6 +250,7 @@ fn resolveInsideRoot(allocator: std.mem.Allocator, io: std.Io, root: []const u8,
     if (!isInside(root, resolved)) {
         return WorkspaceError.PathOutsideWorkspace;
     }
+    try checkPlatformPath(root, resolved);
     const real = realPathFileAbsoluteOwned(allocator, io, resolved) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         // The full path could not be canonicalized (typically a not-yet-existing
@@ -186,6 +292,7 @@ fn resolveOutputInsideRoot(allocator: std.mem.Allocator, io: std.Io, root: []con
     if (!isInside(root, resolved)) {
         return WorkspaceError.PathOutsideWorkspace;
     }
+    try checkPlatformPath(root, resolved);
     const existing_output = realPathFileAbsoluteOwned(allocator, io, resolved) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => null,
@@ -301,16 +408,50 @@ fn openContainedFinalComponent(io: std.Io, root: []const u8, resolved: []const u
     if (create_parents) {
         try std.Io.Dir.cwd().createDirPath(io, parent_path);
     }
-    const parent = try std.Io.Dir.openDirAbsolute(io, parent_path, .{});
+    const parent = try std.Io.Dir.openDirAbsolute(io, parent_path, .{
+        // See ContainedTarget.openFileNoFollow for the Windows exception.
+        .follow_symlinks = builtin.os.tag == .windows,
+    });
+    errdefer parent.close(io);
+    try verifyHandleInside(io, root, parent);
     return .{ .parent = parent, .name = name };
 }
 
-/// True when `path` is exactly `root` or a descendant separated by a path separator.
+/// Re-checks the real path of an opened directory handle against `root`.
+/// `parent_path` was canonical when it was resolved, but an intermediate
+/// component could have been swapped for a symlink before the open; the
+/// handle's own path (from /proc/self/fd on Linux, F_GETPATH on macOS) shows
+/// where the open actually landed. Skipped on Windows, whose handle paths use
+/// a different spelling, and where the OS cannot report a handle's path.
+fn verifyHandleInside(io: std.Io, root: []const u8, dir: std.Io.Dir) !void {
+    if (builtin.os.tag == .windows) return;
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const len = dir.realPath(io, &buffer) catch |err| switch (err) {
+        error.OperationUnsupported => return,
+        else => |e| return e,
+    };
+    if (!isInside(root, buffer[0..len])) return WorkspaceError.PathOutsideWorkspace;
+}
+
+/// Applies the platform's path-name rules to a lexically resolved path that
+/// is already inside `root`. On Windows, rejects alternate data streams and
+/// reserved device names below the root; elsewhere those are ordinary names.
+fn checkPlatformPath(root: []const u8, resolved: []const u8) WorkspaceError!void {
+    if (builtin.os.tag != .windows) return;
+    return checkWindowsBelowRoot(root, resolved);
+}
+
+/// The Windows half of `checkPlatformPath`, callable on every OS so tests
+/// exercise it. `resolved` must be inside `root`.
+pub fn checkWindowsBelowRoot(root: []const u8, resolved: []const u8) WorkspaceError!void {
+    if (resolved.len <= root.len + 1) return;
+    if (workspace_paths.checkWindowsRelative(resolved[root.len + 1 ..]) != null) return WorkspaceError.UnsafeWindowsPath;
+}
+
+/// True when `path` is exactly `root` or a descendant separated by a path
+/// separator. Compares ASCII case-insensitively on Windows.
 pub fn isInside(root: []const u8, path: []const u8) bool {
-    if (std.mem.eql(u8, root, path)) return true;
-    if (!std.mem.startsWith(u8, path, root)) return false;
-    if (path.len <= root.len) return false;
-    return path[root.len] == std.fs.path.sep;
+    return workspace_paths.isInside(root, path, std.fs.path.sep, builtin.os.tag == .windows);
 }
 
 test "resolve keeps paths inside workspace" {

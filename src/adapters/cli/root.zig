@@ -49,6 +49,8 @@ pub const SharedOptions = struct {
     timeout_ms_raw: ?[]const u8 = null,
     zls_timeout_ms: ?i64 = null,
     zls_timeout_ms_raw: ?[]const u8 = null,
+    /// `--inherit-env`: zigars-managed commands inherit the full environment.
+    inherit_env: bool = false,
 };
 
 /// Parsed explicit CLI invocation. Slices borrow from the argv arena.
@@ -103,6 +105,8 @@ pub fn parse(raw_args: []const []const u8) ParseError!Invocation {
         if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) return ParseError.HelpRequested;
         if (std.mem.eql(u8, arg, "--json")) {
             invocation.json = true;
+        } else if (std.mem.eql(u8, arg, "--inherit-env")) {
+            invocation.shared.inherit_env = true;
         } else if (try parseStringFlag(raw_args, &i, arg, "--workspace")) |value| {
             invocation.shared.workspace = value;
         } else if (try parseStringFlag(raw_args, &i, arg, "--cache-dir")) |value| {
@@ -157,6 +161,7 @@ pub fn appendConfigArgs(allocator: std.mem.Allocator, out: *std.ArrayList([]cons
     try appendOptional(out, allocator, "--diff-folded-path", invocation.shared.diff_folded_path);
     try appendOptional(out, allocator, "--timeout-ms", invocation.shared.timeout_ms_raw);
     try appendOptional(out, allocator, "--zls-timeout-ms", invocation.shared.zls_timeout_ms_raw);
+    if (invocation.shared.inherit_env) try out.append(allocator, "--inherit-env");
 }
 
 /// Renders a successful CLI command result using the existing MCP structuredContent use cases.
@@ -188,7 +193,7 @@ pub fn stdoutWrite(io: std.Io, bytes: []const u8) !void {
 /// Writes CLI diagnostics to stderr.
 pub fn stderrPrint(io: std.Io, comptime fmt: []const u8, args: anytype) !void {
     var buffer: [4096]u8 = undefined;
-    var writer = std.Io.File.stderr().writer(io, &buffer);
+    var writer = std.Io.File.stderr().writerStreaming(io, &buffer);
     try writer.interface.print(fmt, args);
     try writer.interface.flush();
 }
@@ -234,6 +239,8 @@ pub fn usage() []const u8 {
     \\  --diff-folded-path <path>   diff-folded executable path used in reported configuration.
     \\  --timeout-ms <n>            Command/probe timeout in milliseconds.
     \\  --zls-timeout-ms <n>        ZLS timeout in milliseconds.
+    \\  --inherit-env               Pass the full environment to probe commands
+    \\                              instead of the allowlisted one.
     \\
     \\Doctor flags:
     \\  --probe-backends=true|false Run bounded backend probes; defaults to false.
@@ -313,6 +320,18 @@ test "cli parser accepts workspace-info and doctor JSON commands" {
     try std.testing.expectEqual(@as(i64, 2500), doctor.doctorProbeTimeoutMs());
 }
 
+test "cli parser forwards --inherit-env to the shared config parser" {
+    const plain = try parse(&.{ "zigars", "cli", "doctor", "--json" });
+    try std.testing.expect(!plain.shared.inherit_env);
+    const inherited = try parse(&.{ "zigars", "cli", "doctor", "--inherit-env", "--json" });
+    try std.testing.expect(inherited.shared.inherit_env);
+
+    var config_args: std.ArrayList([]const u8) = .empty;
+    defer config_args.deinit(std.testing.allocator);
+    try appendConfigArgs(std.testing.allocator, &config_args, inherited);
+    try std.testing.expectEqualStrings("--inherit-env", config_args.items[config_args.items.len - 1]);
+}
+
 test "cli parser rejects non-json and mutating-looking commands" {
     try std.testing.expectError(ParseError.MissingJsonFlag, parse(&.{ "zigars", "cli", "workspace-info", "--workspace", "/tmp/project" }));
     try std.testing.expectError(ParseError.UnknownCommand, parse(&.{ "zigars", "cli", "format", "--json" }));
@@ -321,10 +340,10 @@ test "cli parser rejects non-json and mutating-looking commands" {
 }
 
 test "cli exit codes are stable" {
-    try std.testing.expectEqual(@as(u8, 0), @intFromEnum(ExitCode.success));
-    try std.testing.expectEqual(@as(u8, 2), @intFromEnum(ExitCode.invalid_args));
-    try std.testing.expectEqual(@as(u8, 3), @intFromEnum(ExitCode.workspace_error));
-    try std.testing.expectEqual(@as(u8, 70), @intFromEnum(ExitCode.fatal_internal));
+    try std.testing.expectEqual(@as(u8, 0), @backingInt(ExitCode.success));
+    try std.testing.expectEqual(@as(u8, 2), @backingInt(ExitCode.invalid_args));
+    try std.testing.expectEqual(@as(u8, 3), @backingInt(ExitCode.workspace_error));
+    try std.testing.expectEqual(@as(u8, 70), @backingInt(ExitCode.fatal_internal));
     try std.testing.expectEqual(ExitCode.invalid_args, parseErrorExitCode(ParseError.MissingJsonFlag));
 }
 

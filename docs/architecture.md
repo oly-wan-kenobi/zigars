@@ -22,9 +22,19 @@ MCP adapter boundary:
 
 - `src/adapters/mcp/server.zig` is zigars' first-party MCP server adapter.
   zigars imports protocol types, JSON-RPC helpers, content/resource/prompt types,
-  and transport primitives from the pinned upstream `mcp.zig` dependency, but
-  zigars owns server-side request routing and the result-lifetime boundary for
-  `tools/call`, `resources/read`, and `prompts/get`.
+  and transport primitives from the vendored `mcp` module, but zigars owns
+  server-side request routing and the result-lifetime boundary for
+  `tools/call`, `resources/read`, and `prompts/get`. `server.zig` keeps the
+  `Server` state, registration, routing, and outbound sends; method handlers
+  live under `src/adapters/mcp/server/` (`lifecycle.zig`,
+  `registry_requests.zig`, `tool_call.zig`, `cancellation_notice.zig`, and the
+  protocol extensions next to them).
+- `src/adapters/mcp/protocol/` is the vendored `mcp` module: the subset of
+  `mcp.zig` 0.0.5 that zigars uses (MIT; see `NOTICE.md`). `build.zig` wires it
+  as the named module `mcp`, so adapter code keeps `@import("mcp")`; it is a
+  separate module, so no other `src/` file may import its files by relative
+  path. It holds types, the JSON-RPC serializer, and the stdio transport, and
+  never routes requests.
 - `src/adapters/mcp/registration.zig`, `registry.zig`, and `handlers.zig` wire
   MCP tools from the typed manifest through bootstrap-supplied runtime ports.
 - `src/adapters/mcp/tools/*.zig` groups MCP projections by workflow area.
@@ -32,7 +42,7 @@ MCP adapter boundary:
   modules and direct root implementation aliases must stay absent.
 - `src/adapters/mcp/handlers.zig` resolves manifest handler references to
   functions by handler module namespace. It does not map individual tools.
-- `src/adapters/mcp/registry.zig` adapts typed metadata to `mcp.zig` tools and
+- `src/adapters/mcp/registry.zig` adapts typed metadata to MCP tools and
   validates JSON arguments before handlers run. `src/adapters/mcp/schema.zig`
   owns the transport-specific projection from manifest schema metadata to MCP
   input schemas.
@@ -193,19 +203,108 @@ preview workflows from default mutations.
 
 ## MCP Adapter Boundary
 
-The build imports the pinned upstream `mcp` package directly. There is no local
-patched MCP dependency in the build graph. The first-party adapter in
+The build has no package dependencies. The `mcp` module is the vendored subset
+of `mcp.zig` 0.0.5 under `src/adapters/mcp/protocol/`; there is no patched MCP
+server in the build graph. The first-party adapter in
 `src/adapters/mcp/server.zig` keeps zigars' supported MCP surface explicit:
-`initialize`, `ping`, tools, resources, resource subscriptions, prompts,
-completion requests, tasks, logging level, stdio transport, and loopback HTTP
-transport.
+`initialize`, `server/discover`, `ping`, tools, resources, resource
+subscriptions, prompts, completion requests, tasks, logging level, stdio
+transport, and loopback HTTP transport.
 
 The task methods are backed by retained zigars runtime jobs. `tasks/list`,
 `tasks/get`, `tasks/result`, and `tasks/cancel` expose the same bounded
-process-local state returned by `zigars_job_start`, `zigars_run_stream`, and the
-job result tools. Resource subscriptions are acknowledged at the MCP protocol
-boundary and mirrored by inspectable zigars subscription tools; zigars does not
-claim a filesystem watcher.
+process-local state returned by `zigars_job_start` and the job result tools. Runtime jobs record wall-clock creation and update times, so
+task `createdAt`/`lastUpdatedAt` are RFC 3339 UTC timestamps. The `tasks`
+capability advertises `list` and `cancel` only; task-augmented `tools/call` is
+not claimed because no tool declares `execution.taskSupport`.
+
+These experimental methods stay for 2025-era sessions only. MCP 2026-07-28
+moved tasks into the `io.modelcontextprotocol/tasks` extension (Beta):
+server-chosen task handles for `tools/call`, `tasks/get` polling, input through
+`tasks/update`, and no `tasks/list`. zigars does not implement it, so
+`server/discover` lists no extension and every `tasks/*` method is
+method-not-found for a 2026-07-28 request. Long-running work stays explicit
+tools in both eras: a command-backed `tools/call` runs on the tool worker,
+reports `notifications/progress` when the request carries a progress token,
+and stops on `notifications/cancelled`; `zigars_job_start` additionally keeps
+the command's result under a job id that `zigars_job_status` and
+`zigars_job_result` read later. Supporting the extension would mean answering
+those calls with a `CreateTaskResult`, running them detached from their
+request, and keeping each full `CallToolResult` for `tasks/get`, a change to
+the dispatcher's one-call-per-worker model that is not worth making until the
+extension is stable and clients ship it.
+
+Every advertised capability is one the server honors on that transport
+(`Server.deliversNotifications`). Registries are fixed at startup, so every
+`listChanged` is `false` and no `*/list_changed` notification exists. Over
+stdio, `logging` is real: bootstrap gives every copy of the runtime logger a
+shared `logging.Forwarder` and attaches the server to it, so ZLS and
+document-sync log lines from any thread become `notifications/message` once the
+handshake completes, filtered by `logging/setLevel`. `Server.forwardLog` builds
+the frame in a stack buffer and writes it under the send mutex only while
+forwarding is on; the message loop turns forwarding off under the same mutex
+before its allocators go away. A 2026-07-28 request has no session level:
+`Server.logRoute` sends a line logged on the thread handling a modern request
+to that request only, and only when it carried
+`_meta["io.modelcontextprotocol/logLevel"]`, the line meets that level, and
+the response is not yet written (`ActiveRequest.responded`). Such a thread
+never feeds the legacy session, so a modern request without the key gets no
+`notifications/message` at all; lines from other threads (ZLS readers, legacy
+requests) still go to the legacy session only. `server/discover` reports
+`logging` where these messages can be delivered. Resource subscriptions
+(`src/adapters/mcp/server/resource_subscriptions.zig`) cover the resources
+bootstrap marks subscribable (`zigars://jobs`, `zigars://run/events`,
+`zigars://metrics`). A subscription stores a digest of the resource content;
+after each `tools/call` and `tasks/cancel` the thread that handled it re-reads
+the subscribed resources under the runtime lock and sends
+`notifications/resources/updated` for changed digests. zigars does not claim a
+filesystem watcher. The HTTP transport answers every POST with one JSON body
+and has no SSE stream, so its `initialize` omits `logging` and reports
+`resources.subscribe: false`.
+
+2026-07-28 clients subscribe with `subscriptions/listen`
+(`src/adapters/mcp/server/listen.zig`) instead. The handler validates the
+`notifications` filter, reads the baseline digests of the requested
+subscribable resources under the runtime lock, writes
+`notifications/subscriptions/acknowledged` with the subset it honors, and only
+then registers the stream in a fixed table of 16 on the server (guarded by the
+bookkeeping lock), so no update can overtake the acknowledgment. Then it
+returns: an open stream holds no thread and blocks no request. The digest pass
+above serves the legacy table and every stream in one read per resource, and
+tags each stream's `notifications/resources/updated` with
+`_meta["io.modelcontextprotocol/subscriptionId"]` (the listen request id).
+`toolsListChanged`, `promptsListChanged`, and `resourcesListChanged` are never
+acknowledged because the registries cannot change. `notifications/cancelled`
+for the listen id frees the slot with no response; when the message loop
+stops, it answers every open stream with the graceful-closure result
+(`resultType: "complete"` and the subscription id in `_meta`). The HTTP
+transport refuses `subscriptions/listen` for the same reason it omits
+`logging`, and `server/discover` reports `resources.subscribe` accordingly.
+
+The adapter serves two protocol eras on one stdio process
+(`src/adapters/mcp/server/era.zig`, `server/modern.zig`). A request whose
+`params._meta` carries `io.modelcontextprotocol/protocolVersion` is a
+2026-07-28 (modern) request: it needs no handshake, its version and required
+`_meta` fields are validated per request, and its client capabilities and
+client info are recorded in the request's `ActiveRequest` slot only, never in
+the session. Any other request, and always `initialize`, follows the
+2025-11-25 handshake lifecycle unchanged. Modern requests reach only
+`server/discover`, `subscriptions/listen`, the tool, resource, prompt, and
+completion methods;
+`sendResponse` stamps their results with `resultType` and
+`_meta["io.modelcontextprotocol/serverInfo"]`, and the list and read handlers
+add `ttlMs`/`cacheScope`. The stdio dispatcher starts a modern `tools/call` on
+the tool worker without a handshake. 2026-07-28 carries no server-to-client
+requests, so a protocol helper called during a modern `tools/call`
+(`server/mrtr.zig`) answers from the retry's verified `inputResponses`, or
+leaves a pending input request that `handleToolsCall` (`server/tool_call.zig`) sends as an
+`InputRequiredResult` in place of the tool result. The call's `requestState`
+(HMAC-SHA256 under a per-process random key, binding method, tool name, the
+tool's salient arguments, and an expiry) is checked before the tool runs, so
+the server keeps no state between the two requests. `tools/list` is in registration order, the same for
+every request and every process with the same profile. The code calls the
+older era `handshake` because the architecture guard reserves the
+specification's word for it.
 
 `tools/call`, `resources/read`, and `prompts/get` are the lifetime-sensitive
 paths. zigars handlers may return owned `mcp.tools.ToolResult`,
@@ -213,12 +312,124 @@ paths. zigars handlers may return owned `mcp.tools.ToolResult`,
 payloads must remain valid through response serialization. Registered tools,
 resources, and prompts carry `ToolResultDeinit`, `ResourceContentDeinit`, or
 `PromptMessagesDeinit` callbacks, and the adapter invokes those callbacks only
-after the JSON-RPC response has been serialized and sent. This preserves
-deterministic cleanup without carrying a patched upstream server.
+after the JSON-RPC response has been serialized and sent. Each of the three
+paths hands its handler a per-request `ArenaAllocator`: resource builders and
+prompt handlers assemble transient `std.json` trees (and parse source files for
+`zigars://file/...` reads) that have no individual owner, so the arena reclaims
+them once the response is out and repeated reads stay leak-free. The registered
+deinit callbacks run against that same arena allocator, keeping each documented
+cleanup contract coherent. This preserves deterministic cleanup without
+carrying a patched MCP server.
 
-The release gate scans `build.zig`, `build.zig.zon`, and the adapter contract so
-future dependency updates keep using upstream `mcp` APIs directly while
-retaining explicit zigars-owned cleanup hooks.
+The release gate scans `build.zig`, `build.zig.zon`, the vendored module's
+license notice, and the adapter contract so `mcp` stays the vendored module
+rather than a URL dependency, and zigars-owned cleanup hooks stay explicit.
+
+## Request Concurrency
+
+The stdio message loop (`src/adapters/mcp/server/dispatch.zig`) never waits on a
+future client frame. Three kinds of threads cooperate:
+
+- A reader task (`std.Io.concurrent`) is the only caller of
+  `transport.receive()`. It pushes every owned frame into a mutex-guarded
+  `Inbox` (`src/adapters/mcp/server/inbox.zig`) and closes it on EOF or a read
+  error. On `shutdown` the loop cancels the task, which interrupts a blocked
+  stdin read on POSIX and Windows.
+- The dispatcher (the thread that entered the loop) pops frames, answers
+  lightweight requests inline, routes `notifications/cancelled` and client
+  responses, and schedules tool calls. It sleeps on the inbox event counter,
+  which a new frame, EOF, a finished worker, or a released runtime lock bumps,
+  so queued work starts as soon as it can.
+- At most one tool worker (`std.Thread`) runs a cancellable `tools/call`
+  (manifest risk `executes_user_command`, `executes_project_code`, or
+  `executes_backend`). It adopts a cancellation token whose flip the dispatcher
+  controls.
+- While that worker runs, up to two side workers (`dispatch.max_side_workers`)
+  run read-only calls: tools whose derived `readOnlyHint` is true, so they
+  write nothing, run no command, project code, or backend (ZLS included), and
+  leave ZLS document state alone.
+
+Scheduling rules while a worker runs:
+
+| Request | Handling |
+|---|---|
+| `ping`, `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list`, `prompts/get`, `completion/complete`, `logging/setLevel`, `resources/unsubscribe`, notifications | Answered immediately on the dispatcher. |
+| `resources/read`, `resources/subscribe`, `subscriptions/listen`, `tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel` | Need the runtime lock: answered immediately when it is free, otherwise parked FIFO and answered as soon as the worker releases it. A `subscriptions/listen` is acknowledged and registered; the open stream holds no thread. |
+| `tools/call` for a read-only tool, with nothing queued and a side slot free | Started at once on a side worker. |
+| Other `tools/call`, `shutdown` | Queued FIFO and started when the running calls (main and side) finish. |
+| `notifications/cancelled` | Ends an open `subscriptions/listen` stream, flips the running call's token, or drops a still-queued call, without a response; a cancel that arrives after completion is recorded as `completed_late`. |
+| Client responses | Routed to the worker awaiting that id (elicitation, the only server-to-client request), else cleared from pending bookkeeping. |
+
+Tool calls that write, run commands, or talk to ZLS are serialized: the
+handlers share the ZLS session and the runtime job/event rings, which are not
+designed for two such calls at once. Read-only calls may overlap the main
+worker because every tool handler, theirs included, runs under the runtime lock
+described below, so handler code never runs on two threads at once; the
+overlap is only with the main worker's blocking sections (a subprocess wait or
+a client round trip), which touch nothing but the main call's locals. The
+per-call runtime fields (`protocol_client`, `active_cancellation`) are written
+by each call's handler wrapper and read only while that handler builds its
+ports, all within one hold of the lock, so a side call cannot leak its token
+or client into the main call. A side call starts only when nothing is queued,
+so it never overtakes a call that arrived earlier, and at most two run at
+once. The single client round-trip slot is first come, first served: a second
+worker that needs it gets a `timeout` status naming the busy slot instead of
+displacing the first.
+
+The runtime lock (`dispatch.State.runtime_mutex`) makes the remaining overlap
+safe. Tool handlers run under it, as do the `resources/read` and `tasks/*`
+handlers and client-roots syncs. A tool releases it around blocking waits that
+touch only its own locals: the command runner brackets each subprocess run with
+`cancellation.Token.beginBlocking`/`endBlocking`, and a worker-side client round
+trip releases it while waiting for the response. That is why `resources/read`
+and `tasks/*` are served while a `zig build` runs, but wait for a CPU-bound or
+ZLS-bound tool handler to finish. While a worker exists the dispatcher only
+`tryLock`s the runtime lock, so it keeps routing cancellations while the worker
+holds it.
+
+Progress rides on the same token. When the call carries
+`params._meta.progressToken`, the worker installs a progress hook on its
+cancellation state (`src/adapters/mcp/server/progress.zig`). The command runner
+reports a `cancellation.ProgressSample` (argv, elapsed time, stdout/stderr line
+and byte counts) on every poll of its subprocess, about every 50 ms, and the
+hook turns at most one sample per 2 seconds into `notifications/progress`,
+written by the worker thread through the send mutex while the runtime lock is
+released. The hook only runs inside the handler, so no progress follows the
+reply.
+
+Other shared state has its own narrow guard: every transport write goes through
+one send mutex, stderr diagnostics through a log mutex, outbound request ids,
+`pending_requests`, the completed-request ring, and the worker waiter through a
+short spin lock, and observability recorders through the recorder's internal
+lock. While the loop runs, the reader, dispatcher, and worker allocate request
+and server memory through a lock-guarded wrapper of those allocators; runtime
+state keeps using the process allocator, which is itself thread-safe.
+
+Requests handled on the dispatcher (including non-cancellable tool calls) block
+it while they run, so they get no live cancellation token. When the `Io`
+implementation cannot run a concurrent reader, the loop falls back to the serial
+path: the loop thread reads the transport itself and runs every request inline.
+
+HTTP mode does not use the stdio dispatcher (`src/adapters/mcp/server/http_*.zig`).
+The accept loop gives each connection its own task (at most 32 at once; further
+connections wait in the kernel backlog), so an idle or slow client never blocks
+another. A watchdog shuts down the socket of a connection that overstays its
+phase: 15 s waiting for a request head (including keep-alive idle time), 30 s
+reading a body, 30 s writing a response, 2 s draining unread input before close.
+Dispatch has no deadline. JSON-RPC dispatch is serialized by one dispatch lock
+that also guards the session table: `initialize` mints a session with a random
+`Mcp-Session-Id`, and every later message runs with that session's
+`ClientLifecycle` (handshake state, client info and capabilities, log level)
+swapped into the server. Sessions share the tool runtime. The table holds 64
+sessions and evicts the least recently used. A 2026-07-28 request runs with
+no session swapped in (`server/http_modern.zig` decides this from the body
+`_meta` and the `MCP-Protocol-Version` header, validates the
+`MCP-Protocol-Version`/`Mcp-Method`/`Mcp-Name` headers against the body
+before dispatch, and picks the reply status: 400 for header, version, and
+envelope errors, 404 for methods the revision does not serve, 200 for
+everything dispatched). A tool call over HTTP runs on its
+connection task without a live cancellation token, and a `shutdown` request
+stops the server once its reply is written.
 
 ## Heuristic Analysis Rules
 

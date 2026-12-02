@@ -13,9 +13,12 @@ workflows. It is separate from `@zigars/mcp`: the MCP package starts the local
 zigars server, while this package distributes agent instructions that tell
 clients how to use zigars effectively.
 
-The package has no install side effects. It does not configure an MCP client,
-copy files into a user profile, or claim that skills are part of the base MCP
-protocol.
+Installing the package has no side effects. It does not configure an MCP
+client, copy files into a user profile, or claim that skills are part of the
+base MCP protocol. Its Claude Code plugin and Gemini CLI extension manifests do
+declare the zigars MCP server, so a client that loads the package root as a
+plugin or extension starts zigars for the open project (see
+[Bundled MCP server](#bundled-mcp-server)).
 
 ## Usage
 
@@ -60,6 +63,41 @@ agent clients:
   `gemini-extension.json`, and Gemini discovers the `skills/` directory from the
   extension root.
 
+## Bundled MCP Server
+
+Both manifests start the zigars server through the `@zigars/mcp` launcher of
+the same release, with the `core` tool profile, scoped to the project the
+client has open:
+
+| Client | Manifest | Server command |
+|---|---|---|
+| Claude Code | `.claude-plugin/plugin.json` (`mcpServers`) | `npx -y @zigars/mcp@0.2.0 --profile core --workspace ${CLAUDE_PROJECT_DIR}` |
+| Gemini CLI | `gemini-extension.json` (`mcpServers`) | `npx -y @zigars/mcp@0.2.0 --profile core --workspace ${workspacePath}` |
+
+`${CLAUDE_PROJECT_DIR}` is the project root that Claude Code substitutes in a
+plugin MCP server's `args`, and `${workspacePath}` is the current workspace
+that Gemini CLI substitutes in `gemini-extension.json`. Each client starts the
+server when the plugin or extension is enabled. The first start downloads and
+verifies the zigars binary for your platform (see `@zigars/mcp`), so it needs
+Node.js 18 or newer and network access to npm and GitHub Releases.
+
+zigars refuses to start when the workspace is a filesystem root, your home
+directory, or a directory that contains it, so open a project directory rather
+than your home directory. To use `--profile standard` or `full`, a pinned
+`--zig-path`, or another workspace, do not edit the installed manifest. In
+Claude Code, turn the plugin's `zigars` server off in `/mcp` and add your own
+zigars server configuration. In Gemini CLI, define a server named `zigars` in
+`settings.json`; it takes precedence over the extension's.
+
+Codex and other clients that consume the skill folders directly do not read
+these manifests; add the server to them by hand:
+
+```sh
+npx -y @zigars/mcp@0.2.0 --profile core --workspace /absolute/path/to/zig/project
+```
+
+## Local Testing
+
 For local testing after installing or checking out this package:
 
 ```sh
@@ -69,6 +107,16 @@ gemini extensions link "$(npx -y @zigars/skills@0.2.0 root)"
 
 Those commands are examples for clients that support local plugin or extension
 directories. They are not run by this package automatically.
+
+## Tool Profiles
+
+Skills name tools from every zigars tool group, but the zigars server registers
+only its `core` tool profile unless it is started with `--profile standard` or
+`--profile full`. When a skill names a tool your client does not list, find it
+with `zigars_tool_search`, run it with `zigars_tool_call` when it is read-only,
+or restart zigars with the `--profile` the search reports. Dependency,
+performance, crash, memory/fuzz, release, and cross-target skills work best
+with `--profile full`.
 
 ## Shipped Skills
 
@@ -94,8 +142,9 @@ directories. They are not run by this package automatically.
   provenance, license, SBOM, scanner evidence, and lock state (hash repair
   belongs to `zigars-zon-hash-sync`).
 - `zigars-zig-version-migrator`: handle the non-IO parts of a Zig version bump
-  (`build.zig` API, package metadata, non-IO stdlib re-paths, version-scoped
-  docs) and route specialized concerns to their dedicated skills.
+  (the 0.16 to 0.17 migration scan, `build.zig` API, package metadata, non-IO
+  stdlib re-paths, version-scoped docs) and route specialized concerns to their
+  dedicated skills.
 - `zigars-ci-forensics`: interpret CI logs, annotations, JUnit, SARIF, and matrix
   failures without replacing raw artifact authority.
 - `zigars-release-claim-auditor`: keep release notes, semver decisions, backend
@@ -118,15 +167,18 @@ directories. They are not run by this package automatically.
 Keep skills under `skills/<skill-name>/`. Each skill should contain a concise
 `SKILL.md`, optional `agents/openai.yaml`, and optional one-level references.
 Keep `.claude-plugin/plugin.json` and `gemini-extension.json` in sync with
-`package.json` when package metadata changes. Do not duplicate zigars' MCP tools
+`package.json` when package metadata changes, including the `@zigars/mcp@<version>`
+pin in their `mcpServers` arguments; `npm test` checks both. Do not duplicate zigars' MCP tools
 in skills; route agents to the connected MCP server and keep deterministic
 behavior inside the server.
 
 Validate before publishing:
 
 ```sh
+npm ci --ignore-scripts
 npm test
 npm run pack:dry
+claude plugin validate .
 ```
 
 Also run the skill validator from the client skill tooling you use when it is

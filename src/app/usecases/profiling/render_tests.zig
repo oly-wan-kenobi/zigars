@@ -58,6 +58,35 @@ test "profiling render frees input path when output resolution fails" {
     try command_runner.verify();
 }
 
+test "profiling render applies the artifact output policy before running zflame" {
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var command_runner = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer command_runner.deinit();
+    const context = profilingContext(&workspace, &command_runner);
+
+    // A root-level SVG needs apply=true.
+    try workspace.expectResolve(.{ .path = "in.folded", .provenance = "profiling input path resolution" }, "/repo/in.folded");
+    try workspace.expectResolve(.{ .path = "out.svg", .for_output = true, .provenance = "profiling output path resolution" }, "/repo/out.svg");
+    var outside = try render.run(std.testing.allocator, context, .{ .input = "in.folded", .output = "out.svg", .format = .recursive });
+    defer outside.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("output", outside.err.output_requires_apply.field);
+    try std.testing.expectEqualStrings("out.svg", outside.err.output_requires_apply.path);
+    try std.testing.expectEqualStrings(".svg", outside.err.output_requires_apply.expected_extension);
+
+    // Source is refused even with apply=true, checked on the canonical path
+    // (here a symlink-looking name that resolves to src/main.zig).
+    try workspace.expectResolve(.{ .path = "in.folded", .provenance = "profiling input path resolution" }, "/repo/in.folded");
+    try workspace.expectResolve(.{ .path = ".zigars-cache/link.svg", .for_output = true, .provenance = "profiling output path resolution" }, "/repo/src/main.zig");
+    var source = try render.run(std.testing.allocator, context, .{ .input = "in.folded", .output = ".zigars-cache/link.svg", .format = .recursive, .apply = true });
+    defer source.deinit(std.testing.allocator);
+    try std.testing.expectEqual(error.ProtectedSourcePath, source.err.workspace_path_failed.err);
+    try std.testing.expect(source.err.workspace_path_failed.for_output);
+
+    try workspace.verify();
+    try command_runner.verify();
+}
+
 /// Implements profiling context workflow logic using caller-owned inputs.
 fn profilingContext(workspace: *fakes.FakeWorkspaceStore, command_runner: *fakes.FakeCommandRunner) app_context.ProfilingContext {
     // Keep this logic centralized so callers observe one consistent behavior path.

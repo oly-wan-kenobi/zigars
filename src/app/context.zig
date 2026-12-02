@@ -2,6 +2,8 @@
 //! host configuration, while optional ports gate side effects by capability.
 const std = @import("std");
 
+const backend_paths = @import("../domain/backend_paths.zig");
+const command_timeouts = @import("../domain/command_timeouts.zig");
 const ports = @import("ports.zig");
 
 /// Returned when a narrowed context requires a port that was not bound.
@@ -16,11 +18,26 @@ pub const WorkspaceView = struct {
     transport: []const u8 = "unknown",
     host: []const u8 = "127.0.0.1",
     port: u16 = 8080,
+    /// HTTP bearer-token posture (never the token itself).
+    http_auth: HttpAuthView = .{},
 
     /// True when a concrete workspace root was projected into the context.
     pub fn configured(self: WorkspaceView) bool {
         return self.root.len > 0;
     }
+};
+
+/// HTTP transport authentication posture projected from bootstrap: how
+/// requests authenticate and where the token file is. Never holds the token.
+pub const HttpAuthView = struct {
+    /// "bearer": every HTTP request must send `Authorization: Bearer <token>`;
+    /// "none": started with `--http-no-auth`; "not_applicable": stdio.
+    mode: []const u8 = "not_applicable",
+    /// "generated" (per-launch token written to the cache directory) or
+    /// "file" (`--http-token-file`); null unless `mode` is "bearer".
+    token_source: ?[]const u8 = null,
+    /// The file holding the token; null unless `mode` is "bearer".
+    token_file: ?[]const u8 = null,
 };
 
 /// Borrowed command paths used by app use cases when constructing backend argv.
@@ -31,12 +48,26 @@ pub const ToolPaths = struct {
     zwanzig: []const u8 = "zwanzig",
     zflame: []const u8 = "zflame",
     diff_folded: []const u8 = "diff-folded",
+    /// Optional per-call backends configured with `--backend-path name=path`.
+    /// Per-call path arguments must equal these (src/domain/backend_paths.zig).
+    backends: []const backend_paths.Entry = &.{},
+    /// Extra Zig toolchains configured with `--extra-zig-path`.
+    extra_zig: []const []const u8 = &.{},
 };
 
-/// Default command and ZLS timeout policy in milliseconds.
+/// Default command and ZLS timeout policy in milliseconds. `command_ms` is
+/// the default for the current tool call: the server `--timeout-ms`, raised
+/// for long-running tools (see src/domain/command_timeouts.zig).
 pub const Timeouts = struct {
-    command_ms: i64 = 30_000,
+    command_ms: i64 = command_timeouts.default_timeout_ms,
     zls_ms: i64 = 30_000,
+};
+
+/// Child-process environment policy projected from bootstrap config.
+pub const ProcessEnvView = struct {
+    /// True when the operator started zigars with --inherit-env, so
+    /// zigars-managed commands receive the full server environment.
+    inherit_env: bool = false,
 };
 
 /// Borrowed audit-log configuration projected from bootstrap.
@@ -150,6 +181,7 @@ pub const PortSet = struct {
     analysis_cache: ?ports.StaticCache = null,
     semantic_index_cache: ?ports.StaticCache = null,
     toolchain_env: ?ports.ToolchainEnv = null,
+    toolchain_version: ?ports.ToolchainVersionProbe = null,
     docs_scanner: ?ports.DocsScanner = null,
     zls_gateway: ?ports.ZlsGateway = null,
     backend_probe: ?ports.BackendProbe = null,
@@ -171,6 +203,7 @@ pub const PortSet = struct {
             self.analysis_cache != null or
             self.semantic_index_cache != null or
             self.toolchain_env != null or
+            self.toolchain_version != null or
             self.docs_scanner != null or
             self.zls_gateway != null or
             self.backend_probe != null or
@@ -333,6 +366,7 @@ pub const TrustContext = struct {
     tool_paths: ToolPaths,
     timeouts: Timeouts,
     audit_log: AuditLogView = .{},
+    process_env: ProcessEnvView = .{},
     command_runner: ports.CommandRunner,
     workspace_store: ports.WorkspaceStore,
     tool_manifest: ports.ToolManifestCatalog,
@@ -393,6 +427,9 @@ pub const StaticAnalysisContext = struct {
     workspace_scanner: ports.WorkspaceScanner,
     analysis_cache: ?ports.StaticCache = null,
     semantic_index_cache: ?ports.StaticCache = null,
+    /// Cached project `zig version` lookup for parser/toolchain mismatch
+    /// reporting; absent means the project version is unknown.
+    toolchain_version: ?ports.ToolchainVersionProbe = null,
     observability: ?ports.ObservabilitySink = null,
 };
 
@@ -404,6 +441,8 @@ pub const ReleaseDocsContext = struct {
     workspace_store: ports.WorkspaceStore,
     toolchain_env: ports.ToolchainEnv,
     docs_scanner: ports.DocsScanner,
+    /// Cached project `zig version` lookup for parser/toolchain mismatch reporting.
+    toolchain_version: ?ports.ToolchainVersionProbe = null,
     observability: ?ports.ObservabilitySink = null,
 };
 
@@ -423,6 +462,7 @@ pub const RuntimeUxContext = struct {
     tool_paths: ToolPaths,
     timeouts: Timeouts,
     audit_log: AuditLogView = .{},
+    process_env: ProcessEnvView = .{},
     zls_state: ZlsState,
     counters: CounterHandles = .{},
     caches: CacheState = .{},
@@ -433,6 +473,8 @@ pub const RuntimeUxContext = struct {
     runtime_session: ports.RuntimeSession,
     tool_catalog: ?ports.ToolCatalog = null,
     tool_manifest: ?ports.ToolManifestCatalog = null,
+    /// Cached project `zig version` lookup; resource reads use it cache-only.
+    toolchain_version: ?ports.ToolchainVersionProbe = null,
     observability: ?ports.ObservabilitySink = null,
 };
 
@@ -459,6 +501,8 @@ pub const ProjectIntelligenceContext = struct {
     analysis_cache: ?ports.StaticCache = null,
     semantic_index_cache: ?ports.StaticCache = null,
     clock_and_ids: ports.ClockAndIds,
+    /// Cached project `zig version` lookup for parser/toolchain mismatch reporting.
+    toolchain_version: ?ports.ToolchainVersionProbe = null,
     observability: ?ports.ObservabilitySink = null,
     protocol_client: ?ports.ProtocolClient = null,
 
@@ -474,6 +518,7 @@ pub const ProjectIntelligenceContext = struct {
             .workspace_scanner = self.workspace_scanner,
             .analysis_cache = self.analysis_cache,
             .semantic_index_cache = self.semantic_index_cache,
+            .toolchain_version = self.toolchain_version,
             .observability = self.observability,
         };
     }
@@ -503,6 +548,7 @@ pub const Context = struct {
     tool_paths: ToolPaths = .{},
     timeouts: Timeouts = .{},
     audit_log: AuditLogView = .{},
+    process_env: ProcessEnvView = .{},
     platform: PlatformView = .{},
     zls_state: ZlsState = .{},
     ports: PortSet = .{},
@@ -676,6 +722,7 @@ pub const Context = struct {
             .tool_paths = self.tool_paths,
             .timeouts = self.timeouts,
             .audit_log = self.audit_log,
+            .process_env = self.process_env,
             .command_runner = try self.requireCommandRunner(),
             .workspace_store = try self.requireWorkspace(),
             .tool_manifest = try self.requireToolManifest(),
@@ -721,6 +768,8 @@ pub const Context = struct {
             .workspace_store = try self.requireWorkspace(),
             .clock_and_ids = self.ports.clock_and_ids orelse return ContextError.MissingPort,
             .observability = self.ports.observability,
+            // Patch-session apply asks the client to confirm through it.
+            .protocol_client = self.ports.protocol_client,
         };
     }
 
@@ -746,6 +795,7 @@ pub const Context = struct {
             .workspace_scanner = try self.requireWorkspaceScanner(),
             .analysis_cache = self.ports.analysis_cache,
             .semantic_index_cache = self.ports.semantic_index_cache,
+            .toolchain_version = self.ports.toolchain_version,
             .observability = self.ports.observability,
         };
     }
@@ -760,6 +810,7 @@ pub const Context = struct {
             .workspace_store = try self.requireWorkspace(),
             .toolchain_env = try self.requireToolchainEnv(),
             .docs_scanner = try self.requireDocsScanner(),
+            .toolchain_version = self.ports.toolchain_version,
             .observability = self.ports.observability,
         };
     }
@@ -785,6 +836,7 @@ pub const Context = struct {
             .tool_paths = self.tool_paths,
             .timeouts = self.timeouts,
             .audit_log = self.audit_log,
+            .process_env = self.process_env,
             .zls_state = self.zls_state,
             .counters = self.counters,
             .caches = self.caches,
@@ -795,6 +847,7 @@ pub const Context = struct {
             .runtime_session = try self.requireRuntimeSession(),
             .tool_catalog = self.ports.tool_catalog,
             .tool_manifest = self.ports.tool_manifest,
+            .toolchain_version = self.ports.toolchain_version,
             .observability = self.ports.observability,
         };
     }
@@ -827,6 +880,7 @@ pub const Context = struct {
             .analysis_cache = self.ports.analysis_cache,
             .semantic_index_cache = self.ports.semantic_index_cache,
             .clock_and_ids = self.ports.clock_and_ids orelse return ContextError.MissingPort,
+            .toolchain_version = self.ports.toolchain_version,
             .observability = self.ports.observability,
             .protocol_client = self.ports.protocol_client,
         };

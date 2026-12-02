@@ -14,6 +14,9 @@ pub const Request = struct {
     output: []const u8,
     format: flamegraph_model.ZflameFormat,
     options: flamegraph_model.ZflameRenderOptions = .{},
+    /// Allows an output outside the artifact roots or without the `.svg`
+    /// extension. Source files are refused either way.
+    apply: bool = false,
 };
 
 /// Carries path failure data across use case and port boundaries.
@@ -22,6 +25,9 @@ pub const PathFailure = struct {
     path: []const u8,
     for_output: bool = false,
 };
+
+/// Shared artifact-output policy failure (see flamegraph.checkOutputPolicy).
+pub const OutputPolicyFailure = flamegraph.OutputPolicyFailure;
 
 /// Carries run failure data across use case and port boundaries.
 pub const RunFailure = struct {
@@ -58,13 +64,14 @@ pub const Artifact = struct {
 /// Represents failure alternatives carried across the workflow boundary.
 pub const Failure = union(enum) {
     workspace_path_failed: PathFailure,
+    output_requires_apply: OutputPolicyFailure,
     render_failed: RunFailure,
 
     /// Releases allocations owned by this value; callers must not use owned slices after this returns.
     pub fn deinit(self: *Failure, allocator: std.mem.Allocator) void {
         switch (self.*) {
             .render_failed => |*failure| failure.deinit(allocator),
-            .workspace_path_failed => {},
+            .workspace_path_failed, .output_requires_apply => {},
         }
         self.* = undefined;
     }
@@ -108,6 +115,16 @@ pub fn run(allocator: std.mem.Allocator, context: app_context.ProfilingContext, 
     };
     var output_owned = true;
     defer if (output_owned) allocator.free(output_abs);
+
+    // Artifact policy runs on the canonical output before zflame runs: source
+    // is refused outright, and anything outside the artifact roots (or not
+    // .svg) needs apply=true.
+    const policy = flamegraph.checkOutputPolicy(context.workspace.root, "output", request.output, output_abs, ".svg", request.apply) catch |err| return .{ .err = .{ .workspace_path_failed = .{
+        .err = err,
+        .path = request.output,
+        .for_output = true,
+    } } };
+    if (policy) |failure| return .{ .err = .{ .output_requires_apply = failure } };
 
     const resolved_request = flamegraph.Request{
         .tool_name = request.tool_name,

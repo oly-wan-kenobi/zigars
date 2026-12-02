@@ -152,6 +152,16 @@ pub fn parseSourceSummary(allocator: std.mem.Allocator, file: []const u8, conten
     };
 }
 
+/// Parses `contents` with the in-process `std.zig.Ast` and returns the number
+/// of syntax errors; zero means this parser release accepts the source.
+pub fn syntaxErrorCount(allocator: std.mem.Allocator, contents: []const u8) !usize {
+    var tree = try parseAst(allocator, contents);
+    const parsed_source = tree.source;
+    defer allocator.free(parsed_source);
+    defer tree.deinit(allocator);
+    return tree.errors.len;
+}
+
 /// Scans source text for top-level-looking declarations without parsing Zig.
 pub fn heuristicDeclarations(allocator: std.mem.Allocator, contents: []const u8) !DeclarationList {
     // Keep this logic centralized so callers observe one consistent behavior path.
@@ -177,7 +187,7 @@ pub fn declarationSummaryText(allocator: std.mem.Allocator, file: []const u8, co
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
     try out.print(allocator, "# Declaration summary for {s}\n\n", .{file});
-    try out.appendSlice(allocator, "Capability tier: advisory_orientation. Confidence: medium heuristic text scan (orientation_only). Verify with `zig_ast_decl_summary`, ZLS, or `zig ast-check` before making destructive edits.\n\n");
+    try out.appendSlice(allocator, "Capability tier: advisory_orientation. Confidence: medium heuristic text scan (orientation_only). Verify with `zig_decl_summary` (engine=ast), ZLS, or `zig ast-check` before making destructive edits.\n\n");
 
     var lines = std.mem.splitScalar(u8, contents, '\n');
     var line_no: usize = 1;
@@ -227,7 +237,7 @@ pub fn publicApiSummaryText(allocator: std.mem.Allocator, file: []const u8, cont
         "pub fn ",
         "pub extern ",
         "pub export ",
-    }, "Capability tier: advisory_orientation. Confidence: medium heuristic keyword scan (advisory). Comparison basis is public-looking source lines; verify API changes with `zig_ast_decl_summary`, ZLS, compiler checks, and release review.\n\n");
+    }, "Capability tier: advisory_orientation. Confidence: medium heuristic keyword scan (advisory). Comparison basis is public-looking source lines; verify API changes with `zig_decl_summary` (engine=ast), ZLS, compiler checks, and release review.\n\n");
 }
 
 /// Renders private-looking declaration candidates that still need reference checks.
@@ -285,10 +295,10 @@ fn keywordSummaryText(
 
 /// Parses Zig source with an owned NUL-terminated source buffer.
 fn parseAst(allocator: std.mem.Allocator, contents: []const u8) !std.zig.Ast {
-    const source = try allocator.dupeZ(u8, contents);
+    const source = try allocator.dupeSentinel(u8, contents, 0);
     // Ast.deinit does not free tree.source, so the duped buffer must be freed if parse fails.
     errdefer allocator.free(source);
-    return std.zig.Ast.parse(allocator, source, .zig);
+    return std.zig.Ast.parse(allocator, source, .{ .mode = .zig });
 }
 
 /// Converts AST diagnostics into summary completeness metadata.
@@ -404,7 +414,7 @@ fn appendAstImports(allocator: std.mem.Allocator, file: []const u8, tree: *const
     // Append in deterministic order so completion and snapshot output remain stable.
     var buffer: [2]std.zig.Ast.Node.Index = undefined;
     for (0..tree.nodes.len) |node_i| {
-        const node: std.zig.Ast.Node.Index = @enumFromInt(@as(u32, @intCast(node_i)));
+        const node: std.zig.Ast.Node.Index = @fromBackingInt(@as(u32, @intCast(node_i)));
         const tag = tree.nodeTag(node);
         if (tag != .builtin_call and tag != .builtin_call_comma and tag != .builtin_call_two and tag != .builtin_call_two_comma) continue;
         if (!std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(node)), "@import")) continue;
@@ -417,7 +427,7 @@ fn appendAstImports(allocator: std.mem.Allocator, file: []const u8, tree: *const
 /// Appends test declaration evidence from AST test nodes; allocation failures are returned.
 fn appendAstTests(allocator: std.mem.Allocator, file: []const u8, tree: *const std.zig.Ast, tests: *std.ArrayList(TestDecl)) !void {
     for (0..tree.nodes.len) |node_i| {
-        const node: std.zig.Ast.Node.Index = @enumFromInt(@as(u32, @intCast(node_i)));
+        const node: std.zig.Ast.Node.Index = @fromBackingInt(@as(u32, @intCast(node_i)));
         if (tree.nodeTag(node) != .test_decl) continue;
         try appendOwnedTestDecl(allocator, tests, try astTestRun(allocator, file, tree.*, node));
     }
@@ -500,7 +510,7 @@ fn astImportAlias(allocator: std.mem.Allocator, tree: std.zig.Ast, import_node: 
     // There is no parent-pointer in std.zig.Ast, so a linear scan is required;
     // this is acceptable because the AST is small for the files being summarized.
     for (0..tree.nodes.len) |node_i| {
-        const node: std.zig.Ast.Node.Index = @enumFromInt(@as(u32, @intCast(node_i)));
+        const node: std.zig.Ast.Node.Index = @fromBackingInt(@as(u32, @intCast(node_i)));
         switch (tree.nodeTag(node)) {
             .global_var_decl, .simple_var_decl, .aligned_var_decl => {
                 const decl = tree.fullVarDecl(node).?;

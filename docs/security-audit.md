@@ -26,7 +26,7 @@ This checklist is for release reviews and MCP-client integration changes.
 - Command results include timeout and output-limit metadata.
 - Backend failures use structured `backend_error` payloads.
 - ZLS failures preserve status, restart count, timeout, and last-failure data.
-- HTTP smoke tests cover `initialize`, `tools/list`, `zigars_schema`,
+- HTTP smoke tests cover `initialize`, `tools/list`, `zigars_capabilities`,
   `zigars_doctor`, and preview/parser coverage for performance workflow tools.
 - HTTP transport rejects non-loopback bind hosts unless a future authenticated
   remote mode is deliberately introduced.

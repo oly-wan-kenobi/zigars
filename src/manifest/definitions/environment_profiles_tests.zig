@@ -3,9 +3,7 @@
 //! expected apply-gate risk metadata.
 const std = @import("std");
 const subject = @import("environment_profiles.zig");
-const zigars_project_profile_v2 = subject.zigars_project_profile_v2;
 const zigars_profile_validate = subject.zigars_profile_validate;
-const zigars_profile_read = subject.zigars_profile_read;
 const zigars_profile_bootstrap = subject.zigars_profile_bootstrap;
 const zigars_profile_import = subject.zigars_profile_import;
 const zigars_profile_diff = subject.zigars_profile_diff;
@@ -24,5 +22,5 @@ const zigars_backend_conformance = subject.zigars_backend_conformance;
 const zigars_backend_evidence_pack = subject.zigars_backend_evidence_pack;
 
 test "environment profile definitions expose setup metadata" {
-    try @import("std").testing.expect(zigars_project_profile_v2.description.len > 0);
+    try @import("std").testing.expect(zigars_profile_bootstrap.description.len > 0);
 }

@@ -262,6 +262,7 @@ test "toolchain resolve classifies project Zig version hints through ports" {
     try std.testing.expectEqualStrings("exact_match", value.object.get("version_status").?.string);
     try std.testing.expectEqual(@as(i64, 2), value.object.get("zig_hint_count").?.integer);
     try std.testing.expectEqual(@as(usize, 0), value.object.get("issues").?.array.items.len);
+    try std.testing.expectEqualStrings("match", value.object.get("zls_pairing_status").?.string);
     try command_fake.verify();
     try workspace_fake.verify();
 }
@@ -306,6 +307,7 @@ test "toolchain resolve reports mismatched unknown hints unavailable zig and man
     try std.testing.expect(!value.object.get("zig_ok").?.bool);
     try std.testing.expect(!value.object.get("zls_ok").?.bool);
     try std.testing.expectEqualStrings("unknown", value.object.get("version_status").?.string);
+    try std.testing.expectEqualStrings("unknown", value.object.get("zls_pairing_status").?.string);
     try std.testing.expectEqual(@as(i64, 4), value.object.get("zig_hint_count").?.integer);
     try std.testing.expect(value.object.get("issues").?.array.items.len >= 2);
     const managers = value.object.get("managers").?.array.items;
@@ -345,17 +347,54 @@ test "toolchain resolve records active mismatch when backend returns a version" 
     try std.testing.expect(!value.object.get("version_match").?.bool);
     try std.testing.expectEqualStrings("mismatch", value.object.get("version_status").?.string);
     try std.testing.expect(std.mem.indexOf(u8, value.object.get("issues").?.array.items[0].string, "active zig version") != null);
+    // Zig 0.15 is outside the supported window, so the ZLS issue states the rule only.
+    try std.testing.expectEqualStrings("mismatch", value.object.get("zls_pairing_status").?.string);
+    const zls_issue = value.object.get("issues").?.array.items[1].string;
+    try std.testing.expect(std.mem.indexOf(u8, zls_issue, "configured ZLS `0.16.0` does not pair with active zig `0.15.0`") != null);
+    try std.testing.expect(std.mem.indexOf(u8, zls_issue, "zigars CI validates") == null);
     try command_fake.verify();
     try workspace_fake.verify();
 }
 
-test "command plan uses typed manifest metadata and workspace resolution" {
+test "toolchain resolve flags a ZLS 0.16 release driving a Zig 0.17 toolchain" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var command_fake = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer command_fake.deinit();
+    var workspace_fake = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace_fake.deinit();
+
+    try command_fake.expectRun(.{ .argv = &.{ "zig-bin", "version" }, .cwd = "/workspace", .timeout_ms = 500, .provenance = "discovery.toolchain_resolve.zig" }, .{ .stdout = "0.17.1\n" });
+    try command_fake.expectRun(.{ .argv = &.{ "zls-bin", "--version" }, .cwd = "/workspace", .timeout_ms = 500, .provenance = "discovery.toolchain_resolve.zls" }, .{ .stdout = "0.16.1\n" });
+    try workspace_fake.expectReadError(.{ .path = ".zigversion", .max_bytes = 64 * 1024, .provenance = "discovery.version_hint" }, error.FileNotFound);
+    try workspace_fake.expectReadError(.{ .path = ".tool-versions", .max_bytes = 64 * 1024, .provenance = "discovery.tool_versions_hint" }, error.FileNotFound);
+    try workspace_fake.expectReadError(.{ .path = "mise.toml", .max_bytes = 128 * 1024, .provenance = "discovery.mise_hint" }, error.FileNotFound);
+    try workspace_fake.expectReadError(.{ .path = "build.zig.zon", .max_bytes = 256 * 1024, .provenance = "discovery.build_zon_hint" }, error.FileNotFound);
+
+    const value = try workflows.toolchainResolveValue(arena.allocator(), .{
+        .workspace = .{ .root = "/workspace" },
+        .tool_paths = .{ .zig = "zig-bin", .zls = "zls-bin" },
+        .ports = .{ .command_runner = command_fake.port(), .workspace = workspace_fake.port() },
+    }, false, 500);
+
+    try std.testing.expectEqualStrings("no_zig_hints", value.object.get("version_status").?.string);
+    try std.testing.expectEqualStrings("mismatch", value.object.get("zls_pairing_status").?.string);
+    const issues = value.object.get("issues").?.array.items;
+    try std.testing.expectEqual(@as(usize, 1), issues.len);
+    try std.testing.expect(std.mem.indexOf(u8, issues[0].string, "Use ZLS 0.17.x (zigars CI validates ZLS 0.17.0)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, issues[0].string, "ZLS 0.17.x pairs with Zig 0.17.x") != null);
+    try command_fake.verify();
+    try workspace_fake.verify();
+}
+
+test "tool plan uses typed manifest metadata and workspace resolution" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
     var workspace_fake = fakes.FakeWorkspaceStore.init(std.testing.allocator);
     defer workspace_fake.deinit();
-    try workspace_fake.expectResolve(.{ .path = "src/main.zig", .provenance = "zig_command_plan" }, "/workspace/src/main.zig");
+    try workspace_fake.expectResolve(.{ .path = "src/main.zig", .provenance = "zig_tool_plan" }, "/workspace/src/main.zig");
 
     const entries = [_]ports.ToolManifestEntry{
         .{
@@ -368,7 +407,7 @@ test "command plan uses typed manifest metadata and workspace resolution" {
     };
     var manifest = StaticManifest{ .entries = entries[0..] };
 
-    const value = try workflows.commandPlanValue(arena.allocator(), .{
+    const value = try workflows.toolPlanValue(arena.allocator(), .{
         .workspace = .{ .root = "/workspace" },
         .tool_paths = .{ .zig = "zig-bin" },
         .ports = .{ .workspace = workspace_fake.port(), .tool_manifest = manifest.port() },
@@ -386,17 +425,20 @@ test "command plan uses typed manifest metadata and workspace resolution" {
     try std.testing.expectEqualStrings("--color", argv[3].string);
     try std.testing.expectEqualStrings("on", argv[4].string);
     try std.testing.expectEqual(@as(i64, 90_000), value.object.get("timeout_ms").?.integer);
+    const policy = value.object.get("args_policy").?.object;
+    try std.testing.expect(policy.get("allowed").?.bool);
+    try std.testing.expectEqualStrings("compiler", policy.get("zig_parse_mode").?.string);
     try workspace_fake.verify();
 }
 
-test "command and tool plans cover argv optional file required path and argument errors" {
+test "tool plans cover argv optional file required path and argument errors" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
     var workspace_fake = fakes.FakeWorkspaceStore.init(std.testing.allocator);
     defer workspace_fake.deinit();
-    try workspace_fake.expectResolve(.{ .path = "src/lib.zig", .provenance = "zig_command_plan" }, "/workspace/src/lib.zig");
-    try workspace_fake.expectResolve(.{ .path = "examples", .provenance = "zig_command_plan" }, "/workspace/examples");
+    try workspace_fake.expectResolve(.{ .path = "src/lib.zig", .provenance = "zig_tool_plan" }, "/workspace/src/lib.zig");
+    try workspace_fake.expectResolve(.{ .path = "examples", .provenance = "zig_tool_plan" }, "/workspace/examples");
 
     const entries = [_]ports.ToolManifestEntry{
         .{
@@ -436,24 +478,32 @@ test "command and tool plans cover argv optional file required path and argument
         .ports = .{ .workspace = workspace_fake.port(), .tool_manifest = manifest.port() },
     };
 
-    const argv = try workflows.commandPlanValue(arena.allocator(), context, .{ .tool = "zig_build", .timeout_ms = -5 });
+    const argv = try workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "zig_build", .timeout_ms = -5 });
     try std.testing.expectEqualStrings("build", argv.object.get("argv").?.array.items[1].string);
     try std.testing.expectEqual(@as(i64, 1), argv.object.get("timeout_ms").?.integer);
 
-    const optional_with_file = try workflows.commandPlanValue(arena.allocator(), context, .{ .tool = "zig_check_optional", .file = "src/lib.zig" });
+    const optional_with_file = try workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "zig_check_optional", .file = "src/lib.zig" });
     try std.testing.expectEqualStrings("/workspace/src/lib.zig", optional_with_file.object.get("argv").?.array.items[2].string);
 
-    const required_path = try workflows.commandPlanValue(arena.allocator(), context, .{ .tool = "zig_path_tool", .path = "examples" });
+    const required_path = try workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "zig_path_tool", .path = "examples" });
     try std.testing.expectEqualStrings("/workspace/examples", required_path.object.get("argv").?.array.items[2].string);
 
     const exact_tool = try workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "zig_build" });
     try std.testing.expect(exact_tool.object.get("argv_exact").?.bool);
 
-    try std.testing.expectError(error.MissingTool, workflows.commandPlanValue(arena.allocator(), context, .{}));
-    try std.testing.expectError(error.UnknownTool, workflows.commandPlanValue(arena.allocator(), context, .{ .tool = "missing" }));
-    try std.testing.expectError(error.MissingFile, workflows.commandPlanValue(arena.allocator(), context, .{ .tool = "zig_file_tool" }));
-    try std.testing.expectError(error.MissingPath, workflows.commandPlanValue(arena.allocator(), context, .{ .tool = "zig_path_tool" }));
-    try std.testing.expectError(error.InvalidExtraArgs, workflows.commandPlanValue(arena.allocator(), context, .{ .tool = "zig_build", .args = "\"unterminated" }));
+    // The plan reports the same build-flag verdict the tool call enforces.
+    const denied = try workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "zig_build", .args = "install --prefix /tmp/escape" });
+    const denied_policy = denied.object.get("args_policy").?.object;
+    try std.testing.expect(!denied_policy.get("allowed").?.bool);
+    try std.testing.expectEqualStrings("build", denied_policy.get("zig_parse_mode").?.string);
+    try std.testing.expectEqualStrings("--prefix", denied_policy.get("denied_arg").?.string);
+    try std.testing.expectEqualStrings("install_output", denied_policy.get("policy_reason").?.string);
+
+    try std.testing.expectError(error.MissingTool, workflows.toolPlanValue(arena.allocator(), context, .{}));
+    try std.testing.expectError(error.UnknownTool, workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "missing" }));
+    try std.testing.expectError(error.MissingFile, workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "zig_file_tool" }));
+    try std.testing.expectError(error.MissingPath, workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "zig_path_tool" }));
+    try std.testing.expectError(error.InvalidExtraArgs, workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "zig_build", .args = "\"unterminated" }));
     try workspace_fake.verify();
 }
 
@@ -552,6 +602,9 @@ test "status read models expose backend workspace metrics and HTTP fields" {
     try std.testing.expectEqual(@as(i64, 3), metrics.object.get("zls_requests").?.integer);
     try std.testing.expectEqual(@as(i64, 2), metrics.object.get("tool_errors").?.integer);
     try std.testing.expectEqual(@as(i64, 4), metrics.object.get("analysis_cache").?.object.get("hits").?.integer);
+    try std.testing.expectEqualStrings("zigars_metrics", metrics.object.get("kind").?.string);
+    try std.testing.expectEqualStrings("summary", metrics.object.get("view").?.string);
+    try std.testing.expectEqualStrings("000000000000002a", metrics.object.get("analysis_cache").?.object.get("signature").?.string);
 
     const http = try workflows.httpStatusValue(arena.allocator(), context);
     try std.testing.expectEqualStrings("http", http.object.get("configured_transport").?.string);
@@ -664,9 +717,52 @@ test "tool plan reports typed policies for non exact manifest entries" {
     const blocked = try workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "zig_session_reset" });
     try std.testing.expect(!blocked.object.get("supported").?.bool);
     try std.testing.expectEqualStrings("not_plannable", blocked.object.get("plan_kind").?.string);
+}
 
-    const unsupported = try workflows.commandPlanValue(arena.allocator(), context, .{ .tool = "zig_env" });
-    try std.testing.expect(!unsupported.object.get("supported").?.bool);
-    try std.testing.expectEqual(@as(usize, 1), unsupported.object.get("supported_tools").?.array.items.len);
-    try std.testing.expectEqualStrings("zig_build", unsupported.object.get("supported_tools").?.array.items[0].string);
+test "doctor and workspace info expose the parser/toolchain comparison" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    // Without probe_backends the doctor reads the version cache only.
+    var mismatched: fakes.FakeToolchainVersion = .{ .parser_version = "0.17.1", .version = "0.16.0" };
+    const doctor = try workflows.doctorValue(allocator, .{
+        .workspace = .{ .root = "/workspace", .cache_root = "/workspace/.zigars-cache" },
+        .ports = .{ .toolchain_version = mismatched.port() },
+    }, false, 100);
+    try std.testing.expectEqual(@as(usize, 0), mismatched.probe_calls);
+    try std.testing.expectEqual(@as(usize, 1), mismatched.cached_only_calls);
+    try std.testing.expect(doctor.object.get("toolchain_mismatch").?.bool);
+    const toolchain = doctor.object.get("toolchain").?.object;
+    try std.testing.expectEqualStrings("0.17.1", toolchain.get("parser_zig_version").?.string);
+    try std.testing.expectEqualStrings("0.16.0", toolchain.get("project_zig_version").?.string);
+    try std.testing.expectEqualStrings("0.16.x", toolchain.get("supported_window").?.array.items[0].string);
+    const check = findCheck(doctor.object.get("checks").?.array.items, "parser_toolchain").?.object;
+    try std.testing.expect(!check.get("ok").?.bool);
+    try std.testing.expectEqualStrings("mismatch", check.get("status").?.string);
+    try std.testing.expect(std.mem.indexOf(u8, check.get("resolution").?.string, "drop one confidence tier") != null);
+
+    // A matching project, with an out-of-window release called out.
+    var newer: fakes.FakeToolchainVersion = .{ .parser_version = "0.18.0", .version = "0.18.2" };
+    const outside = try workflows.doctorValue(allocator, .{ .ports = .{ .toolchain_version = newer.port() } }, true, 100);
+    try std.testing.expectEqual(@as(usize, 1), newer.probe_calls);
+    const outside_check = findCheck(outside.object.get("checks").?.array.items, "parser_toolchain").?.object;
+    try std.testing.expect(outside_check.get("ok").?.bool);
+    try std.testing.expectEqualStrings("match", outside_check.get("status").?.string);
+    try std.testing.expect(std.mem.indexOf(u8, outside_check.get("resolution").?.string, "outside the supported window") != null);
+
+    // No probe port: the project version is unknown and `ok` is null.
+    const unknown = try workflows.doctorValue(allocator, .{}, false, 100);
+    const unknown_check = findCheck(unknown.object.get("checks").?.array.items, "parser_toolchain").?.object;
+    try std.testing.expect(unknown_check.get("ok").? == .null);
+    try std.testing.expectEqualStrings("unknown", unknown_check.get("status").?.string);
+    try std.testing.expect(!unknown.object.get("toolchain_mismatch").?.bool);
+
+    // Workspace info never probes.
+    var cached: fakes.FakeToolchainVersion = .{ .parser_version = "0.17.1", .version = "0.17.0" };
+    const info = try workflows.workspaceInfoValue(allocator, .{ .ports = .{ .toolchain_version = cached.port() } });
+    try std.testing.expectEqual(@as(usize, 0), cached.probe_calls);
+    try std.testing.expect(!info.object.get("toolchain_mismatch").?.bool);
+    try std.testing.expect(info.object.get("toolchain").?.object.get("match").?.bool);
+    try std.testing.expectEqualStrings("cached", info.object.get("toolchain").?.object.get("version_lookup").?.string);
 }

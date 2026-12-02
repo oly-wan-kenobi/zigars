@@ -59,7 +59,7 @@ After the server starts, these calls are useful first checks:
 ```text
 zigars_workspace_info
 zigars_doctor {"probe_backends":false}
-zigars_schema
+zigars_capabilities
 zigars_setup_guidance
 zigars_smoke_plan
 ```
@@ -76,34 +76,34 @@ changes in Zig workspaces. Source writes require explicit `apply=true`.
 | Formatting and edits | `zig_format`, `zig_format_check`, `zig_patch_preview`, `zig_move_decl`, `zig_extract_decl`, `zig_rename` | Preview-first; source writes require `apply=true`. |
 | ZLS intelligence | `zig_diagnostics`, `zig_hover`, `zig_definition`, `zig_references`, `zig_completion`, `zig_document_symbols` | Requires a compatible `zls` for live LSP-backed results. |
 | Docs lookup | `zig_builtin_doc`, `zig_std_search`, `zig_std_item`, `zig_lang_ref_search` | Uses installed source/docs and curated fallback data. |
-| Static analysis | `zig_import_graph`, `zig_decl_summary`, `zig_allocations`, `zig_public_api`, `zig_test_map`, `zig_static_fusion` | Results include confidence, limitations, and verification guidance. |
-| Optional lint backends | `zig_zlint`, `zig_zlint_sarif`, `zig_lint`, `zig_lint_gate`, `zig_lint_fix_plan` | ZLint and zwanzig are optional. Missing backends return structured errors. |
+| Static analysis | `zig_imports`, `zig_decl_summary`, `zig_allocations`, `zig_test_discover`, `zig_static_fusion` | Results include confidence, limitations, and verification guidance. |
+| Optional lint backends | `zig_zlint`, `zig_zwanzig`, `zig_lint_gate`, `zig_lint_fix_plan` | ZLint and zwanzig are optional. Missing backends return structured errors. |
 | Profiling and performance | `zig_profile_plan`, `zig_flamegraph`, `zig_coverage_run`, `zig_bench_run`, `zig_perf_budget_check` | Command-running tools are apply-gated and preserve backend provenance. |
 | Runtime diagnostics | `zig_debug_plan`, `zig_lldb_backtrace`, `zig_valgrind_memcheck`, `zig_fuzz_plan`, `zig_binary_size` | Uses explicit local backend paths when needed. |
-| Release and adoption | `zigars_schema`, `zigars_doctor`, `zigars_client_config_generate`, `zigars_release_claim_check`, `zigars_smoke_plan` | Helps clients discover capabilities and package setup evidence. |
+| Release and adoption | `zigars_capabilities`, `zigars_doctor`, `zigars_client_config_generate`, `zigars_release_claim_check`, `zigars_smoke_plan` | Helps clients discover capabilities and package setup evidence. |
 
 Protocol features are additive. Clients that understand `outputSchema`,
-`resource_link`, MCP elicitation, or MCP sampling get richer integration.
-Clients that do not still receive normal text plus `structuredContent` results.
-Patch-session writes remain `apply=true` and stale-preimage gated, and
-`zigars_failure_fusion summarize=true` falls back to deterministic evidence when
-sampling is unavailable.
+`resource_link`, or MCP elicitation get richer integration. Clients that do not
+still receive normal text plus `structuredContent` results. Patch-session
+writes remain `apply=true` and stale-preimage gated. zigars never requests MCP
+sampling or roots, both deprecated in MCP 2026-07-28: results are
+deterministic evidence and the workspace is the `--workspace` directory.
 
 <details>
 <summary>Tool group table</summary>
 
 | Group | Representative tools |
 |---|---|
-| Discovery and health | `zigars_capabilities`, `zigars_tool_index`, `zigars_schema`, `zigars_backend_catalog`, `zigars_doctor`, `zigars_workspace_info` |
-| Agent workflow | `zigars_context_pack`, `zigars_next_action`, `zigars_agent_guide_v2`, `zigars_client_guide`, `zigars_validate_patch`, `zigars_validation_plan` |
+| Discovery and health | `zigars_capabilities`, `zigars_backend_catalog`, `zigars_doctor`, `zigars_workspace_info` |
+| Agent workflow | `zigars_context_pack`, `zigars_next_action`, `zigars_agent_guide`, `zigars_validate_patch`, `zigars_validation_plan` |
 | Core Zig | `zig_version`, `zig_env`, `zig_targets`, `zig_build`, `zig_test`, `zig_check`, `zig_translate_c` |
 | Formatting and transactional edits | `zig_format`, `zig_format_check`, `zig_patch_preview`, `zigars_patch_session_preview`, `zigars_patch_session_apply` |
 | ZLS code intelligence | `zig_diagnostics`, `zig_hover`, `zig_definition`, `zig_references`, `zig_completion`, `zig_signature_help` |
-| ZLS edits and document state | `zig_rename`, `zig_code_actions`, `zig_code_action_apply`, `zig_document_open`, `zig_document_change`, `zig_document_close` |
+| ZLS edits and document state | `zig_rename`, `zig_code_actions`, `zig_code_action_preview`, `zig_document_open`, `zig_document_change`, `zig_document_close` |
 | Docs | `zig_builtin_list`, `zig_builtin_doc`, `zig_std_search`, `zig_std_item`, `zig_lang_ref_search` |
-| Static analysis | `zig_import_graph`, `zig_ast_imports`, `zig_decl_summary`, `zig_error_sets`, `zig_public_api`, `zig_test_discover` |
+| Static analysis | `zig_imports`, `zig_decl_summary`, `zig_error_sets`, `zig_test_discover` |
 | Semantic index | `zig_semantic_index_build`, `zig_semantic_index_status`, `zig_semantic_query`, `zig_semantic_refs`, `zig_scip_export` |
-| Linting | `zig_zlint`, `zig_zlint_sarif`, `zig_lint`, `zig_lint_sarif`, `zig_lint_gate`, `zig_lint_baseline` |
+| Linting | `zig_zlint` and `zig_zwanzig` (each with `format`: `json` or `sarif`), `zig_lint_gate`, `zig_lint_baseline` |
 | Coverage and benchmarks | `zig_coverage_run`, `zig_coverage_map`, `zig_coverage_budget_check`, `zig_bench_run`, `zig_bench_compare` |
 | Profiling | `zig_profile_plan`, `zig_profile_run`, `zig_flamegraph`, `zig_flamegraph_diff`, `zig_samply_record`, `zig_tracy_capture` |
 | Runtime diagnostics | `zig_debug_plan`, `zig_lldb_backtrace`, `zig_valgrind_memcheck`, `zig_fuzz_plan`, `zig_qemu_test`, `zig_flash_plan` |
@@ -111,8 +111,13 @@ sampling is unavailable.
 | Trust and release drift | `zigars_trust_report`, `zigars_command_provenance`, `zigars_clean_tree_gate`, `zigars_docs_drift_check`, `zigars_release_claim_check` |
 | Public adoption | `zigars_client_config_generate`, `zigars_adoption_pack`, `zigars_smoke_plan`, `zigars_conformance_report` |
 
-The full tool list and schemas are available from MCP `tools/list` and
-`zigars_schema`.
+The server registers the `core` profile by default (discovery, agent workflow,
+core Zig, formatting and edits, ZLS, and docs groups). Pass `--profile standard`
+to add static analysis, linting, and trust tools, or `--profile full` for every
+group above. From any profile, `zigars_tool_search` finds every tool with its
+schema and `zigars_tool_call` runs the read-only ones. The registered tool list
+and schemas are available from MCP `tools/list`; `zigars_capabilities` covers
+every tool (`view: "arguments"` for argument schemas).
 
 </details>
 
@@ -125,7 +130,8 @@ The full tool list and schemas are available from MCP `tools/list` and
 | npm/npx | bundled with Node | Use `npx -y @zigars/mcp@0.2.0 ...` when Bun is not available. |
 | Yarn | 4 with `dlx` | Use `yarn dlx -p @zigars/mcp@0.2.0 zigars-mcp ...`. |
 | pnpm | 10 or newer | Use `pnpm dlx --package @zigars/mcp@0.2.0 zigars-mcp ...`. |
-| Zig | `0.16.0` | Put `zig` on `PATH` or pass `--zig-path`. |
+| Zig | `0.16.x` or `0.17.x` | Zig `0.17.1` is recommended; projects on Zig `0.16.x` remain supported. Put `zig` on `PATH` or pass `--zig-path`. |
+| ZLS (optional) | Zig's release line | ZLS `0.17.0` with Zig 0.17.x, ZLS `0.16.1` with Zig 0.16.x; pass `--zls-path`. |
 | MCP client | stdio support | Cursor, VS Code, Cline, Codex, Claude Code, Gemini CLI, opencode, Kimi, and generic clients can use this command shape. |
 
 | Host | Release archive |
@@ -180,12 +186,22 @@ Common server arguments:
 | `--workspace <path>` | Workspace root zigars is allowed to serve. Prefer an absolute path. |
 | `--zig-path <path>` | Zig executable path when the client does not inherit your shell `PATH`. |
 | `--zls-path <path>` | ZLS executable path for language-server-backed tools. |
+| `--zlint-path <path>` | ZLint executable path for the optional lint backend. |
 | `--transport stdio\|http` | Transport. `@zigars/mcp` defaults to `stdio`. |
 | `--host 127.0.0.1` | Host for local HTTP mode. |
 | `--port 8080` | Port for local HTTP mode. |
+| `--http-token-file <path>` | HTTP mode: read the bearer token every request must send (`Authorization: Bearer <token>`) from this file. Without it zigars generates a token per launch and writes it to `<cache-dir>/http-<port>.token` (mode 0600). |
+| `--http-no-auth` | HTTP mode: serve without the bearer-token check. For local testing only. |
 | `--cache-dir <path>` | zigars server cache directory. Different from the package launcher cache. |
-| `--timeout-ms <n>` | Command timeout. |
+| `--timeout-ms <n>` | Default command timeout (30000). Long-running build/test tools default to 300000, or to this value when it is larger. |
 | `--zls-timeout-ms <n>` | ZLS request timeout. |
+| `--audit-log <workspace-path>` | Append a JSONL audit of MCP messages to a workspace path. Off by default. |
+| `--audit-log-mode metadata\|redacted\|full` | Audit detail: `metadata` (default) stores sizes and hashes, `redacted` masks secret-like fields, `full` records raw payloads and is meant only for local forensic debugging. |
+| `--profile core\|standard\|full` | Tool surface: `core` (default, 75 tools) is the everyday build, test, format, ZLS, docs, and agent workflow subset; `standard` (142) adds static analysis, lint, API, CI-report, and trust tools; `full` (262) registers every tool. `zigars_tool_search` and `zigars_tool_call` reach the rest from any profile. |
+| `--inherit-env` | Pass the full environment to zigars-managed commands instead of the default allowlist (`PATH`, `HOME`, locale, temp/cache dirs, `ZIG_*`, ...). |
+| `--allow-broad-workspace` | Serve a workspace that is the home directory or contains it. Without it the server refuses to start there; filesystem roots are always refused. |
+| `--backend-path <name>=<path>` | Repeatable. Executable for an optional per-call backend (`zvm`, `lldb`, `samply`, `tracy-capture`, `qemu-<arch>`, ...). Per-call path arguments must equal it. |
+| `--extra-zig-path <path>` | Repeatable. Additional Zig toolchain that `zig_matrix_check` may run. |
 
 Shim-only commands:
 
@@ -325,6 +341,18 @@ Startup sequence:
 | 6 | Extract `zigars` or `zigars.exe` into the user cache. |
 | 7 | Execute the cached binary with `shell:false`. |
 
+Each download attempt has a deadline: 30 seconds for `zigars-checksums.txt` and
+300 seconds for the archive, covering both the request and the body. A failed or
+timed-out attempt is retried up to three times in total. Set
+`ZIGARS_MCP_DOWNLOAD_TIMEOUT_MS` to a positive number of milliseconds to give
+the archive download more time on a slow link.
+
+The launcher stays in the foreground while zigars runs. When it receives
+`SIGINT`, `SIGTERM`, or `SIGHUP` (the signals MCP clients use to stop a
+server), it relays the signal to zigars (on Windows it terminates zigars),
+waits for zigars to exit, and exits with zigars' status, so stopping the
+client never leaves an orphaned zigars process behind.
+
 Default shim cache roots:
 
 | Platform | Cache root |
@@ -430,9 +458,13 @@ as `fetch`.
 <details>
 <summary>Extraction issues</summary>
 
-The shim extracts `.tar.gz` release archives with `tar`. If extraction fails,
-verify `tar` is available on `PATH`, clear the partial cache, and rerun the
-command.
+The shim extracts `.tar.gz` release archives with `tar`, run from a private
+temporary directory inside the shim cache. On Linux and macOS `tar` is looked
+up on `PATH`. On Windows the shim always runs the system
+`%SystemRoot%\System32\tar.exe` (included since Windows 10 version 1803) by
+absolute path, so a `tar.exe` in the client's working directory or earlier on
+`PATH` never runs. If extraction fails, verify that `tar` exists there, clear
+the partial cache, and rerun the command.
 
 </details>
 
@@ -489,9 +521,10 @@ Run from the package directory:
 
 ```sh
 cd packages/@zigars/mcp
-bun install
-bun run test:bun
+npm ci --ignore-scripts
 npm run test:node
+bun run test:bun
+git diff --exit-code -- dist
 npm pack --dry-run
 ```
 

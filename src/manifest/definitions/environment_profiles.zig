@@ -1,6 +1,7 @@
 //! Tool definitions for the `environment_profiles` group: toolchain and backend
-//! setup guidance, project-profile lifecycle (bootstrap, validate, read, import,
-//! diff, write), ZVM version management, Zig/ZLS compatibility checking, toolchain
+//! setup guidance, project-profile lifecycle (bootstrap, validate, import, diff;
+//! generate and read live in agent.zig as zigars_project_profile), ZVM version
+//! management, Zig/ZLS compatibility checking, toolchain
 //! pin files, backend verification, and dev-env artifact generation. Write-capable
 //! tools carry `writes_require_apply = true`; backend-probing tools carry
 //! `executes_backend = true`. Guidance tools are pure-analysis and never issue
@@ -15,45 +16,21 @@ const fieldHint = types.fieldHint;
 /// Shared field hint for result-shape depth or setup workflow mode.
 const mode_hint = fieldHint("mode", .{ .description = "Result shape depth or setup workflow mode.", .default_string = "standard", .enum_values = &.{ "compact", "standard", "deep" } });
 /// Shared field hint for selecting a backend; "all" covers all configured backends.
-const backend_hint = fieldHint("backend", .{ .description = "Backend selector.", .default_string = "all", .enum_values = &.{ "all", "zig", "zls", "zwanzig", "zflame", "diff-folded", "diff_folded" } });
+const backend_hint = fieldHint("backend", .{ .description = "Optional backend to plan, verify, or check, or all.", .default_string = "all", .enum_values = &types.tooling.backend_selector_names, .accepted_aliases = &.{"diff_folded"} });
 /// Shared field hint for the generated dev-environment artifact format.
 const dev_env_kind_hint = fieldHint("kind", .{ .description = "Generated development-environment artifact kind.", .default_string = "mise", .enum_values = &.{ "mise", "asdf", "nix", "devcontainer", "github-actions" } });
 
-/// Return advisory setup questions for unresolved toolchain, profile, and backend ambiguity without mutating the workspace.
+/// Return advisory setup questions for unresolved toolchain, profile, and
+/// backend ambiguity without mutating the workspace; topic narrows them to
+/// project-profile or optional-backend questions.
 pub const zigars_setup_guidance = tool(.{
-    .description = "Return advisory setup questions for unresolved toolchain, profile, and backend ambiguity without mutating the workspace.",
-    .input_schema = schemaWithHints(&.{ .{ "topic", "string", false }, .{ "mode", "string", false } }, &.{mode_hint}),
+    .description = "Return advisory setup questions, detected facts, and unknowns for unresolved setup ambiguity without mutating the workspace or issuing MCP elicitation. topic=setup (default) covers profile, toolchain-pin, and optional-backend questions; topic=profile covers project-profile and toolchain-pin policy; topic=backend covers optional backend claims, paths, and verification. The profile question appears whenever no project profile exists.",
+    .input_schema = schemaWithHints(&.{.{ "topic", "string", false }}, &.{
+        fieldHint("topic", .{ .description = "Question set: \"setup\" (default) all setup questions; \"profile\" project-profile and toolchain-pin policy; \"backend\" optional backend claims, paths, and verification.", .default_string = "setup", .enum_values = &.{ "setup", "profile", "backend" } }),
+    }),
     .read_only = true,
     .group = .environment_profiles,
     .plan = .{ .pure_analysis = "Workspace/profile inspection only; returns questions, detected facts, unknowns, and next tool suggestions without MCP protocol elicitation." },
-});
-
-/// Return advisory project-profile questions for missing or ambiguous source, test, target, CI, lint, and toolchain policy.
-pub const zigars_profile_guidance = tool(.{
-    .description = "Return advisory project-profile questions for missing or ambiguous source, test, target, CI, lint, and toolchain policy.",
-    .input_schema = schemaWithHints(&.{ .{ "content", "string", false }, .{ "mode", "string", false } }, &.{mode_hint}),
-    .read_only = true,
-    .group = .environment_profiles,
-    .plan = .{ .pure_analysis = "Profile validation and workspace inspection only; does not write profile files or issue MCP protocol elicitation." },
-});
-
-/// Return advisory backend setup questions for missing optional backend paths, claims, and verification choices.
-pub const zigars_backend_guidance = tool(.{
-    .description = "Return advisory backend setup questions for missing optional backend paths, claims, and verification choices.",
-    .input_schema = schemaWithHints(&.{ .{ "backend", "string", false }, .{ "mode", "string", false } }, &.{ backend_hint, mode_hint }),
-    .read_only = true,
-    .group = .environment_profiles,
-    .plan = .{ .pure_analysis = "Backend catalog/profile inspection only; does not probe, install backends, or issue MCP protocol elicitation." },
-});
-
-/// Generate or explicitly write `.zigars/profile.json` when apply=true.
-pub const zigars_project_profile_v2 = tool(.{
-    .description = "Generate or explicitly write a deterministic project profile v2 at .zigars/profile.json.",
-    .input_schema = schema(&.{ .{ "apply", "boolean", false }, .{ "content", "string", false } }),
-    .read_only = false,
-    .group = .environment_profiles,
-    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
-    .plan = .{ .apply_gated_mutation = "Preview-first workspace artifact mutation; writes .zigars/profile.json only when apply=true." },
 });
 
 /// Validate a profile from supplied content or a workspace path.
@@ -63,15 +40,6 @@ pub const zigars_profile_validate = tool(.{
     .read_only = true,
     .group = .environment_profiles,
     .plan = .{ .pure_analysis = "Parses profile JSON and reports deterministic schema findings without writing files." },
-});
-
-/// Read the project profile with validation and preimage identity.
-pub const zigars_profile_read = tool(.{
-    .description = "Read .zigars/profile.json as a bounded workspace file with validation and preimage identity.",
-    .input_schema = schema(&.{.{ "path", "string", false }}),
-    .read_only = true,
-    .group = .environment_profiles,
-    .plan = .{ .pure_analysis = "Reads one workspace-bound profile path and validates its public contract." },
 });
 
 /// Inspect the workspace and propose a profile v2 with detected facts, inferences, unknowns, and confidence.
@@ -90,6 +58,7 @@ pub const zigars_profile_import = tool(.{
     .read_only = false,
     .group = .environment_profiles,
     .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = "Preview-first workspace artifact mutation; writes .zigars/profile.json only when apply=true." },
 });
 
@@ -118,24 +87,32 @@ pub const zigars_env_export = tool(.{
     .input_schema = schema(&.{ .{ "output", "string", false }, .{ "apply", "boolean", false }, .{ "probe_backends", "boolean", false }, .{ "include_hashes", "boolean", false }, .{ "timeout_ms", "integer", false } }),
     .read_only = false,
     .group = .environment_profiles,
-    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true },
+    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true, .overwrites_files = true },
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = "Preview-first artifact write under the configured workspace; also registers provenance when apply=true." },
 });
 
 /// Probe ZVM availability, active Zig version, installed versions, and version-manager location without installing or switching.
+/// Runs the server-configured ZVM executable four times, so it executes a
+/// backend and is not advertised to clients as read-only.
 pub const zigars_zvm_probe = tool(.{
-    .description = "Probe ZVM availability, active Zig version, installed versions, and version-manager location without installing or switching.",
-    .input_schema = schema(&.{ .{ "zvm_path", "string", false }, .{ "timeout_ms", "integer", false } }),
+    .description = "Run the server-configured ZVM (version, current, ls, where) to report availability, the active Zig version, installed versions, and the ZVM location. Does not install or switch.",
+    .input_schema = schemaWithHints(&.{ .{ "zvm_path", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
+        fieldHint("zvm_path", .{ .description = "Optional; must equal the server-configured ZVM (`--backend-path zvm=<path>`, default `zvm` from PATH). Omit to use it." }),
+    }),
     .read_only = true,
     .group = .environment_profiles,
     .risk = .{ .executes_backend = true },
-    .plan = .{ .dynamic_command = "Runs bounded ZVM read-only commands such as version/current/list when the executable is available." },
+    .plan = .{ .dynamic_command = "Runs the server-configured ZVM four times (version, current, ls, where) with a bounded timeout; a zvm_path that differs from the configured executable is refused before anything runs." },
 });
 
 /// Return exact ZVM commands to install the requested Zig version without executing them.
 pub const zigars_zvm_install_plan = tool(.{
     .description = "Return exact ZVM commands to install the requested Zig version without executing them.",
-    .input_schema = schema(&.{ .{ "version", "string", true }, .{ "zvm_path", "string", false } }),
+    .input_schema = schemaWithHints(&.{ .{ "version", "string", true }, .{ "zvm_path", "string", false } }, &.{
+        fieldHint("zvm_path", .{ .description = "ZVM path written into the returned plan; nothing runs. Defaults to the server-configured ZVM." }),
+        types.fieldHint("version", .{ .description = "Zig version to install with ZVM, such as 0.17.1." }),
+    }),
     .read_only = true,
     .group = .environment_profiles,
     .plan = .{ .pure_analysis = "Command plan only; does not install Zig or mutate the developer environment." },
@@ -144,7 +121,10 @@ pub const zigars_zvm_install_plan = tool(.{
 /// Return exact ZVM commands to select the requested Zig version without executing them.
 pub const zigars_zvm_switch_plan = tool(.{
     .description = "Return exact ZVM commands to select the requested Zig version without executing them.",
-    .input_schema = schema(&.{ .{ "version", "string", true }, .{ "zvm_path", "string", false } }),
+    .input_schema = schemaWithHints(&.{ .{ "version", "string", true }, .{ "zvm_path", "string", false } }, &.{
+        fieldHint("zvm_path", .{ .description = "ZVM path written into the returned plan; nothing runs. Defaults to the server-configured ZVM." }),
+        types.fieldHint("version", .{ .description = "Zig version ZVM should switch to, such as 0.17.1." }),
+    }),
     .read_only = true,
     .group = .environment_profiles,
     .plan = .{ .pure_analysis = "Command plan only; does not switch Zig or mutate the developer environment." },
@@ -163,10 +143,18 @@ pub const zig_zls_match_check = tool(.{
 /// Preview or apply a deterministic toolchain pin file.
 pub const zig_toolchain_pin = tool(.{
     .description = "Preview or apply a deterministic .zigars/toolchain.json pin file for Zig, ZLS, and optional backend versions.",
-    .input_schema = schema(&.{ .{ "apply", "boolean", false }, .{ "output", "string", false }, .{ "zig_version", "string", false }, .{ "zls_version", "string", false }, .{ "zlint_version", "string", false }, .{ "zwanzig_version", "string", false }, .{ "zflame_version", "string", false }, .{ "diff_folded_version", "string", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "apply", "boolean", false }, .{ "output", "string", false }, .{ "zig_version", "string", false }, .{ "zls_version", "string", false }, .{ "zlint_version", "string", false }, .{ "zwanzig_version", "string", false }, .{ "zflame_version", "string", false }, .{ "diff_folded_version", "string", false } }, &.{
+        types.fieldHint("zig_version", .{ .description = "Zig version to record in the pin file; omit to record the probed or catalog version." }),
+        types.fieldHint("zls_version", .{ .description = "ZLS version to record in the pin file; omit to record the probed or catalog version." }),
+        types.fieldHint("zlint_version", .{ .description = "ZLint version to record in the pin file; omit to record the probed or catalog version." }),
+        types.fieldHint("zwanzig_version", .{ .description = "zwanzig version to record in the pin file; omit to record the probed or catalog version." }),
+        types.fieldHint("zflame_version", .{ .description = "zflame version to record in the pin file; omit to record the probed or catalog version." }),
+        types.fieldHint("diff_folded_version", .{ .description = "diff-folded version to record in the pin file; omit to record the probed or catalog version." }),
+    }),
     .read_only = false,
     .group = .environment_profiles,
-    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true },
+    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true, .overwrites_files = true },
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = "Preview-first workspace artifact mutation; writes a pin file only when apply=true." },
 });
 
@@ -183,7 +171,10 @@ pub const zig_toolchain_pin_check = tool(.{
 /// Return explicit setup commands and verification steps for optional backends without installing anything.
 pub const zigars_backend_install_plan = tool(.{
     .description = "Return explicit setup commands and verification steps for optional backends without installing anything.",
-    .input_schema = schemaWithHints(&.{ .{ "backend", "string", false }, .{ "manager", "string", false } }, &.{backend_hint}),
+    .input_schema = schemaWithHints(&.{ .{ "backend", "string", false }, .{ "manager", "string", false } }, &.{
+        backend_hint,
+        types.fieldHint("manager", .{ .description = "Version manager the install commands target: manual (default), zvm, mise, or asdf.", .enum_values = &.{ "manual", "zvm", "mise", "asdf" }, .default_string = "manual" }),
+    }),
     .read_only = true,
     .group = .environment_profiles,
     .plan = .{ .pure_analysis = "Backend setup plan only; commands are suggestions and are never executed by this tool." },
@@ -205,7 +196,8 @@ pub const zigars_dev_env_generate = tool(.{
     .input_schema = schemaWithHints(&.{ .{ "kind", "string", false }, .{ "output", "string", false }, .{ "apply", "boolean", false } }, &.{dev_env_kind_hint}),
     .read_only = false,
     .group = .environment_profiles,
-    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
+    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .overwrites_files = true },
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = "Preview-first workspace artifact mutation; writes generated setup files only when apply=true." },
 });
 
@@ -225,6 +217,7 @@ pub const zigars_backend_evidence_pack = tool(.{
     .input_schema = schema(&.{ .{ "input", "string", false }, .{ "output", "string", false }, .{ "apply", "boolean", false } }),
     .read_only = false,
     .group = .environment_profiles,
-    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
+    .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true, .overwrites_files = true },
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = "Preview-first workspace artifact write; reads existing conformance evidence and writes a compact pack only when apply=true." },
 });

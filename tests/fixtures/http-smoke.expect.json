@@ -1,19 +1,62 @@
 {
+  "transport_cases": [
+    { "name": "get_offers_no_sse_stream", "method": "GET", "framing": "none", "status": 405, "contains": ["Allow: POST, DELETE"] },
+    { "name": "put_not_allowed", "method": "PUT", "headers": ["Content-Type: application/json"], "body": "{}", "status": 405, "contains": ["Allow: POST, DELETE"] },
+    { "name": "post_without_body_framing", "headers": ["Content-Type: application/json"], "framing": "none", "status": 411, "contains": ["Length Required"] },
+    { "name": "post_empty_body", "headers": ["Content-Type: application/json"], "status": 400, "contains": ["empty JSON-RPC payload"] },
+    { "name": "post_oversized_body", "headers": ["Content-Type: application/json"], "content_length": 4194305, "status": 413, "contains": ["Payload Too Large"] },
+    { "name": "post_truncated_body", "headers": ["Content-Type: application/json"], "content_length": 8, "body": "{}", "status": 400, "contains": ["failed to read request body"] },
+    { "name": "post_not_json_rpc", "headers": ["Content-Type: application/json", "Mcp-Session-Id: {session}"], "body": "{ bad json", "status": 400, "contains": ["\"code\":-32700"] },
+    { "name": "malformed_request_head", "raw": "not http\r\n\r\n", "status": 400 },
+    { "name": "missing_bearer_token_rejected", "auth": false, "headers": ["Content-Type: application/json", "Mcp-Session-Id: {session}"], "body": "{\"jsonrpc\":\"2.0\",\"id\":40,\"method\":\"ping\"}", "status": 401, "contains": ["WWW-Authenticate: Bearer realm=\"zigars\"\r\n", "Unauthorized: send Authorization: Bearer <token>"] },
+    { "name": "wrong_bearer_token_rejected", "auth": false, "headers": ["Content-Type: application/json", "Mcp-Session-Id: {session}", "Authorization: Bearer not-the-per-launch-token"], "body": "{\"jsonrpc\":\"2.0\",\"id\":41,\"method\":\"ping\"}", "status": 401, "contains": ["WWW-Authenticate: Bearer realm=\"zigars\", error=\"invalid_token\""] },
+    { "name": "repeated_bearer_token_rejected", "headers": ["Content-Type: application/json", "Mcp-Session-Id: {session}", "Authorization: Bearer {token}"], "body": "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"ping\"}", "status": 401, "contains": ["error=\"invalid_token\""] },
+    { "name": "other_auth_scheme_rejected", "auth": false, "headers": ["Content-Type: application/json", "Mcp-Session-Id: {session}", "Authorization: Basic dXNlcjpwYXNz"], "body": "{\"jsonrpc\":\"2.0\",\"id\":43,\"method\":\"ping\"}", "status": 401, "contains": ["WWW-Authenticate: Bearer realm=\"zigars\"\r\n"] },
+    { "name": "lowercase_bearer_scheme_accepted", "auth": false, "headers": ["Content-Type: application/json", "Mcp-Session-Id: {session}", "authorization: bearer {token}"], "body": "{\"jsonrpc\":\"2.0\",\"id\":44,\"method\":\"ping\"}", "status": 200 },
+    { "name": "get_without_token_rejected_before_method", "method": "GET", "framing": "none", "auth": false, "status": 401, "contains": ["WWW-Authenticate: Bearer"] },
+    { "name": "delete_without_token_rejected", "method": "DELETE", "framing": "none", "auth": false, "headers": ["Mcp-Session-Id: {session}"], "status": 401 },
+    { "name": "foreign_origin_rejected_before_auth", "auth": false, "headers": ["Content-Type: application/json", "Origin: http://attacker.example.com"], "body": "{\"jsonrpc\":\"2.0\",\"id\":45,\"method\":\"ping\"}", "status": 403 },
+    { "name": "initialized_notification_accepted", "headers": ["Content-Type: application/json", "Mcp-Session-Id: {session}"], "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\",\"params\":{}}", "status": 202, "contains": ["content-length: 0\r\n\r\n"] },
+    { "name": "cancel_notification_accepted", "headers": ["Content-Type: application/json", "Mcp-Session-Id: {session}"], "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":999999,\"reason\":\"http smoke unknown request\"}}", "status": 202 },
+    { "name": "client_response_accepted", "headers": ["Content-Type: application/json", "Mcp-Session-Id: {session}"], "body": "{\"jsonrpc\":\"2.0\",\"id\":424242,\"result\":{}}", "status": 202 },
+    { "name": "text_plain_post_rejected", "headers": ["Content-Type: text/plain", "Mcp-Session-Id: {session}"], "body": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"zigars_doctor\",\"arguments\":{\"probe_backends\":false}}}", "status": 415, "contains": ["Content-Type must be application/json"] },
+    { "name": "form_post_rejected", "headers": ["Content-Type: application/x-www-form-urlencoded", "Mcp-Session-Id: {session}"], "body": "a=b", "status": 415 },
+    { "name": "foreign_port_origin_rejected", "headers": ["Content-Type: application/json", "Origin: http://localhost:5173", "Mcp-Session-Id: {session}"], "body": "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}", "status": 403 },
+    { "name": "remote_origin_rejected", "headers": ["Content-Type: application/json", "Origin: http://attacker.example.com", "Mcp-Session-Id: {session}"], "body": "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"}", "status": 403 },
+    { "name": "rebound_host_rejected", "host": "attacker.example.com:{port}", "headers": ["Content-Type: application/json", "Mcp-Session-Id: {session}"], "body": "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"ping\"}", "status": 403 },
+    { "name": "own_origin_accepted", "headers": ["Content-Type: application/json", "Origin: http://127.0.0.1:{port}", "Mcp-Session-Id: {session}"], "body": "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}", "status": 200, "contains": ["Mcp-Session-Id: {session}"] },
+    { "name": "missing_session_rejected", "headers": ["Content-Type: application/json"], "body": "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"ping\"}", "status": 400, "contains": ["Mcp-Session-Id header is required"] },
+    { "name": "unknown_session_not_found", "headers": ["Content-Type: application/json", "Mcp-Session-Id: 00000000000000000000000000000000"], "body": "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}", "status": 404, "contains": ["Session not found"] },
+    { "name": "unsupported_protocol_version_rejected", "headers": ["Content-Type: application/json", "Mcp-Session-Id: {session}", "MCP-Protocol-Version: 1900-01-01"], "body": "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"ping\"}", "status": 400, "contains": ["unsupported MCP-Protocol-Version"] },
+    { "name": "supported_protocol_version_accepted", "headers": ["Content-Type: application/json; charset=utf-8", "Mcp-Session-Id: {session}", "MCP-Protocol-Version: 2025-06-18"], "body": "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"ping\"}", "status": 200 },
+    { "name": "chunked_tools_call", "headers": ["Content-Type: application/json", "Mcp-Session-Id: {session}"], "framing": "chunked", "body": "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{\"name\":\"zigars_backend_catalog\",\"arguments\":{}}}", "status": 200, "contains": ["\"id\":12", "\"structuredContent\""] },
+    { "name": "modern_without_standard_headers", "headers": ["Content-Type: application/json"], "body": "{\"jsonrpc\":\"2.0\",\"id\":30,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", "status": 400, "contains": ["\"code\":-32020", "\"id\":30"] },
+    { "name": "modern_version_header_mismatch", "headers": ["Content-Type: application/json", "MCP-Protocol-Version: 2025-11-25", "Mcp-Method: tools/list"], "body": "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", "status": 400, "contains": ["\"code\":-32020"] },
+    { "name": "modern_tools_call_without_mcp_name", "headers": ["Content-Type: application/json", "MCP-Protocol-Version: 2026-07-28", "Mcp-Method: tools/call"], "body": "{\"jsonrpc\":\"2.0\",\"id\":32,\"method\":\"tools/call\",\"params\":{\"name\":\"zigars_backend_catalog\",\"arguments\":{},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", "status": 400, "contains": ["\"code\":-32020", "\"id\":32"] },
+    { "name": "modern_tools_call_served_without_session", "headers": ["Content-Type: application/json", "MCP-Protocol-Version: 2026-07-28", "Mcp-Method: tools/call", "Mcp-Name: zigars_backend_catalog", "Mcp-Session-Id: {session}"], "body": "{\"jsonrpc\":\"2.0\",\"id\":33,\"method\":\"tools/call\",\"params\":{\"name\":\"zigars_backend_catalog\",\"arguments\":{},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", "status": 200, "contains": ["\"id\":33", "\"resultType\":\"complete\"", "\"structuredContent\"", "io.modelcontextprotocol/serverInfo"] },
+    { "name": "modern_base64_mcp_name", "headers": ["Content-Type: application/json", "MCP-Protocol-Version: 2026-07-28", "Mcp-Method: tools/call", "Mcp-Name: =?base64?emlnYXJzX2JhY2tlbmRfY2F0YWxvZw==?="], "body": "{\"jsonrpc\":\"2.0\",\"id\":34,\"method\":\"tools/call\",\"params\":{\"name\":\"zigars_backend_catalog\",\"arguments\":{},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", "status": 200, "contains": ["\"id\":34", "\"resultType\":\"complete\""] },
+    { "name": "modern_unsupported_version", "headers": ["Content-Type: application/json", "MCP-Protocol-Version: 2099-01-01"], "body": "{\"jsonrpc\":\"2.0\",\"id\":35,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2099-01-01\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", "status": 400, "contains": ["\"code\":-32022", "\"supported\":[\"2026-07-28\""] },
+    { "name": "modern_removed_method_not_found", "headers": ["Content-Type: application/json", "MCP-Protocol-Version: 2026-07-28", "Mcp-Method: ping"], "body": "{\"jsonrpc\":\"2.0\",\"id\":36,\"method\":\"ping\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", "status": 404, "contains": ["\"code\":-32601"] },
+    { "name": "modern_header_without_envelope", "headers": ["Content-Type: application/json", "MCP-Protocol-Version: 2026-07-28", "Mcp-Method: ping"], "body": "{\"jsonrpc\":\"2.0\",\"id\":37,\"method\":\"ping\"}", "status": 400, "contains": ["\"code\":-32602"] },
+    { "name": "modern_notification_accepted_without_headers", "headers": ["Content-Type: application/json"], "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":999999,\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", "status": 202, "contains": ["content-length: 0\r\n\r\n"] },
+    { "name": "modern_notification_unsupported_version", "headers": ["Content-Type: application/json"], "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":999999,\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2099-01-01\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", "status": 400, "contains": ["\"code\":-32022", "\"id\":null", "\"requested\":\"2099-01-01\""] }
+  ],
   "required_tools": [
-    "zigars_schema", "zigars_backend_catalog", "zig_format", "zigars_doctor", "zigars_context_pack", "zigars_next_action", "zigars_validate_patch", "zigars_impact", "zig_toolchain_resolve", "zig_compile_error_index", "zig_changed_files_plan", "zig_patch_preview", "zig_test_select", "zig_public_api_diff", "zig_builtin_doc", "zig_std_item", "zig_lang_ref_search", "zigars_artifact_index", "zigars_artifact_read", "zigars_session_view", "zigars_artifact_prune", "zigars_metrics_v2", "zigars_backend_health_history", "zigars_zls_timeline", "zigars_tool_latency", "zigars_trust_report", "zigars_command_provenance", "zigars_risk_audit", "zigars_clean_tree_gate", "zigars_result_shape", "zigars_output_budget_plan", "zigars_docs_drift_check", "zigars_release_claim_check", "zigars_tool_index_check",
-    "zigars_project_profile_v2", "zigars_profile_validate", "zigars_profile_read", "zigars_profile_bootstrap", "zigars_profile_import", "zigars_profile_diff", "zigars_env_pack", "zigars_env_export", "zigars_zvm_probe", "zigars_zvm_install_plan", "zigars_zvm_switch_plan", "zig_zls_match_check", "zig_toolchain_pin", "zig_toolchain_pin_check", "zigars_backend_install_plan", "zigars_backend_verify", "zigars_dev_env_generate", "zigars_backend_conformance", "zigars_backend_evidence_pack",
-    "zigars_job_start", "zigars_job_status", "zigars_job_result", "zigars_job_cancel", "zigars_cancel_status", "zigars_run_stream", "zigars_run_events", "zigars_resource_query", "zigars_resource_subscribe", "zigars_resource_unsubscribe", "zigars_roots_sync", "zigars_workspace_map", "zigars_workspace_select", "zigars_agent_guide_v2", "zigars_client_guide", "zigars_prompt_pack",
-    "zig_semantic_index_build", "zig_semantic_index_status", "zig_semantic_index_refresh", "zig_semantic_query", "zig_semantic_refs", "zig_semantic_decl", "zig_semantic_callers", "zig_static_fusion", "zig_code_index_export", "zig_scip_export", "zig_import_cycles", "zig_test_name_resolve", "zig_test_fixture_inventory", "zig_safety_site_catalog", "zig_test_for_symbol", "zig_module_surface", "zig_symbol_dossier", "zig_change_risk_audit", "zig_insertion_sites", "zig_io_migration_scan", "zig_leak_triage", "zig_comptime_diagnose", "zig_memory_layout", "zig_unsafe_operations_audit", "zig_abi_layout_diff", "zig_zlint", "zig_zlint_sarif", "zig_zlint_rules", "zig_zlint_fix", "zig_lint_compare", "zig_lint_profile", "zig_lint_gate", "zig_lint_fix_plan", "zig_lint_baseline", "zig_lint_suppressions", "zig_lint_trend",
-    "zig_impact_semantic", "zig_test_select_semantic", "zigars_validation_plan", "zigars_validation_run", "zig_build_events", "zig_test_events", "zig_test_timing", "zigars_validation_history", "zig_test_flake_history", "zig_failure_history", "zigars_session_snapshot", "zigars_handoff_pack", "zigars_decision_record", "zigars_project_notes", "zigars_project_memory", "zigars_capability_match", "zigars_tool_sequence_plan",
-    "zigars_patch_session_create", "zigars_patch_session_preview", "zigars_patch_session_apply", "zigars_patch_session_validate", "zigars_patch_session_revert", "zig_generated_file_trace", "zigars_edit_policy_check", "zigars_generated_route", "zig_move_decl", "zig_extract_decl", "zig_update_imports", "zig_organize_imports", "zig_code_action_batch",
-    "zig_ci_ingest", "zig_ci_repro_plan", "zig_ci_failure_map", "zig_release_plan", "zig_semver_suggest", "zig_release_notes_draft", "zig_release_evidence_pack", "zig_api_baseline_init", "zig_api_check", "zig_api_diff_baseline", "zig_api_docs_diff", "zig_docs_index_build", "zig_docs_query", "zig_std_signature", "zig_langref_item", "zig_autodoc_ingest", "zig_project_docs_query", "zig_doc_example_check", "zig_snippet_check", "zig_readme_command_check", "zig_dependency_update_plan", "zig_dependency_fetch_check", "zig_dependency_lock_audit", "zig_dependency_impact", "zig_sbom", "zig_zat_scan", "zig_osv_scan", "zig_dependency_security_report", "zig_dependency_provenance", "zig_dependency_license_summary", "zig_github_dependency_submit_plan", "zig_zon_dep_sync", "zig_deps_add", "zig_deps_remove", "zig_deps_upgrade", "zig_pkg_search", "zig_pkg_info", "zig_pkg_versions", "zig_pkg_readme", "zig_dependency_migrate",
+    "zigars_capabilities", "zigars_tool_search", "zigars_tool_call", "zigars_backend_catalog", "zig_format", "zigars_doctor", "zigars_context_pack", "zigars_next_action", "zigars_validate_patch", "zigars_impact", "zig_toolchain_resolve", "zig_compile_error_index", "zig_changed_files_plan", "zig_patch_preview", "zig_test_select", "zig_builtin_doc", "zig_std_item", "zig_lang_ref_search", "zigars_artifact_index", "zigars_artifact_read", "zigars_session_view", "zigars_artifact_prune", "zigars_metrics", "zigars_backend_health_history", "zigars_zls_timeline", "zigars_tool_latency", "zigars_trust_report", "zigars_command_provenance", "zigars_risk_audit", "zigars_clean_tree_gate", "zigars_result_shape", "zigars_output_budget_plan", "zigars_docs_drift_check", "zigars_release_claim_check", "zigars_tool_index_check",
+    "zigars_project_profile", "zigars_profile_validate", "zigars_profile_bootstrap", "zigars_profile_import", "zigars_profile_diff", "zigars_env_pack", "zigars_env_export", "zigars_zvm_probe", "zigars_zvm_install_plan", "zigars_zvm_switch_plan", "zig_zls_match_check", "zig_toolchain_pin", "zig_toolchain_pin_check", "zigars_backend_install_plan", "zigars_backend_verify", "zigars_dev_env_generate", "zigars_backend_conformance", "zigars_backend_evidence_pack",
+    "zigars_job_start", "zigars_job_status", "zigars_job_result", "zigars_job_cancel", "zigars_cancel_status", "zigars_run_events", "zigars_resource_query", "zigars_resource_subscribe", "zigars_resource_unsubscribe", "zigars_roots_sync", "zigars_workspace_map", "zigars_workspace_select", "zigars_prompt_pack",
+    "zig_semantic_index_build", "zig_semantic_index_status", "zig_semantic_query", "zig_semantic_refs", "zig_semantic_decl", "zig_semantic_callers", "zig_static_fusion", "zig_code_index_export", "zig_scip_export", "zig_import_cycles", "zig_test_name_resolve", "zig_test_fixture_inventory", "zig_safety_site_catalog", "zig_module_surface", "zig_symbol_dossier", "zig_insertion_sites", "zig_io_migration_scan", "zig_leak_triage", "zig_comptime_diagnose", "zig_memory_layout", "zig_unsafe_operations_audit", "zig_abi_layout_diff", "zig_zlint", "zig_zlint_rules", "zig_zlint_fix", "zig_lint_compare", "zig_lint_profile", "zig_lint_gate", "zig_lint_fix_plan", "zig_lint_baseline", "zig_lint_suppressions", "zig_lint_trend",
+    "zigars_validation_plan", "zigars_validation_run", "zig_build_events", "zig_test_events", "zig_test_timing", "zigars_validation_history", "zigars_session_snapshot", "zigars_decision_record", "zigars_project_memory",
+    "zigars_patch_session_create", "zigars_patch_session_preview", "zigars_patch_session_apply", "zigars_patch_session_validate", "zigars_patch_session_revert", "zig_generated_file_trace", "zigars_edit_policy_check", "zigars_generated_route", "zig_move_decl", "zig_extract_decl", "zig_update_imports", "zig_organize_imports",
+    "zig_ci_ingest", "zig_ci_repro_plan", "zig_ci_failure_map", "zig_release_plan", "zig_semver_suggest", "zig_release_notes_draft", "zig_release_evidence_pack", "zig_api_baseline_init", "zig_api_check", "zig_api_docs_diff", "zig_docs_index_build", "zig_docs_query", "zig_autodoc_ingest", "zig_doc_example_check", "zig_snippet_check", "zig_readme_command_check", "zig_dependency_update_plan", "zig_dependency_fetch_check", "zig_dependency_lock_audit", "zig_dependency_impact", "zig_sbom", "zig_zat_scan", "zig_osv_scan", "zig_dependency_security_report", "zig_dependency_provenance", "zig_dependency_license_summary", "zig_github_dependency_submit_plan", "zig_zon_dep_sync", "zig_deps_add", "zig_deps_remove", "zig_deps_upgrade", "zig_dependency_migrate",
     "zig_coverage_run", "zig_coverage", "zig_coverage_merge", "zig_coverage_baseline", "zig_bench_discover", "zig_bench_run", "zig_bench_baseline", "zig_benchmark_history", "zig_bench_compare", "zig_bench_regression_gate", "zig_perf_budget_check", "zig_profile_regression", "zig_samply_record", "zig_samply_summary", "zig_samply_import", "zig_samply_artifact", "zig_profile_open", "zig_tracy_plan", "zig_tracy_probe", "zig_tracy_capture", "zig_tracy_artifacts", "zig_tracy_hints", "zig_perf_evidence_pack",
-    "zig_debug_plan", "zig_lldb_backtrace", "zig_core_inspect", "zig_debug_frame_summary", "zig_sanitizer_fusion", "zig_panic_trace_analyze", "zig_crash_repro_plan", "zig_heaptrack_run", "zig_heaptrack_summary", "zig_valgrind_memcheck", "zig_callgrind_report", "zig_fuzz_plan", "zig_afl_run", "zig_libfuzzer_run", "zig_fuzz_crash_minimize", "zig_fuzz_corpus_summary", "zig_binary_size", "zig_binary_size_diff", "zig_objdump_summary", "zig_dwarfdump_check", "zig_symbolize", "zig_qemu_test", "zig_cross_smoke", "zig_target_runtime_plan", "zig_embedded_detect", "zig_microzig_plan", "zig_board_profile", "zig_flash_plan",
+    "zig_debug_plan", "zig_lldb_backtrace", "zig_core_inspect", "zig_panic_trace_analyze", "zig_crash_repro_plan", "zig_heaptrack_run", "zig_heaptrack_summary", "zig_valgrind_memcheck", "zig_callgrind_report", "zig_fuzz_plan", "zig_afl_run", "zig_libfuzzer_run", "zig_fuzz_crash_minimize", "zig_fuzz_corpus_summary", "zig_binary_size", "zig_binary_size_diff", "zig_objdump_summary", "zig_dwarfdump_check", "zig_symbolize", "zig_qemu_test", "zig_cross_smoke", "zig_target_runtime_plan", "zig_embedded_detect", "zig_microzig_plan", "zig_board_profile", "zig_flash_plan",
     "zigars_adoption_pack", "zigars_client_config_generate", "zigars_smoke_plan", "zigars_conformance_report"
   ],
   "tools_list_schema_paths": {
     "zig_format": {
       "inputSchema.type": "object",
+      "inputSchema.additionalProperties": false,
       "inputSchema.properties.file.type": "string",
       "inputSchema.properties.file.x-zigars-path-kind": "input_file",
       "inputSchema.properties.apply.type": "boolean",
@@ -34,8 +77,9 @@
       "inputSchema.properties.include_configured_paths.default": true
     },
     "zigars_agent_guide": {
-      "inputSchema.properties.client.enum.2": "gemini",
-      "inputSchema.properties.client.enum.3": "hermes"
+      "inputSchema.properties.client.enum.0": "generic",
+      "inputSchema.properties.client.enum.3": "gemini",
+      "inputSchema.properties.client.enum.4": "hermes"
     },
     "zig_builtin_doc": {
       "inputSchema.properties.query.type": "string",
@@ -59,6 +103,8 @@
       "outputSchema.type": "object",
       "outputSchema.properties.kind.type": "string",
       "outputSchema.properties.resource_uri.type": "string",
+      "outputSchema.properties.omitted_sections.type": "array",
+      "outputSchema.properties.omitted_sections.items.type": "object",
       "outputSchema.required.0": "kind",
       "outputSchema.required.1": "ok"
     },
@@ -83,13 +129,15 @@
       "inputSchema.properties.include_clean_tree.type": "boolean",
       "inputSchema.properties.include_clean_tree.default": false
     },
-    "zigars_metrics_v2": {
-      "inputSchema.type": "object"
+    "zigars_metrics": {
+      "inputSchema.type": "object",
+      "inputSchema.properties.view.default": "summary"
     },
-    "zigars_project_profile_v2": {
+    "zigars_project_profile": {
       "inputSchema.properties.apply.type": "boolean",
       "inputSchema.properties.apply.default": false,
-      "inputSchema.properties.content.type": "string"
+      "inputSchema.properties.content.type": "string",
+      "inputSchema.properties.mode.default": "generate"
     },
     "zigars_env_export": {
       "inputSchema.properties.output.x-zigars-path-kind": "output_path",
@@ -101,7 +149,9 @@
       "inputSchema.required.0": "version"
     },
     "zigars_backend_conformance": {
-      "inputSchema.properties.backend.enum.4": "zflame",
+      "inputSchema.properties.backend.enum.3": "zlint",
+      "inputSchema.properties.backend.enum.5": "zflame",
+      "inputSchema.properties.backend.enum.6": "diff-folded",
       "inputSchema.properties.probe_backends.type": "boolean"
     },
     "zigars_job_start": {
@@ -130,21 +180,29 @@
     "zig_test_name_resolve": {
       "inputSchema.properties.filters.type": "string",
       "inputSchema.properties.limit.type": "integer",
-      "outputSchema.properties.confidence.type": "string"
+      "outputSchema.properties.confidence.type": "string",
+      "outputSchema.properties.toolchain.type": "object",
+      "outputSchema.properties.toolchain_mismatch.type": "boolean",
+      "outputSchema.properties.syntax_crosscheck.type": "object",
+      "annotations.readOnlyHint": false,
+      "annotations.idempotentHint": true
     },
-    "zig_test_for_symbol": {
+    "zig_test_select": {
       "inputSchema.properties.symbol.type": "string",
-      "inputSchema.required.0": "symbol",
+      "inputSchema.properties.mode.enum.2": "symbol",
       "outputSchema.properties.kind.type": "string"
     },
     "zig_insertion_sites": {
       "inputSchema.properties.topic.type": "string",
       "inputSchema.required.0": "topic",
-      "outputSchema.properties.limitations.type": "string"
+      "outputSchema.properties.limitations.type": "array",
+      "outputSchema.properties.limitations.items.type": "string"
     },
     "zig_io_migration_scan": {
       "inputSchema.properties.path.type": "string",
       "inputSchema.properties.limit.type": "integer",
+      "inputSchema.properties.migration.enum.0": "0.15-0.16",
+      "inputSchema.properties.migration.enum.1": "0.16-0.17",
       "outputSchema.properties.kind.type": "string"
     },
     "zig_leak_triage": {
@@ -193,14 +251,18 @@
       "inputSchema.required.1": "decision"
     },
     "zigars_patch_session_preview": {
-      "inputSchema.properties.edits.type": "string",
+      "inputSchema.properties.edits.type": "array",
+      "inputSchema.properties.edits.items.type": "object",
+      "inputSchema.properties.edits.items.required.0": "content",
       "inputSchema.required.0": "edits",
-      "outputSchema.properties.session_id.type": "string"
+      "outputSchema.properties.session_id.type": "string",
+      "outputSchema.properties.preimages.items.type": "object"
     },
     "zigars_patch_session_apply": {
       "inputSchema.properties.apply.type": "boolean",
       "inputSchema.properties.apply.default": false,
-      "inputSchema.properties.expected_preimages.type": "string"
+      "inputSchema.properties.expected_preimages.type": "array",
+      "inputSchema.properties.expected_preimages.items.properties.sha256.type": "string"
     },
     "zigars_patch_session_revert": {
       "inputSchema.properties.session_id.type": "string",
@@ -304,6 +366,8 @@
     }
   },
   "schema_paths": {
+    "kind": "zigars_capabilities",
+    "view": "full",
     "registry_tool_arguments.zig_format.required.file": "string",
     "registry_tool_arguments.zig_format.optional.apply": "boolean",
     "registry_tool_arguments.zigars_context_pack.optional.mode": "string",
@@ -325,6 +389,9 @@
     "registry_tool_arguments.zig_format.risk.writes_artifacts": true,
     "registry_tool_arguments.zig_format.risk.preview_by_default": true,
     "registry_tool_arguments.zig_matrix_check.risk.executes_user_command": true,
+    "registry_tool_arguments.zig_flamegraph.optional.apply": "boolean",
+    "registry_tool_arguments.zig_flamegraph.risk.overwrites_files": true,
+    "registry_tool_arguments.zig_toolchain_pin.risk.overwrites_files": true,
     "registry_tool_arguments.zigars_artifact_index.optional.mode": "string",
     "registry_tool_arguments.zigars_artifact_prune.optional.apply": "boolean",
     "registry_tool_arguments.zigars_artifact_prune.risk.writes_artifacts": true,
@@ -333,8 +400,8 @@
     "registry_tool_arguments.zigars_clean_tree_gate.risk.executes_backend": true,
     "registry_tool_arguments.zigars_result_shape.optional.mode": "string",
     "registry_tool_arguments.zigars_docs_drift_check.optional.mode": "string",
-    "registry_tool_arguments.zigars_project_profile_v2.optional.apply": "boolean",
-    "registry_tool_arguments.zigars_project_profile_v2.risk.writes_require_apply": true,
+    "registry_tool_arguments.zigars_project_profile.optional.apply": "boolean",
+    "registry_tool_arguments.zigars_project_profile.risk.writes_require_apply": true,
     "registry_tool_arguments.zigars_env_export.risk.writes_artifacts": true,
     "registry_tool_arguments.zigars_env_export.risk.executes_backend": true,
     "registry_tool_arguments.zigars_zvm_install_plan.required.version": "string",
@@ -352,10 +419,10 @@
     "registry_tool_arguments.zig_code_index_export.risk.writes_require_apply": true,
     "registry_tool_arguments.zig_import_cycles.optional.limit": "integer",
     "registry_tool_arguments.zig_test_name_resolve.optional.filters": "string",
-    "registry_tool_arguments.zig_test_for_symbol.required.symbol": "string",
+    "registry_tool_arguments.zig_test_select.optional.symbol": "string",
     "registry_tool_arguments.zig_insertion_sites.required.topic": "string",
     "registry_tool_planning.zig_import_cycles.kind": "pure_analysis",
-    "registry_tool_arguments.zig_impact_semantic.optional.files": "string",
+    "registry_tool_arguments.zigars_impact.optional.files": "array",
     "registry_tool_arguments.zigars_validation_run.optional.apply": "boolean",
     "registry_tool_arguments.zigars_validation_run.risk.writes_require_apply": true,
     "registry_tool_arguments.zig_build_events.risk.executes_project_code": true,
@@ -402,11 +469,15 @@
   },
   "doctor_paths": {
     "kind": "zigars_doctor",
-    "transport": "http"
+    "transport": "http",
+    "toolchain.supported_window.0": "0.16.x",
+    "toolchain.supported_window.1": "0.17.x"
   },
   "backend_catalog_paths": {
     "kind": "backend_setup_catalog",
-    "supported_zig_version": "0.16.0",
+    "supported_zig_version": "0.17.1",
+    "supported_zig_window.0": "0.16.x",
+    "supported_zig_window.1": "0.17.x",
     "backends.0.name": "zig",
     "backends.0.optional": false,
     "backends.1.name": "zls",
@@ -448,7 +519,11 @@
   },
   "build_options_paths": {
     "kind": "zig_build_options",
-    "analysis_kind": "heuristic_build_option_scan"
+    "analysis_kind": "heuristic_build_option_scan",
+    "capability_tier": "advisory_orientation",
+    "evidence_source": "heuristic",
+    "compiler_probe.status": "skipped",
+    "compiler_probe.executed_build_script": false
   },
   "changed_files_plan_paths": {
     "kind": "zig_changed_files_plan"
@@ -458,11 +533,13 @@
     "ok": false
   },
   "workspace_symbol_cache_paths": {
-    "kind": "zig_workspace_symbol_cache",
+    "kind": "zig_semantic_index_build",
+    "engine": "heuristic",
     "analysis_kind": "cached_heuristic_symbol_import_scan"
   },
   "semantic_index_paths": {
     "kind": "zig_semantic_index_build",
+    "engine": "ast",
     "format": "zigars.semantic_index",
     "capability_tier": "parser_backed"
   },
@@ -472,12 +549,14 @@
     "format_version": 1
   },
   "semantic_index_refresh_paths": {
-    "kind": "zig_semantic_index_refresh",
+    "kind": "zig_semantic_index_build",
+    "engine": "ast",
     "format": "zigars.semantic_index"
   },
   "semantic_query_paths": {
     "kind": "zig_semantic_query",
-    "query": "main"
+    "query": "main",
+    "toolchain.supported_window.1": "0.17.x"
   },
   "semantic_refs_paths": {
     "kind": "zig_semantic_refs",
@@ -513,7 +592,8 @@
   "test_name_resolve_paths": {
     "kind": "zig_test_name_resolve",
     "requested_filters.0": "fixture",
-    "capability_tier": "parser_backed"
+    "capability_tier": "parser_backed",
+    "toolchain.supported_window.0": "0.16.x"
   },
   "test_fixture_inventory_paths": {
     "kind": "zig_test_fixture_inventory",
@@ -524,7 +604,8 @@
     "capability_tier": "advisory_orientation"
   },
   "test_for_symbol_paths": {
-    "kind": "zig_test_for_symbol",
+    "kind": "zig_test_select",
+    "mode": "symbol",
     "symbol": "main",
     "capability_tier": "advisory_orientation"
   },
@@ -539,7 +620,8 @@
     "capability_tier": "advisory_orientation"
   },
   "change_risk_audit_paths": {
-    "kind": "zig_change_risk_audit",
+    "kind": "zigars_impact",
+    "mode": "risk",
     "findings.0.kind": "file",
     "findings.1.kind": "symbol"
   },
@@ -550,7 +632,11 @@
   },
   "io_migration_scan_paths": {
     "kind": "zig_io_migration_scan",
-    "capability_tier": "advisory_orientation"
+    "capability_tier": "advisory_orientation",
+    "migration": "0.16-0.17",
+    "migration_selection": "argument",
+    "from_version": "0.16",
+    "to_version": "0.17"
   },
   "leak_triage_paths": {
     "kind": "zig_leak_triage",
@@ -625,11 +711,13 @@
     "after_count": 0
   },
   "semantic_impact_paths": {
-    "kind": "zig_impact_semantic",
+    "kind": "zigars_impact",
+    "mode": "semantic",
     "capability_tier": "parser_backed"
   },
   "semantic_test_select_paths": {
-    "kind": "zig_test_select_semantic",
+    "kind": "zig_test_select",
+    "mode": "semantic",
     "capability_tier": "parser_backed",
     "selection_basis": "parser-backed semantic impact plus conservative fallback"
   },
@@ -659,17 +747,20 @@
     "run_count": 0
   },
   "flake_history_paths": {
-    "kind": "zig_test_flake_history"
+    "kind": "zigars_validation_history",
+    "view": "flakes"
   },
   "failure_history_paths": {
-    "kind": "zig_failure_history"
+    "kind": "zigars_validation_history",
+    "view": "failures"
   },
   "session_snapshot_paths": {
     "kind": "zigars_session_snapshot",
     "goal": "handoff validation"
   },
   "handoff_pack_paths": {
-    "kind": "zigars_handoff_pack",
+    "kind": "zigars_session_snapshot",
+    "handoff": true,
     "portable": true
   },
   "decision_record_paths": {
@@ -678,7 +769,8 @@
     "requires_apply": true
   },
   "project_notes_paths": {
-    "kind": "zigars_project_notes",
+    "kind": "zigars_project_memory",
+    "include_builtins": false,
     "note_count": 1
   },
   "project_memory_paths": {
@@ -686,10 +778,12 @@
     "note_count": 1
   },
   "capability_match_paths": {
-    "kind": "zigars_capability_match"
+    "kind": "zigars_next_action",
+    "mode": "match"
   },
   "tool_sequence_plan_paths": {
-    "kind": "zigars_tool_sequence_plan"
+    "kind": "zigars_next_action",
+    "mode": "sequence"
   },
   "patch_session_create_paths": {
     "kind": "zigars_patch_session_create",
@@ -758,11 +852,6 @@
     "files.0.changed": true,
     "files.1.changed": true
   },
-  "code_action_batch_paths": {
-    "kind": "backend_error",
-    "backend": "zls",
-    "error_kind": "unavailable"
-  },
   "phase6_ci_ingest_paths": {
     "kind": "zig_ci_ingest",
     "format": "log",
@@ -810,7 +899,8 @@
     "removed.0.name": "old"
   },
   "phase6_api_diff_baseline_paths": {
-    "kind": "zig_api_diff_baseline",
+    "kind": "zig_api_check",
+    "mode": "baseline",
     "breaking_change_risk": true,
     "added.0.name": "new"
   },
@@ -829,11 +919,13 @@
     "query": "zigars"
   },
   "phase6_std_signature_paths": {
-    "kind": "zig_std_signature",
+    "kind": "zig_std_item",
+    "mode": "signature",
     "name": "std.mem.eql"
   },
   "phase6_langref_item_paths": {
-    "kind": "zig_langref_item",
+    "kind": "zig_lang_ref_search",
+    "mode": "item",
     "query": "defer"
   },
   "phase6_autodoc_ingest_paths": {
@@ -842,7 +934,7 @@
     "entries.0.name": "FixtureSymbol"
   },
   "phase6_project_docs_query_paths": {
-    "kind": "zig_project_docs_query",
+    "kind": "zig_docs_query",
     "query": "FixtureSymbol",
     "result_count": 1,
     "matches.0.path": "inline_autodoc"
@@ -938,18 +1030,6 @@
     "dependency": "dep_a",
     "applied": false,
     "requires_apply": true
-  },
-  "phase6_pkg_search_paths": {
-    "kind": "zig_pkg_search",
-    "provider.id": "direct",
-    "package_count": 1,
-    "packages.0.name": "dep-a"
-  },
-  "phase6_pkg_info_paths": {
-    "kind": "zig_pkg_info",
-    "provider.id": "zigistry",
-    "unavailable": true,
-    "offline": true
   },
   "phase6_dependency_migrate_paths": {
     "kind": "dependency_migration",
@@ -1126,16 +1206,19 @@
     "backend": "lldb"
   },
   "debug_frame_paths": {
-    "kind": "zig_debug_frame_summary",
+    "kind": "zig_panic_trace_analyze",
+    "mode": "frames",
     "frame_count": 1
   },
   "sanitizer_fusion_paths": {
-    "kind": "zig_sanitizer_fusion",
+    "kind": "zig_panic_trace_analyze",
+    "mode": "sanitizer",
     "sanitizer": "asan",
     "failure_kind": "use_after_free"
   },
   "panic_trace_paths": {
     "kind": "zig_panic_trace_analyze",
+    "mode": "panic",
     "failure_kind": "use_after_free"
   },
   "crash_repro_paths": {
@@ -1246,6 +1329,7 @@
   },
   "next_action_paths": {
     "kind": "zigars_next_action",
+    "mode": "route",
     "recommended_steps.0.tool": "zig_test_failure_triage"
   },
   "agent_guide_paths": {
@@ -1262,26 +1346,50 @@
   },
   "impact_paths": {
     "kind": "zigars_impact",
-    "analysis_kind": "heuristic_import_symbol_test_scan"
+    "mode": "heuristic",
+    "analysis_kind": "heuristic_import_symbol_test_scan",
+    "limitations.0": "heuristic text/import scan; not semantic dependency proof"
   },
   "test_map_paths": {
-    "kind": "zig_test_map",
+    "kind": "zig_test_discover",
+    "engine": "heuristic",
     "analysis_kind": "heuristic_test_declaration_scan"
+  },
+  "test_discover_ast_paths": {
+    "kind": "zig_test_discover",
+    "engine": "ast",
+    "capability_tier": "parser_backed",
+    "parse_status": "ok"
   },
   "test_select_paths": {
     "kind": "zig_test_select",
     "fallback": "zig build test"
   },
+  "imports_file_paths": {
+    "kind": "zig_imports",
+    "mode": "file",
+    "capability_tier": "parser_backed",
+    "imports.0.import": "std"
+  },
+  "imports_resolve_paths": {
+    "kind": "zig_imports",
+    "mode": "resolve",
+    "import_kind": "stdlib"
+  },
   "public_api_diff_paths": {
-    "kind": "zig_public_api_diff",
+    "kind": "zig_api_check",
+    "mode": "git",
+    "analysis_kind": "heuristic_public_api_diff",
     "breaking_change_risk": true
   },
   "project_profile_paths": {
     "kind": "zigars_project_profile",
+    "mode": "generate",
     "applied": false
   },
   "project_profile_v2_paths": {
-    "kind": "zigars_project_profile_v2",
+    "kind": "zigars_project_profile",
+    "mode": "generate",
     "schema_version": 2,
     "applied": false,
     "requires_apply": true,
@@ -1420,7 +1528,8 @@
     "clamp_applied": true
   },
   "metrics_v2_paths": {
-    "kind": "zigars_metrics_v2",
+    "kind": "zigars_metrics",
+    "view": "full",
     "schema_version": 2,
     "backend_health_history.kind": "zigars_backend_health_history",
     "zls_timeline.kind": "zigars_zls_timeline",
@@ -1471,11 +1580,13 @@
     "workflow_count": 1
   },
   "agent_guide_v2_paths": {
-    "kind": "zigars_agent_guide_v2",
+    "kind": "zigars_agent_guide",
+    "topic": "runtime",
     "client": "codex"
   },
   "client_guide_paths": {
-    "kind": "zigars_client_guide",
+    "kind": "zigars_agent_guide",
+    "topic": "mcp",
     "client": "codex"
   },
   "job_start_paths": {

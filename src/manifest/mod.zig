@@ -3,6 +3,7 @@ const std = @import("std");
 
 const types = @import("types.zig");
 const aggregate = @import("aggregate.zig");
+const command_timeouts = @import("../domain/command_timeouts.zig");
 const groups_mod = @import("groups.zig");
 
 /// Tooling helpers for manifest validation and catalog generation.
@@ -11,6 +12,8 @@ pub const tooling = @import("tooling.zig");
 pub const tool_catalog_render = @import("tool_catalog_render.zig");
 /// Manifest version constants.
 pub const version = @import("version.zig");
+/// Retired tool ids and their replacement calls (docs/tool-migration.md).
+pub const migrations = @import("migrations.zig");
 
 /// Stable tool group enum exposed to adapters and catalog renderers.
 pub const ToolGroup = types.ToolGroup;
@@ -54,7 +57,7 @@ pub const specs = aggregate.specs;
 
 /// Returns the registry entry for a tool id.
 pub fn entryFor(id: ToolId) ToolEntry {
-    return entries[@intFromEnum(id)];
+    return entries[@backingInt(id)];
 }
 
 /// Finds a tool by name and returns null when no registry entry matches.
@@ -73,6 +76,23 @@ pub fn findEntry(name: []const u8) ?ToolEntry {
     return null;
 }
 
+/// Default-timeout class of a tool (see `types.TimeoutClass`).
+pub const TimeoutClass = types.TimeoutClass;
+
+/// Returns the timeout class assigned to a tool id.
+pub fn timeoutClassFor(id: ToolId) TimeoutClass {
+    return entryFor(id).timeout_class;
+}
+
+/// Returns the tool's own default command timeout in milliseconds, or null
+/// when the tool uses the server `--timeout-ms` default.
+pub fn defaultTimeoutMsFor(id: ToolId) ?i64 {
+    return switch (timeoutClassFor(id)) {
+        .standard => null,
+        .long_running => command_timeouts.long_running_timeout_ms,
+    };
+}
+
 /// Returns the manifest group assigned to a tool id.
 pub fn groupFor(id: ToolId) ToolGroup {
     return entryFor(id).group;
@@ -84,6 +104,27 @@ pub fn idInProfile(id: ToolId, profile: ToolProfile) bool {
     return profiles.groupInProfile(groupFor(id), profile);
 }
 
+/// Returns the smallest profile that registers a tool id. Profiles nest, so
+/// every larger profile registers it too.
+pub fn minimalProfileFor(id: ToolId) ToolProfile {
+    return profiles.minimalProfileFor(groupFor(id));
+}
+
+/// Returns whether `zigars_tool_call` may dispatch a tool. Only tools whose
+/// derived readOnlyHint is true qualify: no source or artifact writes, no
+/// ZLS-state mutation, and no project code, caller command, or backend
+/// process (ZLS read requests are read-only-hinted but still refused, since
+/// they run the ZLS backend). A client may auto-approve such a tool, so running it through the
+/// meta-call bypasses no permission prompt; every other tool must be called
+/// directly under a profile that registers it. The meta-call never dispatches
+/// itself.
+pub fn callableViaToolCall(id: ToolId) bool {
+    if (id == .zigars_tool_call) return false;
+    const risk_value = riskFor(id);
+    if (risk_value.executes_project_code or risk_value.executes_user_command or risk_value.executes_backend) return false;
+    return readOnlyHintFor(entryFor(id).meta);
+}
+
 /// Returns the serialized manifest group name.
 pub fn groupName(group: ToolGroup) []const u8 {
     return @tagName(group);
@@ -91,7 +132,7 @@ pub fn groupName(group: ToolGroup) []const u8 {
 
 /// Returns search keywords associated with a manifest group.
 pub fn groupKeywords(group: ToolGroup) []const []const u8 {
-    return group_keywords[@intFromEnum(group)];
+    return group_keywords[@backingInt(group)];
 }
 
 /// Returns the risk policy assigned to a tool id.
@@ -147,6 +188,9 @@ pub fn riskValue(allocator: std.mem.Allocator, spec: ToolMeta) !std.json.Value {
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "level", .{ .string = riskLevel(risk_value) });
     try obj.put(allocator, "mcp_read_only_hint", .{ .bool = readOnlyHintFor(spec) });
+    try obj.put(allocator, "mcp_destructive_hint", .{ .bool = destructiveHintFor(spec) });
+    try obj.put(allocator, "mcp_idempotent_hint", .{ .bool = idempotentHintFor(spec) });
+    try obj.put(allocator, "mcp_open_world_hint", .{ .bool = openWorldHintFor(spec) });
     try obj.put(allocator, "writes_source", .{ .bool = risk_value.writes_source });
     try obj.put(allocator, "writes_artifacts", .{ .bool = risk_value.writes_artifacts });
     try obj.put(allocator, "writes_require_apply", .{ .bool = risk_value.writes_require_apply });
@@ -155,54 +199,29 @@ pub fn riskValue(allocator: std.mem.Allocator, spec: ToolMeta) !std.json.Value {
     try obj.put(allocator, "executes_project_code", .{ .bool = risk_value.executes_project_code });
     try obj.put(allocator, "executes_user_command", .{ .bool = risk_value.executes_user_command });
     try obj.put(allocator, "executes_backend", .{ .bool = risk_value.executes_backend });
+    try obj.put(allocator, "overwrites_files", .{ .bool = risk_value.overwrites_files });
+    try obj.put(allocator, "open_world", .{ .bool = risk_value.open_world });
+    try obj.put(allocator, "mutates_session_state", .{ .bool = risk_value.mutates_session_state });
     return .{ .object = obj };
 }
 
-/// Computes the external mutability hint from both declared read_only and risk capabilities.
-pub fn readOnlyHintFor(spec: ToolMeta) bool {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const risk_value = riskFor(spec.id);
-    return spec.read_only and
-        !risk_value.writes_source and
-        !risk_value.writes_artifacts and
-        !risk_value.mutates_lsp_state and
-        !risk_value.executes_project_code and
-        !risk_value.executes_user_command;
-}
-
-/// Returns whether the tool can be treated as idempotent by planners.
-///
-/// Policy: idempotent iff externally read-only. `readOnlyHintFor` already
-/// requires all five capability flags (`writes_source`, `writes_artifacts`,
-/// `mutates_lsp_state`, `executes_project_code`, `executes_user_command`) to be
-/// clear, so re-ANDing them here never changed the result. The redundancy is
-/// collapsed; the emitted `idempotentHint` value is unchanged for every tool. If
-/// a read-only-but-non-idempotent operation ever needs to be expressed, this is
-/// the single place to relax the equivalence.
-pub fn idempotentHintFor(spec: ToolMeta) bool {
-    return readOnlyHintFor(spec);
-}
-
-/// Returns whether the tool has destructive-risk markers.
-///
-/// Capability dominates the default-preview convenience: a tool that writes
-/// source or executes project/user code is destructive even when it is
-/// apply-gated, because the apply gate is a runtime guard, not a reason to tell
-/// an agent the operation is only additive. Only after capability has been ruled
-/// out does the apply-preview default suppress the destructive hint.
-pub fn destructiveHintFor(spec: ToolMeta) bool {
-    const risk_value = riskFor(spec.id);
-    if (risk_value.writes_source or risk_value.executes_project_code or risk_value.executes_user_command) return true;
-    if (risk_value.writes_require_apply and risk_value.preview_by_default) return false;
-    return risk_value.writes_artifacts or risk_value.mutates_lsp_state or !spec.read_only;
-}
+/// MCP behavior hints derived from risk metadata (see annotations.zig).
+pub const annotations = @import("annotations.zig");
+/// Computes the external `readOnlyHint` (see `annotations.readOnlyHintFor`).
+pub const readOnlyHintFor = annotations.readOnlyHintFor;
+/// Computes the external `idempotentHint` (see `annotations.idempotentHintFor`).
+pub const idempotentHintFor = annotations.idempotentHintFor;
+/// Computes the external `destructiveHint` (see `annotations.destructiveHintFor`).
+pub const destructiveHintFor = annotations.destructiveHintFor;
+/// Computes the external `openWorldHint` (see `annotations.openWorldHintFor`).
+pub const openWorldHintFor = annotations.openWorldHintFor;
 
 /// Builds the group-keyword lookup table at comptime from group specs.
 /// The returned array is indexed by `ToolGroup` ordinal for O(1) lookup.
-fn buildGroupKeywords() [std.meta.fields(ToolGroup).len][]const []const u8 {
-    var result: [std.meta.fields(ToolGroup).len][]const []const u8 = undefined;
+fn buildGroupKeywords() [std.meta.fieldNames(ToolGroup).len][]const []const u8 {
+    var result: [std.meta.fieldNames(ToolGroup).len][]const []const u8 = undefined;
     // inline for so that ToolGroup.len is a comptime constant for the array index.
-    inline for (group_specs) |spec| result[@intFromEnum(spec.group)] = spec.keywords;
+    inline for (group_specs) |spec| result[@backingInt(spec.group)] = spec.keywords;
     return result;
 }
 

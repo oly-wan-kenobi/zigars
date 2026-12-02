@@ -1,6 +1,18 @@
 //! Process-local MCP request correlation helpers.
+//!
+//! Every request gets a correlation context: a trace id, a span id, and a
+//! tool-call id minted from a process-local sequence. A request whose `_meta`
+//! carries a valid W3C `traceparent` (MCP 2026-07-28 reserves `traceparent`,
+//! `tracestate`, and `baggage` for OpenTelemetry trace context) joins the
+//! caller's trace instead: its trace id is the caller's, its parent span is
+//! the caller's span, and its own span id is random, so spans from several
+//! zigars processes never collide. Malformed values are ignored, as W3C
+//! Trace Context asks of a receiver.
 const std = @import("std");
 const mcp = @import("mcp");
+
+const app_ports = @import("../../app/ports.zig");
+const trace_context = @import("../../domain/trace_context.zig");
 
 const types = mcp.types;
 
@@ -56,6 +68,16 @@ pub const RequestId = struct {
         };
     }
 
+    /// Compares ids without conflating integer and string forms; two absent ids match.
+    pub fn eql(self: RequestId, other: RequestId) bool {
+        if (self.kind != other.kind) return false;
+        return switch (self.kind) {
+            .integer => self.integer == other.integer,
+            .string => std.mem.eql(u8, self.string, other.string),
+            .absent => true,
+        };
+    }
+
     /// Stable type label used in JSON metadata.
     pub fn typeName(self: RequestId) []const u8 {
         return switch (self.kind) {
@@ -94,8 +116,20 @@ pub const Context = struct {
     tool_name: ?[]const u8 = null,
     trace_id: [trace_id_len]u8,
     span_id: [span_id_len]u8,
+    /// The caller's span when the trace came from `_meta.traceparent`;
+    /// borrowed from the request params.
     parent_span_id: ?[]const u8 = null,
     tool_call_id: [tool_call_id_len]u8,
+    /// W3C `trace-flags` of an adopted trace (`00` otherwise).
+    trace_flags: [2]u8 = "00".*,
+    /// The trace id and parent span came from the request's `_meta.traceparent`.
+    trace_adopted: bool = false,
+    /// A valid `_meta.tracestate` next to the adopted traceparent; borrowed
+    /// from the request params.
+    tracestate: ?[]const u8 = null,
+    /// A valid `_meta.baggage`; borrowed from the request params. zigars
+    /// validates and keeps it for the request but passes it to no process.
+    baggage: ?[]const u8 = null,
 
     /// Creates correlation ids from a process-local sequence.
     pub fn init(sequence: u64, request_id: RequestId, mcp_method: []const u8, tool_name: ?[]const u8) Context {
@@ -117,6 +151,35 @@ pub const Context = struct {
     /// Records the tool name once tools/call parameters have been parsed.
     pub fn setToolName(self: *Context, tool_name: []const u8) void {
         self.tool_name = tool_name;
+    }
+
+    /// Joins the trace a request declared in `_meta` (see `traceFromParams`):
+    /// the caller's trace id and flags, the caller's span as parent, and
+    /// `span_id` (random, from the caller) as this request's span. Valid
+    /// `baggage` is kept whether or not a traceparent was sent.
+    pub fn adoptTrace(self: *Context, trace: RequestTrace, span_id: [span_id_len]u8) void {
+        self.baggage = trace.baggage;
+        const parent = trace.traceparent orelse return;
+        self.trace_id = parent.parsed.trace_id;
+        self.span_id = span_id;
+        self.parent_span_id = parent.parent_span_text;
+        self.trace_flags = parent.parsed.flags;
+        self.trace_adopted = true;
+        self.tracestate = trace.tracestate;
+    }
+
+    /// The `TRACEPARENT`/`TRACESTATE` a command spawned for this request
+    /// receives: this request's span as the parent, in the caller's trace.
+    /// Null unless the request joined a caller's trace, so a command then
+    /// keeps whatever trace context zigars itself was started with.
+    pub fn traceEnvironment(self: *const Context) ?app_ports.TraceEnvironment {
+        if (!self.trace_adopted) return null;
+        return app_ports.TraceEnvironment.init(trace_context.formatTraceparent(self.trace_id, self.span_id, self.trace_flags), self.tracestate);
+    }
+
+    /// `traceparent` when the trace came from the request, else `zigars`.
+    pub fn traceSource(self: *const Context) []const u8 {
+        return if (self.trace_adopted) "traceparent" else "zigars";
     }
 
     /// Returns the 32-character lowercase trace id.
@@ -157,6 +220,7 @@ pub const Context = struct {
         try correlation_obj.put(allocator, "trace_id", .{ .string = self.traceId() });
         try correlation_obj.put(allocator, "span_id", .{ .string = self.spanId() });
         try correlation_obj.put(allocator, "parent_span_id", if (self.parent_span_id) |span| .{ .string = span } else .null);
+        try correlation_obj.put(allocator, "trace_source", .{ .string = self.traceSource() });
         try correlation_obj.put(allocator, "tool_call_id", .{ .string = self.toolCallId() });
 
         var meta_obj: std.json.ObjectMap = .empty;
@@ -199,9 +263,67 @@ pub const Context = struct {
     }
 };
 
+/// A request's `traceparent`, parsed, with its parent span id borrowed from
+/// the request params.
+pub const RequestParent = struct {
+    parsed: trace_context.TraceParent,
+    /// The 16 hex digits of the caller's span inside the request's string.
+    parent_span_text: []const u8,
+};
+
+/// The W3C trace context a request carried in `params._meta`. Strings are
+/// borrowed from the request params.
+pub const RequestTrace = struct {
+    traceparent: ?RequestParent = null,
+    /// Only set next to a valid `traceparent`.
+    tracestate: ?[]const u8 = null,
+    baggage: ?[]const u8 = null,
+    /// A reserved trace key was present but not a valid value, and was ignored.
+    ignored_malformed: bool = false,
+};
+
+/// Reads `traceparent`, `tracestate`, and `baggage` from `params._meta`.
+/// Following W3C Trace Context, a malformed `traceparent` voids the trace
+/// and its `tracestate` (a new trace starts), and a malformed `tracestate`
+/// is dropped while the `traceparent` stays; `baggage` is judged on its own.
+/// Values that are not strings count as malformed.
+pub fn traceFromParams(params: ?std.json.Value) RequestTrace {
+    const value = params orelse return .{};
+    if (value != .object) return .{};
+    const meta_value = value.object.get("_meta") orelse return .{};
+    if (meta_value != .object) return .{};
+    const meta = meta_value.object;
+    var out: RequestTrace = .{};
+    if (meta.get("baggage")) |baggage| {
+        if (baggage == .string and trace_context.isValidBaggage(baggage.string)) out.baggage = baggage.string else out.ignored_malformed = true;
+    }
+    const traceparent = meta.get("traceparent") orelse {
+        if (meta.get("tracestate") != null) out.ignored_malformed = true;
+        return out;
+    };
+    const text = if (traceparent == .string) std.mem.trim(u8, traceparent.string, " \t") else "";
+    const parsed = trace_context.parseTraceparent(text) orelse {
+        out.ignored_malformed = true;
+        return out;
+    };
+    out.traceparent = .{ .parsed = parsed, .parent_span_text = text[36..52] };
+    if (meta.get("tracestate")) |tracestate| {
+        if (tracestate == .string and trace_context.isValidTracestate(tracestate.string)) out.tracestate = tracestate.string else out.ignored_malformed = true;
+    }
+    return out;
+}
+
+/// The span id for a request that joins a caller's trace, from 8 random
+/// bytes; null for all-zero bytes, which W3C forbids (draw again).
+pub fn spanIdFromBytes(bytes: [span_id_len / 2]u8) ?[span_id_len]u8 {
+    return trace_context.spanIdFromBytes(bytes);
+}
+
 /// Monotonic process-local correlation generator.
 pub const Generator = struct {
-    next_sequence: u64 = 0,
+    /// Atomic because the stdio dispatcher and a tool worker thread both mint
+    /// correlations; each caller gets a distinct sequence.
+    next_sequence: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
 
     /// Returns a new correlation context. Ids are process-local and not persisted,
     /// so they correlate logs within one server run only and are not stable across
@@ -209,9 +331,9 @@ pub const Generator = struct {
     pub fn next(self: *Generator, request_id: RequestId, mcp_method: []const u8, tool_name: ?[]const u8) Context {
         // Wrapping add, then skip 0: sequence 0 would render as all-zero ids that
         // read like "uninitialized", so it stays reserved even after wraparound.
-        self.next_sequence +%= 1;
-        if (self.next_sequence == 0) self.next_sequence = 1;
-        return Context.init(self.next_sequence, request_id, mcp_method, tool_name);
+        var sequence = self.next_sequence.fetchAdd(1, .monotonic) +% 1;
+        if (sequence == 0) sequence = self.next_sequence.fetchAdd(1, .monotonic) +% 1;
+        return Context.init(sequence, request_id, mcp_method, tool_name);
     }
 };
 
@@ -326,4 +448,25 @@ test "correlation model generates tool call ids and MCP result metadata" {
     const id = correlation.get("mcp_request_id").?.object;
     try std.testing.expectEqualStrings("integer", id.get("type").?.string);
     try std.testing.expectEqualStrings("7", id.get("value").?.string);
+}
+
+test "correlation generator hands out distinct sequences across threads and ids compare by kind" {
+    var generator: Generator = .{};
+    const Minter = struct {
+        fn run(target: *Generator) void {
+            for (0..1000) |_| _ = target.next(RequestId.absent(), "ping", null);
+        }
+    };
+    var threads: [2]std.Thread = undefined;
+    for (&threads) |*thread| thread.* = try std.Thread.spawn(.{}, Minter.run, .{&generator});
+    for (threads) |thread| thread.join();
+    // Every mint advanced the shared counter exactly once.
+    try std.testing.expectEqual(@as(u64, 2000), generator.next_sequence.load(.monotonic));
+    const next = generator.next(RequestId.absent(), "ping", null);
+    try std.testing.expectEqualStrings("zigars-tc-000000002001", next.toolCallId());
+
+    try std.testing.expect(RequestId.from(.{ .integer = 3 }).eql(RequestId.from(.{ .integer = 3 })));
+    try std.testing.expect(!RequestId.from(.{ .integer = 3 }).eql(RequestId.from(.{ .string = "3" })));
+    try std.testing.expect(RequestId.from(.{ .string = "a" }).eql(RequestId.from(.{ .string = "a" })));
+    try std.testing.expect(RequestId.absent().eql(RequestId.absent()));
 }

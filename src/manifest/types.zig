@@ -4,6 +4,13 @@
 const std = @import("std");
 /// Schema helpers re-exported for manifest definition files.
 pub const tooling = @import("tooling.zig");
+const command_timeouts = @import("../domain/command_timeouts.zig");
+
+/// Default-timeout class of a tool: `standard` uses the server `--timeout-ms`;
+/// `long_running` defaults to 300000 ms (or the server default when larger).
+pub const TimeoutClass = command_timeouts.Class;
+/// Largest accepted per-call `timeout_ms` (1 hour), for explicit field hints.
+pub const max_timeout_ms = command_timeouts.max_timeout_ms;
 
 /// User-facing grouping used for catalog navigation and keyword routing.
 pub const ToolGroup = enum {
@@ -44,8 +51,9 @@ pub const StaticAnalysisTier = enum {
 
 /// Side-effect capabilities used to derive MCP hints and safety policy.
 /// All flags default to false (read-only, no side effects).
-/// Combinations are evaluated by `riskLevel`, `readOnlyHintFor`, and `destructiveHintFor`
-/// in mod.zig; changing a flag here may affect the computed MCP annotations.
+/// Combinations are evaluated by `riskLevel` in mod.zig and by the MCP hint
+/// derivations in annotations.zig; changing a flag here may affect the
+/// computed MCP annotations.
 pub const ToolRisk = struct {
     /// Tool modifies tracked source files in the workspace.
     writes_source: bool = false,
@@ -63,6 +71,23 @@ pub const ToolRisk = struct {
     executes_user_command: bool = false,
     /// Tool invokes an optional backend (zls, zlint, zwanzig, zflame, etc.).
     executes_backend: bool = false,
+    /// Tool writes to a caller-chosen path (an `output`-style argument) and
+    /// replaces a file that already exists there. Such a tool is advertised
+    /// with destructiveHint=true even when its writes are apply-gated.
+    /// Required whenever a writing tool declares an output-path field.
+    overwrites_files: bool = false,
+    /// Tool may reach the network or other systems outside the workspace that
+    /// zigars does not control: a package fetch (`zig fetch`, or a `zig build`
+    /// that downloads missing dependencies), a remote capture endpoint, or
+    /// project/user code whose reach zigars cannot bound. Required whenever
+    /// the tool executes project code or a user command. Drives the MCP
+    /// `openWorldHint`.
+    open_world: bool = false,
+    /// Tool changes only zigars' own process-local session state (resource
+    /// subscriptions, job bookkeeping, workspace-root selection): nothing on
+    /// disk and no process. Such a tool is not read-only, but it destroys
+    /// nothing, so it is advertised with destructiveHint=false.
+    mutates_session_state: bool = false,
 };
 
 /// Exact argv alternatives for commands that may accept an optional file.
@@ -91,6 +116,11 @@ pub const ZlsPlan = struct {
     required_capability: ?[]const u8 = null,
 };
 
+/// Plan sentence shared by parser-backed tools: they compare zigars' parser
+/// release with the project's Zig and cross-check syntax with the project
+/// toolchain on a mismatch (src/app/usecases/static_analysis/toolchain_awareness.zig).
+pub const parser_toolchain_plan_note = " Runs the configured `zig version` (cached per zig path and PATH) and, only when the project's Zig release differs from the parser's, `zig ast-check` on the analyzed files; never runs builds, tests, or project code.";
+
 /// Planning contract for a tool, from exact argv to advisory-only analysis.
 pub const PlanPolicy = union(enum) {
     /// Argv is fully known at definition time; planners may pre-fill it.
@@ -113,6 +143,10 @@ pub const PlanPolicy = union(enum) {
 /// Fields must remain consistent with the corresponding entry in tool_catalog.json
 /// and the aggregate module that derives ToolEntry from this shape.
 pub const ToolDefinition = struct {
+    /// Human-readable display name surfaced as the tools/list `title`. Null
+    /// derives a reviewed title from the tool id (`derivations.generatedTitle`); the
+    /// core-profile tools declare a hand-written one.
+    title: ?[]const u8 = null,
     /// Human-readable tool description surfaced in tools/list responses.
     description: []const u8,
     /// MCP input schema; defaults to an empty schema (no arguments).
@@ -130,7 +164,25 @@ pub const ToolDefinition = struct {
     plan: PlanPolicy,
     /// Evidence quality tier; required for static_analysis and zwanzig groups, null otherwise.
     static_analysis_tier: ?StaticAnalysisTier = null,
+    /// Default-timeout class. Null derives it from risk: tools that execute
+    /// project code are `long_running`, all others `standard`. Set it
+    /// explicitly for slow tools that do not run project code (for example a
+    /// cold `zig translate-c` or a network `zig fetch`).
+    timeout_class: ?TimeoutClass = null,
+    /// Whether repeating a call with the same arguments has no additional
+    /// effect (MCP `idempotentHint`). Null means true and is only allowed on a
+    /// tool without side effects (see `derivations.hasSideEffects`): every tool that
+    /// writes, runs project or user code, or changes session state declares
+    /// it explicitly, so the hint is a per-tool decision rather than a
+    /// by-product of `read_only`.
+    idempotent: ?bool = null,
 };
+
+/// Resolves a definition's timeout class, deriving it from risk when unset.
+pub fn timeoutClassOf(definition: ToolDefinition) TimeoutClass {
+    if (definition.timeout_class) |class| return class;
+    return if (definition.risk.executes_project_code) .long_running else .standard;
+}
 
 /// Keywords attached to a tool group for discovery and client matching.
 pub const GroupSpec = struct {

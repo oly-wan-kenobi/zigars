@@ -20,9 +20,16 @@ npx -y @zigars/mcp@0.2.0 --workspace /absolute/path/to/zig/project
 
 Most MCP clients need those command and argument values in their own
 configuration format. The npm shim adds `--transport stdio` unless you pass a
-transport yourself. Zig `0.16.0` must be available on `PATH` or passed with
-`--zig-path`. If `build.zig.zon` declares `minimum_zig_version`, startup emits a
+transport yourself. Zig `0.17.1` (recommended) or a Zig `0.16.x` release
+must be available on `PATH` or passed with `--zig-path`; zigars supports
+projects on Zig 0.16.x and 0.17.x. If `build.zig.zon` declares `minimum_zig_version`, startup emits a
 stderr warning when the configured Zig cannot be confirmed compatible.
+
+The server registers the `core` tool profile (75 tools) unless you pass
+`--profile standard` (142 tools) or `--profile full` (all 262). The calls below
+work in every profile except `zigars_trust_report`, which `standard` and `full`
+register; see [Tool Profiles](../README.md#tool-profiles) for what each profile
+adds.
 
 ## First Verification Calls
 
@@ -49,12 +56,11 @@ time on ZLS, ZLint, zwanzig, zflame, or diff-folded probes. Use
 `zig version` with `build.zig.zon` `minimum_zig_version`.
 
 ```text
-zig_ast_imports {"file":"src/main.zig"}
+zig_check {"file":"src/main.zig"}
 ```
 
-Proves a read-only parser-backed source insight. zigars reads a workspace file
-and parses imports with `std.zig.Ast`; it does not execute project code or claim
-compiler semantic analysis.
+Proves a compiler-backed check. zigars runs `zig ast-check` on one workspace
+file and returns structured diagnostics; it does not build or run project code.
 
 ```text
 zig_format {"file":"src/main.zig","apply":false}
@@ -64,14 +70,27 @@ Proves the preview-first write contract. The call can report a formatting diff
 or no-op without changing the file because `apply` is false.
 
 ```text
+zigars_tool_search {"query":"import cycles","limit":3}
+zigars_tool_call {"name":"zig_import_cycles","arguments":{"limit":20}}
+```
+
+Proves reach beyond the registered profile. The search returns any zigars
+tool, registered or not, with its `inputSchema`, annotations, and the smallest
+`--profile` that registers it; the call runs a read-only tool (here import-cycle
+detection over the workspace import graph, from the `standard` profile) through
+the same argument validation as a direct call. A tool that writes or runs code
+or backends is refused with a `tool_requires_profile` error naming the profile
+to restart with.
+
+```text
 zigars_trust_report
 ```
 
 Proves the process-level trust posture: workspace/cache roots, path policy,
 source-write policy, connection-time trust manifest, backend identities when
-known, dependency hash references, and manifest risk audit. Pass
-`include_clean_tree=true` only when you want the tool to run the bounded git
-clean-tree check.
+known, dependency hash references, and manifest risk audit. It is registered by
+`--profile standard` and `--profile full`. Pass `include_clean_tree=true` only
+when you want the tool to run the bounded git clean-tree check.
 
 ```text
 resources/read {"uri":"zigars://trust/manifest"}

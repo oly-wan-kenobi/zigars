@@ -10,19 +10,19 @@ permissions:
 
 jobs:
   zig:
-    name: Zig 0.16.0
+    name: Zig 0.17.1
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
-        # actions/checkout@v4
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
 
       - name: Setup Zig
-        # mlugg/setup-zig@v2
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       - name: Install kcov
         run: bash .github/scripts/install-kcov.sh
@@ -53,14 +53,14 @@ jobs:
 
     steps:
       - name: Checkout
-        # actions/checkout@v4
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
 
       - name: Setup Zig
-        # mlugg/setup-zig@v2
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       - name: Install kcov
         run: bash .github/scripts/install-kcov.sh
@@ -70,8 +70,7 @@ jobs:
 
       - name: Upload coverage artifact
         if: always()
-        # actions/upload-artifact@v4
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: zigars-coverage
           path: coverage
@@ -82,14 +81,14 @@ jobs:
 
     steps:
       - name: Checkout
-        # actions/checkout@v4
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
 
       - name: Setup Zig
-        # mlugg/setup-zig@v2
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       - name: Check formatting
         run: zig build fmt-check
@@ -115,14 +114,14 @@ jobs:
 
     steps:
       - name: Checkout
-        # actions/checkout@v4
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
 
       - name: Setup Zig
-        # mlugg/setup-zig@v2
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       - name: Contract and docs gates
         run: zig build fmt-check docs-check json-check backend-contract-scenarios public-contracts
@@ -135,3 +134,148 @@ jobs:
 
       - name: Transport smoke
         run: zig build smoke stdio-fixtures
+
+  mcp-contract:
+    # Checks a Debug zigars build against the official MCP TypeScript SDKs
+    # and the official conformance suite, pinned in
+    # packages/@zigars/contract-tests/package-lock.json. Debug, so the
+    # DebugAllocator reports leaks when the server exits.
+    name: MCP SDK contract and conformance
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: packages/@zigars/contract-tests
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+
+      - name: Build zigars (Debug)
+        working-directory: .
+        run: zig build
+
+      - name: Setup Node
+        uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: '22'
+
+      - name: Install pinned SDKs and conformance suite
+        id: install
+        run: npm ci --ignore-scripts
+
+      - name: Runner unit tests
+        run: npm test
+
+      - name: SDK contract test (stdio)
+        # Checks a-g: tools/list for the default and full profiles, every
+        # outputSchema tool, ping and tools/list during a slow build, no
+        # orphaned processes after cancel, leak-free resource reads, resource
+        # templates via the SDK UriTemplate, and the SDK v2 client in default
+        # and dual-era mode (modern-only once server/discover exists). Runs
+        # even when the unit tests failed, so every test step reports.
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node src/contract.mjs ../../../zig-out/bin/zigars --json "${RUNNER_TEMP}/contract-report.json"
+
+      - name: Official conformance scenarios (one HTTP server)
+        # First checks the HTTP bearer-token gate (zigars-bearer-auth): a
+        # server started with --http-token-file must answer 401 with
+        # WWW-Authenticate without the token or with a wrong one, and 200
+        # with it. Then runs server-initialize, ping, completion-complete,
+        # tools-list, resources-list, prompts-list, and
+        # dns-rebinding-protection back to back against one
+        # `zigars --transport http --http-no-auth` instance: the conformance
+        # CLI cannot send an Authorization header. Skipped on purpose:
+        # logging-set-level, resources-subscribe, and resources-unsubscribe.
+        # zigars advertises logging and resources.subscribe only over stdio,
+        # because its HTTP transport has no SSE stream to carry the
+        # notifications. The runner fails if the advertised capabilities stop
+        # matching that skip list. Runs even when an earlier test step failed.
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node src/conformance.mjs ../../../zig-out/bin/zigars --json "${RUNNER_TEMP}/conformance-report.json"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zigars-mcp-contract
+          path: |
+            ${{ runner.temp }}/contract-report.json
+            ${{ runner.temp }}/conformance-report.json
+          if-no-files-found: ignore
+
+  npm-shim:
+    # The @zigars/mcp launcher is the default install path for most MCP
+    # clients, so it runs on every supported runtime and on Windows, where
+    # path, signal, and tar handling differ.
+    name: npm shim (${{ matrix.os }}, ${{ matrix.runtime }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        runtime: [node-18, node-22, bun]
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/@zigars/mcp
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: ${{ matrix.runtime == 'node-18' && '18' || '22' }}
+
+      - name: Setup Bun
+        if: ${{ matrix.runtime == 'bun' }}
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+
+      - name: Install dependencies (npm)
+        if: ${{ matrix.runtime != 'bun' }}
+        run: npm ci --ignore-scripts
+
+      - name: Install dependencies (Bun)
+        if: ${{ matrix.runtime == 'bun' }}
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Test (Node)
+        if: ${{ matrix.runtime != 'bun' }}
+        run: npm run test:node
+
+      - name: Test (Bun)
+        if: ${{ matrix.runtime == 'bun' }}
+        run: bun run test:bun
+
+      - name: Check compiled dist is in sync with src
+        if: ${{ matrix.os == 'ubuntu-latest' && matrix.runtime == 'node-22' }}
+        run: |
+          # The tests rebuilt dist/ from src/. The committed runtime output must
+          # match it exactly, with no stale or missing files.
+          git diff --exit-code -- dist
+          untracked="$(git status --porcelain --untracked-files=all -- dist/src dist/package.json)"
+          if [ -n "${untracked}" ]; then
+            echo "::error::dist/ has files that are not committed:"
+            echo "${untracked}"
+            exit 1
+          fi
+
+      - name: Skills package tests
+        if: ${{ matrix.os == 'ubuntu-latest' && matrix.runtime != 'bun' }}
+        working-directory: packages/@zigars/skills
+        run: |
+          npm ci --ignore-scripts
+          npm test

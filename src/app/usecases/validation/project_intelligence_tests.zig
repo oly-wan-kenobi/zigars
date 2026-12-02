@@ -241,13 +241,13 @@ test "project intelligence routes pure planning, events, memory, and capabilitie
         .executes_backend = false,
     };
     const matches = (try project_intelligence.capabilityMatchValue(allocator, "semantic impact tests", 2, &.{
-        .{ .name = "zig_impact_semantic", .description = "semantic impact and test selection", .group = "validation", .group_keywords = &.{ "semantic", "tests" }, .risk = risk, .plan_kind = "read" },
+        .{ .name = "zigars_impact", .description = "semantic impact and test selection", .group = "validation", .group_keywords = &.{ "semantic", "tests" }, .risk = risk, .plan_kind = "read" },
         .{ .name = "zig_format", .description = "format source", .group = "editing", .group_keywords = &.{"format"}, .risk = risk, .plan_kind = "mutate" },
     })).object;
-    try std.testing.expectEqualStrings("zig_impact_semantic", matches.get("matches").?.array.items[0].object.get("tool").?.string);
+    try std.testing.expectEqualStrings("zigars_impact", matches.get("matches").?.array.items[0].object.get("tool").?.string);
 
     const sequence = (try project_intelligence.toolSequencePlanValue(allocator, "impact changed files", "src/main.zig")).object;
-    try std.testing.expectEqualStrings("zig_impact_semantic", sequence.get("sequence").?.array.items[0].object.get("tool").?.string);
+    try std.testing.expectEqualStrings("zigars_impact", sequence.get("sequence").?.array.items[0].object.get("tool").?.string);
 }
 
 test "project intelligence validates patches, impact, profiles, and patch guard through typed ports" {
@@ -286,10 +286,6 @@ test "project intelligence validates patches, impact, profiles, and patch guard 
     })).object;
     try std.testing.expect(!guard.get("safe").?.bool);
     try std.testing.expectEqual(@as(usize, 1), guard.get("violations").?.array.items.len);
-
-    const profile = (try project_intelligence.projectProfileValue(allocator, context, .{ .apply = true })).object;
-    try std.testing.expect(profile.get("applied").?.bool);
-    try std.testing.expect(runtime.writes >= 1);
 }
 
 test "project intelligence derives semantic impact and focused tests from source scans" {
@@ -303,8 +299,8 @@ test "project intelligence derives semantic impact and focused tests from source
         .files = "src/util.zig",
         .symbols = "run Api",
         .limit = 20,
-    }, "zig_impact_semantic")).object;
-    try std.testing.expectEqualStrings("zig_impact_semantic", semantic.get("kind").?.string);
+    })).object;
+    try std.testing.expectEqualStrings("zigars_impact", semantic.get("kind").?.string);
     try std.testing.expect(semantic.get("affected_tests").?.array.items.len >= 1);
     try std.testing.expect(semantic.get("recommended_checks").?.array.items.len >= 1);
 
@@ -317,7 +313,8 @@ test "project intelligence derives semantic impact and focused tests from source
         .symbols = "run",
         .limit = 20,
     })).object;
-    try std.testing.expectEqualStrings("zig_test_select_semantic", selected.get("kind").?.string);
+    try std.testing.expectEqualStrings("zig_test_select", selected.get("kind").?.string);
+    try std.testing.expectEqualStrings("semantic", selected.get("mode").?.string);
     try std.testing.expect(selected.get("commands").?.array.items.len >= 1);
 }
 
@@ -344,11 +341,16 @@ test "project intelligence snapshots handoff and decision records with preimage 
     try std.testing.expect(snapshot.get("profile_state").?.object.get("profile_v2_present").?.bool);
 
     const handoff = (try project_intelligence.handoffPackValue(allocator, context, .{
-        .kind = "ignored",
+        .kind = "zigars_session_snapshot",
         .goal = "finish ARCH-109",
         .changed_files = "src/app/usecases/validation/project_intelligence.zig",
     })).object;
-    try std.testing.expectEqualStrings("zigars_handoff_pack", handoff.get("kind").?.string);
+    try std.testing.expectEqualStrings("zigars_session_snapshot", handoff.get("kind").?.string);
+    try std.testing.expect(handoff.get("handoff").?.bool);
+    // The embedded snapshot keeps its kind but not the pack-level handoff echo.
+    const embedded = handoff.get("snapshot").?.object;
+    try std.testing.expectEqualStrings("zigars_session_snapshot", embedded.get("kind").?.string);
+    try std.testing.expect(embedded.get("handoff") == null);
 
     const decision = (try project_intelligence.decisionRecordValue(allocator, context, .{
         .title = "Move project intelligence",
@@ -402,12 +404,6 @@ test "project intelligence covers command, path, and validation projection edge 
     try std.testing.expectEqualStrings("executed_command", events.get("parsing_basis").?.string);
     try std.testing.expect(events.get("summary").?.object.get("event_count").?.integer >= 1);
 
-    const profile_from_content = (try project_intelligence.projectProfileValue(allocator, context, .{
-        .content = "{\"schema_version\":9,\"custom\":true}",
-        .apply = false,
-    })).object;
-    try std.testing.expect(profile_from_content.get("requires_apply").?.bool);
-
     const memory_from_file = (try project_intelligence.projectMemoryValue(allocator, context, .{
         .path = project_intelligence.memory_path_default,
         .query = "hex",
@@ -421,7 +417,8 @@ test "project intelligence covers command, path, and validation projection edge 
     const handoff_sequence = (try project_intelligence.toolSequencePlanValue(allocator, "resume handoff", null)).object;
     try std.testing.expectEqualStrings("zigars_session_snapshot", handoff_sequence.get("sequence").?.array.items[0].object.get("tool").?.string);
     const default_sequence = (try project_intelligence.toolSequencePlanValue(allocator, "orient workspace", null)).object;
-    try std.testing.expectEqualStrings("zigars_capability_match", default_sequence.get("sequence").?.array.items[0].object.get("tool").?.string);
+    try std.testing.expectEqualStrings("zigars_next_action", default_sequence.get("sequence").?.array.items[0].object.get("tool").?.string);
+    try std.testing.expectEqualStrings("sequence", default_sequence.get("mode").?.string);
 }
 
 test "project intelligence renders validation plans, runs, and history records" {
@@ -592,7 +589,7 @@ test "project intelligence covers failed validation command paths" {
     defer arena.deinit();
     const allocator = arena.allocator();
 
-    var fmt_runtime = StubRuntime{ .nonzero_on = "fmt --check src/main.zig" };
+    var fmt_runtime = StubRuntime{ .nonzero_on = "fmt --check /repo/src/main.zig" };
     const fmt_failed = (try project_intelligence.validatePatchValue(allocator, fmt_runtime.context(), .{
         .mode = "quick",
         .changed_files = "src/main.zig",
@@ -662,7 +659,7 @@ test "project intelligence covers command construction and fallback data paths" 
     })).object;
     try std.testing.expectEqualStrings("executed_command", fmt_events.get("parsing_basis").?.string);
 
-    const empty_semantic = (try project_intelligence.semanticImpactValue(allocator, context, .{}, "zig_impact_semantic")).object;
+    const empty_semantic = (try project_intelligence.semanticImpactValue(allocator, context, .{})).object;
     try std.testing.expect(empty_semantic.get("unknowns").?.array.items.len >= 1);
 
     const memory_array = (try project_intelligence.projectMemoryValue(allocator, context, .{

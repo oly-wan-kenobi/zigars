@@ -2,6 +2,8 @@
 //! All string fields are heap-allocated; callers must release them via Config.deinit.
 const std = @import("std");
 const audit = @import("../infra/observability/audit.zig");
+const backend_paths = @import("../domain/backend_paths.zig");
+const command_timeouts = @import("../domain/command_timeouts.zig");
 const profiles = @import("../manifest/profiles.zig");
 
 /// Tool-surface profile selected at startup; drives registration-time filtering.
@@ -29,11 +31,36 @@ pub const Config = struct {
     cache_dir: ?[]const u8 = null,
     audit_log_path: ?[]const u8 = null,
     audit_log_mode: audit.Mode = .metadata,
-    timeout_ms: i64 = 30_000,
+    /// Server default command timeout (`--timeout-ms`). Long-running tools
+    /// default to the larger of this and their own default (300000 ms).
+    timeout_ms: i64 = command_timeouts.default_timeout_ms,
     zls_timeout_ms: i64 = 30_000,
-    /// Tool-surface profile; `full` (default) registers every tool, `core`
-    /// registers a curated subset. Plain enum — no allocation, untouched by deinit.
-    profile: ToolProfile = .full,
+    /// Tool-surface profile; `core` (default) registers the everyday subset,
+    /// `standard` adds source analysis and review, `full` registers every tool.
+    /// Plain enum — no allocation, untouched by deinit.
+    profile: ToolProfile = profiles.default_profile,
+    /// When true (`--inherit-env`), zigars-managed commands inherit the full
+    /// server environment instead of the allowlist in src/domain/process_env.zig.
+    /// Agent-chosen commands (zig_profile_run) stay on the allowlist regardless.
+    inherit_env: bool = false,
+    /// When true (`--allow-broad-workspace`), the server serves a workspace
+    /// that is the home directory or contains it instead of refusing to start
+    /// (src/domain/workspace_scope.zig). Filesystem roots are always refused.
+    allow_broad_workspace: bool = false,
+    /// Optional backend executables from repeatable `--backend-path name=path`.
+    /// Per-call path arguments must equal these (src/domain/backend_paths.zig).
+    /// The slice and every name/path are allocator-owned.
+    backend_paths: []const backend_paths.Entry = &.{},
+    /// Additional Zig toolchains from repeatable `--extra-zig-path` that
+    /// zig_matrix_check may run. The slice and every path are allocator-owned.
+    extra_zig_paths: []const []const u8 = &.{},
+    /// `--http-token-file`: a file whose contents are the HTTP bearer token
+    /// (src/domain/http_auth.zig). Null: the server generates a token per
+    /// launch. Allocator-owned.
+    http_token_file: ?[]const u8 = null,
+    /// `--http-no-auth`: serve HTTP without the bearer-token check, for local
+    /// testing only.
+    http_no_auth: bool = false,
 
     /// Frees every owned string captured by parse or ownedDefaults.
     pub fn deinit(self: *Config, allocator: std.mem.Allocator) void {
@@ -48,9 +75,62 @@ pub const Config = struct {
         allocator.free(self.host);
         if (self.cache_dir) |cache_dir| allocator.free(cache_dir);
         if (self.audit_log_path) |audit_log_path| allocator.free(audit_log_path);
+        if (self.http_token_file) |token_file| allocator.free(token_file);
+        freeBackendPaths(allocator, self.backend_paths);
+        freeStrings(allocator, self.extra_zig_paths);
         self.* = undefined;
     }
 };
+
+/// MCP `initialize` instructions for the registered profile. Each names what
+/// the profile registers and, below `full`, how to reach the rest: the
+/// meta-tools in every profile, or a restart with a larger `--profile`.
+pub fn serverInstructions(profile: ToolProfile) []const u8 {
+    return switch (profile) {
+        .core => instructions_intro ++
+            "Profile: this server registers the core tool profile (build, test, check, format and edit, ZLS code intelligence, docs, agent workflows). zigars_tool_search finds every zigars tool by keyword, including static analysis, linting, profiling, dependency, and release tools, with its input schema and the smallest profile that registers it; zigars_tool_call runs the read-only ones. Restart zigars with --profile standard or --profile full to register the rest. " ++
+            instructions_rules,
+        .standard => instructions_intro ++
+            "Profile: this server registers the standard tool profile (core plus static analysis, linting, API review, CI reports, and trust checks). zigars_tool_search finds every zigars tool by keyword, including profiling, dependency, and release tools, and zigars_tool_call runs the read-only ones; restart zigars with --profile full to register the rest. " ++
+            instructions_rules,
+        .full => instructions_intro ++
+            "Profile: this server registers every zigars tool (--profile full), including profiling, flamegraph, dependency, and release tools; zigars_tool_search searches them by keyword when the list is too long to scan. " ++
+            instructions_rules,
+    };
+}
+
+/// Opening shared by every profile: what zigars is and which calls to make first.
+const instructions_intro =
+    "zigars runs deterministic Zig development tools against one workspace. " ++
+    "First calls: zigars_workspace_info shows the workspace, cache, Zig, and ZLS paths; zigars_doctor {\"probe_backends\":false} checks setup; then zig_check, zig_build, zig_test, or zig_format give compiler-backed results. ";
+
+/// Rules shared by every profile: write gating, evidence labels, toolchains.
+const instructions_rules =
+    "Writes: tools that change files return a preview unless called with apply=true; zig_build and zig_test run build.zig and project code. " ++
+    "Evidence: results are labeled command-backed, ZLS-backed, parser-backed, source-scan, or heuristic; confirm a fix with command-backed or ZLS-backed evidence and treat heuristic results as hints. " ++
+    "Toolchains: projects on Zig 0.16.x and 0.17.x are supported (0.17.1 recommended), each with the ZLS release that matches the project's Zig. " ++
+    "zigars://trust/manifest describes the path, write, and process policy.";
+
+/// Server icon that MCP clients show next to the server name: an orange tile
+/// with a white "Z", served as a data URI so clients never fetch it.
+pub const server_icon_svg =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\">" ++
+    "<rect width=\"64\" height=\"64\" rx=\"12\" fill=\"#f7a41d\"/>" ++
+    "<path d=\"M16 14h32v9L28 41h20v9H16v-9l20-18H16z\" fill=\"#fff\"/></svg>";
+
+/// `server_icon_svg` as a base64 `data:` URI for `serverInfo.icons[].src`.
+pub const server_icon_data_uri = "data:image/svg+xml;base64," ++ base64Comptime(server_icon_svg);
+
+/// Base64-encodes a comptime-known string into a static array.
+fn base64Comptime(comptime text: []const u8) *const [std.base64.standard.Encoder.calcSize(text.len)]u8 {
+    comptime {
+        @setEvalBranchQuota(20_000);
+        var buffer: [std.base64.standard.Encoder.calcSize(text.len)]u8 = undefined;
+        _ = std.base64.standard.Encoder.encode(&buffer, text);
+        const encoded = buffer;
+        return &encoded;
+    }
+}
 
 /// User-facing startup errors that map to process exits rather than tool results.
 pub const ParseError = error{
@@ -66,7 +146,33 @@ pub const ParseError = error{
     InvalidProfile,
     EmptyFlagValue,
     UnsafeHttpHost,
+    /// `--http-no-auth` together with `--http-token-file`.
+    ConflictingHttpAuth,
+    /// `--backend-path` value is not `<name>=<path>` with both parts non-empty.
+    InvalidBackendPath,
+    /// `--backend-path` names a backend zigars does not run per call.
+    UnknownBackend,
+    /// A flag value still holds a launcher placeholder such as
+    /// `${user_config.zig_path}`: the client (for example an MCPB host) did
+    /// not substitute it because the setting was left unset or empty.
+    UnexpandedPlaceholder,
 };
+
+/// Marker an MCPB host leaves in an argument when it has no value to
+/// substitute for `${user_config.<key>}`.
+const launcher_placeholder_marker = "${user_config.";
+
+/// One-line explanation printed after a startup parse error, when the error
+/// name alone does not say what to change.
+pub fn parseErrorHint(err: anyerror) ?[]const u8 {
+    return switch (err) {
+        error.UnexpandedPlaceholder => "a flag value is an unsubstituted launcher placeholder such as ${user_config.zig_path}; set that option in the client's extension settings (or drop the flag) so it receives a real value",
+        error.EmptyFlagValue => "a flag that takes a path or name was given an empty value; drop the flag to use its default",
+        error.InvalidProfile => "--profile accepts core (the default), standard, or full",
+        error.ConflictingHttpAuth => "--http-no-auth turns the HTTP bearer-token check off, so it cannot be combined with --http-token-file",
+        else => null,
+    };
+}
 
 /// Parses argv-style startup flags into an owned Config.
 /// The returned config owns duplicated strings and must be deinitialized by the caller.
@@ -77,6 +183,17 @@ pub fn parse(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const
     const cwd = cwd_buf[0..cwd_len];
     var result = try ownedDefaults(allocator, cwd);
     errdefer result.deinit(allocator);
+    // Repeatable flags accumulate here and move into `result` once parsing succeeds.
+    var backends: std.ArrayList(backend_paths.Entry) = .empty;
+    errdefer {
+        for (backends.items) |entry| freeEntry(allocator, entry);
+        backends.deinit(allocator);
+    }
+    var extra_zig: std.ArrayList([]const u8) = .empty;
+    errdefer {
+        for (extra_zig.items) |value| allocator.free(value);
+        extra_zig.deinit(allocator);
+    }
 
     var i: usize = 1;
     while (i < raw_args.len) : (i += 1) {
@@ -120,6 +237,27 @@ pub fn parse(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const
             const value = try dupeNext(allocator, raw_args, &i);
             defer allocator.free(value);
             result.audit_log_mode = audit.parseMode(value) orelse return ParseError.InvalidAuditLogMode;
+        } else if (std.mem.eql(u8, arg, "--http-token-file")) {
+            const value = try dupeNext(allocator, raw_args, &i);
+            if (value.len == 0) {
+                allocator.free(value);
+                return ParseError.EmptyFlagValue;
+            }
+            if (result.http_token_file) |old| allocator.free(old);
+            result.http_token_file = value;
+        } else if (std.mem.eql(u8, arg, "--http-no-auth")) {
+            result.http_no_auth = true;
+        } else if (std.mem.eql(u8, arg, "--inherit-env")) {
+            result.inherit_env = true;
+        } else if (std.mem.eql(u8, arg, "--allow-broad-workspace")) {
+            result.allow_broad_workspace = true;
+        } else if (std.mem.eql(u8, arg, backend_paths.flag)) {
+            try appendBackendPath(allocator, &backends, raw_args, &i);
+        } else if (std.mem.eql(u8, arg, backend_paths.extra_zig_flag)) {
+            const value = try dupeNext(allocator, raw_args, &i);
+            errdefer allocator.free(value);
+            if (value.len == 0) return ParseError.EmptyFlagValue;
+            try extra_zig.append(allocator, value);
         } else if (std.mem.eql(u8, arg, "--profile")) {
             const value = try dupeNext(allocator, raw_args, &i);
             defer allocator.free(value);
@@ -157,7 +295,46 @@ pub fn parse(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const
     }
 
     if (result.transport == .http and !isLoopbackHttpHost(result.host)) return ParseError.UnsafeHttpHost;
+    if (result.http_no_auth and result.http_token_file != null) return ParseError.ConflictingHttpAuth;
+    result.backend_paths = try backends.toOwnedSlice(allocator);
+    result.extra_zig_paths = try extra_zig.toOwnedSlice(allocator);
     return result;
+}
+
+/// Parses the next argv value as `<name>=<path>` and appends an owned entry.
+fn appendBackendPath(allocator: std.mem.Allocator, backends: *std.ArrayList(backend_paths.Entry), args: []const []const u8, index: *usize) !void {
+    index.* += 1;
+    if (index.* >= args.len) return ParseError.MissingValue;
+    if (isLauncherPlaceholder(args[index.*])) return ParseError.UnexpandedPlaceholder;
+    const spec = backend_paths.parseSpec(args[index.*]) catch |err| return switch (err) {
+        error.InvalidBackendPath => ParseError.InvalidBackendPath,
+        error.UnknownBackend => ParseError.UnknownBackend,
+    };
+    const name = try allocator.dupe(u8, spec.name);
+    errdefer allocator.free(name);
+    const path = try allocator.dupe(u8, spec.path);
+    errdefer allocator.free(path);
+    try backends.append(allocator, .{ .name = name, .path = path });
+}
+
+/// Frees one owned backend entry's name and path.
+fn freeEntry(allocator: std.mem.Allocator, entry: backend_paths.Entry) void {
+    allocator.free(entry.name);
+    allocator.free(entry.path);
+}
+
+/// Frees an owned backend slice from `toOwnedSlice` and its entries. The empty
+/// default (`&.{}`) is static and is not freed.
+fn freeBackendPaths(allocator: std.mem.Allocator, entries: []const backend_paths.Entry) void {
+    for (entries) |entry| freeEntry(allocator, entry);
+    if (entries.len > 0) allocator.free(entries);
+}
+
+/// Frees an owned string slice from `toOwnedSlice` and its strings. The empty
+/// default (`&.{}`) is static and is not freed.
+fn freeStrings(allocator: std.mem.Allocator, values: []const []const u8) void {
+    for (values) |value| allocator.free(value);
+    if (values.len > 0) allocator.free(values);
 }
 
 /// Returns true only for hosts that keep the HTTP transport bound to loopback.
@@ -215,10 +392,18 @@ fn replaceOwned(allocator: std.mem.Allocator, field: *[]const u8, args: []const 
 }
 
 /// Duplicates the argv value after index and advances index to that value.
+/// Rejects a value that still carries an unsubstituted launcher placeholder.
 fn dupeNext(allocator: std.mem.Allocator, args: []const []const u8, index: *usize) ![]const u8 {
     index.* += 1;
     if (index.* >= args.len) return ParseError.MissingValue;
+    if (isLauncherPlaceholder(args[index.*])) return ParseError.UnexpandedPlaceholder;
     return allocator.dupe(u8, args[index.*]);
+}
+
+/// True when `value` contains an MCPB `${user_config.<key>}` placeholder the
+/// host left unsubstituted. No real path, name, or number contains one.
+pub fn isLauncherPlaceholder(value: []const u8) bool {
+    return std.mem.indexOf(u8, value, launcher_placeholder_marker) != null;
 }
 
 /// Static CLI help text; stdout remains reserved for MCP JSON-RPC.
@@ -232,13 +417,40 @@ pub fn usage() []const u8 {
     \\        [--zlint-path <path>] [--zwanzig-path <path>] [--zflame-path <path>]
     \\        [--diff-folded-path <path>]
     \\        [--transport stdio|http] [--host 127.0.0.1|localhost|::1] [--port 8080]
+    \\        [--http-token-file <path>] [--http-no-auth]
     \\        [--cache-dir <path>] [--timeout-ms <n>] [--zls-timeout-ms <n>]
     \\        [--audit-log <workspace-path>] [--audit-log-mode metadata|redacted|full]
-    \\        [--profile full|core]
+    \\        [--profile core|standard|full] [--inherit-env] [--allow-broad-workspace]
+    \\        [--backend-path <name>=<path>]... [--extra-zig-path <path>]...
     \\  zigars cli workspace-info --workspace <path> --json
     \\  zigars cli doctor --workspace <path> --probe-backends=false --json
     \\
     \\stdio is the safest default for Codex. http is local-only and must bind loopback.
+    \\Every HTTP request must send Authorization: Bearer <token>. The token is
+    \\generated per launch and written to <cache-dir>/http-<port>.token (mode 0600,
+    \\removed at exit); its path is printed on stderr. --http-token-file reads the
+    \\token from a file instead (32-512 characters: letters, digits, -._~+/ and
+    \\trailing =). --http-no-auth turns the check off, for local testing only.
+    \\--profile picks the registered tools: core (default) is the everyday build, test,
+    \\format, ZLS, docs, and agent workflow loop; standard adds static analysis, lint,
+    \\API, CI-report, and trust tools; full registers every tool. In any profile
+    \\zigars_tool_search finds every tool and zigars_tool_call runs read-only ones.
+    \\--timeout-ms (default 30000) is the default command timeout; long-running tools
+    \\(build, test, translate-c, validation runs, dependency fetches, tools that run
+    \\project code) default to 300000 or --timeout-ms when larger. A per-call
+    \\timeout_ms argument overrides both, up to 3600000.
+    \\Spawned commands get an allowlisted environment (PATH, HOME, locale, temp and
+    \\cache dirs, ZIG_*, ...); --inherit-env passes the full environment to
+    \\zigars-managed commands. zig_profile_run always uses the allowlist.
+    \\zigars runs only executables configured here. --backend-path sets an optional
+    \\backend (zvm, samply, tracy-capture, lldb, heaptrack, valgrind, afl-fuzz,
+    \\llvm-objdump, llvm-dwarfdump, llvm-symbolizer, qemu-<arch>, probe-rs, openocd,
+    \\pyocd, picotool); unset backends run by name from PATH. Per-call path
+    \\arguments such as lldb_path must equal the configured path. --extra-zig-path
+    \\adds a Zig toolchain that zig_matrix_check may run.
+    \\The server refuses to start when the workspace is a filesystem root, the home
+    \\directory, or a directory containing it; --allow-broad-workspace lifts the
+    \\home-directory refusal. Filesystem roots are always refused.
     \\Audit logging is off by default. Full audit mode records raw MCP payloads and should
     \\only be used intentionally for local forensic debugging.
     \\stdout is reserved for MCP JSON-RPC in server mode. In explicit cli mode,

@@ -6,19 +6,34 @@ Schema version: `1`
 
 Deterministic Zig development MCP server. No AI generation. Source writes require apply=true.
 
+## Profiles
+
+`--profile` selects the registered tool surface at startup; each profile
+contains the previous one, and the list stays fixed for the life of the
+process. Every profile registers `zigars_tool_search`, which searches all
+tools below, and `zigars_tool_call`, which runs the read-only ones.
+
+- `core` (default): 75 tools; groups `discovery`, `agent_workflows`, `core_zig`, `formatting_and_edits`, `zls`, `docs`
+- `standard`: 142 tools; adds `static_analysis`, `ci_artifacts`, `zwanzig`, `trust_safety`, `api_lifecycle`
+- `full`: 262 tools; adds `profiling`, `artifact_registry`, `observability`, `result_contracts`, `release_drift`, `environment_profiles`, `runtime_ux`, `release_intelligence`, `dependency_security`, `performance_workflows`, `runtime_diagnostics`, `public_rollout`
+
 ## Groups
 
 ### discovery
 
-Tools: `zigars_capabilities`, `zigars_tool_index`, `zigars_schema`, `zigars_backend_catalog`, `zigars_doctor`, `zigars_workspace_info`, `zigars_metrics`, `zigars_http_status`, `zig_command_plan`, `zig_tool_plan`, `zig_toolchain_resolve`
+Tools: `zigars_capabilities`, `zigars_backend_catalog`, `zigars_doctor`, `zigars_workspace_info`, `zigars_metrics`, `zigars_http_status`, `zig_tool_plan`, `zig_toolchain_resolve`, `zigars_tool_search`, `zigars_tool_call`
 
 Keywords: `capabilities`, `tool index`, `schema`, `doctor`, `health`, `workspace`, `backend setup`, `backend catalog`, `optional backends`, `context pack`, `agent guide`, `next action`, `toolchain`, `version manager`, `mise`, `asdf`, `zvm`, `zigup`, `fmt`, `formatter`, `formatting`, `zig fmt`
 
+Profile: `core`
+
 ### agent_workflows
 
-Tools: `zigars_context_pack`, `zigars_next_action`, `zigars_agent_guide`, `zigars_validate_patch`, `zigars_failure_fusion`, `zigars_impact`, `zigars_project_profile`, `zigars_patch_guard`, `zigars_validation_plan`, `zigars_validation_run`, `zigars_validation_history`, `zig_build_events`, `zig_test_events`, `zig_test_timing`, `zig_test_flake_history`, `zig_failure_history`, `zigars_session_snapshot`, `zigars_handoff_pack`, `zigars_decision_record`, `zigars_project_notes`, `zigars_project_memory`, `zigars_capability_match`, `zigars_tool_sequence_plan`, `zigars_patch_session_create`, `zigars_patch_session_validate`
+Tools: `zigars_context_pack`, `zigars_next_action`, `zigars_agent_guide`, `zigars_validate_patch`, `zigars_failure_fusion`, `zigars_impact`, `zigars_project_profile`, `zigars_patch_guard`, `zigars_validation_plan`, `zigars_validation_run`, `zigars_validation_history`, `zig_build_events`, `zig_test_events`, `zig_test_timing`, `zigars_session_snapshot`, `zigars_decision_record`, `zigars_project_memory`, `zigars_patch_session_create`, `zigars_patch_session_validate`
 
 Keywords: `agent`, `agent client`, `mcp client`, `codex`, `claude`, `gemini`, `hermes`, `context pack`, `next action`, `validate patch`, `patch session`, `transactional editing`, `validation plan`, `validation run`, `build events`, `test events`, `validation history`, `flake history`, `failure history`, `handoff`, `project memory`, `capability match`, `tool sequence`, `failure fusion`, `impact analysis`, `project profile`, `patch guard`, `done check`, `readiness`
+
+Profile: `core`
 
 ### core_zig
 
@@ -26,29 +41,39 @@ Tools: `zig_version`, `zig_env`, `zig_targets`, `zig_build`, `zig_test`, `zig_ch
 
 Keywords: `zig`, `build`, `test`, `check`, `ast-check`, `compiler diagnostics`, `compile error index`, `translate-c`
 
+Profile: `core`
+
 ### formatting_and_edits
 
-Tools: `zig_format`, `zig_format_check`, `zig_patch_preview`, `zig_rename`, `zig_code_actions`, `zig_code_action_apply`, `zigars_patch_session_preview`, `zigars_patch_session_apply`, `zigars_patch_session_revert`, `zig_move_decl`, `zig_extract_decl`, `zig_update_imports`, `zig_organize_imports`, `zig_code_action_batch`
+Tools: `zig_format`, `zig_format_check`, `zig_patch_preview`, `zig_rename`, `zig_code_actions`, `zig_code_action_preview`, `zigars_patch_session_preview`, `zigars_patch_session_apply`, `zigars_patch_session_revert`, `zig_move_decl`, `zig_extract_decl`, `zig_update_imports`, `zig_organize_imports`
 
 Keywords: `fmt`, `formatter`, `formatting`, `zig fmt`, `patch preview`, `patch session`, `transactional edit`, `rollback`, `unified diff`, `rename`, `refactor`, `move declaration`, `extract declaration`, `imports`, `code action`, `apply=true`, `zlint fix`
 
+Profile: `core`
+
 ### zls
 
-Tools: `zig_document_open`, `zig_document_change`, `zig_document_close`, `zig_document_status`, `zig_diagnostics`, `zig_diagnostics_all`, `zig_diagnostics_workspace`, `zig_hover`, `zig_definition`, `zig_references`, `zig_completion`, `zig_signature_help`, `zig_document_symbols`, `zig_workspace_symbols`
+Tools: `zig_document_open`, `zig_document_change`, `zig_document_close`, `zig_document_status`, `zig_diagnostics`, `zig_diagnostics_workspace`, `zig_hover`, `zig_definition`, `zig_references`, `zig_completion`, `zig_signature_help`, `zig_document_symbols`, `zig_workspace_symbols`
 
 Keywords: `zls`, `lsp`, `diagnostics`, `hover`, `definition`, `references`, `completion`, `symbols`, `unsaved document`
 
+Profile: `core`
+
 ### docs
 
-Tools: `zig_builtin_list`, `zig_builtin_doc`, `zig_std_search`, `zig_std_item`, `zig_lang_ref_search`, `zig_docs_index_build`, `zig_docs_query`, `zig_std_signature`, `zig_langref_item`, `zig_autodoc_ingest`, `zig_project_docs_query`, `zig_doc_example_check`, `zig_snippet_check`, `zig_readme_command_check`
+Tools: `zig_builtin_list`, `zig_builtin_doc`, `zig_std_search`, `zig_std_item`, `zig_lang_ref_search`, `zig_docs_index_build`, `zig_docs_query`, `zig_autodoc_ingest`, `zig_doc_example_check`, `zig_snippet_check`, `zig_readme_command_check`
 
 Keywords: `docs`, `stdlib`, `builtin`, `langref`, `language reference`, `autodoc`, `snippet`, `readme examples`
 
+Profile: `core`
+
 ### static_analysis
 
-Tools: `zig_import_graph`, `zig_import_cycles`, `zig_ast_imports`, `zig_decl_summary`, `zig_ast_decl_summary`, `zig_allocations`, `zig_error_sets`, `zig_public_api`, `zig_dead_decl_candidates`, `zig_build_graph`, `zig_build_targets`, `zig_build_options`, `zig_file_owner`, `zig_import_resolve`, `zig_test_discover`, `zig_ast_tests`, `zig_test_name_resolve`, `zig_test_fixture_inventory`, `zig_safety_site_catalog`, `zig_test_for_symbol`, `zig_module_surface`, `zig_symbol_dossier`, `zig_change_risk_audit`, `zig_insertion_sites`, `zig_io_migration_scan`, `zig_leak_triage`, `zig_comptime_diagnose`, `zig_memory_layout`, `zig_unsafe_operations_audit`, `zig_abi_layout_diff`, `zig_changed_files_plan`, `zig_dependency_inspect`, `zig_target_matrix_plan`, `zig_test_failure_triage`, `zig_workspace_symbol_cache`, `zig_package_cache_doctor`, `zig_test_map`, `zig_test_select`, `zig_public_api_diff`, `zig_semantic_index_build`, `zig_semantic_index_status`, `zig_semantic_index_refresh`, `zig_semantic_query`, `zig_semantic_refs`, `zig_semantic_decl`, `zig_semantic_callers`, `zig_static_fusion`, `zig_code_index_export`, `zig_scip_export`, `zig_zlint`, `zig_zlint_sarif`, `zig_zlint_rules`, `zig_zlint_fix`, `zig_lint_compare`, `zig_lint_profile`, `zig_lint_gate`, `zig_lint_fix_plan`, `zig_lint_baseline`, `zig_lint_suppressions`, `zig_lint_trend`, `zig_impact_semantic`, `zig_test_select_semantic`
+Tools: `zig_imports`, `zig_import_cycles`, `zig_decl_summary`, `zig_allocations`, `zig_error_sets`, `zig_dead_decl_candidates`, `zig_build_graph`, `zig_build_targets`, `zig_build_options`, `zig_file_owner`, `zig_test_discover`, `zig_test_name_resolve`, `zig_test_fixture_inventory`, `zig_safety_site_catalog`, `zig_module_surface`, `zig_symbol_dossier`, `zig_insertion_sites`, `zig_io_migration_scan`, `zig_leak_triage`, `zig_comptime_diagnose`, `zig_memory_layout`, `zig_unsafe_operations_audit`, `zig_abi_layout_diff`, `zig_changed_files_plan`, `zig_dependency_inspect`, `zig_target_matrix_plan`, `zig_test_failure_triage`, `zig_package_cache_doctor`, `zig_test_select`, `zig_semantic_index_build`, `zig_semantic_index_status`, `zig_semantic_query`, `zig_semantic_refs`, `zig_semantic_decl`, `zig_semantic_callers`, `zig_static_fusion`, `zig_code_index_export`, `zig_scip_export`, `zig_zlint`, `zig_zlint_rules`, `zig_zlint_fix`, `zig_lint_compare`, `zig_lint_profile`, `zig_lint_gate`, `zig_lint_fix_plan`, `zig_lint_baseline`, `zig_lint_suppressions`, `zig_lint_trend`
 
 Keywords: `heuristic`, `parser backed`, `compiler backed`, `capability tier`, `confidence`, `evidence source`, `semantic index`, `semantic query`, `references`, `callers`, `code index`, `scip`, `imports`, `import cycles`, `declarations`, `module surface`, `symbol dossier`, `insertion sites`, `risk audit`, `safety sites`, `fixture inventory`, `io migration`, `std.io`, `std.Io`, `leak triage`, `gpa leak`, `comptime diagnose`, `memory layout`, `target layout`, `abi layout`, `unsafe operations`, `allocation`, `error set`, `public api`, `api diff`, `breaking change`, `build graph`, `build options`, `test discovery`, `test name resolve`, `test map`, `test select`, `test for symbol`, `changed files`, `dependency inspector`, `target matrix`, `test failure triage`, `symbol cache`, `package cache doctor`, `zlint`, `zlint fix`, `lint compare`, `lint gate`, `lint baseline`, `suppressions`, `trend`
+
+Profile: `standard`
 
 ### ci_artifacts
 
@@ -56,11 +81,15 @@ Tools: `zig_ci_annotations`, `zig_junit`, `zig_matrix_check`, `zig_ci_ingest`, `
 
 Keywords: `ci`, `annotations`, `junit`, `matrix`, `multiple zig versions`, `test report`
 
+Profile: `standard`
+
 ### zwanzig
 
-Tools: `zig_lint`, `zig_lint_sarif`, `zig_lint_rules`, `zig_analysis_graphs`
+Tools: `zig_zwanzig`, `zig_zwanzig_rules`, `zig_analysis_graphs`
 
 Keywords: `zwanzig`, `lint`, `linter`, `static analysis`, `sarif`, `rules`, `dot graph`
+
+Profile: `standard`
 
 ### profiling
 
@@ -68,17 +97,23 @@ Tools: `zig_profile_plan`, `zig_profile_run`, `zig_flamegraph`, `zig_flamegraph_
 
 Keywords: `profile`, `profiling`, `profile plan`, `external capture`, `perf`, `dtrace`, `sample`, `xctrace`, `vtune`, `zflame`, `flamegraph`, `diff flamegraph`
 
+Profile: `full`
+
 ### artifact_registry
 
 Tools: `zigars_artifact_index`, `zigars_artifact_read`, `zigars_session_view`, `zigars_artifact_prune`
 
 Keywords: `artifact`, `registry`, `provenance`, `sha256`, `evidence`, `generated files`, `profile`, `coverage`, `release artifact`, `session`, `jsonl`, `workflow session`
 
+Profile: `full`
+
 ### observability
 
-Tools: `zigars_metrics_v2`, `zigars_backend_health_history`, `zigars_zls_timeline`, `zigars_tool_latency`
+Tools: `zigars_backend_health_history`, `zigars_zls_timeline`, `zigars_tool_latency`
 
 Keywords: `metrics`, `observability`, `latency`, `backend health`, `zls timeline`, `tool errors`, `runtime counters`
+
+Profile: `full`
 
 ### trust_safety
 
@@ -86,11 +121,15 @@ Tools: `zigars_trust_report`, `zigars_command_provenance`, `zigars_risk_audit`, 
 
 Keywords: `trust`, `safety`, `risk`, `clean tree`, `command provenance`, `apply gate`, `path policy`, `generated files`, `vendor`, `regeneration route`, `backend identity`
 
+Profile: `standard`
+
 ### result_contracts
 
 Tools: `zigars_result_shape`, `zigars_output_budget_plan`
 
 Keywords: `result shape`, `compact`, `standard`, `deep`, `output budget`, `omitted sections`, `token budget`
+
+Profile: `full`
 
 ### release_drift
 
@@ -98,17 +137,23 @@ Tools: `zigars_docs_drift_check`, `zigars_release_claim_check`, `zigars_tool_ind
 
 Keywords: `docs drift`, `release claims`, `tool index`, `generated docs`, `public claims`, `release-check`
 
+Profile: `full`
+
 ### environment_profiles
 
-Tools: `zigars_setup_guidance`, `zigars_profile_guidance`, `zigars_backend_guidance`, `zigars_project_profile_v2`, `zigars_profile_validate`, `zigars_profile_read`, `zigars_profile_bootstrap`, `zigars_profile_import`, `zigars_profile_diff`, `zigars_env_pack`, `zigars_env_export`, `zigars_zvm_probe`, `zigars_zvm_install_plan`, `zigars_zvm_switch_plan`, `zig_zls_match_check`, `zig_toolchain_pin`, `zig_toolchain_pin_check`, `zigars_backend_install_plan`, `zigars_backend_verify`, `zigars_dev_env_generate`, `zigars_backend_conformance`, `zigars_backend_evidence_pack`
+Tools: `zigars_setup_guidance`, `zigars_profile_validate`, `zigars_profile_bootstrap`, `zigars_profile_import`, `zigars_profile_diff`, `zigars_env_pack`, `zigars_env_export`, `zigars_zvm_probe`, `zigars_zvm_install_plan`, `zigars_zvm_switch_plan`, `zig_zls_match_check`, `zig_toolchain_pin`, `zig_toolchain_pin_check`, `zigars_backend_install_plan`, `zigars_backend_verify`, `zigars_dev_env_generate`, `zigars_backend_conformance`, `zigars_backend_evidence_pack`
 
 Keywords: `profile v2`, `project profile`, `bootstrap`, `environment pack`, `toolchain pin`, `zvm`, `zls compatibility`, `dev environment`, `backend conformance`, `setup guidance`, `elicitation compatibility`
 
+Profile: `full`
+
 ### runtime_ux
 
-Tools: `zigars_job_start`, `zigars_job_status`, `zigars_job_result`, `zigars_job_cancel`, `zigars_cancel_status`, `zigars_run_stream`, `zigars_run_events`, `zigars_resource_query`, `zigars_resource_subscribe`, `zigars_resource_unsubscribe`, `zigars_roots_sync`, `zigars_workspace_map`, `zigars_workspace_select`, `zigars_agent_guide_v2`, `zigars_client_guide`, `zigars_prompt_pack`
+Tools: `zigars_job_start`, `zigars_job_status`, `zigars_job_result`, `zigars_job_cancel`, `zigars_cancel_status`, `zigars_run_events`, `zigars_resource_query`, `zigars_resource_subscribe`, `zigars_resource_unsubscribe`, `zigars_roots_sync`, `zigars_workspace_map`, `zigars_workspace_select`, `zigars_prompt_pack`
 
 Keywords: `job`, `task`, `run stream`, `events`, `cancellation`, `resource query`, `subscription`, `completion`, `roots`, `workspace map`, `prompt pack`, `client guide`
+
+Profile: `full`
 
 ### release_intelligence
 
@@ -116,17 +161,23 @@ Tools: `zig_release_plan`, `zig_semver_suggest`, `zig_release_notes_draft`, `zig
 
 Keywords: `release`, `semver`, `release notes`, `evidence pack`, `release readiness`, `changelog`, `ci evidence`, `docs evidence`
 
+Profile: `full`
+
 ### api_lifecycle
 
-Tools: `zig_api_baseline_init`, `zig_api_check`, `zig_api_diff_baseline`, `zig_api_docs_diff`
+Tools: `zig_api_baseline_init`, `zig_api_check`, `zig_api_docs_diff`
 
 Keywords: `api lifecycle`, `api baseline`, `api check`, `api docs diff`, `breaking change`, `public api review`
 
+Profile: `standard`
+
 ### dependency_security
 
-Tools: `zig_dependency_update_plan`, `zig_dependency_fetch_check`, `zig_dependency_lock_audit`, `zig_dependency_impact`, `zig_sbom`, `zig_zat_scan`, `zig_osv_scan`, `zig_dependency_security_report`, `zig_dependency_provenance`, `zig_dependency_license_summary`, `zig_github_dependency_submit_plan`, `zig_zon_dep_sync`, `zig_deps_add`, `zig_deps_remove`, `zig_deps_upgrade`, `zig_pkg_search`, `zig_pkg_info`, `zig_pkg_versions`, `zig_pkg_readme`, `zig_dependency_migrate`
+Tools: `zig_dependency_update_plan`, `zig_dependency_fetch_check`, `zig_dependency_lock_audit`, `zig_dependency_impact`, `zig_sbom`, `zig_zat_scan`, `zig_osv_scan`, `zig_dependency_security_report`, `zig_dependency_provenance`, `zig_dependency_license_summary`, `zig_github_dependency_submit_plan`, `zig_zon_dep_sync`, `zig_deps_add`, `zig_deps_remove`, `zig_deps_upgrade`, `zig_dependency_migrate`
 
-Keywords: `dependency update`, `dependency fetch`, `lock audit`, `sbom`, `cyclonedx`, `security scan`, `osv`, `zat`, `license`, `dependency submission`, `provenance`, `build.zig.zon mutation`, `zig fetch hash`, `dependency add`, `dependency remove`, `dependency upgrade`, `dependency migration`, `package search`, `zigistry`, `direct url`, `registry provider`
+Keywords: `dependency update`, `dependency fetch`, `lock audit`, `sbom`, `cyclonedx`, `security scan`, `osv`, `zat`, `license`, `dependency submission`, `provenance`, `build.zig.zon mutation`, `zig fetch hash`, `dependency add`, `dependency remove`, `dependency upgrade`, `dependency migration`, `direct url`
+
+Profile: `full`
 
 ### performance_workflows
 
@@ -134,11 +185,15 @@ Tools: `zig_coverage_run`, `zig_coverage`, `zig_coverage_merge`, `zig_coverage_b
 
 Keywords: `coverage`, `coverage baseline`, `coverage budget`, `benchmark`, `bench baseline`, `performance budget`, `profile regression`, `samply`, `tracy`, `profile artifact`, `performance evidence`
 
+Profile: `full`
+
 ### runtime_diagnostics
 
-Tools: `zig_debug_plan`, `zig_lldb_backtrace`, `zig_core_inspect`, `zig_debug_frame_summary`, `zig_sanitizer_fusion`, `zig_panic_trace_analyze`, `zig_crash_repro_plan`, `zig_heaptrack_run`, `zig_heaptrack_summary`, `zig_valgrind_memcheck`, `zig_callgrind_report`, `zig_fuzz_plan`, `zig_afl_run`, `zig_libfuzzer_run`, `zig_fuzz_crash_minimize`, `zig_fuzz_corpus_summary`, `zig_binary_size`, `zig_binary_size_diff`, `zig_objdump_summary`, `zig_dwarfdump_check`, `zig_symbolize`, `zig_qemu_test`, `zig_cross_smoke`, `zig_target_runtime_plan`, `zig_embedded_detect`, `zig_microzig_plan`, `zig_board_profile`, `zig_flash_plan`
+Tools: `zig_debug_plan`, `zig_lldb_backtrace`, `zig_core_inspect`, `zig_panic_trace_analyze`, `zig_crash_repro_plan`, `zig_heaptrack_run`, `zig_heaptrack_summary`, `zig_valgrind_memcheck`, `zig_callgrind_report`, `zig_fuzz_plan`, `zig_afl_run`, `zig_libfuzzer_run`, `zig_fuzz_crash_minimize`, `zig_fuzz_corpus_summary`, `zig_binary_size`, `zig_binary_size_diff`, `zig_objdump_summary`, `zig_dwarfdump_check`, `zig_symbolize`, `zig_qemu_test`, `zig_cross_smoke`, `zig_target_runtime_plan`, `zig_embedded_detect`, `zig_microzig_plan`, `zig_board_profile`, `zig_flash_plan`
 
 Keywords: `debug`, `lldb`, `core dump`, `sanitizer`, `panic trace`, `crash repro`, `heaptrack`, `valgrind`, `callgrind`, `fuzz`, `afl`, `libfuzzer`, `binary size`, `objdump`, `dwarf`, `symbolize`, `qemu`, `cross target`, `embedded`, `microzig`, `board`, `flash`
+
+Profile: `full`
 
 ### public_rollout
 
@@ -146,9 +201,12 @@ Tools: `zigars_adoption_pack`, `zigars_client_config_generate`, `zigars_smoke_pl
 
 Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`, `smoke plan`, `conformance report`, `public claims`, `evidence basis`, `rollout`
 
+Profile: `full`
+
 ## Common Intents
 
 - format a Zig file: prefer `zig_format`
+- find or run a tool the active profile does not register: prefer `zigars_tool_search, zigars_tool_call`
 - orient an agent in a Zig repo: prefer `zigars_context_pack`
 - choose the next Zig workflow step: prefer `zigars_next_action`
 - validate an agent patch: prefer `zigars_validate_patch`
@@ -159,48 +217,48 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - fuse compiler and test failures: prefer `zigars_failure_fusion`
 - parse build and test output events: prefer `zig_build_events, zig_test_events, zig_test_timing`
 - analyze impact of touched files: prefer `zigars_impact`
-- analyze parser-backed semantic impact: prefer `zig_impact_semantic, zig_test_select_semantic`
+- analyze parser-backed semantic impact: prefer `zigars_impact, zig_test_select`
 - inspect architecture-neutral project structure: prefer `zig_import_cycles, zig_module_surface, zig_symbol_dossier, zig_insertion_sites`
-- catalog tests and safety review sites: prefer `zig_test_name_resolve, zig_test_fixture_inventory, zig_safety_site_catalog, zig_test_for_symbol`
+- catalog tests and safety review sites: prefer `zig_test_name_resolve, zig_test_fixture_inventory, zig_safety_site_catalog, zig_test_select`
 - analyze Zig migration, comptime, memory, and unsafe-operation pain points: prefer `zig_io_migration_scan, zig_comptime_diagnose, zig_leak_triage, zig_memory_layout, zig_unsafe_operations_audit, zig_abi_layout_diff`
-- risk-rank a planned source change: prefer `zig_change_risk_audit, zig_changed_files_plan, zig_test_select`
-- summarize validation history: prefer `zigars_validation_history, zig_test_flake_history, zig_failure_history`
-- prepare an agent handoff: prefer `zigars_session_snapshot, zigars_handoff_pack`
-- read project memory: prefer `zigars_project_memory, zigars_project_notes, zigars_decision_record`
-- match goals to zigars tools: prefer `zigars_capability_match, zigars_tool_sequence_plan`
+- risk-rank a planned source change: prefer `zigars_impact, zig_changed_files_plan, zig_test_select`
+- summarize validation history: prefer `zigars_validation_history`
+- prepare an agent handoff: prefer `zigars_session_snapshot`
+- read project memory: prefer `zigars_project_memory, zigars_decision_record`
+- match goals to zigars tools: prefer `zigars_next_action`
 - check formatting without writing: prefer `zig_format_check`
 - understand compiler errors: prefer `zig_explain_errors`
 - group compiler errors by file: prefer `zig_compile_error_index`
 - inspect planning support for a tool: prefer `zig_tool_plan`
-- answer setup, profile, and backend ambiguity: prefer `zigars_setup_guidance, zigars_profile_guidance, zigars_backend_guidance`
+- answer setup, profile, and backend ambiguity: prefer `zigars_setup_guidance`
 - resolve Zig toolchain mismatch: prefer `zig_toolchain_resolve`
 - plan checks for dirty files: prefer `zig_changed_files_plan`
 - select focused tests: prefer `zig_test_select`
-- detect public API changes: prefer `zig_public_api_diff`
+- detect public API changes: prefer `zig_api_check`
+- inspect the build step graph, artifacts, and -D options: prefer `zig_build_graph, zig_build_targets, zig_build_options`
 - inspect build dependencies: prefer `zig_dependency_inspect`
 - ingest CI failure evidence: prefer `zig_ci_ingest, zig_ci_repro_plan, zig_ci_failure_map`
 - plan release readiness: prefer `zig_release_plan, zig_semver_suggest, zig_release_notes_draft, zig_release_evidence_pack`
-- manage public API lifecycle evidence: prefer `zig_api_baseline_init, zig_api_check, zig_api_diff_baseline, zig_api_docs_diff`
-- verify docs examples and snippets: prefer `zig_docs_query, zig_project_docs_query, zig_doc_example_check, zig_snippet_check, zig_readme_command_check`
+- manage public API lifecycle evidence: prefer `zig_api_baseline_init, zig_api_check, zig_api_docs_diff`
+- verify docs examples and snippets: prefer `zig_docs_query, zig_doc_example_check, zig_snippet_check, zig_readme_command_check`
 - audit dependency and security evidence: prefer `zig_dependency_update_plan, zig_dependency_fetch_check, zig_dependency_lock_audit, zig_sbom, zig_osv_scan, zig_zat_scan, zig_dependency_security_report, zig_dependency_provenance`
 - manage build.zig.zon dependencies: prefer `zig_zon_dep_sync, zig_deps_add, zig_deps_remove, zig_deps_upgrade, zig_dependency_migrate`
-- browse Zig package metadata: prefer `zig_pkg_search, zig_pkg_info, zig_pkg_versions, zig_pkg_readme`
 - find symbol information: prefer `zig_hover, zig_definition, zig_references, zig_document_symbols`
 - search Zig docs: prefer `zig_builtin_doc, zig_std_search, zig_std_item, zig_lang_ref_search`
 - query parser-backed Zig symbols: prefer `zig_semantic_query, zig_semantic_decl, zig_semantic_refs, zig_semantic_callers`
-- lint Zig code: prefer `zig_zlint, zig_zlint_fix, zig_lint, zig_lint_compare`
+- lint Zig code: prefer `zig_zlint, zig_zlint_fix, zig_zwanzig, zig_lint_compare`
 - plan profiling capture: prefer `zig_profile_plan`
 - make a flamegraph: prefer `zig_flamegraph`
 - normalize coverage evidence: prefer `zig_coverage`
 - run and compare benchmarks: prefer `zig_bench_discover, zig_bench_run, zig_bench_compare, zig_bench_regression_gate, zig_perf_budget_check`
 - record profiler evidence: prefer `zig_samply_record, zig_tracy_capture, zig_perf_evidence_pack`
-- debug runtime crashes: prefer `zig_debug_plan, zig_lldb_backtrace, zig_core_inspect, zig_sanitizer_fusion, zig_panic_trace_analyze, zig_crash_repro_plan`
+- debug runtime crashes: prefer `zig_debug_plan, zig_lldb_backtrace, zig_core_inspect, zig_panic_trace_analyze, zig_crash_repro_plan`
 - run memory and fuzz diagnostics: prefer `zig_heaptrack_run, zig_valgrind_memcheck, zig_callgrind_report, zig_fuzz_plan, zig_afl_run, zig_libfuzzer_run`
 - inspect binary and cross-target runtime artifacts: prefer `zig_binary_size, zig_binary_size_diff, zig_objdump_summary, zig_dwarfdump_check, zig_symbolize, zig_qemu_test, zig_cross_smoke`
 - plan embedded and flash workflows: prefer `zig_embedded_detect, zig_microzig_plan, zig_board_profile, zig_flash_plan`
 - inspect generated evidence artifacts: prefer `zigars_artifact_index, zigars_artifact_read`
 - inspect persisted workflow sessions: prefer `zigars_session_view`
-- inspect zigars runtime health: prefer `zigars_metrics_v2, zigars_tool_latency`
+- inspect zigars runtime health: prefer `zigars_metrics, zigars_tool_latency`
 - explain zigars safety posture: prefer `zigars_trust_report, zigars_risk_audit`
 - choose compact or deep output: prefer `zigars_result_shape, zigars_output_budget_plan`
 - check docs and release drift: prefer `zigars_docs_drift_check, zigars_tool_index_check`
@@ -213,14 +271,10 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_abi_layout_diff`: optional `path: string`, `limit: integer`, `measure: boolean`, `targets: string`, `allow_project_comptime: boolean`, `timeout_ms: integer`
 - `zig_afl_run`: required `command: string`; optional `corpus: string`, `output: string`, `target: string`, `apply: boolean`, `timeout_ms: integer`, `afl_path: string`
 - `zig_allocations`: required `file: string`
-- `zig_analysis_graphs`: required `mode: string`, `path: string`, `output: string`; optional `args: string`, `timeout_ms: integer`
+- `zig_analysis_graphs`: required `mode: string`, `path: string`, `output: string`; optional `args: string`, `timeout_ms: integer`, `apply: boolean`
 - `zig_api_baseline_init`: optional `file: string`, `content: string`, `output: string`, `apply: boolean`, `limit: integer`
-- `zig_api_check`: optional `file: string`, `content: string`, `baseline: string`, `baseline_path: string`, `limit: integer`
-- `zig_api_diff_baseline`: optional `file: string`, `content: string`, `baseline: string`, `baseline_path: string`, `limit: integer`
+- `zig_api_check`: optional `mode: string`, `file: string`, `content: string`, `baseline: string`, `baseline_path: string`, `before: string`, `after: string`, `baseline_ref: string`, `limit: integer`
 - `zig_api_docs_diff`: optional `file: string`, `content: string`, `docs_path: string`, `docs_content: string`, `limit: integer`
-- `zig_ast_decl_summary`: required `file: string`
-- `zig_ast_imports`: required `file: string`
-- `zig_ast_tests`: required `file: string`
 - `zig_autodoc_ingest`: optional `path: string`, `content: string`, `limit: integer`
 - `zig_bench_baseline`: optional `command: string`, `results: string`, `current: string`, `baseline: string`, `baseline_id: string`, `output: string`, `apply: boolean`, `timeout_ms: integer`, `threshold_pct: integer`, `limit: integer`
 - `zig_bench_compare`: optional `current: string`, `baseline: string`, `threshold_pct: integer`
@@ -233,37 +287,37 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_board_profile`: optional `board: string`, `target: string`, `image: string`, `flash_tool: string`, `probe_backend: boolean`, `timeout_ms: integer`, `limit: integer`
 - `zig_build`: optional `args: string`, `timeout_ms: integer`
 - `zig_build_events`: optional `text: string`, `command: string`, `file: string`, `args: string`, `timeout_ms: integer`
+- `zig_build_graph`: optional `source: string`, `timeout_ms: integer`
+- `zig_build_options`: optional `source: string`, `timeout_ms: integer`
+- `zig_build_targets`: optional `source: string`, `timeout_ms: integer`
 - `zig_builtin_doc`: required `query: string`; optional `limit: integer`, `output_format: string`
 - `zig_builtin_list`: optional `output_format: string`
 - `zig_callgrind_report`: optional `command: string`, `text: string`, `content: string`, `path: string`, `output: string`, `apply: boolean`, `timeout_ms: integer`, `valgrind_path: string`
-- `zig_change_risk_audit`: optional `files: string`, `symbols: string`, `diff: string`, `limit: integer`
 - `zig_changed_files_plan`: optional `timeout_ms: integer`
 - `zig_check`: required `file: string`; optional `timeout_ms: integer`
 - `zig_ci_annotations`: required `file: string`; optional `timeout_ms: integer`
 - `zig_ci_failure_map`: optional `path: string`, `content: string`, `format: string`, `limit: integer`
 - `zig_ci_ingest`: optional `path: string`, `content: string`, `format: string`, `limit: integer`
-- `zig_ci_repro_plan`: optional `path: string`, `content: string`, `format: string`, `changed_files: string`, `limit: integer`
-- `zig_code_action_apply`: required `file: string`, `start_line: integer`, `start_char: integer`, `end_line: integer`, `end_char: integer`, `action_index: integer`; optional `content: string`
+- `zig_ci_repro_plan`: optional `path: string`, `content: string`, `format: string`, `changed_files: array`, `limit: integer`
+- `zig_code_action_preview`: required `file: string`, `start_line: integer`, `start_char: integer`, `end_line: integer`, `end_char: integer`, `action_index: integer`; optional `content: string`
 - `zig_code_actions`: required `file: string`, `start_line: integer`, `start_char: integer`, `end_line: integer`, `end_char: integer`; optional `content: string`
 - `zig_code_index_export`: optional `output: string`, `apply: boolean`, `limit: integer`, `refresh: boolean`
-- `zig_command_plan`: required `tool: string`; optional `file: string`, `path: string`, `args: string`, `timeout_ms: integer`
 - `zig_compile_error_index`: optional `text: string`, `command: string`, `file: string`, `args: string`, `timeout_ms: integer`
 - `zig_completion`: required `file: string`, `line: integer`, `character: integer`; optional `content: string`
 - `zig_comptime_diagnose`: optional `text: string`, `path: string`, `diagnostic: string`, `limit: integer`
-- `zig_core_inspect`: optional `binary: string`, `core: string`, `command: string`, `target: string`, `lldb_path: string`, `apply: boolean`, `timeout_ms: integer`, `probe_backend: boolean`
-- `zig_coverage`: optional `mode: string`, `coverage: string`, `path: string`, `content: string`, `format: string`, `current: string`, `baseline: string`, `min_line_rate_bp: integer`, `min_changed_line_rate_bp: integer`, `changed_files: string`, `limit: integer`
+- `zig_core_inspect`: required `core: string`; optional `binary: string`, `command: string`, `target: string`, `lldb_path: string`, `apply: boolean`, `timeout_ms: integer`, `probe_backend: boolean`
+- `zig_coverage`: optional `mode: string`, `coverage: string`, `path: string`, `content: string`, `format: string`, `current: string`, `baseline: string`, `min_line_rate_bp: integer`, `min_changed_line_rate_bp: integer`, `changed_files: array`, `limit: integer`
 - `zig_coverage_baseline`: optional `coverage: string`, `path: string`, `content: string`, `format: string`, `baseline_id: string`, `output: string`, `apply: boolean`, `limit: integer`
-- `zig_coverage_merge`: optional `current: string`, `baseline: string`, `left: string`, `right: string`, `output: string`, `apply: boolean`, `min_line_rate_bp: integer`, `min_changed_line_rate_bp: integer`, `changed_files: string`
+- `zig_coverage_merge`: optional `current: string`, `baseline: string`, `left: string`, `right: string`, `output: string`, `apply: boolean`, `min_line_rate_bp: integer`, `min_changed_line_rate_bp: integer`, `changed_files: array`
 - `zig_coverage_run`: required `command: string`; optional `output: string`, `apply: boolean`, `timeout_ms: integer`, `target: string`, `coverage_backend: string`, `coverage_artifacts: string`
 - `zig_crash_repro_plan`: optional `text: string`, `content: string`, `path: string`, `command: string`, `target: string`, `limit: integer`
 - `zig_cross_smoke`: optional `target: string`, `targets: string`, `command: string`, `binary: string`, `qemu_path: string`, `apply: boolean`, `timeout_ms: integer`
 - `zig_dead_decl_candidates`: required `file: string`
-- `zig_debug_frame_summary`: optional `text: string`, `content: string`, `path: string`, `command: string`, `target: string`, `limit: integer`
 - `zig_debug_plan`: optional `binary: string`, `core: string`, `command: string`, `target: string`, `lldb_path: string`, `apply: boolean`, `timeout_ms: integer`, `probe_backend: boolean`
-- `zig_decl_summary`: required `file: string`; optional `output_format: string`
+- `zig_decl_summary`: required `file: string`; optional `engine: string`, `public_only: boolean`, `output_format: string`
 - `zig_definition`: required `file: string`, `line: integer`, `character: integer`; optional `content: string`
 - `zig_dependency_fetch_check`: optional `manifest: string`
-- `zig_dependency_impact`: optional `dependency: string`, `before: string`, `after: string`, `changed_files: string`, `limit: integer`
+- `zig_dependency_impact`: optional `dependency: string`, `before: string`, `after: string`, `changed_files: array`, `limit: integer`
 - `zig_dependency_license_summary`: optional `manifest: string`, `license_text: string`
 - `zig_dependency_lock_audit`: optional `manifest: string`, `lockfile: string`
 - `zig_dependency_migrate`: optional `mode: string`, `migration_session_id: string`, `dependency: string`, `name: string`, `target_url: string`, `manifest_path: string`, `manifest: string`, `goal: string`, `apply: boolean`
@@ -274,7 +328,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_deps_remove`: required `dependency: string`; optional `manifest_path: string`, `manifest: string`, `apply: boolean`, `expected_preimage_sha256: string`, `expected_preimage_bytes: integer`
 - `zig_deps_upgrade`: required `dependency: string`, `url: string`; optional `manifest_path: string`, `manifest: string`, `hash: string`, `apply: boolean`, `expected_preimage_sha256: string`, `expected_preimage_bytes: integer`
 - `zig_diagnostics`: required `file: string`; optional `content: string`
-- `zig_diagnostics_all`: required `file: string`; optional `content: string`
 - `zig_doc_example_check`: optional `path: string`, `content: string`, `limit: integer`
 - `zig_docs_index_build`: optional `scope: string`, `limit: integer`
 - `zig_docs_query`: required `query: string`; optional `scope: string`, `autodoc: string`, `limit: integer`
@@ -288,10 +341,9 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_error_sets`: required `file: string`
 - `zig_explain_errors`: optional `command: string`, `file: string`, `args: string`, `timeout_ms: integer`
 - `zig_extract_decl`: required `file: string`, `target_file: string`, `start_line: integer`, `end_line: integer`; optional `apply: boolean`
-- `zig_failure_history`: optional `history: string`, `path: string`, `limit: integer`
 - `zig_file_owner`: required `file: string`
-- `zig_flamegraph`: required `format: string`, `input: string`, `output: string`; optional `title: string`, `subtitle: string`, `colors: string`, `width: integer`, `min_width: integer`, `hash: boolean`
-- `zig_flamegraph_diff`: required `before: string`, `after: string`, `output: string`; optional `intermediate: string`, `title: string`, `subtitle: string`, `colors: string`, `width: integer`, `min_width: integer`, `hash: boolean`
+- `zig_flamegraph`: required `format: string`, `input: string`, `output: string`; optional `title: string`, `subtitle: string`, `colors: string`, `width: integer`, `min_width: integer`, `hash: boolean`, `apply: boolean`
+- `zig_flamegraph_diff`: required `before: string`, `after: string`, `output: string`; optional `intermediate: string`, `title: string`, `subtitle: string`, `colors: string`, `width: integer`, `min_width: integer`, `hash: boolean`, `apply: boolean`
 - `zig_flash_plan`: optional `board: string`, `target: string`, `image: string`, `flash_tool: string`, `probe_backend: boolean`, `timeout_ms: integer`, `limit: integer`
 - `zig_format`: required `file: string`; optional `apply: boolean`, `content: string`, `timeout_ms: integer`
 - `zig_format_check`: required `path: string`; optional `timeout_ms: integer`
@@ -303,28 +355,22 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_heaptrack_run`: required `command: string`; optional `output: string`, `apply: boolean`, `timeout_ms: integer`, `heaptrack_path: string`, `valgrind_path: string`
 - `zig_heaptrack_summary`: optional `text: string`, `content: string`, `path: string`, `command: string`, `target: string`, `limit: integer`
 - `zig_hover`: required `file: string`, `line: integer`, `character: integer`; optional `content: string`
-- `zig_impact_semantic`: optional `files: string`, `symbols: string`, `diff: string`, `limit: integer`, `refresh: boolean`
 - `zig_import_cycles`: optional `limit: integer`
-- `zig_import_graph`: optional `limit: integer`, `output_format: string`
-- `zig_import_resolve`: required `import: string`; optional `from: string`
+- `zig_imports`: optional `mode: string`, `file: string`, `import: string`, `from: string`, `limit: integer`, `output_format: string`
 - `zig_insertion_sites`: required `topic: string`; optional `path: string`, `limit: integer`
-- `zig_io_migration_scan`: optional `path: string`, `limit: integer`
+- `zig_io_migration_scan`: optional `path: string`, `limit: integer`, `migration: string`
 - `zig_junit`: optional `file: string`, `filter: string`, `args: string`, `timeout_ms: integer`
-- `zig_lang_ref_search`: required `query: string`; optional `limit: integer`, `output_format: string`
-- `zig_langref_item`: required `query: string`; optional `limit: integer`
+- `zig_lang_ref_search`: required `query: string`; optional `mode: string`, `limit: integer`, `output_format: string`
 - `zig_leak_triage`: optional `text: string`, `path: string`, `limit: integer`
 - `zig_libfuzzer_run`: required `command: string`; optional `output: string`, `apply: boolean`, `timeout_ms: integer`
-- `zig_lint`: optional `path: string`, `rules_do: string`, `rules_skip: string`, `config: string`, `args: string`, `timeout_ms: integer`
-- `zig_lint_baseline`: required `findings: string`; optional `baseline: string`, `output: string`, `apply: boolean`
-- `zig_lint_compare`: optional `zlint_findings: string`, `zwanzig_findings: string`
-- `zig_lint_fix_plan`: required `findings: string`
-- `zig_lint_gate`: required `findings: string`; optional `profile: string`, `max_warnings: integer`, `allow_warnings: boolean`
+- `zig_lint_baseline`: required `findings: array`; optional `baseline: string`, `output: string`, `apply: boolean`
+- `zig_lint_compare`: optional `zlint_findings: array`, `zwanzig_findings: array`
+- `zig_lint_fix_plan`: required `findings: array`
+- `zig_lint_gate`: required `findings: array`; optional `profile: string`, `max_warnings: integer`, `allow_warnings: boolean`
 - `zig_lint_profile`: optional `profile: string`
-- `zig_lint_rules`: optional `timeout_ms: integer`
-- `zig_lint_sarif`: optional `path: string`, `rules_do: string`, `rules_skip: string`, `config: string`, `args: string`, `timeout_ms: integer`
-- `zig_lint_suppressions`: required `findings: string`; optional `suppressions: string`
+- `zig_lint_suppressions`: required `findings: array`; optional `suppressions: string`
 - `zig_lint_trend`: required `before: string`, `after: string`
-- `zig_lldb_backtrace`: optional `binary: string`, `core: string`, `command: string`, `target: string`, `lldb_path: string`, `apply: boolean`, `timeout_ms: integer`, `probe_backend: boolean`
+- `zig_lldb_backtrace`: required `binary: string`; optional `core: string`, `command: string`, `target: string`, `lldb_path: string`, `apply: boolean`, `timeout_ms: integer`, `probe_backend: boolean`
 - `zig_matrix_check`: optional `zig_paths: string`, `args: string`, `timeout_ms: integer`
 - `zig_memory_layout`: optional `path: string`, `limit: integer`, `measure: boolean`, `targets: string`, `allow_project_comptime: boolean`, `timeout_ms: integer`
 - `zig_microzig_plan`: optional `board: string`, `target: string`, `image: string`, `flash_tool: string`, `probe_backend: boolean`, `timeout_ms: integer`, `limit: integer`
@@ -334,66 +380,52 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_organize_imports`: required `file: string`; optional `apply: boolean`
 - `zig_osv_scan`: optional `path: string`, `content: string`
 - `zig_package_cache_doctor`: optional `timeout_ms: integer`
-- `zig_panic_trace_analyze`: optional `text: string`, `content: string`, `path: string`, `command: string`, `target: string`, `limit: integer`
+- `zig_panic_trace_analyze`: optional `mode: string`, `text: string`, `content: string`, `path: string`, `command: string`, `target: string`, `limit: integer`
 - `zig_patch_preview`: required `file: string`, `content: string`; optional `apply: boolean`
 - `zig_perf_budget_check`: optional `comparison: string`, `results: string`, `max_regression_pct: integer`
 - `zig_perf_evidence_pack`: optional `coverage: string`, `benchmarks: string`, `samply: string`, `tracy: string`, `flamegraph: string`, `validation: string`, `output: string`, `apply: boolean`
-- `zig_pkg_info`: optional `name: string`, `url: string`, `query: string`, `provider: string`, `offline: boolean`
-- `zig_pkg_readme`: optional `name: string`, `url: string`, `query: string`, `provider: string`, `offline: boolean`
-- `zig_pkg_search`: optional `query: string`, `url: string`, `provider: string`, `offline: boolean`, `limit: integer`
-- `zig_pkg_versions`: optional `name: string`, `url: string`, `query: string`, `provider: string`, `offline: boolean`
 - `zig_profile_open`: required `path: string`; optional `viewer: string`
 - `zig_profile_plan`: optional `binary: string`, `platform: string`, `output_prefix: string`
 - `zig_profile_regression`: optional `comparison: string`, `backend: string`, `command: string`, `threshold_pct: integer`
 - `zig_profile_run`: required `command: string`; optional `apply: boolean`, `timeout_ms: integer`
-- `zig_project_docs_query`: required `query: string`; optional `scope: string`, `autodoc: string`, `limit: integer`
-- `zig_public_api`: required `file: string`
-- `zig_public_api_diff`: optional `file: string`, `before: string`, `after: string`, `baseline_ref: string`
 - `zig_qemu_test`: optional `target: string`, `targets: string`, `command: string`, `binary: string`, `qemu_path: string`, `apply: boolean`, `timeout_ms: integer`
 - `zig_readme_command_check`: optional `path: string`, `content: string`, `limit: integer`
 - `zig_references`: required `file: string`, `line: integer`, `character: integer`; optional `content: string`, `include_declaration: boolean`
 - `zig_release_evidence_pack`: optional `validation: string`, `ci: string`, `api: string`, `docs: string`, `dependencies: string`, `security: string`, `artifacts: string`
 - `zig_release_notes_draft`: optional `changes: string`, `api_diff: string`, `validation: string`, `ci: string`, `dependencies: string`, `security: string`, `version: string`
-- `zig_release_plan`: optional `goal: string`, `validation: string`, `ci: string`, `api: string`, `docs: string`, `dependencies: string`, `security: string`, `changelog: string`, `changed_files: string`
+- `zig_release_plan`: optional `goal: string`, `validation: string`, `ci: string`, `api: string`, `docs: string`, `dependencies: string`, `security: string`, `changelog: string`, `changed_files: array`
 - `zig_rename`: required `file: string`, `line: integer`, `character: integer`, `new_name: string`; optional `content: string`
 - `zig_safety_site_catalog`: optional `path: string`, `limit: integer`
 - `zig_samply_artifact`: required `path: string`; optional `apply: boolean`
-- `zig_samply_import`: optional `command: string`, `path: string`, `content: string`, `output: string`, `apply: boolean`, `timeout_ms: integer`, `samply_path: string`, `tracy_capture_path: string`, `probe_backend: boolean`, `address: string`, `port: integer`, `seconds: integer`, `limit: integer`
+- `zig_samply_import`: optional `content: string`, `path: string`, `profile: string`, `output: string`, `apply: boolean`
 - `zig_samply_record`: required `command: string`; optional `output: string`, `apply: boolean`, `timeout_ms: integer`, `samply_path: string`
 - `zig_samply_summary`: optional `path: string`, `content: string`, `profile: string`, `limit: integer`
-- `zig_sanitizer_fusion`: optional `text: string`, `content: string`, `path: string`, `command: string`, `target: string`, `limit: integer`
 - `zig_sbom`: optional `manifest: string`, `output: string`, `apply: boolean`
 - `zig_scip_export`: optional `output: string`, `apply: boolean`, `limit: integer`, `refresh: boolean`
 - `zig_semantic_callers`: required `symbol: string`; optional `limit: integer`, `timeout_ms: integer`
 - `zig_semantic_decl`: required `symbol: string`; optional `limit: integer`, `refresh: boolean`
-- `zig_semantic_index_build`: optional `refresh: boolean`, `limit: integer`
-- `zig_semantic_index_refresh`: optional `limit: integer`
+- `zig_semantic_index_build`: optional `engine: string`, `refresh: boolean`, `query: string`, `limit: integer`
 - `zig_semantic_query`: required `query: string`; optional `kind: string`, `limit: integer`, `refresh: boolean`
 - `zig_semantic_refs`: required `symbol: string`; optional `limit: integer`, `timeout_ms: integer`
 - `zig_semver_suggest`: optional `api_diff: string`, `changelog: string`, `current_version: string`, `release_notes: string`
 - `zig_signature_help`: required `file: string`, `line: integer`, `character: integer`; optional `content: string`
 - `zig_snippet_check`: required `content: string`
-- `zig_static_fusion`: required `query: string`; optional `zlint_findings: string`, `zwanzig_findings: string`, `limit: integer`
-- `zig_std_item`: required `name: string`; optional `limit: integer`, `output_format: string`
+- `zig_static_fusion`: required `query: string`; optional `zlint_findings: array`, `zwanzig_findings: array`, `limit: integer`
+- `zig_std_item`: required `name: string`; optional `mode: string`, `limit: integer`, `output_format: string`
 - `zig_std_search`: required `query: string`; optional `limit: integer`, `output_format: string`
-- `zig_std_signature`: required `name: string`; optional `limit: integer`
 - `zig_symbol_dossier`: required `symbol: string`; optional `limit: integer`
-- `zig_symbolize`: required `path: string`; optional `baseline: string`, `objdump_path: string`, `dwarfdump_path: string`, `symbolizer_path: string`, `addresses: string`, `apply: boolean`, `timeout_ms: integer`
+- `zig_symbolize`: required `path: string`, `addresses: string`; optional `baseline: string`, `objdump_path: string`, `dwarfdump_path: string`, `symbolizer_path: string`, `apply: boolean`, `timeout_ms: integer`
 - `zig_target_matrix_plan`: optional `targets: string`, `steps: string`
 - `zig_target_runtime_plan`: optional `target: string`, `targets: string`, `command: string`, `binary: string`, `qemu_path: string`, `apply: boolean`, `timeout_ms: integer`
 - `zig_test`: optional `file: string`, `filter: string`, `args: string`, `timeout_ms: integer`
-- `zig_test_discover`: optional `limit: integer`
+- `zig_test_discover`: optional `engine: string`, `file: string`, `limit: integer`
 - `zig_test_events`: optional `text: string`, `command: string`, `file: string`, `filter: string`, `args: string`, `timeout_ms: integer`
 - `zig_test_failure_triage`: optional `text: string`, `file: string`, `filter: string`, `args: string`, `timeout_ms: integer`
 - `zig_test_fixture_inventory`: optional `path: string`, `limit: integer`
-- `zig_test_flake_history`: optional `history: string`, `path: string`, `limit: integer`
-- `zig_test_for_symbol`: required `symbol: string`; optional `limit: integer`
-- `zig_test_map`: optional `limit: integer`
 - `zig_test_name_resolve`: optional `filters: string`, `limit: integer`
-- `zig_test_select`: optional `files: string`, `symbols: string`, `limit: integer`
-- `zig_test_select_semantic`: optional `files: string`, `symbols: string`, `diff: string`, `limit: integer`, `refresh: boolean`
+- `zig_test_select`: optional `mode: string`, `files: array`, `symbols: array`, `diff: string`, `symbol: string`, `limit: integer`
 - `zig_test_timing`: required `text: string`
-- `zig_tool_plan`: required `tool: string`; optional `file: string`, `path: string`, `input: string`, `output: string`, `command: string`, `args: string`, `timeout_ms: integer`
+- `zig_tool_plan`: required `tool: string`; optional `file: string`, `path: string`, `args: string`, `timeout_ms: integer`
 - `zig_toolchain_pin`: optional `apply: boolean`, `output: string`, `zig_version: string`, `zls_version: string`, `zlint_version: string`, `zwanzig_version: string`, `zflame_version: string`, `diff_folded_version: string`
 - `zig_toolchain_pin_check`: optional `input: string`, `probe_backends: boolean`, `timeout_ms: integer`
 - `zig_toolchain_resolve`: optional `probe_managers: boolean`, `timeout_ms: integer`
@@ -404,34 +436,31 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_tracy_probe`: optional `tracy_capture_path: string`, `probe_backend: boolean`, `timeout_ms: integer`
 - `zig_translate_c`: required `file: string`; optional `args: string`, `timeout_ms: integer`
 - `zig_unsafe_operations_audit`: optional `path: string`, `limit: integer`
-- `zig_update_imports`: required `old_import: string`, `new_import: string`; optional `file: string`, `files: string`, `apply: boolean`
+- `zig_update_imports`: required `old_import: string`, `new_import: string`; optional `file: string`, `files: array`, `apply: boolean`
 - `zig_valgrind_memcheck`: required `command: string`; optional `output: string`, `apply: boolean`, `timeout_ms: integer`, `heaptrack_path: string`, `valgrind_path: string`
-- `zig_workspace_symbol_cache`: optional `refresh: boolean`, `query: string`, `limit: integer`
 - `zig_workspace_symbols`: required `query: string`; optional `limit: integer`
 - `zig_zat_scan`: optional `path: string`, `content: string`
-- `zig_zlint`: optional `path: string`, `config: string`, `rules: string`, `args: string`, `timeout_ms: integer`
+- `zig_zlint`: optional `path: string`, `format: string`, `config: string`, `rules: string`, `args: string`, `timeout_ms: integer`
 - `zig_zlint_fix`: optional `path: string`, `config: string`, `rules: string`, `args: string`, `dangerous: boolean`, `apply: boolean`, `timeout_ms: integer`
 - `zig_zlint_rules`: optional `timeout_ms: integer`
-- `zig_zlint_sarif`: optional `path: string`, `config: string`, `rules: string`, `args: string`, `timeout_ms: integer`
 - `zig_zls_match_check`: optional `probe_backends: boolean`, `timeout_ms: integer`
 - `zig_zon_dep_sync`: required `dependency: string`; optional `manifest_path: string`, `manifest: string`, `url: string`, `apply: boolean`, `expected_preimage_sha256: string`, `expected_preimage_bytes: integer`, `timeout_ms: integer`
+- `zig_zwanzig`: optional `path: string`, `format: string`, `rules_do: string`, `rules_skip: string`, `config: string`, `args: string`, `timeout_ms: integer`
+- `zig_zwanzig_rules`: optional `timeout_ms: integer`
 - `zigars_adoption_pack`: optional `client: string`, `transport: string`, `backend: string`, `mode: string`
-- `zigars_agent_guide`: optional `client: string`, `task: string`
-- `zigars_agent_guide_v2`: optional `client: string`, `task: string`
+- `zigars_agent_guide`: optional `topic: string`, `client: string`, `task: string`
 - `zigars_artifact_index`: optional `path: string`, `limit: integer`, `include_hashes: boolean`, `mode: string`
 - `zigars_artifact_prune`: optional `apply: boolean`, `mode: string`
 - `zigars_artifact_read`: required `path: string`; optional `max_bytes: integer`, `mode: string`
 - `zigars_backend_catalog`: optional `include_configured_paths: boolean`
 - `zigars_backend_conformance`: optional `backend: string`, `probe_backends: boolean`, `timeout_ms: integer`
 - `zigars_backend_evidence_pack`: optional `input: string`, `output: string`, `apply: boolean`
-- `zigars_backend_guidance`: optional `backend: string`, `mode: string`
 - `zigars_backend_install_plan`: optional `backend: string`, `manager: string`
 - `zigars_backend_verify`: optional `backend: string`, `timeout_ms: integer`
 - `zigars_cancel_status`: optional `job_id: string`
-- `zigars_capability_match`: optional `goal: string`, `error: string`, `diff: string`, `limit: integer`
+- `zigars_capabilities`: optional `view: string`
 - `zigars_clean_tree_gate`: optional `timeout_ms: integer`
 - `zigars_client_config_generate`: optional `client: string`, `transport: string`, `kind: string`, `output: string`, `server_path: string`, `apply: boolean`
-- `zigars_client_guide`: optional `client: string`, `task: string`
 - `zigars_command_provenance`: optional `tool: string`
 - `zigars_conformance_report`: optional `input: string`, `content: string`, `backend: string`, `output: string`, `apply: boolean`
 - `zigars_context_pack`: optional `mode: string`, `token_budget: integer`
@@ -439,35 +468,31 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_dev_env_generate`: optional `kind: string`, `output: string`, `apply: boolean`
 - `zigars_docs_drift_check`: optional `mode: string`
 - `zigars_doctor`: optional `probe_backends: boolean`, `timeout_ms: integer`
-- `zigars_edit_policy_check`: optional `files: string`, `patch: string`
+- `zigars_edit_policy_check`: optional `files: array`, `patch: string`
 - `zigars_env_export`: optional `output: string`, `apply: boolean`, `probe_backends: boolean`, `include_hashes: boolean`, `timeout_ms: integer`
 - `zigars_env_pack`: optional `probe_backends: boolean`, `include_hashes: boolean`, `timeout_ms: integer`
-- `zigars_failure_fusion`: optional `text: string`, `command: string`, `file: string`, `filter: string`, `args: string`, `timeout_ms: integer`, `summarize: boolean`
+- `zigars_failure_fusion`: optional `text: string`, `command: string`, `file: string`, `filter: string`, `args: string`, `timeout_ms: integer`
 - `zigars_generated_route`: required `path: string`; optional `goal: string`
-- `zigars_handoff_pack`: optional `goal: string`, `changed_files: string`, `diff: string`, `validation: string`, `last_error: string`
-- `zigars_impact`: optional `files: string`, `symbols: string`, `limit: integer`
+- `zigars_impact`: optional `mode: string`, `files: array`, `symbols: array`, `diff: string`, `limit: integer`
 - `zigars_job_cancel`: required `job_id: string`; optional `reason: string`
 - `zigars_job_result`: required `job_id: string`; optional `cursor: string`, `limit: integer`, `mode: string`
-- `zigars_job_start`: required `command: string`; optional `file: string`, `args: string`, `timeout_ms: integer`, `mode: string`
+- `zigars_job_start`: required `command: string`; optional `file: string`, `args: string`, `timeout_ms: integer`, `mode: string`, `include_events: boolean`
 - `zigars_job_status`: required `job_id: string`
-- `zigars_next_action`: required `goal: string`; optional `changed_files: string`, `last_error: string`
+- `zigars_metrics`: optional `view: string`
+- `zigars_next_action`: required `goal: string`; optional `mode: string`, `changed_files: array`, `last_error: string`, `limit: integer`
 - `zigars_output_budget_plan`: optional `mode: string`, `token_budget: integer`, `tool: string`
-- `zigars_patch_guard`: optional `files: string`, `patch: string`
-- `zigars_patch_session_apply`: required `edits: string`; optional `goal: string`, `session_id: string`, `expected_preimages: string`, `apply: boolean`
-- `zigars_patch_session_create`: optional `goal: string`, `files: string`, `patch: string`, `edits: string`
-- `zigars_patch_session_preview`: required `edits: string`; optional `goal: string`, `session_id: string`
-- `zigars_patch_session_revert`: required `session_id: string`; optional `history: string`, `history_path: string`, `apply: boolean`
-- `zigars_patch_session_validate`: optional `session_id: string`, `changed_files: string`, `diff: string`, `edits: string`, `goal: string`, `mode: string`, `include_semantic: boolean`, `stop_on_failure: boolean`, `apply: boolean`, `output: string`, `timeout_ms: integer`
+- `zigars_patch_guard`: optional `files: array`, `patch: string`
+- `zigars_patch_session_apply`: required `edits: array`; optional `goal: string`, `session_id: string`, `expected_preimages: array`, `apply: boolean`
+- `zigars_patch_session_create`: optional `goal: string`, `files: array`, `patch: string`, `edits: array`
+- `zigars_patch_session_preview`: required `edits: array`; optional `goal: string`, `session_id: string`
+- `zigars_patch_session_revert`: required `session_id: string`; optional `history: array`, `history_path: string`, `apply: boolean`
+- `zigars_patch_session_validate`: optional `session_id: string`, `changed_files: array`, `diff: string`, `edits: array`, `goal: string`, `mode: string`, `include_semantic: boolean`, `stop_on_failure: boolean`, `apply: boolean`, `output: string`, `timeout_ms: integer`
 - `zigars_profile_bootstrap`: optional `mode: string`
 - `zigars_profile_diff`: optional `content: string`, `path: string`
-- `zigars_profile_guidance`: optional `content: string`, `mode: string`
 - `zigars_profile_import`: required `content: string`; optional `apply: boolean`
-- `zigars_profile_read`: optional `path: string`
 - `zigars_profile_validate`: optional `content: string`, `path: string`
-- `zigars_project_memory`: optional `content: string`, `path: string`, `query: string`, `category: string`, `limit: integer`
-- `zigars_project_notes`: optional `content: string`, `path: string`, `query: string`, `category: string`, `limit: integer`
-- `zigars_project_profile`: optional `apply: boolean`, `content: string`
-- `zigars_project_profile_v2`: optional `apply: boolean`, `content: string`
+- `zigars_project_memory`: optional `content: string`, `path: string`, `query: string`, `category: string`, `limit: integer`, `include_builtins: boolean`
+- `zigars_project_profile`: optional `mode: string`, `apply: boolean`, `content: string`, `path: string`
 - `zigars_prompt_pack`: optional `workflow: string`
 - `zigars_release_claim_check`: optional `mode: string`
 - `zigars_resource_query`: required `uri: string`; optional `cursor: string`, `limit: integer`, `mode: string`
@@ -477,18 +502,18 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_risk_audit`: optional `include_none: boolean`
 - `zigars_roots_sync`: optional `roots: string`, `apply: boolean`
 - `zigars_run_events`: optional `job_id: string`, `cursor: string`, `limit: integer`
-- `zigars_run_stream`: required `command: string`; optional `file: string`, `args: string`, `timeout_ms: integer`, `mode: string`
-- `zigars_session_snapshot`: optional `goal: string`, `changed_files: string`, `diff: string`, `validation: string`, `last_error: string`
+- `zigars_session_snapshot`: optional `goal: string`, `changed_files: array`, `diff: string`, `validation: string`, `last_error: string`, `handoff: boolean`
 - `zigars_session_view`: required `kind: string`, `id: string`
-- `zigars_setup_guidance`: optional `topic: string`, `mode: string`
+- `zigars_setup_guidance`: optional `topic: string`
 - `zigars_smoke_plan`: optional `client: string`, `transport: string`, `backend: string`, `platform: string`, `timeout_ms: integer`
+- `zigars_tool_call`: required `name: string`; optional `arguments: object`
 - `zigars_tool_index_check`: optional `mode: string`
-- `zigars_tool_sequence_plan`: optional `goal: string`, `error: string`, `diff: string`, `changed_files: string`
+- `zigars_tool_search`: optional `query: string`, `group: string`, `limit: integer`
 - `zigars_trust_report`: optional `include_clean_tree: boolean`, `timeout_ms: integer`
-- `zigars_validate_patch`: optional `mode: string`, `changed_files: string`, `stop_on_failure: boolean`, `timeout_ms: integer`
-- `zigars_validation_history`: optional `history: string`, `path: string`, `limit: integer`
-- `zigars_validation_plan`: optional `changed_files: string`, `diff: string`, `goal: string`, `mode: string`, `include_semantic: boolean`
-- `zigars_validation_run`: optional `changed_files: string`, `diff: string`, `goal: string`, `mode: string`, `include_semantic: boolean`, `stop_on_failure: boolean`, `apply: boolean`, `output: string`, `timeout_ms: integer`
+- `zigars_validate_patch`: optional `mode: string`, `changed_files: array`, `stop_on_failure: boolean`, `timeout_ms: integer`
+- `zigars_validation_history`: optional `view: string`, `history: array`, `path: string`, `limit: integer`
+- `zigars_validation_plan`: optional `changed_files: array`, `diff: string`, `goal: string`, `mode: string`, `include_semantic: boolean`
+- `zigars_validation_run`: optional `changed_files: array`, `diff: string`, `goal: string`, `mode: string`, `include_semantic: boolean`, `stop_on_failure: boolean`, `apply: boolean`, `output: string`, `timeout_ms: integer`
 - `zigars_workspace_select`: required `workspace_id: string`; optional `apply: boolean`
 - `zigars_zvm_install_plan`: required `version: string`; optional `zvm_path: string`
 - `zigars_zvm_probe`: optional `zvm_path: string`, `timeout_ms: integer`
@@ -501,12 +526,8 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_allocations`: `pure_analysis` read-only analysis
 - `zig_analysis_graphs`: `workspace_artifact` explicit workspace artifact
 - `zig_api_baseline_init`: `workspace_artifact` explicit workspace artifact
-- `zig_api_check`: `pure_analysis` read-only analysis
-- `zig_api_diff_baseline`: `pure_analysis` read-only analysis
+- `zig_api_check`: `dynamic_command` runtime-dependent backend plan
 - `zig_api_docs_diff`: `pure_analysis` read-only analysis
-- `zig_ast_decl_summary`: `pure_analysis` read-only analysis
-- `zig_ast_imports`: `pure_analysis` read-only analysis
-- `zig_ast_tests`: `pure_analysis` read-only analysis
 - `zig_autodoc_ingest`: `pure_analysis` read-only analysis
 - `zig_bench_baseline`: `apply_gated_mutation` preview/apply mutation
 - `zig_bench_compare`: `pure_analysis` read-only analysis
@@ -519,24 +540,21 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_board_profile`: `pure_analysis` read-only analysis
 - `zig_build`: `exact_command` exact argv
 - `zig_build_events`: `dynamic_command` runtime-dependent backend plan
-- `zig_build_graph`: `pure_analysis` read-only analysis
-- `zig_build_options`: `pure_analysis` read-only analysis
-- `zig_build_targets`: `pure_analysis` read-only analysis
+- `zig_build_graph`: `dynamic_command` runtime-dependent backend plan
+- `zig_build_options`: `dynamic_command` runtime-dependent backend plan
+- `zig_build_targets`: `dynamic_command` runtime-dependent backend plan
 - `zig_builtin_doc`: `pure_analysis` read-only analysis
 - `zig_builtin_list`: `pure_analysis` read-only analysis
 - `zig_callgrind_report`: `apply_gated_mutation` preview/apply mutation
-- `zig_change_risk_audit`: `pure_analysis` read-only analysis
 - `zig_changed_files_plan`: `dynamic_command` runtime-dependent backend plan
 - `zig_check`: `exact_command` exact argv
 - `zig_ci_annotations`: `dynamic_command` runtime-dependent backend plan
 - `zig_ci_failure_map`: `pure_analysis` read-only analysis
 - `zig_ci_ingest`: `pure_analysis` read-only analysis
 - `zig_ci_repro_plan`: `pure_analysis` read-only analysis
-- `zig_code_action_apply`: `zls_request` `textDocument/codeAction`
-- `zig_code_action_batch`: `pure_analysis` read-only analysis
+- `zig_code_action_preview`: `zls_request` `textDocument/codeAction`
 - `zig_code_actions`: `zls_request` `textDocument/codeAction`
 - `zig_code_index_export`: `workspace_artifact` explicit workspace artifact
-- `zig_command_plan`: `pure_analysis` read-only analysis
 - `zig_compile_error_index`: `dynamic_command` runtime-dependent backend plan
 - `zig_completion`: `zls_request` `textDocument/completion`
 - `zig_comptime_diagnose`: `pure_analysis` read-only analysis
@@ -548,9 +566,8 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_crash_repro_plan`: `pure_analysis` read-only analysis
 - `zig_cross_smoke`: `pure_analysis` read-only analysis
 - `zig_dead_decl_candidates`: `pure_analysis` read-only analysis
-- `zig_debug_frame_summary`: `pure_analysis` read-only analysis
 - `zig_debug_plan`: `dynamic_command` runtime-dependent backend plan
-- `zig_decl_summary`: `pure_analysis` read-only analysis
+- `zig_decl_summary`: `dynamic_command` runtime-dependent backend plan
 - `zig_definition`: `zls_request` `textDocument/definition`
 - `zig_dependency_fetch_check`: `pure_analysis` read-only analysis
 - `zig_dependency_impact`: `pure_analysis` read-only analysis
@@ -565,7 +582,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_deps_remove`: `apply_gated_mutation` preview/apply mutation
 - `zig_deps_upgrade`: `apply_gated_mutation` preview/apply mutation
 - `zig_diagnostics`: `zls_request` `textDocument/diagnostic`
-- `zig_diagnostics_all`: `zls_request` `textDocument/diagnostic`
 - `zig_diagnostics_workspace`: `pure_analysis` read-only analysis
 - `zig_doc_example_check`: `pure_analysis` read-only analysis
 - `zig_docs_index_build`: `pure_analysis` read-only analysis
@@ -581,7 +597,6 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_error_sets`: `pure_analysis` read-only analysis
 - `zig_explain_errors`: `dynamic_command` runtime-dependent backend plan
 - `zig_extract_decl`: `apply_gated_mutation` preview/apply mutation
-- `zig_failure_history`: `pure_analysis` read-only analysis
 - `zig_file_owner`: `pure_analysis` read-only analysis
 - `zig_flamegraph`: `workspace_artifact` explicit workspace artifact
 - `zig_flamegraph_diff`: `workspace_artifact` explicit workspace artifact
@@ -596,32 +611,26 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_heaptrack_run`: `apply_gated_mutation` preview/apply mutation
 - `zig_heaptrack_summary`: `pure_analysis` read-only analysis
 - `zig_hover`: `zls_request` `textDocument/hover`
-- `zig_impact_semantic`: `pure_analysis` read-only analysis
 - `zig_import_cycles`: `pure_analysis` read-only analysis
-- `zig_import_graph`: `pure_analysis` read-only analysis
-- `zig_import_resolve`: `pure_analysis` read-only analysis
+- `zig_imports`: `dynamic_command` runtime-dependent backend plan
 - `zig_insertion_sites`: `pure_analysis` read-only analysis
 - `zig_io_migration_scan`: `pure_analysis` read-only analysis
 - `zig_junit`: `dynamic_command` runtime-dependent backend plan
 - `zig_lang_ref_search`: `pure_analysis` read-only analysis
-- `zig_langref_item`: `pure_analysis` read-only analysis
 - `zig_leak_triage`: `pure_analysis` read-only analysis
 - `zig_libfuzzer_run`: `apply_gated_mutation` preview/apply mutation
-- `zig_lint`: `dynamic_command` runtime-dependent backend plan
 - `zig_lint_baseline`: `workspace_artifact` explicit workspace artifact
 - `zig_lint_compare`: `pure_analysis` read-only analysis
 - `zig_lint_fix_plan`: `pure_analysis` read-only analysis
 - `zig_lint_gate`: `pure_analysis` read-only analysis
 - `zig_lint_profile`: `pure_analysis` read-only analysis
-- `zig_lint_rules`: `dynamic_command` runtime-dependent backend plan
-- `zig_lint_sarif`: `dynamic_command` runtime-dependent backend plan
 - `zig_lint_suppressions`: `pure_analysis` read-only analysis
 - `zig_lint_trend`: `pure_analysis` read-only analysis
 - `zig_lldb_backtrace`: `apply_gated_mutation` preview/apply mutation
 - `zig_matrix_check`: `dynamic_command` runtime-dependent backend plan
 - `zig_memory_layout`: `dynamic_command` runtime-dependent backend plan
 - `zig_microzig_plan`: `pure_analysis` read-only analysis
-- `zig_module_surface`: `pure_analysis` read-only analysis
+- `zig_module_surface`: `dynamic_command` runtime-dependent backend plan
 - `zig_move_decl`: `apply_gated_mutation` preview/apply mutation
 - `zig_objdump_summary`: `apply_gated_mutation` preview/apply mutation
 - `zig_organize_imports`: `apply_gated_mutation` preview/apply mutation
@@ -631,17 +640,10 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_patch_preview`: `apply_gated_mutation` preview/apply mutation
 - `zig_perf_budget_check`: `pure_analysis` read-only analysis
 - `zig_perf_evidence_pack`: `apply_gated_mutation` preview/apply mutation
-- `zig_pkg_info`: `pure_analysis` read-only analysis
-- `zig_pkg_readme`: `pure_analysis` read-only analysis
-- `zig_pkg_search`: `pure_analysis` read-only analysis
-- `zig_pkg_versions`: `pure_analysis` read-only analysis
 - `zig_profile_open`: `pure_analysis` read-only analysis
 - `zig_profile_plan`: `pure_analysis` read-only analysis
 - `zig_profile_regression`: `pure_analysis` read-only analysis
 - `zig_profile_run`: `apply_gated_mutation` preview/apply mutation
-- `zig_project_docs_query`: `pure_analysis` read-only analysis
-- `zig_public_api`: `pure_analysis` read-only analysis
-- `zig_public_api_diff`: `dynamic_command` runtime-dependent backend plan
 - `zig_qemu_test`: `apply_gated_mutation` preview/apply mutation
 - `zig_readme_command_check`: `pure_analysis` read-only analysis
 - `zig_references`: `zls_request` `textDocument/references`
@@ -654,15 +656,13 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_samply_import`: `apply_gated_mutation` preview/apply mutation
 - `zig_samply_record`: `apply_gated_mutation` preview/apply mutation
 - `zig_samply_summary`: `pure_analysis` read-only analysis
-- `zig_sanitizer_fusion`: `pure_analysis` read-only analysis
 - `zig_sbom`: `workspace_artifact` explicit workspace artifact
 - `zig_scip_export`: `workspace_artifact` explicit workspace artifact
 - `zig_semantic_callers`: `pure_analysis` read-only analysis
-- `zig_semantic_decl`: `pure_analysis` read-only analysis
-- `zig_semantic_index_build`: `pure_analysis` read-only analysis
-- `zig_semantic_index_refresh`: `pure_analysis` read-only analysis
+- `zig_semantic_decl`: `dynamic_command` runtime-dependent backend plan
+- `zig_semantic_index_build`: `dynamic_command` runtime-dependent backend plan
 - `zig_semantic_index_status`: `pure_analysis` read-only analysis
-- `zig_semantic_query`: `pure_analysis` read-only analysis
+- `zig_semantic_query`: `dynamic_command` runtime-dependent backend plan
 - `zig_semantic_refs`: `pure_analysis` read-only analysis
 - `zig_semver_suggest`: `pure_analysis` read-only analysis
 - `zig_signature_help`: `zls_request` `textDocument/signatureHelp`
@@ -670,23 +670,18 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_static_fusion`: `pure_analysis` read-only analysis
 - `zig_std_item`: `pure_analysis` read-only analysis
 - `zig_std_search`: `pure_analysis` read-only analysis
-- `zig_std_signature`: `pure_analysis` read-only analysis
 - `zig_symbol_dossier`: `pure_analysis` read-only analysis
 - `zig_symbolize`: `apply_gated_mutation` preview/apply mutation
 - `zig_target_matrix_plan`: `pure_analysis` read-only analysis
 - `zig_target_runtime_plan`: `pure_analysis` read-only analysis
 - `zig_targets`: `exact_command` exact argv
 - `zig_test`: `exact_command` exact argv
-- `zig_test_discover`: `pure_analysis` read-only analysis
+- `zig_test_discover`: `dynamic_command` runtime-dependent backend plan
 - `zig_test_events`: `dynamic_command` runtime-dependent backend plan
 - `zig_test_failure_triage`: `dynamic_command` runtime-dependent backend plan
-- `zig_test_fixture_inventory`: `pure_analysis` read-only analysis
-- `zig_test_flake_history`: `pure_analysis` read-only analysis
-- `zig_test_for_symbol`: `pure_analysis` read-only analysis
-- `zig_test_map`: `pure_analysis` read-only analysis
-- `zig_test_name_resolve`: `pure_analysis` read-only analysis
-- `zig_test_select`: `pure_analysis` read-only analysis
-- `zig_test_select_semantic`: `pure_analysis` read-only analysis
+- `zig_test_fixture_inventory`: `dynamic_command` runtime-dependent backend plan
+- `zig_test_name_resolve`: `dynamic_command` runtime-dependent backend plan
+- `zig_test_select`: `dynamic_command` runtime-dependent backend plan
 - `zig_test_timing`: `pure_analysis` read-only analysis
 - `zig_tool_plan`: `pure_analysis` read-only analysis
 - `zig_toolchain_pin`: `apply_gated_mutation` preview/apply mutation
@@ -702,34 +697,30 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_update_imports`: `apply_gated_mutation` preview/apply mutation
 - `zig_valgrind_memcheck`: `apply_gated_mutation` preview/apply mutation
 - `zig_version`: `dynamic_command` runtime-dependent backend plan
-- `zig_workspace_symbol_cache`: `pure_analysis` read-only analysis
 - `zig_workspace_symbols`: `zls_request` `workspace/symbol`
 - `zig_zat_scan`: `pure_analysis` read-only analysis
 - `zig_zlint`: `dynamic_command` runtime-dependent backend plan
 - `zig_zlint_fix`: `apply_gated_mutation` preview/apply mutation
 - `zig_zlint_rules`: `dynamic_command` runtime-dependent backend plan
-- `zig_zlint_sarif`: `dynamic_command` runtime-dependent backend plan
 - `zig_zls_match_check`: `dynamic_command` runtime-dependent backend plan
 - `zig_zon_dep_sync`: `apply_gated_mutation` preview/apply mutation
+- `zig_zwanzig`: `dynamic_command` runtime-dependent backend plan
+- `zig_zwanzig_rules`: `dynamic_command` runtime-dependent backend plan
 - `zigars_adoption_pack`: `pure_analysis` read-only analysis
 - `zigars_agent_guide`: `pure_analysis` read-only analysis
-- `zigars_agent_guide_v2`: `pure_analysis` read-only analysis
 - `zigars_artifact_index`: `pure_analysis` read-only analysis
 - `zigars_artifact_prune`: `apply_gated_mutation` preview/apply mutation
 - `zigars_artifact_read`: `pure_analysis` read-only analysis
 - `zigars_backend_catalog`: `pure_analysis` read-only analysis
 - `zigars_backend_conformance`: `dynamic_command` runtime-dependent backend plan
 - `zigars_backend_evidence_pack`: `apply_gated_mutation` preview/apply mutation
-- `zigars_backend_guidance`: `pure_analysis` read-only analysis
 - `zigars_backend_health_history`: `pure_analysis` read-only analysis
 - `zigars_backend_install_plan`: `pure_analysis` read-only analysis
 - `zigars_backend_verify`: `dynamic_command` runtime-dependent backend plan
 - `zigars_cancel_status`: `pure_analysis` read-only analysis
 - `zigars_capabilities`: `pure_analysis` read-only analysis
-- `zigars_capability_match`: `pure_analysis` read-only analysis
 - `zigars_clean_tree_gate`: `dynamic_command` runtime-dependent backend plan
 - `zigars_client_config_generate`: `apply_gated_mutation` preview/apply mutation
-- `zigars_client_guide`: `pure_analysis` read-only analysis
 - `zigars_command_provenance`: `pure_analysis` read-only analysis
 - `zigars_conformance_report`: `apply_gated_mutation` preview/apply mutation
 - `zigars_context_pack`: `pure_analysis` read-only analysis
@@ -742,15 +733,13 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_env_pack`: `dynamic_command` runtime-dependent backend plan
 - `zigars_failure_fusion`: `dynamic_command` runtime-dependent backend plan
 - `zigars_generated_route`: `pure_analysis` read-only analysis
-- `zigars_handoff_pack`: `pure_analysis` read-only analysis
 - `zigars_http_status`: `pure_analysis` read-only analysis
-- `zigars_impact`: `pure_analysis` read-only analysis
+- `zigars_impact`: `dynamic_command` runtime-dependent backend plan
 - `zigars_job_cancel`: `not_plannable` unsupported
 - `zigars_job_result`: `pure_analysis` read-only analysis
 - `zigars_job_start`: `dynamic_command` runtime-dependent backend plan
 - `zigars_job_status`: `pure_analysis` read-only analysis
 - `zigars_metrics`: `pure_analysis` read-only analysis
-- `zigars_metrics_v2`: `pure_analysis` read-only analysis
 - `zigars_next_action`: `pure_analysis` read-only analysis
 - `zigars_output_budget_plan`: `pure_analysis` read-only analysis
 - `zigars_patch_guard`: `pure_analysis` read-only analysis
@@ -761,14 +750,10 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_patch_session_validate`: `dynamic_command` runtime-dependent backend plan
 - `zigars_profile_bootstrap`: `pure_analysis` read-only analysis
 - `zigars_profile_diff`: `pure_analysis` read-only analysis
-- `zigars_profile_guidance`: `pure_analysis` read-only analysis
 - `zigars_profile_import`: `apply_gated_mutation` preview/apply mutation
-- `zigars_profile_read`: `pure_analysis` read-only analysis
 - `zigars_profile_validate`: `pure_analysis` read-only analysis
 - `zigars_project_memory`: `pure_analysis` read-only analysis
-- `zigars_project_notes`: `pure_analysis` read-only analysis
 - `zigars_project_profile`: `apply_gated_mutation` preview/apply mutation
-- `zigars_project_profile_v2`: `apply_gated_mutation` preview/apply mutation
 - `zigars_prompt_pack`: `pure_analysis` read-only analysis
 - `zigars_release_claim_check`: `pure_analysis` read-only analysis
 - `zigars_resource_query`: `pure_analysis` read-only analysis
@@ -778,16 +763,14 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zigars_risk_audit`: `pure_analysis` read-only analysis
 - `zigars_roots_sync`: `apply_gated_mutation` preview/apply mutation
 - `zigars_run_events`: `pure_analysis` read-only analysis
-- `zigars_run_stream`: `dynamic_command` runtime-dependent backend plan
-- `zigars_schema`: `pure_analysis` read-only analysis
 - `zigars_session_snapshot`: `pure_analysis` read-only analysis
 - `zigars_session_view`: `pure_analysis` read-only analysis
 - `zigars_setup_guidance`: `pure_analysis` read-only analysis
 - `zigars_smoke_plan`: `pure_analysis` read-only analysis
-- `zigars_tool_index`: `pure_analysis` read-only analysis
+- `zigars_tool_call`: `pure_analysis` read-only analysis
 - `zigars_tool_index_check`: `pure_analysis` read-only analysis
 - `zigars_tool_latency`: `pure_analysis` read-only analysis
-- `zigars_tool_sequence_plan`: `pure_analysis` read-only analysis
+- `zigars_tool_search`: `pure_analysis` read-only analysis
 - `zigars_trust_report`: `dynamic_command` runtime-dependent backend plan
 - `zigars_validate_patch`: `dynamic_command` runtime-dependent backend plan
 - `zigars_validation_history`: `pure_analysis` read-only analysis
@@ -806,68 +789,53 @@ Keywords: `adoption`, `client config`, `mcp config`, `codex`, `claude`, `gemini`
 - `zig_abi_layout_diff`: tier `compiler_backed`, confidence `medium`, class `advisory`, kind `abi_layout_target_comparison_with_optional_compiler_measurements`; cross-check `zig_memory_layout measure=true`
 - `zig_allocations`: tier `advisory_orientation`, confidence `low`, class `orientation_only`, kind `heuristic_keyword_scan`; cross-check `code review`
 - `zig_analysis_graphs`: tier `zwanzig_backed`, confidence `high`, class `advisory`, kind `optional_zwanzig_analysis_graph`; cross-check `configured zwanzig graph mode`
-- `zig_ast_decl_summary`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_declaration_scan`; cross-check `zig ast-check <file>`
-- `zig_ast_imports`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_import_scan`; cross-check `zig ast-check <file>`
-- `zig_ast_tests`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_test_scan`; cross-check `zig ast-check <file>`
-- `zig_build_graph`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `heuristic_build_file_scan`; cross-check `zig build --help`
-- `zig_build_options`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `heuristic_build_option_scan`; cross-check `zig build --help`
-- `zig_build_targets`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `heuristic_build_file_scan`; cross-check `zig build --help`
-- `zig_change_risk_audit`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `architecture_neutral_change_risk_audit`; cross-check `zig_changed_files_plan`
+- `zig_build_graph`: tier `compiler_backed`, confidence `high`, class `advisory`, kind `compiler_backed_build_configuration_with_heuristic_fallback`; cross-check `zig build --help`
+- `zig_build_options`: tier `compiler_backed`, confidence `high`, class `advisory`, kind `compiler_backed_build_options_with_heuristic_fallback`; cross-check `zig build --help`
+- `zig_build_targets`: tier `compiler_backed`, confidence `high`, class `advisory`, kind `compiler_backed_build_targets_with_heuristic_fallback`; cross-check `zig build -l`
 - `zig_changed_files_plan`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `git_status_command_planner`; cross-check `zig build test`
 - `zig_code_index_export`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_code_index_export`; cross-check `zig ast-check`
 - `zig_comptime_diagnose`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `parser_only_comptime_diagnosis`; cross-check `zig build test`
 - `zig_dead_decl_candidates`: tier `advisory_orientation`, confidence `low`, class `orientation_only`, kind `heuristic_private_decl_scan`; cross-check `ZLS references`
-- `zig_decl_summary`: tier `advisory_orientation`, confidence `medium`, class `orientation_only`, kind `heuristic_declaration_scan`; cross-check `zig_ast_decl_summary`
+- `zig_decl_summary`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_declaration_scan`; cross-check `zig ast-check <file>`
 - `zig_dependency_inspect`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `heuristic_zon_dependency_scan`; cross-check `zig build --fetch`
 - `zig_error_sets`: tier `advisory_orientation`, confidence `low`, class `orientation_only`, kind `heuristic_keyword_scan`; cross-check `zig ast-check`
 - `zig_file_owner`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `heuristic_build_owner_scan`; cross-check `zig build test`
-- `zig_impact_semantic`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_semantic_impact`; cross-check `zig ast-check on impacted files`
-- `zig_import_cycles`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `architecture_neutral_import_cycle_scc`; cross-check `zig_import_graph`
-- `zig_import_graph`: tier `advisory_orientation`, confidence `medium`, class `orientation_only`, kind `heuristic_import_scan`; cross-check `zig_ast_imports`
-- `zig_import_resolve`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `heuristic_import_resolution`; cross-check `zig build test`
+- `zig_import_cycles`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `architecture_neutral_import_cycle_scc`; cross-check `zig_imports`
+- `zig_imports`: tier `advisory_orientation`, confidence `medium`, class `orientation_only`, kind `heuristic_import_scan`; cross-check `zig_imports mode=file`
 - `zig_insertion_sites`: tier `advisory_orientation`, confidence `medium`, class `orientation_only`, kind `project_local_insertion_site_ranking`; cross-check `code review`
-- `zig_io_migration_scan`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `zig_016_io_migration_catalog`; cross-check `zig fmt --check .`
+- `zig_io_migration_scan`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `zig_release_migration_catalog`; cross-check `zig fmt --check .`
 - `zig_leak_triage`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `gpa_leak_stderr_grouping`; cross-check `rerun failing test with GPA leak detection`
-- `zig_lint`: tier `zwanzig_backed`, confidence `high`, class `release_gating_candidate`, kind `optional_zwanzig_lint_json`; cross-check `configured zwanzig --help`
 - `zig_lint_baseline`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `lint_baseline_comparison`; cross-check `zig_lint_gate`
 - `zig_lint_compare`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `dual_linter_consensus_comparison`; cross-check `zig_zlint`
 - `zig_lint_fix_plan`: tier `advisory_orientation`, confidence `low`, class `orientation_only`, kind `lint_fix_planning`; cross-check `code review`
 - `zig_lint_gate`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `lint_findings_policy_gate`; cross-check `configured linters`
 - `zig_lint_profile`: tier `advisory_orientation`, confidence `medium`, class `orientation_only`, kind `lint_gate_profile_policy`; cross-check `zig_lint_gate`
-- `zig_lint_rules`: tier `zwanzig_backed`, confidence `medium`, class `advisory`, kind `optional_zwanzig_rule_catalog`; cross-check `configured zwanzig --help`
-- `zig_lint_sarif`: tier `zwanzig_backed`, confidence `high`, class `release_gating_candidate`, kind `optional_zwanzig_lint_sarif`; cross-check `configured zwanzig --help`
 - `zig_lint_suppressions`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `lint_suppression_filter`; cross-check `code review`
 - `zig_lint_trend`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `lint_trend_comparison`; cross-check `configured linters`
 - `zig_memory_layout`: tier `compiler_backed`, confidence `medium`, class `advisory`, kind `layout_sensitive_declaration_catalog_with_optional_compiler_measurements`; cross-check `zig_abi_layout_diff measure=true`
 - `zig_module_surface`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_module_surface`; cross-check `zig ast-check`
 - `zig_package_cache_doctor`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `package_cache_hygiene_scan`; cross-check `git status`
-- `zig_public_api`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `heuristic_public_decl_scan`; cross-check `zig_ast_decl_summary`
-- `zig_public_api_diff`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `heuristic_public_decl_diff`; cross-check `zig_ast_decl_summary`
 - `zig_safety_site_catalog`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `safety_keyword_site_catalog`; cross-check `code review`
 - `zig_scip_export`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_scip_like_export`; cross-check `zig ast-check`
 - `zig_semantic_callers`: tier `advisory_orientation`, confidence `medium`, class `orientation_only`, kind `zlint_confirmed_call_site_scan`; cross-check `ZLS references`
 - `zig_semantic_decl`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_declaration_lookup`; cross-check `zig ast-check`
 - `zig_semantic_index_build`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_semantic_workspace_index`; cross-check `zig ast-check`
-- `zig_semantic_index_refresh`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_semantic_workspace_index`; cross-check `zig ast-check`
-- `zig_semantic_index_status`: tier `advisory_orientation`, confidence `medium`, class `orientation_only`, kind `semantic_index_cache_status`; cross-check `zig_semantic_index_refresh`
+- `zig_semantic_index_status`: tier `advisory_orientation`, confidence `medium`, class `orientation_only`, kind `semantic_index_cache_status`; cross-check `zig_semantic_index_build refresh=true`
 - `zig_semantic_query`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_semantic_index_query`; cross-check `zig ast-check`
 - `zig_semantic_refs`: tier `advisory_orientation`, confidence `medium`, class `orientation_only`, kind `zlint_confirmed_reference_scan`; cross-check `ZLS references`
 - `zig_static_fusion`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `multi_source_static_confidence_fusion`; cross-check `zig build test`
 - `zig_symbol_dossier`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `symbol_scoped_static_dossier`; cross-check `zig_semantic_decl`
 - `zig_target_matrix_plan`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `heuristic_target_matrix_plan`; cross-check `zig_matrix_check`
-- `zig_test_discover`: tier `advisory_orientation`, confidence `medium`, class `orientation_only`, kind `heuristic_test_scan`; cross-check `zig_ast_tests`
+- `zig_test_discover`: tier `advisory_orientation`, confidence `medium`, class `orientation_only`, kind `heuristic_test_scan`; cross-check `zig_test_discover engine=ast`
 - `zig_test_failure_triage`: tier `compiler_backed`, confidence `medium`, class `advisory`, kind `compiler_output_triage`; cross-check `rerun failing command`
 - `zig_test_fixture_inventory`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_test_fixture_inventory`; cross-check `zig ast-check`
-- `zig_test_for_symbol`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `symbol_to_test_candidate_map`; cross-check `zig test --test-filter`
-- `zig_test_map`: tier `advisory_orientation`, confidence `medium`, class `orientation_only`, kind `heuristic_test_declaration_scan`; cross-check `zig_ast_tests`
 - `zig_test_name_resolve`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_test_name_resolution`; cross-check `zig ast-check`
-- `zig_test_select`: tier `advisory_orientation`, confidence `low`, class `advisory`, kind `heuristic_test_impact_selection`; cross-check `zig build test`
-- `zig_test_select_semantic`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_semantic_test_selection`; cross-check `zig ast-check on selected test files`
+- `zig_test_select`: tier `parser_backed`, confidence `high`, class `advisory`, kind `parser_backed_semantic_test_selection`; cross-check `zig ast-check on selected test files`
 - `zig_unsafe_operations_audit`: tier `advisory_orientation`, confidence `medium`, class `advisory`, kind `unsafe_boundary_operation_catalog`; cross-check `zig_safety_site_catalog`
-- `zig_workspace_symbol_cache`: tier `advisory_orientation`, confidence `medium`, class `orientation_only`, kind `cached_heuristic_symbol_import_scan`; cross-check `ZLS workspace symbols`
 - `zig_zlint`: tier `zlint_backed`, confidence `high`, class `release_gating_candidate`, kind `optional_zlint_diagnostics`; cross-check `configured ZLint --help`
 - `zig_zlint_fix`: tier `zlint_backed`, confidence `medium`, class `advisory`, kind `optional_zlint_apply_gated_fix`; cross-check `configured ZLint --help`
 - `zig_zlint_rules`: tier `zlint_backed`, confidence `medium`, class `advisory`, kind `optional_zlint_rule_catalog`; cross-check `configured ZLint --help`
-- `zig_zlint_sarif`: tier `zlint_backed`, confidence `high`, class `release_gating_candidate`, kind `optional_zlint_sarif_export`; cross-check `configured ZLint --help`
+- `zig_zwanzig`: tier `zwanzig_backed`, confidence `high`, class `release_gating_candidate`, kind `optional_zwanzig_lint_json`; cross-check `configured zwanzig --help`
+- `zig_zwanzig_rules`: tier `zwanzig_backed`, confidence `medium`, class `advisory`, kind `optional_zwanzig_rule_catalog`; cross-check `configured zwanzig --help`
 
-tools/list publishes each registered inputSchema with properties, required fields, defaults, enums, and zigars path hints; pilot tools also publish shared outputSchema envelopes. zigars_schema and zigars://tools/schema remain available as compact catalog views with grouping, risk, planning, and discovery keywords.
+tools/list publishes each registered inputSchema as a closed JSON Schema object (additionalProperties false) with properties, required fields, defaults, enums, bounds, typed array items, and zigars path hints; pilot tools also publish shared outputSchema envelopes. The --profile startup flag (core by default, standard, or full) fixes which tools are registered; this catalog lists every tool in every profile. zigars_tool_search returns any tool's inputSchema and annotations with the smallest profile that registers it, and zigars_tool_call runs the read-only ones. zigars_capabilities (views index, arguments, planning, contracts, full) and zigars://tools/schema remain available as catalog views with grouping, risk, planning, and discovery keywords.

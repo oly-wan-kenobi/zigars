@@ -14,6 +14,7 @@ const Allocator = @import("std").mem.Allocator;
 const fs = @import("std").fs;
 const heap = @import("std").heap;
 const Io = @import("std").Io;
+const EnvironMap = @import("std").process.Environ.Map;
 const mem = @import("std").mem;
 const testing = @import("std").testing;
 
@@ -49,9 +50,17 @@ pub const Config = struct {
     io: Io,
     workspace_root: []const u8,
     zls_path: []const u8,
+    /// The configured Zig executable. When absolute it is sent to ZLS as
+    /// `initializationOptions.zig_exe_path`, so ZLS uses the project
+    /// toolchain instead of the first `zig` on PATH (which matters when a
+    /// zigars binary drives a project on another Zig release line).
+    zig_path: ?[]const u8 = null,
     zls_timeout_ms: i64,
     logger: logging.Logger = .disabled(),
     observability: ?*observability.State = null,
+    /// Borrowed child environment for the ZLS process; null inherits the
+    /// server environment. Bootstrap passes the allowlisted map.
+    environ_map: ?*const EnvironMap = null,
     /// Consecutive restart failures tolerated before the session gives up and
     /// returns `error.ZlsRestartLimitReached` rather than respawning again. A
     /// value of 0 disables the cap (unbounded retries, the pre-guard behavior).
@@ -95,6 +104,15 @@ pub fn clear(state: *State) void {
     state.documents = null;
 }
 
+/// Returns the Zig executable to hand ZLS as `zig_exe_path`: the configured
+/// path when it is absolute, else null. ZLS rejects relative `zig_exe_path`
+/// values, and a bare `zig` resolves through the same PATH either way.
+pub fn zlsZigExePath(zig_path: ?[]const u8) ?[]const u8 {
+    const path = zig_path orelse return null;
+    if (path.len == 0 or !fs.path.isAbsolute(path)) return null;
+    return path;
+}
+
 /// Starts a fresh ZLS session: spawns the process, connects the LSP client, and
 /// creates or replays document state. On error, slots are restored to null.
 /// If a DocumentState already exists in its slot, reopenAll is called after connect
@@ -104,6 +122,7 @@ pub fn start(state: *State, slots: Slots, config: Config) !void {
     const required_slots = try slots.require();
     clear(state);
     required_slots.process.* = ZlsProcess.init(config.allocator, config.io, config.workspace_root, config.zls_path);
+    required_slots.process.*.?.environ_map = config.environ_map;
     errdefer {
         if (required_slots.process.*) |*proc| proc.deinit();
         required_slots.process.* = null;
@@ -125,7 +144,9 @@ pub fn start(state: *State, slots: Slots, config: Config) !void {
 
     const workspace_uri = try uri_util.pathToUri(config.allocator, config.workspace_root);
     defer config.allocator.free(workspace_uri);
-    const response = try required_slots.client.*.?.initialize(config.allocator, workspace_uri);
+    const response = try required_slots.client.*.?.initializeWithOptions(config.allocator, workspace_uri, .{
+        .zig_exe_path = zlsZigExePath(config.zig_path),
+    });
     defer config.allocator.free(response);
     // Dupe into a local first so a dupe OOM cannot leave initialize_response
     // pointing at already-freed memory (state.deinit would then double-free it).
@@ -182,11 +203,13 @@ pub fn restart(state: *State, slots: Slots, config: Config) !void {
     state.status = "restarting";
     state.restart_attempts += 1;
     recordStatus(state, config);
+    config.logger.warn("session", "ZLS is not running; restarting it (restart {d})", .{state.restart_attempts});
     start(state, slots, config) catch |err| {
         state.consecutive_failures += 1;
         state.status = @errorName(err);
         state.last_failure = @errorName(err);
         recordStatus(state, config);
+        config.logger.err("session", "ZLS restart failed: {s}", .{@errorName(err)});
         return err;
     };
 }

@@ -28,6 +28,50 @@ const PendingRequest = struct {
     response_oom: bool = false,
 };
 
+/// ZLS configuration sent with `initialize` as `initializationOptions`.
+pub const InitializeOptions = struct {
+    /// Absolute Zig executable ZLS should use (ZLS `zig_exe_path`); null lets
+    /// ZLS find `zig` on PATH. ZLS rejects relative paths, so callers pass
+    /// only absolute ones.
+    zig_exe_path: ?[]const u8 = null,
+};
+
+/// Builds the allocator-owned `initialize` request body. String values are
+/// JSON-escaped; `initializationOptions` is present only when an option is set.
+pub fn buildInitializeMessage(allocator: std.mem.Allocator, id: i64, workspace_uri: []const u8, options: InitializeOptions) ![]u8 {
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    try aw.writer.print(
+        \\{{"jsonrpc":"2.0","id":{d},"method":"initialize","params":{{"processId":null,"rootUri":"
+    , .{id});
+    try writeJsonStringBody(&aw.writer, workspace_uri);
+    try aw.writer.writeAll(
+        \\","capabilities":{"textDocument":{"hover":{"contentFormat":["markdown","plaintext"]},"completion":{"completionItem":{"snippetSupport":false}},"signatureHelp":{"signatureInformation":{"documentationFormat":["markdown","plaintext"]}},"publishDiagnostics":{"relatedInformation":true}}}
+    );
+    if (options.zig_exe_path) |zig_exe_path| {
+        try aw.writer.writeAll(
+            \\,"initializationOptions":{"zig_exe_path":"
+        );
+        try writeJsonStringBody(&aw.writer, zig_exe_path);
+        try aw.writer.writeAll("\"}");
+    }
+    try aw.writer.writeAll("}}");
+    return aw.toOwnedSlice();
+}
+
+/// Writes `value` as the body of a JSON string (no surrounding quotes),
+/// escaping quotes, backslashes, and control bytes.
+fn writeJsonStringBody(writer: *std.Io.Writer, value: []const u8) !void {
+    for (value) |c| {
+        switch (c) {
+            '"' => try writer.writeAll("\\\""),
+            '\\' => try writer.writeAll("\\\\"),
+            0...0x1f => try writer.print("\\u{x:0>4}", .{c}),
+            else => try writer.writeByte(c),
+        }
+    }
+}
+
 /// LSP Client: manages request/response correlation with the ZLS child process.
 ///
 /// Architecture:
@@ -161,25 +205,13 @@ pub const LspClient = struct {
     /// `workspace_uri` is JSON-escaped inline; the response body is allocator-owned.
     /// Must be called once after connect and before any other requests.
     pub fn initialize(self: *LspClient, allocator: std.mem.Allocator, workspace_uri: []const u8) ![]const u8 {
-        const id = self.next_id.fetchAdd(1, .monotonic);
+        return self.initializeWithOptions(allocator, workspace_uri, .{});
+    }
 
-        // Build the full request with raw JSON params for precise control
-        var aw: std.Io.Writer.Allocating = .init(allocator);
-        defer aw.deinit();
-        try aw.writer.print(
-            \\{{"jsonrpc":"2.0","id":{d},"method":"initialize","params":{{"processId":null,"rootUri":"
-        , .{id});
-        for (workspace_uri) |c| {
-            switch (c) {
-                '"' => try aw.writer.writeAll("\\\""),
-                '\\' => try aw.writer.writeAll("\\\\"),
-                else => try aw.writer.writeByte(c),
-            }
-        }
-        try aw.writer.writeAll(
-            \\","capabilities":{"textDocument":{"hover":{"contentFormat":["markdown","plaintext"]},"completion":{"completionItem":{"snippetSupport":false}},"signatureHelp":{"signatureInformation":{"documentationFormat":["markdown","plaintext"]}},"publishDiagnostics":{"relatedInformation":true}}}}}
-        );
-        const msg = try aw.toOwnedSlice();
+    /// `initialize` with ZLS configuration sent as `initializationOptions`.
+    pub fn initializeWithOptions(self: *LspClient, allocator: std.mem.Allocator, workspace_uri: []const u8, options: InitializeOptions) ![]const u8 {
+        const id = self.next_id.fetchAdd(1, .monotonic);
+        const msg = try buildInitializeMessage(allocator, id, workspace_uri, options);
         defer allocator.free(msg);
 
         const response = try self.sendRawRequest(allocator, id, msg);

@@ -8,14 +8,16 @@
 /// Requires a live server with the fixture workspace already configured.
 pub fn run(client: anytype) !void {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const semantic_impact = try client.callTool("zig_impact_semantic", "{\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":10}");
+    const semantic_impact = try client.callTool("zigars_impact", "{\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":10}");
     defer client.allocator.free(semantic_impact);
-    try client.expectPathString(semantic_impact, "kind", "zig_impact_semantic");
+    try client.expectPathString(semantic_impact, "kind", "zigars_impact");
+    try client.expectPathString(semantic_impact, "mode", "semantic");
     try client.expectPathString(semantic_impact, "capability_tier", "parser_backed");
 
-    const semantic_select = try client.callTool("zig_test_select_semantic", "{\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":10}");
+    const semantic_select = try client.callTool("zig_test_select", "{\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":10}");
     defer client.allocator.free(semantic_select);
-    try client.expectPathString(semantic_select, "kind", "zig_test_select_semantic");
+    try client.expectPathString(semantic_select, "kind", "zig_test_select");
+    try client.expectPathString(semantic_select, "mode", "semantic");
     try client.expectPathString(semantic_select, "selection_basis", "parser-backed semantic impact plus conservative fallback");
 
     const validation_plan = try client.callTool("zigars_validation_plan", "{\"mode\":\"quick\",\"changed_files\":\"notes.txt\"}");
@@ -48,22 +50,25 @@ pub fn run(client: anytype) !void {
     try client.expectPathString(validation_history, "kind", "zigars_validation_history");
     try client.expectPathJson(validation_history, "run_count", .{ .integer = 0 });
 
-    const flake_history = try client.callTool("zig_test_flake_history", "{}");
+    const flake_history = try client.callTool("zigars_validation_history", "{\"view\":\"flakes\"}");
     defer client.allocator.free(flake_history);
-    try client.expectPathString(flake_history, "kind", "zig_test_flake_history");
+    try client.expectPathString(flake_history, "kind", "zigars_validation_history");
+    try client.expectPathString(flake_history, "view", "flakes");
 
-    const failure_history = try client.callTool("zig_failure_history", "{}");
+    const failure_history = try client.callTool("zigars_validation_history", "{\"view\":\"failures\"}");
     defer client.allocator.free(failure_history);
-    try client.expectPathString(failure_history, "kind", "zig_failure_history");
+    try client.expectPathString(failure_history, "kind", "zigars_validation_history");
+    try client.expectPathString(failure_history, "view", "failures");
 
     const session_snapshot = try client.callTool("zigars_session_snapshot", "{\"goal\":\"handoff validation\",\"changed_files\":\"src/main.zig\"}");
     defer client.allocator.free(session_snapshot);
     try client.expectPathString(session_snapshot, "kind", "zigars_session_snapshot");
     try client.expectPathString(session_snapshot, "goal", "handoff validation");
 
-    const handoff_pack = try client.callTool("zigars_handoff_pack", "{\"goal\":\"handoff validation\",\"changed_files\":\"src/main.zig\"}");
+    const handoff_pack = try client.callTool("zigars_session_snapshot", "{\"goal\":\"handoff validation\",\"changed_files\":\"src/main.zig\",\"handoff\":true}");
     defer client.allocator.free(handoff_pack);
-    try client.expectPathString(handoff_pack, "kind", "zigars_handoff_pack");
+    try client.expectPathString(handoff_pack, "kind", "zigars_session_snapshot");
+    try client.expectPathJson(handoff_pack, "handoff", .{ .bool = true });
     try client.expectPathJson(handoff_pack, "portable", .{ .bool = true });
 
     const decision = try client.callTool("zigars_decision_record", "{\"title\":\"Use apply gates\",\"decision\":\"Writes require apply=true\",\"apply\":false}");
@@ -71,9 +76,10 @@ pub fn run(client: anytype) !void {
     try client.expectPathString(decision, "kind", "zigars_decision_record");
     try client.expectPathJson(decision, "applied", .{ .bool = false });
 
-    const notes = try client.callTool("zigars_project_notes", "{\"content\":\"{\\\"category\\\":\\\"architecture\\\",\\\"title\\\":\\\"Apply gates\\\",\\\"decision\\\":\\\"Writes need apply=true\\\"}\\n\",\"query\":\"apply\"}");
+    const notes = try client.callTool("zigars_project_memory", "{\"include_builtins\":false,\"content\":\"{\\\"category\\\":\\\"architecture\\\",\\\"title\\\":\\\"Apply gates\\\",\\\"decision\\\":\\\"Writes need apply=true\\\"}\\n\",\"query\":\"apply\"}");
     defer client.allocator.free(notes);
-    try client.expectPathString(notes, "kind", "zigars_project_notes");
+    try client.expectPathString(notes, "kind", "zigars_project_memory");
+    try client.expectPathJson(notes, "include_builtins", .{ .bool = false });
     try client.expectPathJson(notes, "note_count", .{ .integer = 1 });
 
     const memory = try client.callTool("zigars_project_memory", "{\"content\":\"{\\\"category\\\":\\\"architecture\\\",\\\"title\\\":\\\"Apply gates\\\",\\\"decision\\\":\\\"Writes need apply=true\\\"}\\n\",\"query\":\"apply\"}");
@@ -81,13 +87,15 @@ pub fn run(client: anytype) !void {
     try client.expectPathString(memory, "kind", "zigars_project_memory");
     try client.expectPathJson(memory, "note_count", .{ .integer = 1 });
 
-    const capability_match = try client.callTool("zigars_capability_match", "{\"goal\":\"plan validation for changed tests\",\"limit\":3}");
+    const capability_match = try client.callTool("zigars_next_action", "{\"mode\":\"match\",\"goal\":\"plan validation for changed tests\",\"limit\":3}");
     defer client.allocator.free(capability_match);
-    try client.expectPathString(capability_match, "kind", "zigars_capability_match");
+    try client.expectPathString(capability_match, "kind", "zigars_next_action");
+    try client.expectPathString(capability_match, "mode", "match");
 
-    const sequence_plan = try client.callTool("zigars_tool_sequence_plan", "{\"goal\":\"fix failing tests\",\"changed_files\":\"src/main.zig\"}");
+    const sequence_plan = try client.callTool("zigars_next_action", "{\"mode\":\"sequence\",\"goal\":\"fix failing tests\",\"changed_files\":\"src/main.zig\"}");
     defer client.allocator.free(sequence_plan);
-    try client.expectPathString(sequence_plan, "kind", "zigars_tool_sequence_plan");
+    try client.expectPathString(sequence_plan, "kind", "zigars_next_action");
+    try client.expectPathString(sequence_plan, "mode", "sequence");
 }
 
 test "stdio validation workflow fixture exposes run entrypoint" {

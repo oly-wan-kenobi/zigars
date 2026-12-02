@@ -3,6 +3,7 @@
 
 test {
     _ = @import("aggregate_tests.zig");
+    _ = @import("annotations_tests.zig");
     _ = @import("all_definitions_tests.zig");
     _ = @import("definitions/adoption_tests.zig");
     _ = @import("definitions/agent_tests.zig");
@@ -13,6 +14,7 @@ test {
     _ = @import("definitions/docs_tests.zig");
     _ = @import("definitions/environment_profiles_tests.zig");
     _ = @import("definitions/formatting_tests.zig");
+    _ = @import("definitions/meta_tests.zig");
     _ = @import("definitions/foundation_tests.zig");
     _ = @import("definitions/performance_tests.zig");
     _ = @import("definitions/phase6_tests.zig");

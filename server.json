@@ -1,0 +1,45 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.oly-wan-kenobi/zigars",
+  "title": "zigars MCP",
+  "description": "Deterministic local MCP server for Zig: build, test, format, ZLS, docs, and static analysis.",
+  "repository": {
+    "url": "https://github.com/oly-wan-kenobi/zigars",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/oly-wan-kenobi/zigars#readme",
+  "version": "0.2.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@zigars/mcp",
+      "version": "0.2.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "named",
+          "name": "--workspace",
+          "description": "Absolute path of the Zig project zigars may read, build, and edit. A filesystem root or your home directory is refused.",
+          "format": "filepath",
+          "isRequired": true,
+          "placeholder": "/absolute/path/to/zig/project"
+        },
+        {
+          "type": "named",
+          "name": "--profile",
+          "description": "Registered tools: core (everyday build, test, format, ZLS, docs), standard (adds static analysis and lint), or full (every tool).",
+          "default": "core",
+          "choices": [
+            "core",
+            "standard",
+            "full"
+          ]
+        }
+      ]
+    }
+  ]
+}

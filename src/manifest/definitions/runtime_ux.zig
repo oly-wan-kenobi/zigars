@@ -1,6 +1,6 @@
 //! Tool definitions for the `runtime_ux` group: job lifecycle (start/status/
-//! result/cancel), streaming runs, resource query/subscribe, workspace root
-//! management, and agent/client guidance tools. All writes to process-local
+//! result/cancel), run events, resource query/subscribe, workspace root
+//! management, and workflow prompt packs. All writes to process-local
 //! state require no apply gate; workspace root mutations require apply=true.
 const types = @import("../types.zig");
 
@@ -21,13 +21,21 @@ const resource_uri_hint = fieldHint("uri", .{ .description = "Registered or temp
 /// Completion hint for the shipped prompt identifiers registered as MCP prompts.
 const workflow_hint = fieldHint("workflow", .{ .description = "Shipped zigars workflow prompt identifier.", .enum_values = &.{ "zigars_compile_error_workflow", "zigars_test_workflow", "zigars_refactor_workflow", "zigars_api_change_workflow", "zigars_release_workflow", "zigars_perf_workflow" } });
 
-/// Start a bounded zigars-managed Zig job and retain status, result, and event tails in process-local state.
+/// Run one allow-listed Zig command as a bounded zigars-managed job, retain its
+/// status, result, and event tails in process-local state, and optionally
+/// return the first page of run events (include_events).
 pub const zigars_job_start = tool(.{
-    .description = "Start a bounded zigars-managed Zig job and retain status, result, and event tails in process-local state.",
-    .input_schema = schemaWithHints(&.{ .{ "command", "string", true }, .{ "file", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false }, .{ "mode", "string", false } }, &.{ command_hint, mode_hint }),
+    .description = "Run one allow-listed Zig command as a bounded zigars-managed job and retain its status, result, output tails, and events in process-local state under a returned job id. include_events=true also returns the first page of run events.",
+    .input_schema = schemaWithHints(&.{ .{ "command", "string", true }, .{ "file", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false }, .{ "mode", "string", false }, .{ "include_events", "boolean", false } }, &.{
+        command_hint,
+        mode_hint,
+        fieldHint("include_events", .{ .description = "Also return the first page (up to 50) of the job's run events in the result.", .default_bool = false }),
+    }),
     .read_only = false,
     .group = .runtime_ux,
-    .risk = .{ .executes_project_code = true, .executes_backend = true },
+    .risk = .{ .executes_project_code = true, .executes_backend = true, .open_world = true },
+    // Every call starts a new job.
+    .idempotent = false,
     .plan = .{ .dynamic_command = "Runs one allow-listed Zig command without a shell and stores bounded process-local job evidence." },
 });
 
@@ -52,9 +60,13 @@ pub const zigars_job_result = tool(.{
 /// Request cancellation for a zigars-managed job and record the cancellation state.
 pub const zigars_job_cancel = tool(.{
     .description = "Request cancellation for a zigars-managed job and record the cancellation state.",
-    .input_schema = schema(&.{ .{ "job_id", "string", true }, .{ "reason", "string", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "job_id", "string", true }, .{ "reason", "string", false } }, &.{
+        types.fieldHint("reason", .{ .description = "Reason recorded with the cancellation.", .default_string = "client requested cancellation" }),
+    }),
     .read_only = false,
     .group = .runtime_ux,
+    .risk = .{ .mutates_session_state = true },
+    .idempotent = true,
     .plan = .{ .not_plannable = "Mutates process-local cancellation state; currently records cancellation for completed synchronous jobs." },
 });
 
@@ -65,16 +77,6 @@ pub const zigars_cancel_status = tool(.{
     .read_only = true,
     .group = .runtime_ux,
     .plan = .{ .pure_analysis = "Reads process-local cancellation state." },
-});
-
-/// Run an allow-listed Zig command and return bounded event records, output tails, and a retained job id.
-pub const zigars_run_stream = tool(.{
-    .description = "Run an allow-listed Zig command and return bounded event records, output tails, and a retained job id.",
-    .input_schema = schemaWithHints(&.{ .{ "command", "string", true }, .{ "file", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false }, .{ "mode", "string", false } }, &.{ command_hint, mode_hint }),
-    .read_only = false,
-    .group = .runtime_ux,
-    .risk = .{ .executes_project_code = true, .executes_backend = true },
-    .plan = .{ .dynamic_command = "Runs one allow-listed Zig command without a shell and returns bounded event evidence." },
 });
 
 /// Read paginated process-local run events across retained jobs or for one job.
@@ -101,25 +103,36 @@ pub const zigars_resource_subscribe = tool(.{
     .input_schema = schemaWithHints(&.{.{ "uri", "string", true }}, &.{resource_uri_hint}),
     .read_only = false,
     .group = .runtime_ux,
+    .risk = .{ .mutates_session_state = true },
+    // Every call creates a new subscription record.
+    .idempotent = false,
     .plan = .{ .not_plannable = "Mutates process-local subscription state only." },
 });
 
 /// Deactivate a process-local zigars resource subscription by subscription id or URI.
 pub const zigars_resource_unsubscribe = tool(.{
     .description = "Deactivate a process-local zigars resource subscription by subscription id or URI.",
-    .input_schema = schemaWithHints(&.{ .{ "subscription_id", "string", false }, .{ "uri", "string", false } }, &.{resource_uri_hint}),
+    .input_schema = types.tooling.withRequireAny(schemaWithHints(&.{ .{ "subscription_id", "string", false }, .{ "uri", "string", false } }, &.{
+        resource_uri_hint,
+        types.fieldHint("subscription_id", .{ .description = "Subscription id returned by zigars_resource_subscribe." }),
+    }), &.{&.{ "subscription_id", "uri" }}),
     .read_only = false,
     .group = .runtime_ux,
+    .risk = .{ .mutates_session_state = true },
+    .idempotent = true,
     .plan = .{ .not_plannable = "Mutates process-local subscription state only." },
 });
 
-/// Preview or apply client workspace roots to process-local zigars runtime state.
+/// Preview or apply workspace roots, passed in the roots argument, to process-local zigars runtime state.
 pub const zigars_roots_sync = tool(.{
-    .description = "Preview or apply client workspace roots to process-local zigars runtime state.",
-    .input_schema = schema(&.{ .{ "roots", "string", false }, .{ "apply", "boolean", false } }),
+    .description = "Preview or apply workspace roots, passed in the roots argument, to process-local zigars runtime state.",
+    .input_schema = types.schemaWithHints(&.{ .{ "roots", "string", false }, .{ "apply", "boolean", false } }, &.{
+        types.fieldHint("roots", .{ .description = "Workspace roots as newline-separated paths or file:// URIs; defaults to the server workspace." }),
+    }),
     .read_only = false,
     .group = .runtime_ux,
-    .risk = .{ .writes_require_apply = true, .preview_by_default = true },
+    .risk = .{ .writes_require_apply = true, .preview_by_default = true, .mutates_session_state = true },
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = "Updates process-local workspace root selection only when apply=true." },
 });
 
@@ -135,29 +148,14 @@ pub const zigars_workspace_map = tool(.{
 /// Preview or apply selected workspace root for process-local runtime guidance.
 pub const zigars_workspace_select = tool(.{
     .description = "Preview or apply selected workspace root for process-local runtime guidance.",
-    .input_schema = schema(&.{ .{ "workspace_id", "string", true }, .{ "apply", "boolean", false } }),
+    .input_schema = types.schemaWithHints(&.{ .{ "workspace_id", "string", true }, .{ "apply", "boolean", false } }, &.{
+        types.fieldHint("workspace_id", .{ .description = "Root id or path from zigars_workspace_map to select." }),
+    }),
     .read_only = false,
     .group = .runtime_ux,
-    .risk = .{ .writes_require_apply = true, .preview_by_default = true },
+    .risk = .{ .writes_require_apply = true, .preview_by_default = true, .mutates_session_state = true },
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = "Updates process-local selected workspace only when apply=true." },
-});
-
-/// Return current agent guidance for using shipped zigars runtime, setup, analysis, and release tools.
-pub const zigars_agent_guide_v2 = tool(.{
-    .description = "Return current agent guidance for using shipped zigars runtime, setup, analysis, and release tools.",
-    .input_schema = schema(&.{ .{ "client", "string", false }, .{ "task", "string", false } }),
-    .read_only = true,
-    .group = .runtime_ux,
-    .plan = .{ .pure_analysis = "Returns static shipped-capability guidance." },
-});
-
-/// Return client-specific guidance for MCP roots, completions, resources, jobs, and prompts.
-pub const zigars_client_guide = tool(.{
-    .description = "Return client-specific guidance for MCP roots, completions, resources, jobs, and prompts.",
-    .input_schema = schema(&.{ .{ "client", "string", false }, .{ "task", "string", false } }),
-    .read_only = true,
-    .group = .runtime_ux,
-    .plan = .{ .pure_analysis = "Returns static shipped-capability client guidance." },
 });
 
 /// Return shipped zigars workflow prompt text and tool sequences.

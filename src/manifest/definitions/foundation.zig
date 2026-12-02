@@ -1,6 +1,6 @@
 //! Tool definitions for the foundation groups: artifact registry lifecycle
-//! (index, read, prune, session view), runtime observability (metrics, backend
-//! health history, ZLS timeline, tool latency), trust/safety auditing (trust
+//! (index, read, prune, session view), runtime observability (backend health
+//! history, ZLS timeline, tool latency), trust/safety auditing (trust
 //! report, command provenance, risk audit, clean-tree gate), result-shape
 //! contracts, and release-drift checks. Only artifact_prune mutates state and
 //! requires apply=true; all others are pure-analysis or bounded reads.
@@ -54,17 +54,11 @@ pub const zigars_artifact_prune = tool(.{
     .read_only = false,
     .group = .artifact_registry,
     .risk = .{ .writes_artifacts = true, .writes_require_apply = true, .preview_by_default = true },
+    // A repeated prune finds nothing left to remove.
+    .idempotent = true,
     .plan = .{ .apply_gated_mutation = "Prunes .zigars-cache artifact registry metadata only when apply=true; preview includes preimage identity." },
 });
 
-/// Return v2 runtime metrics, backend health history, ZLS timeline, and tool latency counters.
-pub const zigars_metrics_v2 = tool(.{
-    .description = "Return v2 runtime metrics, backend health history, ZLS timeline, and tool latency counters.",
-    .input_schema = schema(&.{}),
-    .read_only = true,
-    .group = .observability,
-    .plan = .{ .pure_analysis = "Reads in-memory runtime counters and bounded observability rings." },
-});
 /// Return bounded backend probe history and current probe cache state.
 pub const zigars_backend_health_history = tool(.{
     .description = "Return bounded backend probe history and current probe cache state.",
@@ -102,7 +96,9 @@ pub const zigars_trust_report = tool(.{
 /// Report manifest-backed command, backend, ZLS, artifact, and mutation provenance for one tool or all tools.
 pub const zigars_command_provenance = tool(.{
     .description = "Report manifest-backed command, backend, ZLS, artifact, and mutation provenance for one tool or all tools.",
-    .input_schema = schema(&.{.{ "tool", "string", false }}),
+    .input_schema = types.schemaWithHints(&.{.{ "tool", "string", false }}, &.{
+        types.fieldHint("tool", .{ .description = "Registered tool id to report; omit to report every tool." }),
+    }),
     .read_only = true,
     .group = .trust_safety,
     .plan = .{ .pure_analysis = "Reads compiled tool manifest planning and risk metadata." },
@@ -136,7 +132,10 @@ pub const zigars_result_shape = tool(.{
 /// Plan a result-shape output budget for a tool, including stable field and omission priorities.
 pub const zigars_output_budget_plan = tool(.{
     .description = "Plan a result-shape output budget for a tool, including stable field and omission priorities.",
-    .input_schema = schemaWithHints(&.{ .{ "mode", "string", false }, .{ "token_budget", "integer", false }, .{ "tool", "string", false } }, &.{mode_hint}),
+    .input_schema = schemaWithHints(&.{ .{ "mode", "string", false }, .{ "token_budget", "integer", false }, .{ "tool", "string", false } }, &.{
+        mode_hint,
+        types.fieldHint("tool", .{ .description = "Registered tool id whose result shape to budget; omit for the generic plan." }),
+    }),
     .read_only = true,
     .group = .result_contracts,
     .plan = .{ .pure_analysis = "Returns static output-budget policy; token counts are planning estimates." },

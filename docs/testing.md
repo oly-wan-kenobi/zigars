@@ -77,8 +77,21 @@ pure-Zig release helpers.
 ## MCP Smoke Tests
 
 `zig build smoke` starts zigars over HTTP and checks `initialize`,
-`tools/list`, `zigars_schema`, `zigars_doctor`, and representative tool calls
-against `tests/fixtures/http-smoke.expect.json`. The helper also enforces a
+`tools/list`, `zigars_capabilities`, `zigars_doctor`, and representative tool calls
+against `tests/fixtures/http-smoke.expect.json`. The smoke reads the server's
+per-launch bearer token from `.zigars-cache/http-<port>.token` and sends it on
+every request, opens an MCP session with `initialize`, and sends its
+`Mcp-Session-Id` on every later request. It checks that the token file is
+owner-only, that stderr names it without printing the token, and that a clean
+shutdown removes it; a second short run checks that `--http-no-auth` serves
+without a token and warns. The fixture's `transport_cases` matrix pins the
+Streamable HTTP contract over raw sockets: 401 with `WWW-Authenticate` for a
+missing, wrong, repeated, or non-Bearer credential (checked after Host and
+Origin, before the method); 202 for notifications and client responses; 400,
+404, 403, 415, 405 (with `Allow`), 411, and 413 rejections; chunked bodies; DELETE ending one of
+two independent sessions; and 2026-07-28 requests served without a session,
+with `HeaderMismatch` (-32020), unsupported-version, envelope, and
+method-not-found rejections and a Base64 `Mcp-Name`. The helper also enforces a
 minimum scenario floor from `tools/coverage/coverage_config.zig` so this integration
 gate cannot silently shrink. HTTP smoke also exercises the coverage, benchmark,
 Samply, Tracy, and performance evidence tool surface in parser or preview modes
@@ -97,6 +110,47 @@ output metadata, and diff-folded flamegraph generation with intermediate
 metadata. The fake backends are intentionally strict about supported argv shapes
 so stale flags or option syntax fail before release. The fixture enforces the
 configured minimum `tools/call` count before it reports success.
+
+Both drivers send the server's stderr to a capture file under `.zig-cache/`
+(never an unread pipe) and fail when it contains DebugAllocator leak reports
+(`memory address 0x… leaked:`). A Debug zigars build logs those reports at exit
+without changing its exit code, so a clean exit alone would hide per-request
+leaks. On any failure the captured stderr tail is echoed into the smoke output.
+
+## MCP SDK Contract And Conformance
+
+The smoke drivers above speak raw JSON-RPC. The `MCP SDK contract and
+conformance` CI job also checks a Debug build against the official MCP
+TypeScript SDKs and the official conformance suite, all pinned in
+[`packages/@zigars/contract-tests`](../packages/@zigars/contract-tests/README.md):
+
+```sh
+zig build
+cd packages/@zigars/contract-tests
+npm ci --ignore-scripts
+npm test
+node src/contract.mjs ../../../zig-out/bin/zigars
+node src/conformance.mjs ../../../zig-out/bin/zigars
+```
+
+`src/contract.mjs` uses SDK v1 to check `initialize` and `tools/list` for the
+default and full profiles (counts, byte sizes, and a ratchet in
+`baseline.json` on tools whose title equals their name and on
+`"Tool argument."` descriptions), every `outputSchema` tool's
+`structuredContent`, `ping` and `tools/list` during a slow `zig_build`,
+cancellation without orphaned processes, leak-free resource reads, and resource
+templates expanded with the SDK `UriTemplate`. It also connects the SDK v2
+client in default and dual-era mode, and in modern-only mode once zigars
+implements `server/discover`.
+
+`src/conformance.mjs` first checks the bearer-token gate against a server
+started with `--http-token-file` (`zigars-bearer-auth`: 401 with
+`WWW-Authenticate` without the token or with a wrong one, 200 with it). It then
+starts one `zigars --transport http --http-no-auth` server, because the
+conformance CLI cannot send an `Authorization` header, and runs the generic
+`@modelcontextprotocol/conformance` server scenarios against it. It skips `logging-set-level`, `resources-subscribe`, and `resources-unsubscribe`,
+because zigars advertises `logging` and `resources.subscribe` only over stdio,
+and fails if the advertised capabilities stop matching that skip list.
 
 ## Real Backend Conformance
 

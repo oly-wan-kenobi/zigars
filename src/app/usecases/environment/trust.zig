@@ -11,6 +11,9 @@ const std = @import("std");
 
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
+const command_timeouts = @import("../../../domain/command_timeouts.zig");
+const http_token = @import("../../../domain/http_auth.zig");
+const process_env = @import("../../../domain/process_env.zig");
 const trust_domain = @import("../../../domain/trust.zig");
 const support = @import("../usecase_support.zig");
 
@@ -37,6 +40,7 @@ pub const ManifestInput = struct {
     timeouts: app_context.Timeouts,
     probe_cache: app_context.TrustProbeCache = .{},
     audit_log: app_context.AuditLogView = .{},
+    process_env: app_context.ProcessEnvView = .{},
 };
 
 /// Executes the zigars trust report workflow and returns an allocator-owned structured result.
@@ -79,6 +83,7 @@ pub fn trustManifestValueFromTrustContext(allocator: std.mem.Allocator, a: *App)
         .timeouts = a.context.timeouts,
         .probe_cache = a.context.probe_cache,
         .audit_log = a.context.audit_log,
+        .process_env = a.context.process_env,
     });
 }
 
@@ -91,6 +96,7 @@ pub fn trustManifestValueFromRuntimeContext(allocator: std.mem.Allocator, contex
         .timeouts = context.timeouts,
         .probe_cache = context.probe_cache,
         .audit_log = context.audit_log,
+        .process_env = context.process_env,
     });
 }
 
@@ -98,7 +104,7 @@ pub fn trustManifestValueFromRuntimeContext(allocator: std.mem.Allocator, contex
 pub fn zigarsCommandProvenance(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     const tool = argString(args, "tool");
     const value = commandProvenanceValue(allocator, a, tool) catch |err| switch (err) {
-        error.UnknownTool => return invalidArgumentResult(allocator, "zigars_command_provenance", "tool", "registered zigars tool name", tool orelse "", "Call zigars_tool_index or zigars_schema to choose a registered tool name."),
+        error.UnknownTool => return invalidArgumentResult(allocator, "zigars_command_provenance", "tool", "registered zigars tool name", tool orelse "", "Call zigars_capabilities to choose a registered tool name."),
         else => return err,
     };
     return structured(allocator, value);
@@ -257,6 +263,7 @@ fn trustManifestValue(allocator: std.mem.Allocator, input: ManifestInput) !std.j
     try obj.put(allocator, "path_policy", try pathPolicyValue(allocator));
     try obj.put(allocator, "source_write_policy", try sourceWritePolicyValue(allocator));
     try obj.put(allocator, "subprocess_classes", try subprocessClassesValue(allocator, input.tool_paths));
+    try obj.put(allocator, "child_environment", try childEnvironmentValue(allocator, input.process_env));
     try obj.put(allocator, "output_body_limits", try outputBodyLimitsValue(allocator));
     try obj.put(allocator, "http_transport", try httpPostureValue(allocator, input.workspace));
     try obj.put(allocator, "backend_status", try backendIdentitiesFromViewsValue(allocator, input.tool_paths, input.probe_cache));
@@ -333,6 +340,37 @@ fn subprocessClassValue(allocator: std.mem.Allocator, name: []const u8, purpose:
     return .{ .object = obj };
 }
 
+/// Serializes the environment policy applied to spawned commands.
+pub fn childEnvironmentValue(allocator: std.mem.Allocator, view: app_context.ProcessEnvView) !std.json.Value {
+    var obj = std.json.ObjectMap.empty;
+    var obj_owned = true;
+    defer if (obj_owned) obj.deinit(allocator);
+    const managed_mode: process_env.Mode = if (view.inherit_env) .inherit else .allowlist;
+    try obj.put(allocator, "managed_commands", .{ .string = managed_mode.text() });
+    try obj.put(allocator, "untrusted_commands", .{ .string = process_env.Mode.allowlist.text() });
+    try obj.put(allocator, "inherit_env", .{ .bool = view.inherit_env });
+    try obj.put(allocator, "inherit_env_flag", .{ .string = process_env.inherit_env_flag });
+    try obj.put(allocator, "allowed_names", try staticStringArray(allocator, &process_env.allowed_names));
+    try obj.put(allocator, "allowed_prefixes", try staticStringArray(allocator, &process_env.allowed_prefixes));
+    try obj.put(allocator, "name_matching", .{ .string = process_env.name_matching });
+    try obj.put(allocator, "applies_to", .{ .string = "managed: zig toolchain, ZLS, optional backends, project build/test/run commands; untrusted: zig_profile_run (agent-chosen argv)" });
+    try obj.put(allocator, "note", .{ .string = if (view.inherit_env)
+        "Started with --inherit-env: managed commands receive the full server environment. Agent-chosen commands still receive only the allowlisted variables."
+    else
+        "Spawned commands receive only the allowlisted variables and prefixes; every other server variable (tokens, credentials, agent sockets, proxy settings) is dropped. Start zigars with --inherit-env to pass the full environment to managed commands." });
+    obj_owned = false;
+    return .{ .object = obj };
+}
+
+/// Builds a JSON array that borrows static strings, like the literal string
+/// fields elsewhere in the manifest, so no per-item allocation is made.
+fn staticStringArray(allocator: std.mem.Allocator, items: []const []const u8) !std.json.Value {
+    var array = std.json.Array.init(allocator);
+    errdefer array.deinit();
+    for (items) |item| try array.append(.{ .string = item });
+    return .{ .array = array };
+}
+
 /// Serializes default process/resource/HTTP body limits.
 fn outputBodyLimitsValue(allocator: std.mem.Allocator) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
@@ -348,7 +386,7 @@ fn outputBodyLimitsValue(allocator: std.mem.Allocator) !std.json.Value {
     return .{ .object = obj };
 }
 
-/// Serializes local-only HTTP posture.
+/// Serializes local-only HTTP posture, including the bearer-token mode.
 fn httpPostureValue(allocator: std.mem.Allocator, workspace: app_context.WorkspaceView) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var obj = std.json.ObjectMap.empty;
@@ -358,7 +396,34 @@ fn httpPostureValue(allocator: std.mem.Allocator, workspace: app_context.Workspa
     try obj.put(allocator, "host", .{ .string = workspace.host });
     try obj.put(allocator, "port", .{ .integer = workspace.port });
     try obj.put(allocator, "local_only", .{ .bool = true });
-    try obj.put(allocator, "authentication", .{ .string = "none; bind HTTP only to loopback and prefer stdio for agent clients" });
+    try obj.put(allocator, "authentication", .{ .string = workspace.http_auth.mode });
+    try obj.put(allocator, "bearer_token", try bearerTokenPostureValue(allocator, workspace.http_auth));
+    obj_owned = false;
+    return .{ .object = obj };
+}
+
+/// Serializes the HTTP bearer-token policy and this run's token location
+/// (never the token itself).
+pub fn bearerTokenPostureValue(allocator: std.mem.Allocator, auth: app_context.HttpAuthView) !std.json.Value {
+    var obj = std.json.ObjectMap.empty;
+    var obj_owned = true;
+    defer if (obj_owned) obj.deinit(allocator);
+    const required = std.mem.eql(u8, auth.mode, "bearer");
+    try obj.put(allocator, "required", .{ .bool = required });
+    try obj.put(allocator, "header", .{ .string = "Authorization: Bearer <token>" });
+    try obj.put(allocator, "token_source", if (auth.token_source) |source| .{ .string = source } else .null);
+    try obj.put(allocator, "token_file", if (auth.token_file) |path| .{ .string = path } else .null);
+    try obj.put(allocator, "generated_token", .{ .string = "32 random bytes as 64 hex characters, new on every launch, written to <cache_root>/http-<port>.token with mode 0600 and removed on clean shutdown" });
+    try obj.put(allocator, "comparison", .{ .string = "SHA-256 digests compared in constant time" });
+    try obj.put(allocator, "rejection", .{ .string = "401 with WWW-Authenticate: Bearer realm=\"zigars\" (plus error=\"invalid_token\" for a wrong token)" });
+    try obj.put(allocator, "token_file_flag", .{ .string = http_token.token_file_flag });
+    try obj.put(allocator, "opt_out_flag", .{ .string = http_token.no_auth_flag });
+    try obj.put(allocator, "note", .{ .string = if (std.mem.eql(u8, auth.mode, "none"))
+        "Started with --http-no-auth: any local process or user that can reach the loopback port can call every tool, including apply=true writes. Use it only for local testing."
+    else if (required)
+        "Every HTTP request must carry the token. The token keeps other local processes and users out; it is not network authentication, so HTTP still binds loopback only."
+    else
+        "The server runs over stdio, which needs no token; the policy applies when it is started with --transport http." });
     obj_owned = false;
     return .{ .object = obj };
 }
@@ -417,7 +482,10 @@ fn timeoutPolicyValue(allocator: std.mem.Allocator, timeouts: app_context.Timeou
     var obj_owned = true;
     defer if (obj_owned) obj.deinit(allocator);
     try obj.put(allocator, "command_ms", .{ .integer = timeouts.command_ms });
+    try obj.put(allocator, "long_running_command_ms", .{ .integer = command_timeouts.toolDefault(timeouts.command_ms, command_timeouts.long_running_timeout_ms) });
+    try obj.put(allocator, "max_per_call_ms", .{ .integer = command_timeouts.max_timeout_ms });
     try obj.put(allocator, "zls_ms", .{ .integer = timeouts.zls_ms });
+    try obj.put(allocator, "policy", .{ .string = "command_ms is the server --timeout-ms default for quick tools; long-running tools (build, test, translate-c, validation runs, dependency fetches, and tools that run project code) default to long_running_command_ms; a per-call timeout_ms overrides either, up to max_per_call_ms. A timed-out or cancelled command is terminated with its whole process tree." });
     obj_owned = false;
     return .{ .object = obj };
 }
@@ -579,6 +647,7 @@ fn riskValue(allocator: std.mem.Allocator, entry: ports.ToolManifestEntry) !std.
     try obj.put(allocator, "executes_project_code", .{ .bool = entry.risk.executes_project_code });
     try obj.put(allocator, "executes_user_command", .{ .bool = entry.risk.executes_user_command });
     try obj.put(allocator, "executes_backend", .{ .bool = entry.risk.executes_backend });
+    try obj.put(allocator, "overwrites_files", .{ .bool = entry.risk.overwrites_files });
     obj_owned = false;
     return .{ .object = obj };
 }
@@ -810,6 +879,12 @@ test "trust report wrapper covers dependency hashes backend identities and clean
     try std.testing.expect(manifest_value.get("source_write_policy").?.object.get("source_mutations_require_apply").?.bool);
     try std.testing.expectEqualStrings("not_configured", manifest_value.get("audit_log").?.object.get("status").?.string);
     try std.testing.expectEqualStrings("not_implemented", manifest_value.get("release_integrity").?.object.get("attestation_verification").?.string);
+    const timeouts_value = manifest_value.get("timeouts").?.object;
+    try std.testing.expectEqual(command_timeouts.long_running_timeout_ms, timeouts_value.get("long_running_command_ms").?.integer);
+    try std.testing.expectEqual(command_timeouts.max_timeout_ms, timeouts_value.get("max_per_call_ms").?.integer);
+    const child_environment = manifest_value.get("child_environment").?.object;
+    try std.testing.expectEqualStrings("allowlist", child_environment.get("managed_commands").?.string);
+    try std.testing.expectEqualStrings("allowlist", child_environment.get("untrusted_commands").?.string);
 
     const clean_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"include_clean_tree\":true,\"timeout_ms\":4000}", .{});
     const clean = try zigarsTrustReport(&app, allocator, clean_args.value);
@@ -818,6 +893,35 @@ test "trust report wrapper covers dependency hashes backend identities and clean
 
     try workspace.verify();
     try commands.verify();
+}
+
+test "trust manifest reports the child environment allowlist and --inherit-env mode" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const scrubbed = (try childEnvironmentValue(allocator, .{})).object;
+    try std.testing.expectEqualStrings("allowlist", scrubbed.get("managed_commands").?.string);
+    try std.testing.expectEqualStrings("allowlist", scrubbed.get("untrusted_commands").?.string);
+    try std.testing.expect(!scrubbed.get("inherit_env").?.bool);
+    try std.testing.expectEqualStrings("--inherit-env", scrubbed.get("inherit_env_flag").?.string);
+    const names = scrubbed.get("allowed_names").?.array.items;
+    try std.testing.expectEqual(process_env.allowed_names.len, names.len);
+    var has_path = false;
+    for (names) |name| {
+        if (std.mem.eql(u8, name.string, "PATH")) has_path = true;
+        // No credential-looking variable is ever on the allowlist.
+        try std.testing.expect(std.mem.indexOf(u8, name.string, "TOKEN") == null);
+        try std.testing.expect(std.mem.indexOf(u8, name.string, "SECRET") == null);
+    }
+    try std.testing.expect(has_path);
+    try std.testing.expectEqual(process_env.allowed_prefixes.len, scrubbed.get("allowed_prefixes").?.array.items.len);
+
+    const inherited = (try childEnvironmentValue(allocator, .{ .inherit_env = true })).object;
+    try std.testing.expectEqualStrings("inherit", inherited.get("managed_commands").?.string);
+    // Agent-chosen commands are never widened by --inherit-env.
+    try std.testing.expectEqualStrings("allowlist", inherited.get("untrusted_commands").?.string);
+    try std.testing.expect(inherited.get("inherit_env").?.bool);
 }
 
 test "trust public wrappers handle provenance audit and clean tree errors" {
@@ -965,4 +1069,34 @@ test "command provenance propagates allocation failures" {
     var app = testApp(std.testing.allocator, manifest.port(), &test_ports);
     var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
     try std.testing.expectError(error.OutOfMemory, zigarsCommandProvenance(&app, failing.allocator(), null));
+}
+
+test "trust manifest http posture reports the bearer token mode without the token" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const bearer = try httpPostureValue(allocator, .{
+        .transport = "http",
+        .port = 9191,
+        .http_auth = .{ .mode = "bearer", .token_source = "generated", .token_file = "/w/.zigars-cache/http-9191.token" },
+    });
+    try std.testing.expectEqualStrings("bearer", bearer.object.get("authentication").?.string);
+    const token = bearer.object.get("bearer_token").?.object;
+    try std.testing.expect(token.get("required").?.bool);
+    try std.testing.expectEqualStrings("generated", token.get("token_source").?.string);
+    try std.testing.expectEqualStrings("/w/.zigars-cache/http-9191.token", token.get("token_file").?.string);
+    try std.testing.expectEqualStrings("--http-no-auth", token.get("opt_out_flag").?.string);
+    try std.testing.expectEqualStrings("--http-token-file", token.get("token_file_flag").?.string);
+
+    const disabled = try httpPostureValue(allocator, .{ .transport = "http", .http_auth = .{ .mode = "none" } });
+    try std.testing.expectEqualStrings("none", disabled.object.get("authentication").?.string);
+    const open = disabled.object.get("bearer_token").?.object;
+    try std.testing.expect(!open.get("required").?.bool);
+    try std.testing.expect(open.get("token_file").? == .null);
+    try std.testing.expect(std.mem.indexOf(u8, open.get("note").?.string, "--http-no-auth") != null);
+
+    const stdio = try httpPostureValue(allocator, .{ .transport = "stdio" });
+    try std.testing.expectEqualStrings("not_applicable", stdio.object.get("authentication").?.string);
+    try std.testing.expect(!stdio.object.get("bearer_token").?.object.get("required").?.bool);
 }

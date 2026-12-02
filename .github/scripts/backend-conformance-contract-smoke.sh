@@ -30,7 +30,7 @@ import json
 import sys
 
 if len(sys.argv) > 1 and sys.argv[1] == "--version":
-    print("fake zls 0.16.0")
+    print("fake zls 0.17.0")
     sys.exit(0)
 
 

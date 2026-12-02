@@ -2,9 +2,23 @@
 
 ## Formatter Tool Not Found
 
-Call `zigars_capabilities`, `zigars_tool_index`, or `zigars_schema`, then search for
-`fmt`, `formatter`, `formatting`, or `zig fmt`. The formatter tools are
+Call `zigars_capabilities` (its default `view: "index"` lists groups, intents,
+and keywords), then search for `fmt`, `formatter`, `formatting`, or `zig fmt`. The formatter tools are
 `zig_format` and `zig_format_check`.
+
+## Server Refuses To Serve The Workspace
+
+``zigars: refusing to serve `<dir>` as the workspace`` on stderr, with exit
+code 3, means the workspace is your home directory, a directory that contains
+it, or a filesystem root. This often happens when `--workspace` is omitted and
+the client launches the server from your home directory. Pass
+`--workspace /absolute/path/to/zig/project`. To serve the home directory
+anyway, add `--allow-broad-workspace`; a filesystem root cannot be served.
+
+`zigars: UnexpandedPlaceholder` means a launcher passed a setting such as
+`${user_config.zig_path}` through unsubstituted, usually because the setting
+was cleared in the client's extension settings. Set it again (for the MCPB
+bundle, `zig` looks Zig up on `PATH`).
 
 ## PermissionDenied Or Workspace Errors
 
@@ -19,7 +33,11 @@ rejected when `linked-dir` is a symlink outside the workspace.
 ## ZLS Tools Are Unavailable
 
 Run `zigars_doctor` and `zig_version`. Confirm `zls_path` points to a ZLS build
-compatible with the configured Zig version. `zigars_doctor` also reports the
+on the configured Zig's release line: ZLS tracks Zig by major.minor, so ZLS
+0.17.x pairs with Zig 0.17.x and ZLS 0.16.x with Zig 0.16.x. zigars passes an
+absolute `--zig-path` to ZLS as `zig_exe_path`; with a bare `zig`, ZLS uses the
+first `zig` on its own `PATH`, which can be a different release than the one
+zigars runs. `zigars_doctor` also reports the
 configured ZLint, zwanzig, zflame, and diff-folded backend paths for support
 logs.
 Command-backed tools such as `zig_check`, `zig_build`, and `zig_test` continue
@@ -38,7 +56,8 @@ For project-level version mismatches, call `zig_toolchain_resolve`. It inspects
 versions, and common managers such as mise, asdf, zvm, and zigup.
 
 Use `zig_zls_match_check` when you need a focused compatibility result for the
-configured Zig and ZLS paths. Use `zig_toolchain_pin` to preview or write
+configured Zig and ZLS paths; its `pairing` object names the expected ZLS line
+and the ZLS release zigars CI validates with that Zig. Use `zig_toolchain_pin` to preview or write
 `.zigars/toolchain.json`, then `zig_toolchain_pin_check` to compare that pin with
 the current environment. If ZVM is the project-approved manager,
 `zigars_zvm_install_plan` and `zigars_zvm_switch_plan` return explicit commands;
@@ -62,6 +81,12 @@ If ZLS requests time out, raise the dedicated timeout:
 ```sh
 zigars --zls-timeout-ms 60000
 ```
+
+If a command-backed tool reports `timeout`, pass a larger per-call `timeout_ms`
+(up to 3600000) or raise the server default with `--timeout-ms`. Long-running
+tools such as `zig_build`, `zig_test`, and `zig_translate_c` already default to
+300000 ms because cold Zig compiles often take longer than 30 s. Quick probes
+use `--timeout-ms` (30000 by default).
 
 Unsaved documents opened through `zig_document_open` or `zig_document_change` are
 retained in process memory and replayed if zigars restarts its ZLS session. Close
@@ -87,6 +112,33 @@ clients, or bind HTTP to `127.0.0.1`, `localhost`, or `::1` when a local wrapper
 needs an HTTP endpoint. Non-loopback hosts such as `0.0.0.0` are rejected because
 zigars does not currently provide an authenticated remote HTTP mode.
 
+## HTTP Requests Get 400, 403, 404, or 415
+
+The HTTP transport follows MCP Streamable HTTP (2025-11-25 sessions and
+2026-07-28 session-less requests):
+
+- 400 with `"code":-32020` ("Header mismatch"): a 2026-07-28 request (its
+  `params._meta` carries `io.modelcontextprotocol/protocolVersion`) must send
+  `MCP-Protocol-Version` equal to that version, `Mcp-Method` equal to the
+  body `method`, and, for `tools/call`, `prompts/get`, and `resources/read`,
+  `Mcp-Name` equal to `params.name` or `params.uri`. Such a request needs no
+  `Mcp-Session-Id`.
+- 404 with `"code":-32601` for a 2026-07-28 request: the method was removed
+  in that revision (`ping`, `logging/setLevel`, resource subscriptions,
+  `tasks/*`).
+
+- 400 with "Mcp-Session-Id header is required": send `initialize` first, then
+  send the `Mcp-Session-Id` header it returns on every later request.
+- 404 "Session not found": the session ended, either through `DELETE` or
+  because it was evicted after 64 newer sessions. Send a new `initialize`
+  without the header.
+- 400 "unsupported MCP-Protocol-Version": send a supported revision, or omit the
+  header.
+- 403: the `Origin` header is not `http://<loopback host>:<server port>`, or the
+  `Host` header is not loopback. Browser pages on other ports cannot call the
+  endpoint.
+- 415: send `Content-Type: application/json`.
+
 ## Quoted `args` Values
 
 Tools with an `args` string support shell-like single quotes, double quotes, and
@@ -100,12 +152,14 @@ an `argument_error` structured result with:
 
 - `code`: `missing_required_argument`, `invalid_type`, `unknown_argument`, or
   `invalid_arguments`
-- `field`: the relevant argument name, or `null` for a non-object payload
+- `field`: the relevant argument name (`name[index]` for a bad array
+  element), or `null` for a non-object payload
 - `expected` and `actual`: compact JSON type names
 
 Inspect the `tools/list` `inputSchema` for required fields, enums, defaults, and
-path hints. Call `zigars_schema` when you need the compact catalog view with
-grouping, risk, planning, backend setup, or discovery keywords before retrying.
+path hints. Call `zigars_capabilities` when you need grouping or discovery
+keywords (`view: "index"`), argument risk (`view: "arguments"`), planning
+(`view: "planning"`), or backend setup (`view: "full"`) before retrying.
 
 ## Stale Package Or Cache State
 

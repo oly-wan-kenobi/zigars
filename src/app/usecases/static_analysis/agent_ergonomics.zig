@@ -343,7 +343,8 @@ pub fn testForSymbolValue(allocator: std.mem.Allocator, context: app_context.Sta
     try appendUniqueStringValue(allocator, &commands, "zig build test");
 
     var obj = std.json.ObjectMap.empty;
-    try obj.put(allocator, "kind", .{ .string = "zig_test_for_symbol" });
+    try obj.put(allocator, "kind", .{ .string = "zig_test_select" });
+    try obj.put(allocator, "mode", .{ .string = "symbol" });
     try obj.put(allocator, "symbol", try ownedString(allocator, request.symbol));
     try obj.put(allocator, "candidate_tests", .{ .array = tests });
     try obj.put(allocator, "commands", .{ .array = commands });
@@ -484,7 +485,8 @@ pub fn changeRiskAuditValue(allocator: std.mem.Allocator, context: app_context.S
     };
 
     var obj = std.json.ObjectMap.empty;
-    try obj.put(allocator, "kind", .{ .string = "zig_change_risk_audit" });
+    try obj.put(allocator, "kind", .{ .string = "zigars_impact" });
+    try obj.put(allocator, "mode", .{ .string = "risk" });
     try obj.put(allocator, "overall_risk", .{ .string = riskLabel(total_score) });
     try obj.put(allocator, "score", .{ .integer = @intCast(total_score) });
     try obj.put(allocator, "weights", try riskWeightsValue(allocator));
@@ -1191,15 +1193,25 @@ test "safety catalog ignores obvious comments and strings" {
     try std.testing.expectEqualStrings("catch_unreachable", sites.items[0].object.get("kind").?.string);
 }
 
+/// Comptime string repetition (the `**` operator was removed in Zig 0.17).
+fn repeated(comptime pattern: []const u8, comptime count: usize) *const [pattern.len * count]u8 {
+    return comptime blk: {
+        var out: [pattern.len * count]u8 = undefined;
+        for (0..count) |index| @memcpy(out[index * pattern.len ..][0..pattern.len], pattern);
+        const final = out;
+        break :blk &final;
+    };
+}
+
 test "containsWordIgnoreCase matches needles longer than 128 bytes" {
     // A topic token longer than the former 128-byte buffer ceiling must still
     // match case-insensitively rather than silently returning false.
-    const needle = "Aa" ** 80; // 160 bytes, > 128
+    const needle = comptime repeated("Aa", 80); // 160 bytes, > 128
     try std.testing.expect(needle.len > 128);
 
     var haystack: [256]u8 = undefined;
     const lowered = std.ascii.lowerString(haystack[0..needle.len], needle);
     try std.testing.expect(containsWordIgnoreCase(lowered, needle));
-    try std.testing.expect(containsWordIgnoreCase("prefix/" ++ ("aA" ** 80), needle));
+    try std.testing.expect(containsWordIgnoreCase("prefix/" ++ comptime repeated("aA", 80), needle));
     try std.testing.expect(!containsWordIgnoreCase("short", needle));
 }

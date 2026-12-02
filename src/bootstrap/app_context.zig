@@ -36,12 +36,15 @@ pub const runtime_field_inventory = [_]RuntimeFieldRecord{
     .{ .name = "backend_probe_cache", .concern = .cache_state, .migration_note = "optional backend cache; app context exposes cache status only" },
     .{ .name = "analysis_cache", .concern = .cache_state, .migration_note = "static-analysis cache exposed through typed StaticCache ports" },
     .{ .name = "semantic_index_cache", .concern = .cache_state, .migration_note = "semantic-index cache exposed through typed StaticCache ports" },
+    .{ .name = "toolchain_version_cache", .concern = .cache_state, .migration_note = "cached project `zig version` exposed through the ToolchainVersionProbe port" },
     .{ .name = "observability", .concern = .infra_state, .migration_note = "concrete metrics state; migrated code should use ObservabilitySink" },
     .{ .name = "runtime_ux", .concern = .bootstrap, .migration_note = "server task/job state remains runtime/bootstrap state" },
     .{ .name = "protocol_client", .concern = .bootstrap, .migration_note = "per-call MCP protocol helper port injected by the server adapter and projected into app context" },
     .{ .name = "active_cancellation", .concern = .bootstrap, .migration_note = "per-call cooperative cancellation token projected into infra ports during active MCP dispatch" },
-    .{ .name = "environ_map", .concern = .bootstrap, .migration_note = "borrowed parent environment from process bootstrap; the command runner uses it to scrub the child env to an allowlist" },
+    .{ .name = "active_trace", .concern = .bootstrap, .migration_note = "per-call W3C trace context from the MCP request _meta, projected into command runners as TRACEPARENT/TRACESTATE" },
+    .{ .name = "child_env", .concern = .bootstrap, .migration_note = "allowlisted child-process environments built at startup from the parent environment; command runners and backend spawns borrow them" },
     .{ .name = "temp_counter", .concern = .infra_state, .migration_note = "temporary id state; app code should use ClockAndIds" },
+    .{ .name = "http_auth", .concern = .app_context, .migration_note = "HTTP bearer-token posture (mode, token source, token file path) projected read-only into the workspace view; the token itself stays in bootstrap and the transport" },
 };
 
 /// Looks up the ownership concern for a runtime field name.
@@ -67,6 +70,7 @@ pub fn fromRuntime(runtime: *runtime_mod.App, port_bindings: app_context.PortSet
             },
             .host = runtime.config.host,
             .port = runtime.config.port,
+            .http_auth = runtime.http_auth,
         },
         .tool_paths = .{
             .zig = runtime.config.zig_path,
@@ -75,11 +79,14 @@ pub fn fromRuntime(runtime: *runtime_mod.App, port_bindings: app_context.PortSet
             .zwanzig = runtime.config.zwanzig_path,
             .zflame = runtime.config.zflame_path,
             .diff_folded = runtime.config.diff_folded_path,
+            .backends = runtime.config.backend_paths,
+            .extra_zig = runtime.config.extra_zig_paths,
         },
         .timeouts = .{
             .command_ms = runtime.config.timeout_ms,
             .zls_ms = runtime.config.zls_timeout_ms,
         },
+        .process_env = .{ .inherit_env = runtime.config.inherit_env },
         .audit_log = .{
             .enabled = runtime.config.audit_log_path != null,
             .mode = if (runtime.config.audit_log_path != null) runtime.config.audit_log_mode.text() else "disabled",

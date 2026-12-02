@@ -22,6 +22,29 @@ args = [
 startup_timeout_sec = 10.0
 ```
 
+## Tool Profile
+
+zigars registers the `core` profile by default: 75 tools (about 68 KB of
+`tools/list`) covering discovery, build/test/check, formatting and edits, ZLS,
+docs, and agent workflows. Add `"--profile", "standard"` (142 tools: adds
+static analysis, lint, public API, CI-report, and trust tools) or
+`"--profile", "full"` (all 262 tools) to `args` when Codex should call those
+tools directly:
+
+```toml
+args = [
+  "--transport", "stdio",
+  "--workspace", "/absolute/path/to/your/zig/project",
+  "--profile", "standard"
+]
+```
+
+In every profile, `zigars_tool_search` finds any zigars tool and
+`zigars_tool_call` runs the read-only ones the profile does not register. A
+tool that writes or runs code or backends must be registered by the profile;
+`zigars_tool_call` refuses it with the `--profile` to restart with. See
+[Tool Profiles](../README.md#tool-profiles).
+
 ## Global Current-Workspace Entry
 
 Use this when the MCP client launches servers with the active project as the
@@ -47,7 +70,10 @@ When working on Zig code, prefer the zigars MCP tools for Zig version/env,
 build, check, test, formatting, ZLS diagnostics, symbols, references, docs,
 static analysis, and profiling before falling back to direct shell commands.
 Source writes require apply=true. Use standard tools/list schemas for arguments;
-query zigars_schema when you need grouping, risk, planning, or discovery keywords.
+query zigars_capabilities when you need grouping or discovery keywords
+(view=index), risk (view=arguments), or planning (view=planning). When a zigars
+tool you need is not listed, find it with zigars_tool_search and run it with
+zigars_tool_call if it is read-only.
 ```
 
 ## First Calls

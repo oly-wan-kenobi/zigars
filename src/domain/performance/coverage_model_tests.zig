@@ -104,3 +104,17 @@ test "coverage model parses nested and array JSON evidence shapes" {
 
     try std.testing.expectError(error.InvalidCoverageEvidence, coverage_model.parse(allocator, "{\"coverage\":true}", "fixture", "json"));
 }
+
+test "format zigars-json forces the zigars coverage JSON parser" {
+    const json = "{\"files\":[{\"path\":\"src/a.zig\",\"total\":4,\"covered\":3}]}";
+    var set = try coverage_model.parse(std.testing.allocator, json, "content", "zigars-json");
+    defer set.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 1), set.files.items.len);
+    // LCOV text is not sniffed into the LCOV parser when the format is explicit.
+    if (coverage_model.parse(std.testing.allocator, "SF:src/a.zig\nDA:1,1\nend_of_record\n", "content", "zigars-json")) |parsed| {
+        var unexpected = parsed;
+        unexpected.deinit(std.testing.allocator);
+        return error.TestUnexpectedResult;
+    } else |_| {}
+    try std.testing.expectError(error.InvalidCoverageEvidence, coverage_model.parse(std.testing.allocator, "   ", "content", "zigars-json"));
+}

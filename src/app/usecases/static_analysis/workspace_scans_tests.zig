@@ -55,42 +55,6 @@ test "import graph scan uses scanner and workspace reads" {
     try fake_workspace.verify();
 }
 
-test "test discover extracts test declarations and preserves skipped file errors" {
-    var fake_scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
-    defer fake_scanner.deinit();
-    var fake_workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
-    defer fake_workspace.deinit();
-
-    try fake_scanner.expectScan(.{
-        .path_prefix = "",
-        .max_files = 10,
-        .provenance = "static_analysis.test_discover",
-    }, &.{ "src/main.zig", "src/fail.zig" });
-    try fake_workspace.expectRead(.{
-        .path = "src/main.zig",
-        .max_bytes = usecase.default_source_read_limit,
-        .provenance = "static_analysis.test_discover",
-    }, "test \"ok\" { }\n");
-    try fake_workspace.expectReadError(.{
-        .path = "src/fail.zig",
-        .max_bytes = usecase.default_source_read_limit,
-        .provenance = "static_analysis.test_discover",
-    }, error.Unavailable);
-
-    const ctx = app_context.StaticAnalysisContext{
-        .workspace = .{ .root = "/workspace" },
-        .workspace_store = fake_workspace.port(),
-        .workspace_scanner = fake_scanner.port(),
-    };
-
-    var tests = try usecase.testDiscover(std.testing.allocator, ctx, .{ .limit = 10 });
-    defer tests.deinit(std.testing.allocator);
-    try std.testing.expectEqual(@as(usize, 1), tests.tests.len);
-    try std.testing.expectEqualStrings("test \"ok\" { }", tests.tests[0].declaration);
-    try std.testing.expectEqual(@as(usize, 1), tests.skipped_files.len);
-    try std.testing.expectEqualStrings("Unavailable", tests.skipped_files[0].error_name);
-}
-
 test "import graph text output preserves advisory header" {
     var imports = try std.testing.allocator.alloc(usecase.ImportEdge, 1);
     defer std.testing.allocator.free(imports);

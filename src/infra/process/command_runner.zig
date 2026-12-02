@@ -4,6 +4,7 @@
 const std = @import("std");
 
 const ports = @import("../../app/ports.zig");
+const child_env_mod = @import("child_env.zig");
 const command = @import("command.zig");
 const observability_mod = @import("../observability/state.zig");
 
@@ -21,11 +22,14 @@ pub const Options = struct {
     count_command_calls: bool = true,
     non_exited_exit_code: i32 = -1,
     record_observability: bool = false,
-    /// Borrowed parent environment used to satisfy `EnvPolicy.allowlist`; the
-    /// scrubbed child env copies allowlisted names from here. Null means no
-    /// parent env is available, so an allowlist policy yields an empty child
-    /// environment (fail-closed).
-    environ_map: ?*const std.process.Environ.Map = null,
+    /// Borrowed child environments built by bootstrap from the parent
+    /// environment and the shared allowlist. Null (tests without a bootstrap
+    /// environment): `.managed` commands inherit the test process environment
+    /// and `.untrusted` commands get an empty environment (fail-closed).
+    child_env: ?*const child_env_mod.ChildEnv = null,
+    /// Trace context of the MCP request this runner serves; spawned commands
+    /// get it as `TRACEPARENT`/`TRACESTATE` (see `child_env.withTrace`).
+    trace: ?ports.TraceEnvironment = null,
 };
 
 /// CommandRunner port implementation backed by real child processes.
@@ -41,7 +45,8 @@ pub const Runner = struct {
     count_command_calls: bool = true,
     non_exited_exit_code: i32 = -1,
     record_observability: bool = false,
-    environ_map: ?*const std.process.Environ.Map = null,
+    child_env: ?*const child_env_mod.ChildEnv = null,
+    trace: ?ports.TraceEnvironment = null,
 
     const Self = @This();
 
@@ -59,7 +64,8 @@ pub const Runner = struct {
             .count_command_calls = options.count_command_calls,
             .non_exited_exit_code = options.non_exited_exit_code,
             .record_observability = options.record_observability,
-            .environ_map = options.environ_map,
+            .child_env = options.child_env,
+            .trace = options.trace,
         };
     }
 
@@ -88,13 +94,17 @@ pub const Runner = struct {
             if (self.command_calls) |counter| counter.* += 1;
         }
         const started_ns = std.Io.Clock.now(.real, self.io).nanoseconds;
-        // Resolve the child environment policy. `.inherit` leaves environ_map
-        // null (the child inherits the parent); `.allowlist` builds a fresh map
-        // holding only the allowlisted names copied from the parent env.
-        var scrubbed_env = self.scrubbedEnv(allocator, request.env) catch return error.OutOfMemory;
-        defer if (scrubbed_env) |*map| map.deinit();
-        const environ_map: ?*const std.process.Environ.Map = if (scrubbed_env) |*map| map else null;
-        const result = command.runWithOutputLimitCancellableEnv(allocator, self.io, cwd, request.argv, timeout_ms, stdout_limit, stderr_limit, self.cancellation_token, environ_map) catch |err| {
+        // Resolve the child environment for this request's policy.
+        var fallback_env: ?child_env_mod.Map = null;
+        defer if (fallback_env) |*map| map.deinit();
+        const environ_map = self.environFor(request.env, allocator, &fallback_env) catch return error.OutOfMemory;
+        // The subprocess run touches only this call's locals (argv, pipes,
+        // output buffers), so the token owner may release shared runtime state
+        // while it waits; observability is recorded after the section ends.
+        if (self.cancellation_token) |token| token.beginBlocking();
+        const run_result = command.runWithOutputLimitCancellableEnv(allocator, self.io, cwd, request.argv, timeout_ms, stdout_limit, stderr_limit, self.cancellation_token, environ_map);
+        if (self.cancellation_token) |token| token.endBlocking();
+        const result = run_result catch |err| {
             self.recordCommand(title, request.argv, elapsedMs(self.io, started_ns), false, @errorName(err));
             if (self.record_observability) {
                 if (self.tool_errors) |counter| counter.* += 1;
@@ -117,24 +127,30 @@ pub const Runner = struct {
         };
     }
 
-    /// Builds the child environment for a command request. Returns null for the
-    /// `inherit` policy (the child keeps the parent environment). For `allowlist`
-    /// it returns an owned map containing only the allowlisted names that exist
-    /// in the parent env; the caller must `deinit` it. With no parent env
-    /// available the returned map is empty (fail-closed: the child gets no env
-    /// rather than inheriting everything).
-    fn scrubbedEnv(self: *Self, allocator: std.mem.Allocator, policy: ports.EnvPolicy) !?std.process.Environ.Map {
+    /// Returns the environment for a request's policy: null means "inherit the
+    /// parent environment". With a request trace, the chosen environment is
+    /// copied into `fallback` with that trace's `TRACEPARENT`/`TRACESTATE`.
+    /// When bootstrap supplied no child environments, an `.untrusted` request
+    /// gets an empty map allocated into `fallback` (fail-closed rather than
+    /// inheriting secrets). The caller must deinit `fallback`.
+    fn environFor(self: *Self, policy: ports.EnvPolicy, allocator: std.mem.Allocator, fallback: *?child_env_mod.Map) !?*const child_env_mod.Map {
+        if (self.child_env) |env| {
+            const base: ?*const child_env_mod.Map = switch (policy) {
+                .managed => env.forManagedCommands(),
+                .untrusted => env.forUntrustedCommands(),
+            };
+            const trace = if (self.trace) |*value| value else return base;
+            // A request trace overrides the inherited one; inheriting the full
+            // parent environment then needs an explicit copy of it.
+            const source = base orelse env.parent orelse return null;
+            fallback.* = try child_env_mod.withTrace(allocator, source, trace);
+            return &fallback.*.?;
+        }
         return switch (policy) {
-            .inherit => null,
-            .allowlist => |names| blk: {
-                var map = std.process.Environ.Map.init(allocator);
-                errdefer map.deinit();
-                if (self.environ_map) |parent| {
-                    for (names) |name| {
-                        if (parent.get(name)) |value| try map.put(name, value);
-                    }
-                }
-                break :blk map;
+            .managed => null,
+            .untrusted => blk: {
+                fallback.* = try child_env_mod.allowlisted(allocator, null);
+                break :blk &fallback.*.?;
             },
         };
     }
@@ -161,6 +177,7 @@ pub fn mapPortError(err: anyerror) ports.PortError {
         error.Cancelled => error.Cancelled,
         error.PathOutsideWorkspace => error.PathOutsideWorkspace,
         error.EmptyPath => error.EmptyPath,
+        error.UnsafeWindowsPath => error.UnsafeWindowsPath,
         error.StreamTooLong => error.StreamTooLong,
         error.InvalidArguments => error.InvalidRequest,
         else => error.Unavailable,
@@ -201,38 +218,67 @@ fn elapsedMs(io: std.Io, started_ns: anytype) i64 {
     return @intCast(@divTrunc(duration_ns, std.time.ns_per_ms));
 }
 
-test "scrubbedEnv filters the child environment to the allowlist" {
-    // Tests the env-scrub map directly, without spawning a child: a subprocess
-    // with a scrubbed (near-empty) environment under ptrace-based coverage
-    // (kcov) corrupts child tracking on Linux and loses coverage for later
-    // tests. The full scrub-and-spawn path is covered by the manual check.
+test "environFor applies the bootstrap child environments by policy" {
+    // Tests the environment selection directly, without spawning a child: a
+    // subprocess with a scrubbed (near-empty) environment under ptrace-based
+    // coverage (kcov) corrupts child tracking on Linux and loses coverage for
+    // later tests. The live scrub-and-spawn path is covered by the smoke runs.
     const allocator = std.testing.allocator;
 
-    var parent = std.process.Environ.Map.init(allocator);
+    var parent = child_env_mod.Map.init(allocator);
     defer parent.deinit();
     try parent.put("SECRET", "leak-me");
-    try parent.put("ALLOWED", "kept-value");
+    try parent.put("PATH", "/usr/bin");
 
-    var runner = Runner.init(.{
-        .io = std.testing.io,
-        .default_cwd = ".",
-        .default_timeout_ms = 1000,
-        .environ_map = &parent,
-    });
+    var allowlist_env = try child_env_mod.ChildEnv.init(allocator, &parent, .allowlist);
+    defer allowlist_env.deinit();
+    var runner = Runner.init(.{ .io = std.testing.io, .default_cwd = ".", .default_timeout_ms = 1000, .child_env = &allowlist_env });
+    var fallback: ?child_env_mod.Map = null;
+    const managed = (try runner.environFor(.managed, allocator, &fallback)).?;
+    try std.testing.expect(managed.get("SECRET") == null);
+    try std.testing.expectEqualStrings("/usr/bin", managed.get("PATH").?);
+    const untrusted = (try runner.environFor(.untrusted, allocator, &fallback)).?;
+    try std.testing.expect(untrusted.get("SECRET") == null);
+    try std.testing.expect(fallback == null);
 
-    // inherit -> null: the child keeps the parent environment unchanged.
-    try std.testing.expect((try runner.scrubbedEnv(allocator, .inherit)) == null);
+    // --inherit-env: managed commands inherit, untrusted ones stay scrubbed.
+    var inherit_env = try child_env_mod.ChildEnv.init(allocator, &parent, .inherit);
+    defer inherit_env.deinit();
+    var inherit_runner = Runner.init(.{ .io = std.testing.io, .default_cwd = ".", .default_timeout_ms = 1000, .child_env = &inherit_env });
+    try std.testing.expect((try inherit_runner.environFor(.managed, allocator, &fallback)) == null);
+    try std.testing.expect((try inherit_runner.environFor(.untrusted, allocator, &fallback)).?.get("SECRET") == null);
 
-    // allowlist -> only allowlisted names are copied from the parent.
-    var scrubbed = (try runner.scrubbedEnv(allocator, .{ .allowlist = &.{"ALLOWED"} })).?;
-    defer scrubbed.deinit();
-    try std.testing.expectEqualStrings("kept-value", scrubbed.get("ALLOWED").?);
-    try std.testing.expect(scrubbed.get("SECRET") == null);
+    // A request trace replaces the inherited trace context for both policies;
+    // under --inherit-env the managed command gets the full parent plus the trace.
+    try parent.put("TRACEPARENT", "00-11111111111111111111111111111111-2222222222222222-01");
+    try parent.put("TRACESTATE", "server=inherited");
+    const traceparent = "00-0af7651916cd43dd8448eb211c80319c-0102030405060708-01".*;
+    var traced_allowlist = try child_env_mod.ChildEnv.init(allocator, &parent, .allowlist);
+    defer traced_allowlist.deinit();
+    var traced = Runner.init(.{ .io = std.testing.io, .default_cwd = ".", .default_timeout_ms = 1000, .child_env = &traced_allowlist, .trace = .init(traceparent, null) });
+    {
+        var traced_fallback: ?child_env_mod.Map = null;
+        defer if (traced_fallback) |*map| map.deinit();
+        const traced_env = (try traced.environFor(.untrusted, allocator, &traced_fallback)).?;
+        try std.testing.expectEqualStrings(&traceparent, traced_env.get("TRACEPARENT").?);
+        try std.testing.expect(traced_env.get("TRACESTATE") == null);
+        try std.testing.expect(traced_env.get("SECRET") == null);
+        try std.testing.expectEqualStrings("/usr/bin", traced_env.get("PATH").?);
+    }
+    var traced_inherit = Runner.init(.{ .io = std.testing.io, .default_cwd = ".", .default_timeout_ms = 1000, .child_env = &inherit_env, .trace = .init(traceparent, "congo=t61rcWkgMzE") });
+    {
+        var traced_fallback: ?child_env_mod.Map = null;
+        defer if (traced_fallback) |*map| map.deinit();
+        const traced_env = (try traced_inherit.environFor(.managed, allocator, &traced_fallback)).?;
+        try std.testing.expectEqualStrings("leak-me", traced_env.get("SECRET").?);
+        try std.testing.expectEqualStrings(&traceparent, traced_env.get("TRACEPARENT").?);
+        try std.testing.expectEqualStrings("congo=t61rcWkgMzE", traced_env.get("TRACESTATE").?);
+    }
 
-    // allowlist with no parent env -> empty map (fail-closed).
-    var no_parent = Runner.init(.{ .io = std.testing.io, .default_cwd = ".", .default_timeout_ms = 1000 });
-    var empty = (try no_parent.scrubbedEnv(allocator, .{ .allowlist = &.{"ALLOWED"} })).?;
-    defer empty.deinit();
-    try std.testing.expect(empty.get("ALLOWED") == null);
+    // No bootstrap environments: managed inherits, untrusted fails closed to empty.
+    var bare = Runner.init(.{ .io = std.testing.io, .default_cwd = ".", .default_timeout_ms = 1000 });
+    try std.testing.expect((try bare.environFor(.managed, allocator, &fallback)) == null);
+    const empty = (try bare.environFor(.untrusted, allocator, &fallback)).?;
+    defer if (fallback) |*map| map.deinit();
     try std.testing.expectEqual(@as(usize, 0), empty.count());
 }

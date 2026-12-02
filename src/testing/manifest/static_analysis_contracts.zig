@@ -52,7 +52,7 @@ fn expectContractEvidenceBounded(contract: contracts.Contract) !void {
         .advisory_orientation => {
             try std.testing.expect(contract.confidence != .high);
             try std.testing.expect(contract.classification != .release_gating_candidate);
-            const entry = tool_manifest.findEntry(contract.tool).?;
+            const entry = tool_manifest.findEntry(contracts.toolIdOf(contract.tool)).?;
             try std.testing.expect(!contains(entry.meta.description, "release-gating"));
             try std.testing.expect(!contains(entry.meta.description, "release gating"));
             try std.testing.expect(!contains(entry.meta.description, "high confidence"));
@@ -95,7 +95,7 @@ test "release-gating static analysis claims require executable-backed evidence" 
     for (contracts.contracts) |contract| {
         if (contract.classification != .release_gating_candidate) continue;
         try std.testing.expect(releaseGateTierAllowed(contract.tier));
-        const entry = tool_manifest.findEntry(contract.tool).?;
+        const entry = tool_manifest.findEntry(contracts.toolIdOf(contract.tool)).?;
         try std.testing.expect(entry.risk.executes_backend or entry.risk.executes_project_code);
         try std.testing.expectEqual(contracts.Confidence.high, contract.confidence);
         try std.testing.expect(contract.verify_with.len > 0);

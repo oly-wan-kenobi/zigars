@@ -12,13 +12,19 @@ upgrades, provenance, license, SBOM, and security scanning. The mechanical
 hash-sync loop belongs to `zigars-zon-hash-sync` and is explicitly out of
 scope here.
 
+Most tools this skill names are registered only when zigars runs with
+`--profile full`. If they are missing from the client's tool list, run the
+read-only ones through `zigars_tool_call` (find names with
+`zigars_tool_search`) and ask for zigars to be restarted with
+`--profile full` before using the ones that build, run, or write.
+
 ## Workflow
 
 1. Inspect the current dependency state with `zig_dependency_inspect`,
    `zig_package_cache_doctor`, and `zig_dependency_lock_audit` when available.
-2. For candidate discovery, use `zig_pkg_search`, `zig_pkg_info`,
-   `zig_pkg_versions`, or `zig_pkg_readme`. Treat registry metadata as
-   discovery, not authoritative provenance.
+2. zigars does not query package registries. Take candidate URLs from the
+   project or its maintainers and preview them with `zig_deps_add` (no
+   `apply`); a URL alone is not provenance.
 3. Plan adds, removes, and upgrades with `zig_dependency_update_plan`,
    `zig_dependency_migrate`, `zig_deps_add`, `zig_deps_remove`, or
    `zig_deps_upgrade`. Apply only through preview-first, `apply=true` paths.
@@ -28,7 +34,7 @@ scope here.
 5. Verify fetch and hash behavior with `zig_dependency_fetch_check` before
    treating a dependency as usable in the build.
 6. Check downstream impact with `zig_dependency_impact`, `zig_build_graph`,
-   `zig_import_resolve`, focused test selection, and `zigars-incremental-
+   `zig_imports` (`mode: "resolve"`), focused test selection, and `zigars-incremental-
    validation` for risk-ordered build and test evidence.
 7. For security or release-facing work, gather `zig_sbom`, `zig_osv_scan`,
    `zig_zat_scan`, `zig_dependency_security_report`,

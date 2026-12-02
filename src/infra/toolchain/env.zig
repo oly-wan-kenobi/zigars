@@ -15,17 +15,20 @@ pub const Env = struct {
     cwd: []const u8,
     zig_path: []const u8,
     timeout_ms: i64,
+    /// Borrowed child environment for `zig env`; null inherits the server environment.
+    environ_map: ?*const std.process.Environ.Map = null,
 
     const Self = @This();
 
     /// Stores borrowed paths and timeout defaults used for each env lookup.
     /// All slices must outlive this struct; no copies are made.
-    pub fn init(io: std.Io, cwd: []const u8, zig_path: []const u8, timeout_ms: i64) Self {
+    pub fn init(io: std.Io, cwd: []const u8, zig_path: []const u8, timeout_ms: i64, environ_map: ?*const std.process.Environ.Map) Self {
         return .{
             .io = io,
             .cwd = cwd,
             .zig_path = zig_path,
             .timeout_ms = timeout_ms,
+            .environ_map = environ_map,
         };
     }
 
@@ -45,7 +48,7 @@ pub const Env = struct {
     /// The result must be freed via `deinit` when `owns_value` is set.
     fn get(ptr: *anyopaque, allocator: std.mem.Allocator, request: ports.ToolchainEnvRequest) ports.PortError!ports.ToolchainEnvValue {
         const self: *Self = @ptrCast(@alignCast(ptr));
-        var result = command.run(allocator, self.io, self.cwd, &.{ self.zig_path, "env" }, self.timeout_ms) catch |err| return mapPortError(err);
+        var result = command.runWithOutputLimitCancellableEnv(allocator, self.io, self.cwd, &.{ self.zig_path, "env" }, self.timeout_ms, command.output_limit, command.output_limit, null, self.environ_map) catch |err| return mapPortError(err);
         defer result.deinit(allocator);
         // `zig env` output uses ZON field syntax: `.key = "value"`.
         // We locate the opening quote of the value by searching for `.key = "`.

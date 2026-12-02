@@ -11,6 +11,12 @@ Use this skill to keep public release claims no stronger than the evidence. It
 organizes release, API, docs, dependency, backend, artifact, and CI evidence; it
 does not publish, tag, or certify skipped checks.
 
+Most tools this skill names are registered only when zigars runs with
+`--profile full`. If they are missing from the client's tool list, run the
+read-only ones through `zigars_tool_call` (find names with
+`zigars_tool_search`) and ask for zigars to be restarted with
+`--profile full` before using the ones that build, run, or write.
+
 ## Workflow
 
 1. Identify the public claim: version bump, breaking-change status, backend
@@ -19,8 +25,8 @@ does not publish, tag, or certify skipped checks.
    `zig_release_notes_draft`, `zig_release_evidence_pack`,
    `zigars_clean_tree_gate`, `zigars_trust_report`, and
    `zigars_command_provenance` when available.
-3. Check API and docs claims with `zig_public_api_diff`, `zig_api_check`,
-   `zig_api_diff_baseline`, `zig_api_docs_diff`,
+3. Check API and docs claims with `zig_api_check` (`mode: "baseline"` against
+   a baseline artifact, `mode: "git"` against a revision), `zig_api_docs_diff`,
    `zigars_docs_drift_check`, and `zigars_release_claim_check`.
 4. Check dependency and security evidence with dependency steward tools when
    package dependencies changed or public security claims are present.

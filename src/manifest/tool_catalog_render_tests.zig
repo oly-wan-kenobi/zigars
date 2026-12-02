@@ -26,6 +26,10 @@ test "registry arguments include risk metadata" {
     try std.testing.expect(format.get("risk").?.object.get("writes_artifacts").?.bool);
     const matrix = args.get("zig_matrix_check").?.object;
     try std.testing.expect(matrix.get("risk").?.object.get("executes_user_command").?.bool);
+    try std.testing.expect(!matrix.get("risk").?.object.get("overwrites_files").?.bool);
+    const flamegraph = args.get("zig_flamegraph").?.object;
+    try std.testing.expect(flamegraph.get("risk").?.object.get("overwrites_files").?.bool);
+    try std.testing.expectEqualStrings("boolean", flamegraph.get("fields").?.object.get("apply").?.object.get("type").?.string);
 
     const planning = catalog.value.object.get("registry_tool_planning").?.object;
     const hover = planning.get("zig_hover").?.object;
@@ -36,10 +40,10 @@ test "registry arguments include risk metadata" {
     try std.testing.expect(build.get("exact_command").?.bool);
 
     const static_contracts = catalog.value.object.get("registry_static_analysis_contracts").?.object;
-    const ast_decls = static_contracts.get("zig_ast_decl_summary").?.object;
+    const ast_decls = static_contracts.get("zig_decl_summary").?.object;
     try std.testing.expectEqualStrings("parser_backed", ast_decls.get("capability_tier").?.string);
     try std.testing.expectEqualStrings("high", ast_decls.get("confidence").?.string);
-    const lint = static_contracts.get("zig_lint").?.object;
+    const lint = static_contracts.get("zig_zwanzig").?.object;
     try std.testing.expectEqualStrings("zwanzig_backed", lint.get("capability_tier").?.string);
 }
 test "manifest-generated catalog group membership covers registry exactly once" {
@@ -118,7 +122,7 @@ fn find(name: []const u8) ?aggregate.ToolMeta {
 
 /// Returns the manifest group assigned to a tool id.
 fn groupFor(id: aggregate.ToolId) @import("types.zig").ToolGroup {
-    return aggregate.entries[@intFromEnum(id)].group;
+    return aggregate.entries[@backingInt(id)].group;
 }
 
 /// Returns the serialized manifest group name.

@@ -66,9 +66,9 @@ pub fn zigTargetMatrixPlan(app: *App, allocator: std.mem.Allocator, args: ?std.j
     return mcp_static_analysis.zigTargetMatrixPlan(allocator, context, args);
 }
 
-/// Invokes zig_public_api_diff through a static-analysis context wired to app.
-pub fn zigPublicApiDiff(app: *App, allocator: std.mem.Allocator, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
+/// Invokes zig_api_check mode=git through a static-analysis context wired to app.
+pub fn zigApiCheckGit(app: *App, allocator: std.mem.Allocator, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
     var runtime_ports = RuntimePorts.init(app, .{ .workspace_read_resolution = .input });
     const context = runtime_ports.context().staticAnalysis() catch return error.OutOfMemory;
-    return mcp_static_analysis.zigPublicApiDiff(allocator, context, args);
+    return mcp_static_analysis.zigApiCheckGit(allocator, context, args);
 }

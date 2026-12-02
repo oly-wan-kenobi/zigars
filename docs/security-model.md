@@ -5,17 +5,51 @@ sandbox.
 
 The primary boundary is the configured workspace:
 
+- The server refuses to start when the workspace (`--workspace`, or the
+  current directory when it is omitted) is a filesystem root (`/`, `C:\`, a
+  UNC share root), the user's home directory (`HOME`, or `USERPROFILE` on
+  Windows, realpathed), or a directory that contains it such as `/home` or
+  `C:\Users`. Every file under the root is inside the sandbox, so such a
+  workspace would expose SSH keys, credentials, shell history, and dotfiles.
+  `--allow-broad-workspace` turns the home-directory refusal into a stderr
+  warning; filesystem roots are refused even then. The check runs in server
+  mode; the read-only `zigars cli` reports are not gated.
 - User-provided paths must resolve under `--workspace`.
 - Existing input paths, existing output paths, and the nearest existing output
   parent are realpathed. Symlinks are supported only when the real target stays
   inside the workspace; symlink escapes are rejected even when the final output
   directory does not exist yet.
+- Reads, existence checks, directory scans, and deletes then open the
+  canonical path through its parent directory handle: the final component is
+  opened without following symlinks, and on Linux and macOS the parent
+  handle's own path is checked against the workspace. A file or directory
+  swapped for an outside-pointing symlink after the check is refused, not
+  followed. The artifact registry reads artifacts the same way.
+- On Windows, paths below the workspace may not contain `:` (NTFS alternate
+  data streams) or reserved device names (`CON`, `PRN`, `AUX`, `NUL`,
+  `COM1`-`COM9`, `LPT1`-`LPT9`, with or without an extension); such paths
+  return `unsafe_windows_path`. Containment compares case-insensitively there.
 - Source writes require `apply=true`.
 - Patch-session writes additionally require matching preimage hashes from the
   preview. Rollback is limited to recorded session files whose current hash still
   matches the applied output.
 - Generated, cache, artifact, and vendored paths are classified separately and
   should be changed through source inputs or regeneration commands.
+- Artifact writes never touch source. Zig, ZON, and C-family source files
+  (`.zig`, `.zon`, `.c`, `.h`, `.cpp`, `.m`, `.s`, and similar) outside
+  `.zigars-cache/` and `zig-out/`, and anything under `.git/`, are written only
+  by apply-gated source tools (patch sessions, formatter and patch-preview
+  apply, revert). The workspace store refuses every other write to such a path
+  with `protected_source_path`, checked on the canonical target, so a symlink or
+  `..` that lands on `src/main.zig` is refused too. This covers baselines,
+  reports, generated configs, SBOMs, and every other artifact writer, with or
+  without `apply=true`.
+- `zig_flamegraph`, `zig_flamegraph_diff`, and `zig_analysis_graphs` write
+  without `apply=true` only under `.zigars-cache/` or `zig-out/`, and only with
+  the expected extension (`.svg`, and `.folded` for the diff intermediate).
+  Any other location returns `artifact_output_requires_apply` before a backend
+  runs. Tools that write to a caller-chosen `output` path carry
+  `overwrites_files` risk metadata and advertise `destructiveHint=true`.
 - stdout is reserved for MCP JSON-RPC; logs go to stderr.
 - Audit JSONL is off by default. When enabled with `--audit-log`, metadata mode
   records payload hashes and sizes, redacted mode masks secret-like JSON fields,
@@ -24,25 +58,235 @@ The primary boundary is the configured workspace:
 - Tool arguments are validated against typed metadata before handlers run.
 - Free-form `args` are split into argv vectors and are not passed through a
   shell.
+- Forwarded `args` cannot carry Zig flags that move work outside the
+  workspace. One policy (`src/domain/zig/build_flags.zig`) covers every tool
+  that forwards `args` to `zig`: `zig_build`, `zig_test`,
+  `zig_explain_errors`, `zig_compile_error_index`, `zig_translate_c`,
+  `zig_junit`, `zig_matrix_check`, `zig_test_failure_triage`,
+  `zigars_failure_fusion`, `zig_build_events`, `zig_test_events`, and
+  `zigars_job_start`. A rejected token returns an
+  `argument_error` on the `args` field that names the token (`actual`), the
+  denied flag, the policy reason, and the zig parse mode, and nothing runs.
+  `zig_tool_plan` reports the same verdict under `args_policy`. Rejected, in every operand form (`--flag value`,
+  `--flag=value`, glued):
+  - install output: `--prefix`, `-p`, `--prefix-lib-dir`, `--prefix-exe-dir`,
+    `--prefix-include-dir`;
+  - emitted files: `-femit-*`, `--verbose-llvm-ir=<file>`,
+    `--verbose-llvm-bc=<file>`;
+  - caches and toolchain: `--cache-dir`, `--global-cache-dir`,
+    `--zig-lib-dir`, `--zig-lib` (Zig 0.17);
+  - replaced build or test logic: `--build-file`, `--build-runner`, `--fork`,
+    `--listen` (the compiler server, and the Zig 0.17 `zig build --listen=-`
+    build server), and for direct compiler commands `--test-runner`,
+    `--test-cmd`, `--test-cmd-bin`, and `-M` module roots;
+  - system roots: `--sysroot`, `--libc`, `--search-prefix`, `--system`,
+    `--libc-runtimes`/`--glibc-runtimes`, and `--dynamic-linker`;
+  - network listeners (`zig build` only): `--webui` and `--webui=<ip>`,
+    which start the build web interface as an HTTP server on loopback or on
+    any address given (for example `0.0.0.0`), plus a bare `--fuzz` and
+    `--time-report`, which imply `--webui` and keep the build runner
+    serving until the tool timeout. `--fuzz=<limit>` (for example
+    `--fuzz=10K`) does not start the web interface and passes through. This
+    keeps forwarded arguments from opening a listener that the loopback-only
+    HTTP transport policy would refuse.
+
+  `zig build` stops checking at a standalone `--`, because the build runner
+  hands everything after it to run steps. Direct compiler commands
+  (`zig test <file>`, `zig ast-check`, `zig fmt --check`, `zig translate-c`)
+  also reject path operands that are absolute or contain `..`, including the
+  operands of `-I`, `-isystem`, `-L`, `-l`, `-rpath`, `-T`, `--embed-dir`, and
+  similar flags; workspace-relative operands such as `-I include` still pass.
+  Options such as `-D...`, `-O`, `-target`, `--summary`, and step names are
+  forwarded unchanged.
+- File operands that zigars passes to `zig` are always the resolved absolute
+  workspace path, never the caller's raw string, so a `file` such as
+  `-femit-bin=/x` cannot be parsed as a flag. `zig_zon_dep_sync` accepts only
+  `https://`, `http://`, and `git+https://` URLs, so a `url` that starts with
+  `-`, names a bare host path, or uses `file://` is refused. The check covers
+  the URL declared in build.zig.zon as well as a `url` override. `zig fetch`
+  reads a `file://` path from anywhere on the host and extracts it into the
+  workspace, which would bypass the workspace read sandbox; a local package
+  belongs in build.zig.zon as a `.path` dependency.
+- `zig_zon_dep_sync` runs `zig fetch` only with `apply=true`, because the fetch
+  makes a network request and writes the global package cache. A preview runs
+  nothing and returns the planned argv in `planned_fetch_command`.
+- zigars runs only executables chosen when the server starts. Zig, ZLS, ZLint,
+  zwanzig, zflame, and diff-folded come from their path flags; every other
+  backend a tool runs per call (ZVM, Samply, Tracy, LLDB, heaptrack, Valgrind,
+  AFL++, llvm-objdump, llvm-dwarfdump, llvm-symbolizer, QEMU, and the flash
+  tools) comes from the repeatable `--backend-path <name>=<path>` flag, or runs
+  by name from the startup `PATH` when unset. Per-call path arguments such as
+  `zvm_path`, `lldb_path`, or `qemu_path` are accepted only when they equal the
+  configured path; anything else returns an `argument_error` naming the
+  configured path and the flag that changes it, and nothing runs.
+  `zig_matrix_check` runs only `--zig-path` and the repeatable
+  `--extra-zig-path` toolchains, and `zig_flash_plan`'s `flash_tool` must name
+  `probe-rs`, `openocd`, `pyocd`, or `picotool` (or a configured path of one).
+  Unknown backend names stop the server at startup. See
+  [backends.md](backends.md#per-call-backends).
+- Tools that run any backend (`executes_backend` in their risk metadata) are
+  never advertised with the MCP `readOnlyHint`, even when they change nothing,
+  so clients do not auto-approve process execution. Such tools can still report
+  `idempotentHint`. ZLS read requests (`zig_hover`, `zig_definition`,
+  `zig_references`, `zig_completion`, `zig_signature_help`,
+  `zig_document_symbols`, `zig_workspace_symbols`, `zig_diagnostics`, and the
+  preview-only `zig_rename`, `zig_code_actions`, and `zig_code_action_preview`)
+  are the exception: they query the long-lived ZLS session zigars manages, and
+  their document sync only refreshes that session's memory, so they are
+  advertised as read-only and non-destructive.
+- `openWorldHint` comes from the `open_world` risk flag, which every tool that
+  runs project code or a caller command must set (the build script or command
+  can reach the network), and which `zig_zon_dep_sync` sets for its
+  apply-gated `zig fetch`. Session-state tools (`zigars_resource_subscribe`,
+  `zigars_resource_unsubscribe`, `zigars_job_cancel`, `zigars_roots_sync`,
+  `zigars_workspace_select`) carry `mutates_session_state`: they are not
+  read-only, but they are not destructive either. `idempotentHint` is declared
+  per tool for every tool with a side effect: an apply-gated formatter or an
+  artifact export is idempotent, while `zigars_job_start`,
+  `zigars_decision_record`, `zigars_resource_subscribe`, `zig_extract_decl`,
+  and tools that run project or caller code are not.
+- Parser-backed tools run the configured `zig` for two read-only commands only:
+  `zig version` (cached per zig path, PATH, and executable identity) and, when
+  the project's Zig release differs from zigars' parser release,
+  `zig ast-check <file>` on the absolute path of a workspace file that already
+  resolved inside the sandbox, with a 10 s cap per file and at most six files
+  per call. Neither command runs `build.zig`, tests, or project code. Resource
+  reads and snippet checks never spawn either command.
+- `zig_build_graph`, `zig_build_targets`, and `zig_build_options` run
+  `zig version` and, when it reports Zig 0.17 or newer, exactly
+  `zig build --print-configuration` in the workspace root, with no caller
+  arguments, the managed allowlisted environment, the tool timeout, and capped
+  output (16 MiB of configuration, 1 MiB of stderr). That command executes the
+  project's `build.zig`, can fetch missing build.zig.zon dependencies, and
+  writes the project's `.zig-cache`, so these tools declare
+  `executes_project_code`: they are advertised with `destructiveHint` and
+  without `readOnlyHint`, and default to the long-running timeout.
+  `source: "heuristic"` scans build.zig text only and runs nothing; Zig 0.16
+  projects always get the text scan.
+- argv is handed to the operating system verbatim. zigars never reads a
+  script's `#!` line to choose an interpreter, so a configured backend or tool
+  path must be a file the OS itself will execute (on POSIX: it must have an
+  execute bit).
 - Command timeouts are total wall-clock deadlines, not per-read idle timers.
+  Quick tools default to `--timeout-ms` (30000 ms unless configured).
+  Long-running tools default to 300000 ms, or to `--timeout-ms` when that is
+  larger. These are the tools that compile, fetch, or run project code:
+  `zig_build`, `zig_test`, `zig_translate_c`, compile-error and validation runs,
+  dependency fetches, and every tool whose risk metadata says it executes
+  project code. Their `timeout_ms` schema shows `"default": 300000`. A
+  per-call `timeout_ms` overrides either default. Every `timeout_ms` schema
+  declares `"maximum": 3600000` (1 hour), and larger values are rejected.
+- Spawned commands do not inherit the server's full environment. Each child
+  (Zig, ZLS, optional backends, project build/test/run commands, profilers)
+  receives only an allowlist defined in `src/domain/process_env.zig`: `PATH`,
+  `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_*`, `TZ`, `TERM`, `TMPDIR`/`TMP`/`TEMP`,
+  `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `ZIG_*` (for example
+  `ZIG_GLOBAL_CACHE_DIR`, `ZIG_LOCAL_CACHE_DIR`, `ZIG_LIB_DIR`), `TRACEPARENT`,
+  `TRACESTATE`, and on Windows `SystemRoot`, `ComSpec`, `PATHEXT`,
+  `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `ProgramData`, and `WINDIR` (names
+  match case-insensitively on Windows). Everything else, such as API tokens,
+  cloud credentials, SSH agent sockets, and proxy settings, is dropped. The
+  operator opt-in `--inherit-env` restores full inheritance for
+  zigars-managed commands, for example when `zig fetch` needs `HTTPS_PROXY` or
+  a version manager needs its own variables. Agent-chosen commands
+  (`zig_profile_run`) always use the allowlist, even under `--inherit-env`. The
+  trust manifest reports the active policy under `child_environment`. When an
+  MCP request carries a valid W3C `traceparent` in `params._meta`, the commands
+  its tool call spawns get that trace instead of an inherited one:
+  `TRACEPARENT` names the request's span, and `TRACESTATE` is the request's
+  `tracestate` (removed when it sent none, or when it is over 512 bytes). No
+  other request value reaches a child environment; `_meta.baggage` is
+  validated but never passed on.
+- A command that times out, is cancelled, or exceeds its output limit is
+  stopped together with everything it started. On POSIX each command leads its
+  own process group; zigars sends the group SIGTERM, waits up to 2 seconds for
+  the command to exit, then sends the group SIGKILL and reaps the command. On
+  Windows each command runs in a Job Object with kill-on-close, which is
+  terminated on timeout or cancellation and closed when the command finishes,
+  so descendants still running at that point also end. Limitation: a POSIX
+  descendant that moves itself into another process group or session (for
+  example with `setsid` or a daemonizing double fork) is no longer in the
+  command's group and is not signalled. If the Windows job cannot be created,
+  only the direct child is terminated.
 
 Command-backed tools run with the user's privileges. Running `zig build`,
 `zig test`, profilers, or project build scripts can execute local code.
 
 Optional backends such as ZLS, ZLint, zwanzig, zflame, Samply, Tracy, and
 platform profilers are local processes. Configure their paths explicitly when
-using zigars in sensitive workspaces. ZLint automatic fixes are delegated to the
+using zigars in sensitive workspaces; a tool call cannot substitute another
+executable. ZLint automatic fixes are delegated to the
 configured binary and still require zigars' `apply=true` source-write gate.
 
 HTTP transport is local-only by default. `--transport http` must bind a loopback
 host such as `127.0.0.1`, `localhost`, or `::1`; non-loopback hosts are rejected
-rather than exposed as an unauthenticated remote endpoint. HTTP remains
-unauthenticated by design because its supported use is local integration; stdio
-is the default transport for agent clients.
+rather than exposed as a remote endpoint. Its supported use is local
+integration; stdio is the default transport for agent clients.
 
-zigars uses the pinned upstream MCP package for protocol types, JSON-RPC helpers,
-and transport primitives, but the server adapter is first-party code under
-`src/adapters/mcp/server.zig`. There is no patched upstream MCP server in the build. That
+Every HTTP request must carry the server's per-launch bearer token, so other
+local processes and other users on the machine cannot drive tools (including
+`apply=true` writes) just because they can reach the loopback port:
+
+- At startup zigars generates the token: 32 bytes from the operating system's
+  secure random source, written as 64 lowercase hex characters. Once the port
+  is bound it writes the token to `<cache-dir>/http-<port>.token` (by default
+  `<workspace>/.zigars-cache/http-8080.token`) with mode 0600. An existing
+  entry at that name is removed first and the file is created exclusively, so
+  a planted symlink is never followed. On Windows the file inherits the cache
+  directory's access control list. A server that cannot bind its port never
+  touches another server's token file.
+- stderr names the token file; the token itself is never printed and never
+  reaches stdout. A clean shutdown removes the file, but only while it still
+  holds that run's token. A killed server leaves the file behind; the next
+  start on that port replaces it.
+- Clients send `Authorization: Bearer <token>` on every request, including
+  DELETE and requests inside an open session. A request without it, with
+  another scheme, with a wrong token, or with two `Authorization` headers gets
+  401 with `WWW-Authenticate: Bearer realm="zigars"` (plus
+  `error="invalid_token"` when a bearer token was sent) and a JSON-RPC error
+  body. The check runs before the method, media-type, and body checks.
+- The server keeps only the token's SHA-256 digest. A presented token is
+  hashed and the two digests are compared in constant time.
+- `--http-token-file <path>` supplies the token instead, for clients that need
+  a stable value. The file must hold one token of 32-512 characters from the
+  RFC 6750 `b64token` alphabet (letters, digits, `-._~+/`, trailing `=`);
+  surrounding whitespace is ignored. zigars warns when other users can read or
+  write the file, and does not write or remove it.
+- `--http-no-auth` turns the check off, with a stderr warning. Use it only for
+  local testing, for example with tools that cannot send headers.
+
+The token is a local secret sent in clear text over loopback. It is not
+network authentication, which is why non-loopback binds stay refused. It does
+not separate processes running as the same user: they can read the token file
+like any other file in the workspace.
+
+Because any local web page can make the browser send requests to a loopback
+port, the HTTP endpoint applies these checks before it reads a request body:
+
+- `Host` must name a loopback host. This defeats DNS rebinding.
+- A present `Origin` must be the server's own origin: `http`, a loopback host,
+  and the bound port. Pages served from another local port, such as a dev
+  server, are rejected with 403. Host and Origin are checked before the token.
+- POST requires `Content-Type: application/json`. This rejects the CORS-simple
+  `text/plain` and form posts that a page could send without a preflight.
+
+zigars sends no CORS headers, so a browser blocks preflighted cross-origin
+requests.
+
+`Mcp-Session-Id` values are 128-bit random hex strings that scope the MCP
+lifecycle (handshake, client capabilities, log level) per client. They are not
+credentials: the bearer token is, and any client that has it can open a
+session.
+
+Connection deadlines bound how long a client can hold a connection while idle,
+reading, writing, or draining. Bodies are capped at 4 MiB (413). The listener
+sets `SO_REUSEADDR` but not `SO_REUSEPORT`, so a restart can rebind at once,
+while a second server on the same port still fails with `AddressInUse`.
+
+zigars uses the vendored `mcp` module (a trimmed copy of `mcp.zig` 0.0.5 under
+`src/adapters/mcp/protocol/`) for protocol types, JSON-RPC helpers, and
+transport primitives, but the server adapter is first-party code under
+`src/adapters/mcp/server.zig`. There is no upstream MCP server code in the build. That
 keeps the local security boundary auditable: zigars owns request routing,
 workspace/tool validation before handler execution, and post-serialization
 cleanup of owned tool, resource, and prompt results.
@@ -51,11 +295,11 @@ cleanup of owned tool, resource, and prompt results.
 
 | Boundary | Guarantee | Remaining responsibility |
 | --- | --- | --- |
-| Workspace paths | Canonical path checks reject symlink escapes and writes outside `--workspace`. | Choose the intended workspace and inspect generated artifacts before trusting them. |
+| Workspace paths | Canonical path checks reject symlink escapes and writes outside `--workspace`; reads, scans, and deletes open through the checked parent without following a swapped final symlink. | Choose the intended workspace and inspect generated artifacts before trusting them. |
 | Source writes | Mutating tools are preview-first and require `apply=true`; patch sessions also check preimage hashes. | Agents and users decide whether a preview is correct before applying it, and rerun previews after unrelated edits. |
-| Generated/vendor paths | Policy tools classify generated, cache, artifact, and vendored paths and route them to source or regeneration steps. | Maintainers still own generator behavior, dependency policy, and review of regenerated diffs. |
-| Command execution | Commands use argv vectors without shell expansion and bounded output/timeouts. | `zig build`, profilers, and user-provided commands still execute local project code. |
-| MCP transport | stdio is local-process only; HTTP binds only loopback hosts. | Do not place the unauthenticated HTTP endpoint behind a remote proxy. |
-| Optional backends | Backend absence and unsupported capabilities are structured results. | Pin and validate backend versions when release or CI decisions depend on them. |
+| Generated/vendor paths | Policy tools classify generated, cache, artifact, and vendored paths and route them to source or regeneration steps. Artifact writers never write Zig, ZON, or C-family source or `.git/`. | Maintainers still own generator behavior, dependency policy, and review of regenerated diffs. An artifact written with `apply=true` may still replace an existing non-source file at the chosen path. |
+| Command execution | Commands use argv vectors without shell expansion, bounded output/timeouts, and an allowlisted environment; timeouts, cancellation, and output limits terminate the whole process tree. Forwarded zig `args` cannot redirect output, caches, toolchain, build/test logic, or system roots outside the workspace. | `zig build`, profilers, and user-provided commands still execute local project code. |
+| MCP transport | stdio is local-process only; HTTP binds only loopback hosts, requires the per-launch bearer token (`Authorization: Bearer`, 401 otherwise), a loopback `Host`, a same-origin `Origin` when present, and a JSON media type, and bounds connections with deadlines. | Do not place the HTTP endpoint behind a remote proxy; keep the token file private, and use `--http-no-auth` only for local testing. Processes running as the same user can read the token file. |
+| Optional backends | Backend executables come only from startup flags or the startup `PATH`; per-call paths must match them. Backend absence and unsupported capabilities are structured results. | Pin and validate backend versions when release or CI decisions depend on them, and keep untrusted directories off the server's `PATH`. |
 
 See [security-audit.md](security-audit.md) for the release-review checklist.

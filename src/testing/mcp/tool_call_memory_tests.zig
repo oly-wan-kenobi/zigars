@@ -1,5 +1,6 @@
 //! Tests that the MCP server correctly releases handler-owned allocations on
-//! every tools/call, resources/read, and prompts/get invocation.
+//! every tools/call, resources/read, and prompts/get invocation, including a
+//! read of every production resource, template kind, and prompt.
 //! Pins the allocation contract: deinit_result/deinitResourceContent/
 //! deinitPromptMessages are called after each response is sent, preventing
 //! accumulation across repeated tool-call sequences.
@@ -7,8 +8,14 @@
 const std = @import("std");
 const mcp = @import("mcp");
 
+const artifact_registry = @import("../../app/usecases/artifacts/registry.zig");
 const json_result = @import("../../adapters/mcp/result.zig");
+const mcp_prompts = @import("../../adapters/mcp/prompts.zig");
+const mcp_resources = @import("../../adapters/mcp/resources.zig");
 const mcp_server = @import("../../adapters/mcp/server.zig");
+const runtime_ports_mod = @import("../../bootstrap/runtime_ports.zig");
+const runtime_state = @import("../../bootstrap/runtime_state.zig");
+const workspace_mod = @import("../../infra/workspace/workspace.zig");
 
 /// Transport test double that captures all outbound JSON-RPC messages.
 const CaptureTransport = struct {
@@ -212,6 +219,155 @@ test "mcp prompts/get releases repeated owned prompt messages" {
     try std.testing.expectEqual(messages.len, transport.responses.items.len);
     for (transport.responses.items) |response| {
         try expectPromptGetResponse(response, "owned prompt text");
+    }
+}
+
+/// One production resources/read request and the text its content must carry.
+const ResourceReadCase = struct {
+    /// Request URI, owned by the test allocator.
+    uri: []u8,
+    /// Substring the returned resource text must contain; null only checks
+    /// that a non-error content block came back.
+    needle: ?[]const u8 = null,
+};
+
+test "mcp resources/read and prompts/get release every production resource, template, and prompt" {
+    // Drives the real registered handlers (resources.zig/prompts.zig over
+    // bootstrap RuntimePorts and a real temp workspace) through the server with
+    // the leak-checking testing allocator. Every static resource, every
+    // template kind (file templates in both raw and RFC 6570 percent-encoded
+    // spellings, plus artifacts), and every prompt is read; any intermediate
+    // std.json tree or parser allocation that escapes the per-request arena
+    // fails the test as a leak.
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const artifact_text = "artifact text for the resource leak test";
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "root/src");
+    try tmp.dir.createDirPath(io, "root/zig-out");
+    try tmp.dir.createDirPath(io, "root/.zigars-cache/artifacts");
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/src/main.zig", .data = "const std = @import(\"std\");\nconst lib = @import(\"lib.zig\");\npub fn main() void {\n    _ = lib.answer;\n}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/src/lib.zig", .data = "pub const answer = 42;\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/zig-out/artifact.txt", .data = artifact_text });
+    const artifact_sha = try artifact_registry.sha256Hex(allocator, artifact_text);
+    defer allocator.free(artifact_sha);
+    const registry_line = try std.fmt.allocPrint(allocator,
+        \\{{"path":"zig-out/artifact.txt","abs_path":"/repo/zig-out/artifact.txt","bytes":{d},"sha256":"{s}","indexed_at_unix_ms":1,"provenance":{{"producer":"fixture","artifact_kind":"text","toolchain":{{"zig_path":"zig"}}}}}}
+        \\
+    , .{ artifact_text.len, artifact_sha });
+    defer allocator.free(registry_line);
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/" ++ artifact_registry.default_registry_path, .data = registry_line });
+
+    const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..], "root" });
+    defer allocator.free(base);
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(io, base, allocator);
+    defer allocator.free(root);
+
+    var app = runtime_state.App{
+        .allocator = allocator,
+        .io = io,
+        .config = .{ .workspace = root, .zls_path = "/definitely/missing/zls" },
+        .workspace = try workspace_mod.Workspace.init(allocator, io, root, null),
+        .runtime_ux = .{ .wall_clock = .{ .io = io } },
+    };
+    defer app.workspace.deinit();
+    var runtime_ports = runtime_ports_mod.RuntimePorts.init(&app, .{ .workspace_read_resolution = .input });
+
+    var server = mcp_server.Server.init(allocator, .{ .name = "memory-test", .version = "1.0.0" });
+    defer server.deinit();
+    server.state = .ready;
+    try mcp_resources.registerResources(&server, &runtime_ports);
+    try mcp_prompts.registerPrompts(&server, &runtime_ports);
+
+    var cases: std.ArrayList(ResourceReadCase) = .empty;
+    defer {
+        for (cases.items) |case| allocator.free(case.uri);
+        cases.deinit(allocator);
+    }
+    var resource_iter = server.resources.iterator();
+    while (resource_iter.next()) |entry| {
+        try cases.append(allocator, .{ .uri = try allocator.dupe(u8, entry.key_ptr.*) });
+    }
+    const static_count = cases.items.len;
+    try std.testing.expect(static_count >= 10);
+    const template_cases = [_]struct { uri: []const u8, needle: []const u8 }{
+        .{ .uri = "zigars://file/src/main.zig/symbols", .needle = "\"resource_kind\": \"symbols\"" },
+        .{ .uri = "zigars://file/src%2Fmain.zig/symbols", .needle = "\"path\": \"src/main.zig\"" },
+        .{ .uri = "zigars://file/src/main.zig/diagnostics", .needle = "zigars_file_diagnostics_resource" },
+        .{ .uri = "zigars://file/src%2Fmain.zig/diagnostics", .needle = "zigars_file_diagnostics_resource" },
+        .{ .uri = "zigars://file/src/main.zig/imports", .needle = "lib.zig" },
+        .{ .uri = "zigars://file/src%2Fmain.zig/imports", .needle = "lib.zig" },
+    };
+    for (template_cases) |case| {
+        try cases.append(allocator, .{ .uri = try allocator.dupe(u8, case.uri), .needle = case.needle });
+    }
+    try cases.append(allocator, .{ .uri = try std.fmt.allocPrint(allocator, "zigars://artifacts/{s}", .{artifact_sha}), .needle = artifact_text });
+
+    // Every advertised template kind must be exercised by at least one case.
+    var template_iter = server.resource_templates.iterator();
+    var template_count: usize = 0;
+    while (template_iter.next()) |entry| : (template_count += 1) {
+        const template = entry.value_ptr.uriTemplate;
+        const open = std.mem.indexOfScalar(u8, template, '{').?;
+        const close = std.mem.indexOfScalarPos(u8, template, open, '}').?;
+        const covered = for (cases.items[static_count..]) |case| {
+            if (std.mem.startsWith(u8, case.uri, template[0..open]) and std.mem.endsWith(u8, case.uri, template[close + 1 ..])) break true;
+        } else false;
+        if (!covered) {
+            std.debug.print("resource template {s} has no leak-test read\n", .{template});
+            return error.TestUnexpectedResult;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 4), template_count);
+
+    var messages: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (messages.items) |message| allocator.free(message);
+        messages.deinit(allocator);
+    }
+    for (cases.items, 0..) |case, index| {
+        try messages.append(allocator, try std.fmt.allocPrint(allocator, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"resources/read\",\"params\":{{\"uri\":\"{s}\"}}}}", .{ index + 1, case.uri }));
+    }
+    var prompt_iter = server.prompts.iterator();
+    var prompt_count: usize = 0;
+    while (prompt_iter.next()) |entry| : (prompt_count += 1) {
+        try messages.append(allocator, try std.fmt.allocPrint(allocator, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"prompts/get\",\"params\":{{\"name\":\"{s}\",\"arguments\":{{}}}}}}", .{ 1000 + prompt_count, entry.key_ptr.* }));
+    }
+    try std.testing.expect(prompt_count > 0);
+
+    var transport = CaptureTransport{ .messages = messages.items };
+    defer transport.deinit(allocator);
+    try server.runWithTransport(io, allocator, transport.transport());
+
+    try std.testing.expectEqual(messages.items.len, transport.responses.items.len);
+    for (cases.items, transport.responses.items[0..cases.items.len]) |case, response| {
+        const parsed = try std.json.parseFromSlice(std.json.Value, allocator, response, .{});
+        defer parsed.deinit();
+        const result = parsed.value.object.get("result") orelse {
+            std.debug.print("resources/read {s} returned no result: {s}\n", .{ case.uri, response });
+            return error.TestUnexpectedResult;
+        };
+        const content = result.object.get("contents").?.array.items[0].object;
+        try std.testing.expectEqualStrings(case.uri, content.get("uri").?.string);
+        const text = content.get("text").?.string;
+        if (std.mem.indexOf(u8, text, "\"resource_error\"") != null) {
+            std.debug.print("resources/read {s} returned a resource_error: {s}\n", .{ case.uri, text });
+            return error.TestUnexpectedResult;
+        }
+        if (case.needle) |needle| {
+            if (std.mem.indexOf(u8, text, needle) == null) {
+                std.debug.print("resources/read {s} missing `{s}`: {s}\n", .{ case.uri, needle, text });
+                return error.TestUnexpectedResult;
+            }
+        }
+    }
+    for (transport.responses.items[cases.items.len..]) |response| {
+        const parsed = try std.json.parseFromSlice(std.json.Value, allocator, response, .{});
+        defer parsed.deinit();
+        const messages_value = parsed.value.object.get("result").?.object.get("messages").?.array;
+        try std.testing.expect(messages_value.items.len > 0);
     }
 }
 

@@ -5,6 +5,7 @@ const std = @import("std");
 
 const analysis_contract = @import("../domain/zig/static_analysis_contracts.zig");
 const aggregate = @import("aggregate.zig");
+const annotations = @import("annotations.zig");
 const backend_catalog = @import("../domain/zig/backend_catalog.zig");
 const groups_mod = @import("groups.zig");
 const types = @import("types.zig");
@@ -110,6 +111,7 @@ pub fn backendSetupValue(allocator: std.mem.Allocator, paths: backend_catalog.Pa
     defer if (obj_owned) obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = "backend_setup_catalog" });
     try obj.put(allocator, "supported_zig_version", .{ .string = backend_catalog.supported_zig_version });
+    try obj.put(allocator, "supported_zig_window", try stringArrayValue(allocator, &backend_catalog.supported_zig_window));
     try obj.put(allocator, "packaging_model", .{ .string = "zigars ships backend metadata and probes; optional backends remain external executables pinned by each project or CI image" });
     var array = std.json.Array.init(allocator);
     var array_owned = true;
@@ -233,6 +235,11 @@ fn toolArgumentValue(allocator: std.mem.Allocator, spec: ToolMeta) !std.json.Val
         optional.object.deinit(allocator);
     }
     try obj.put(allocator, "fields", try richSchemaFieldsValue(allocator, spec.input_schema));
+    if (spec.input_schema.require_any.len > 0) {
+        var groups = std.json.Array.init(allocator);
+        for (spec.input_schema.require_any) |group| try groups.append(try stringArrayValue(allocator, group));
+        try obj.put(allocator, "require_any", .{ .array = groups });
+    }
     if (spec.output_schema) |output_schema| {
         try obj.put(allocator, "output_shape", .{ .string = @tagName(output_schema.shape) });
     }
@@ -310,7 +317,7 @@ fn find(name: []const u8) ?ToolMeta {
 
 /// Returns the registry entry for a tool id.
 fn entryFor(id: aggregate.ToolId) ToolEntry {
-    return aggregate.entries[@intFromEnum(id)];
+    return aggregate.entries[@backingInt(id)];
 }
 
 /// Returns the manifest group assigned to a tool id.
@@ -371,7 +378,10 @@ fn riskValue(allocator: std.mem.Allocator, spec: ToolMeta) !std.json.Value {
     var obj_owned = true;
     defer if (obj_owned) obj.deinit(allocator);
     try obj.put(allocator, "level", .{ .string = riskLevel(risk_value) });
-    try obj.put(allocator, "mcp_read_only_hint", .{ .bool = readOnlyHintFor(spec) });
+    try obj.put(allocator, "mcp_read_only_hint", .{ .bool = annotations.readOnlyHintFor(spec) });
+    try obj.put(allocator, "mcp_destructive_hint", .{ .bool = annotations.destructiveHintFor(spec) });
+    try obj.put(allocator, "mcp_idempotent_hint", .{ .bool = annotations.idempotentHintFor(spec) });
+    try obj.put(allocator, "mcp_open_world_hint", .{ .bool = annotations.openWorldHintFor(spec) });
     try obj.put(allocator, "writes_source", .{ .bool = risk_value.writes_source });
     try obj.put(allocator, "writes_artifacts", .{ .bool = risk_value.writes_artifacts });
     try obj.put(allocator, "writes_require_apply", .{ .bool = risk_value.writes_require_apply });
@@ -380,20 +390,11 @@ fn riskValue(allocator: std.mem.Allocator, spec: ToolMeta) !std.json.Value {
     try obj.put(allocator, "executes_project_code", .{ .bool = risk_value.executes_project_code });
     try obj.put(allocator, "executes_user_command", .{ .bool = risk_value.executes_user_command });
     try obj.put(allocator, "executes_backend", .{ .bool = risk_value.executes_backend });
+    try obj.put(allocator, "overwrites_files", .{ .bool = risk_value.overwrites_files });
+    try obj.put(allocator, "open_world", .{ .bool = risk_value.open_world });
+    try obj.put(allocator, "mutates_session_state", .{ .bool = risk_value.mutates_session_state });
     obj_owned = false;
     return .{ .object = obj };
-}
-
-/// Returns whether manifest risk metadata allows a read-only hint.
-fn readOnlyHintFor(spec: ToolMeta) bool {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const risk_value = riskFor(spec.id);
-    return spec.read_only and
-        !risk_value.writes_source and
-        !risk_value.writes_artifacts and
-        !risk_value.mutates_lsp_state and
-        !risk_value.executes_project_code and
-        !risk_value.executes_user_command;
 }
 
 /// Builds JSON schema fields filtered by required or optional status.
@@ -448,6 +449,32 @@ fn richSchemaFieldValue(allocator: std.mem.Allocator, input_schema: tooling.Sche
         for (hint.enum_values) |value| try values.append(.{ .string = value });
         try obj.put(allocator, "enum", .{ .array = values });
         values_owned = false;
+    }
+    if (hint.items) |items| try obj.put(allocator, "items", try itemsValue(allocator, items));
+    if (hint.list_encoding) |encoding| try obj.put(allocator, "legacy_string_form", .{ .string = @tagName(encoding) });
+    obj_owned = false;
+    return .{ .object = obj };
+}
+
+/// Builds the JSON Schema `items` object for an array field: `type`, plus
+/// `properties` and `required` for object elements.
+fn itemsValue(allocator: std.mem.Allocator, items: tooling.ItemSpec) !std.json.Value {
+    var obj = std.json.ObjectMap.empty;
+    var obj_owned = true;
+    defer if (obj_owned) obj.deinit(allocator);
+    try obj.put(allocator, "type", .{ .string = items.type });
+    if (items.properties.len > 0) {
+        var properties = std.json.ObjectMap.empty;
+        var required = std.json.Array.init(allocator);
+        for (items.properties) |property| {
+            var property_obj = std.json.ObjectMap.empty;
+            try property_obj.put(allocator, "type", .{ .string = property.type });
+            try property_obj.put(allocator, "description", .{ .string = property.description });
+            try properties.put(allocator, property.name, .{ .object = property_obj });
+            if (property.required) try required.append(.{ .string = property.name });
+        }
+        try obj.put(allocator, "properties", .{ .object = properties });
+        if (required.items.len > 0) try obj.put(allocator, "required", .{ .array = required });
     }
     obj_owned = false;
     return .{ .object = obj };

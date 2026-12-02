@@ -85,21 +85,27 @@ fn renderToolIndex(allocator: Allocator, catalog: JsonValue) ![]u8 {
         \\
         \\{s}
         \\
-        \\## Groups
-        \\
         \\
     , .{
         obj.get("schema_version").?.integer,
         obj.get("purpose").?.string,
     });
+    try renderProfiles(&out.writer);
+    try out.writer.writeAll("## Groups\n\n");
 
     for (obj.get("groups").?.array.items) |group_value| {
         const group = group_value.object;
-        try out.writer.print("### {s}\n\nTools: ", .{group.get("name").?.string});
+        const group_name = group.get("name").?.string;
+        // `### <group>` must stay directly above its `Tools:` line: the MCPB
+        // bundle build (packages/@zigars/mcpb) parses that pair.
+        try out.writer.print("### {s}\n\nTools: ", .{group_name});
         try renderBacktickList(&out.writer, group.get("tools").?.array.items);
         try out.writer.writeAll("\n\nKeywords: ");
         try renderBacktickList(&out.writer, group.get("keywords").?.array.items);
         try out.writer.writeAll("\n\n");
+        if (std.meta.stringToEnum(manifest.ToolGroup, group_name)) |tool_group| {
+            try out.writer.print("Profile: `{s}`\n\n", .{manifest.profiles.profileName(manifest.profiles.minimalProfileFor(tool_group))});
+        }
     }
 
     try out.writer.writeAll("## Common Intents\n\n");
@@ -182,6 +188,39 @@ fn renderToolIndex(allocator: Allocator, catalog: JsonValue) ![]u8 {
 }
 
 /// Sort predicate for deterministic tool-name ordering.
+/// Renders the `--profile` table: each profile's tool count and the groups it
+/// adds to the previous (smaller) profile.
+fn renderProfiles(writer: *Io.Writer) !void {
+    try writer.writeAll(
+        \\## Profiles
+        \\
+        \\`--profile` selects the registered tool surface at startup; each profile
+        \\contains the previous one, and the list stays fixed for the life of the
+        \\process. Every profile registers `zigars_tool_search`, which searches all
+        \\tools below, and `zigars_tool_call`, which runs the read-only ones.
+        \\
+        \\
+    );
+    for (std.enums.values(manifest.ToolProfile)) |profile| {
+        var count: usize = 0;
+        for (manifest.entries) |entry| {
+            if (manifest.idInProfile(entry.id, profile)) count += 1;
+        }
+        const default_note = if (profile == manifest.profiles.default_profile) " (default)" else "";
+        try writer.print("- `{s}`{s}: {d} tools; ", .{ manifest.profiles.profileName(profile), default_note, count });
+        try writer.writeAll(if (@backingInt(profile) == 0) "groups " else "adds ");
+        var first = true;
+        for (std.enums.values(manifest.ToolGroup)) |group| {
+            if (manifest.profiles.minimalProfileFor(group) != profile) continue;
+            if (!first) try writer.writeAll(", ");
+            first = false;
+            try writer.print("`{s}`", .{@tagName(group)});
+        }
+        try writer.writeAll("\n");
+    }
+    try writer.writeAll("\n");
+}
+
 fn stringLessThan(_: void, lhs: []const u8, rhs: []const u8) bool {
     return std.mem.order(u8, lhs, rhs) == .lt;
 }

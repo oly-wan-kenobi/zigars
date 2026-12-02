@@ -1,0 +1,42 @@
+# Dependency update automation. Every GitHub Action is pinned to a full commit
+# SHA with its version in a trailing comment; Dependabot updates both.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    # Give a new release a week before proposing it, so a compromised or
+    # yanked version is less likely to land.
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: ci
+
+  # npm updates rewrite package.json and package-lock.json. @zigars/mcp and
+  # @zigars/mcpb also track bun.lock: refresh it with `bun install` on the
+  # pull request before merging (the Bun CI lane runs
+  # `bun install --frozen-lockfile`). A TypeScript bump in @zigars/mcp also needs
+  # `npm run build` so the committed dist/ stays in sync.
+  - package-ecosystem: npm
+    directories:
+      - /packages/@zigars/mcp
+      - /packages/@zigars/mcpb
+      - /packages/@zigars/skills
+      - /packages/@zigars/contract-tests
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      npm-development:
+        dependency-type: development
+    commit-message:
+      prefix: build

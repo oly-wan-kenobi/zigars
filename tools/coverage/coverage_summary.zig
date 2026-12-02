@@ -299,7 +299,7 @@ test "renderCoverageSummary includes suite floors and coverage details" {
     };
     const summary = try renderCoverageSummary(std.testing.allocator, std.testing.io, .{
         .ok = true,
-        .zig_version = "0.16.0",
+        .zig_version = "0.17.1",
         .total_tests = 522,
         .min_total_tests = 480,
         .total_tests_ok = true,
@@ -369,7 +369,7 @@ test "renderCoverageSummary includes suite floors and coverage details" {
 test "renderCoverageSummary renders absent kcov path and error details" {
     const summary = try renderCoverageSummary(std.testing.allocator, std.testing.io, .{
         .ok = false,
-        .zig_version = "0.16.0",
+        .zig_version = "0.17.1",
         .total_tests = 0,
         .min_total_tests = 0,
         .total_tests_ok = true,

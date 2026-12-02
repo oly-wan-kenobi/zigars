@@ -34,12 +34,15 @@ pub fn runWorkflowAssertions(
     try assertToolPaths(allocator, io, port, 17, "zigars_agent_guide", "{\"client\":\"codex\",\"task\":\"patch\"}", expected, "agent_guide_paths", scenarios);
     try assertToolPaths(allocator, io, port, 18, "zigars_patch_guard", "{\"files\":\"src/main.zig zig-out/bin/zigars\"}", expected, "patch_guard_paths", scenarios);
     try assertToolPaths(allocator, io, port, 19, "zigars_failure_fusion", "{\"text\":\"src/main.zig:1:2: error: fixture failure\\n1/1 test.foo...FAIL\\n\"}", expected, "failure_fusion_paths", scenarios);
-    try assertToolPaths(allocator, io, port, 20, "zigars_impact", "{\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":20}", expected, "impact_paths", scenarios);
-    try assertToolPaths(allocator, io, port, 21, "zig_test_map", "{\"limit\":20}", expected, "test_map_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 20, "zigars_impact", "{\"mode\":\"heuristic\",\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":20}", expected, "impact_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 21, "zig_test_discover", "{\"limit\":20}", expected, "test_map_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 232, "zig_test_discover", "{\"file\":\"src/main.zig\"}", expected, "test_discover_ast_paths", scenarios);
     try assertToolPaths(allocator, io, port, 22, "zig_test_select", "{\"files\":\"src/main.zig\",\"symbols\":\"main\",\"limit\":20}", expected, "test_select_paths", scenarios);
-    try assertToolPaths(allocator, io, port, 23, "zig_public_api_diff", "{\"before\":\"pub fn oldName() void {}\\n\",\"after\":\"pub fn newName() void {}\\n\"}", expected, "public_api_diff_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 23, "zig_api_check", "{\"mode\":\"git\",\"before\":\"pub fn oldName() void {}\\n\",\"after\":\"pub fn newName() void {}\\n\"}", expected, "public_api_diff_paths", scenarios);
     try assertToolPaths(allocator, io, port, 24, "zigars_project_profile", "{}", expected, "project_profile_paths", scenarios);
-    try assertToolPaths(allocator, io, port, 57, "zigars_project_profile_v2", "{}", expected, "project_profile_v2_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 230, "zig_imports", "{\"file\":\"src/main.zig\"}", expected, "imports_file_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 231, "zig_imports", "{\"import\":\"std\"}", expected, "imports_resolve_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 57, "zigars_project_profile", "{\"mode\":\"generate\"}", expected, "project_profile_v2_paths", scenarios);
     try assertToolPaths(allocator, io, port, 58, "zigars_profile_bootstrap", "{}", expected, "profile_bootstrap_paths", scenarios);
     try assertToolPaths(allocator, io, port, 59, "zigars_env_pack", "{\"probe_backends\":false,\"include_hashes\":false}", expected, "env_pack_paths", scenarios);
     try assertToolPaths(allocator, io, port, 60, "zigars_zvm_install_plan", "{\"version\":\"0.16.0\"}", expected, "zvm_install_plan_paths", scenarios);
@@ -52,7 +55,7 @@ pub fn runWorkflowAssertions(
     try assertToolPaths(allocator, io, port, 25, "zigars_validate_patch", "{\"mode\":\"quick\",\"changed_files\":\"src/main.zig\",\"stop_on_failure\":true}", expected, "validate_patch_paths", scenarios);
     try assertToolPaths(allocator, io, port, 50, "zigars_result_shape", "{\"mode\":\"compact\"}", expected, "result_shape_paths", scenarios);
     try assertToolPaths(allocator, io, port, 51, "zigars_output_budget_plan", "{\"mode\":\"deep\",\"token_budget\":12,\"tool\":\"zig_check\"}", expected, "output_budget_paths", scenarios);
-    try assertToolPaths(allocator, io, port, 52, "zigars_metrics_v2", "{}", expected, "metrics_v2_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 52, "zigars_metrics", "{\"view\":\"full\"}", expected, "metrics_v2_paths", scenarios);
     try assertToolPaths(allocator, io, port, 53, "zigars_command_provenance", "{\"tool\":\"zigars_artifact_prune\"}", expected, "command_provenance_paths", scenarios);
     try assertToolPaths(allocator, io, port, 54, "zigars_risk_audit", "{\"include_none\":false}", expected, "risk_audit_paths", scenarios);
     try assertToolPaths(allocator, io, port, 55, "zigars_docs_drift_check", "{\"mode\":\"compact\"}", expected, "docs_drift_paths", scenarios);

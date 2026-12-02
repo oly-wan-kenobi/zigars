@@ -34,12 +34,22 @@ test {
     _ = @import("../../testing/mcp/adapter_tests.zig");
     _ = @import("../../testing/mcp/adapters/mcp/args_tests.zig");
     _ = @import("../../testing/mcp/adapters/mcp/errors_tests.zig");
+    _ = @import("../../testing/mcp/adapters/mcp/protocol_tests.zig");
     _ = @import("../../testing/mcp/adapters/mcp/resource_errors_tests.zig");
     _ = @import("../../testing/mcp/adapters/mcp/result_tests.zig");
     _ = @import("../../testing/mcp/adapters/mcp/root_tests.zig");
     _ = @import("../../testing/mcp/adapters/mcp/schema_tests.zig");
+    _ = @import("../../testing/mcp/adapters/mcp/server/http_auth_tests.zig");
+    _ = @import("../../testing/mcp/adapters/mcp/server/http_modern_tests.zig");
     _ = @import("../../testing/mcp/adapters/mcp/server/http_runner_tests.zig");
+    _ = @import("../../testing/mcp/adapters/mcp/server/http_serve_tests.zig");
+    _ = @import("../../testing/mcp/adapters/mcp/server/http_sessions_tests.zig");
     _ = @import("../../testing/mcp/adapters/mcp/server/http_transport_tests.zig");
+    _ = @import("../../testing/mcp/adapters/mcp/server/dispatch_tests.zig");
+    _ = @import("../../testing/mcp/adapters/mcp/server/era_tests.zig");
+    _ = @import("../../testing/mcp/adapters/mcp/server/inbox_tests.zig");
+    _ = @import("../../testing/mcp/adapters/mcp/server/mrtr_tests.zig");
     _ = @import("../../testing/mcp/adapters/mcp/server/pagination_tests.zig");
+    _ = @import("server/retired_tools.zig");
     _ = @import("../../testing/mcp/adapters/mcp/tools/all_tests.zig");
 }

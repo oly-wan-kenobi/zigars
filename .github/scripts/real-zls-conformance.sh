@@ -32,8 +32,12 @@ elif [[ ! -x "$zigars_binary" ]]; then
 fi
 
 zigars_binary="$(resolve_executable "$zigars_binary" zigars)"
+# The project toolchain zigars drives (ZIGARS_ZIG_PATH) may differ from the
+# `zig` on PATH that built zigars: the support-window lane builds zigars with
+# Zig 0.17.1 and drives a Zig 0.16 project with ZLS 0.16.x.
 zig_path="$(resolve_executable "${ZIGARS_ZIG_PATH:-zig}" zig)"
 zls_path="$(resolve_executable "${ZIGARS_ZLS_PATH:-zls}" zls)"
+build_zig_path="$(command -v zig || true)"
 
 report_dir="${ZIGARS_ZLS_CONFORMANCE_REPORT_DIR:-.zigars-cache/zls-conformance}"
 mkdir -p "$report_dir"
@@ -92,6 +96,11 @@ ZIGARS_BINARY="$zigars_binary" \
 ZIGARS_WORKSPACE="$workspace" \
 ZIGARS_ZIG_PATH="$zig_path" \
 ZIGARS_ZLS_PATH="$zls_path" \
+ZIGARS_BUILD_ZIG_PATH="$build_zig_path" \
+ZIGARS_ZLS_CONFORMANCE_LANE="${ZIGARS_ZLS_CONFORMANCE_LANE:-custom}" \
+ZIGARS_EXPECTED_ZIG_VERSION="${ZIGARS_EXPECTED_ZIG_VERSION:-}" \
+ZIGARS_EXPECTED_ZLS_VERSION="${ZIGARS_EXPECTED_ZLS_VERSION:-}" \
+ZIGARS_ALLOW_UNPAIRED_ZLS="${ZIGARS_ALLOW_UNPAIRED_ZLS:-0}" \
 ZIGARS_STDOUT_PATH="$stdout_path" \
 ZIGARS_STDERR_PATH="$stderr_path" \
 ZIGARS_REPORT_PATH="$report_path" \
@@ -104,6 +113,7 @@ import json
 import os
 import pathlib
 import platform
+import re
 import selectors
 import subprocess
 import sys
@@ -152,6 +162,46 @@ source_metadata = {
     "source_commit": source_commit,
 }
 
+
+def major_minor(version):
+    match = re.match(r"v?(\d+)\.(\d+)", version.strip())
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+lane = os.environ["ZIGARS_ZLS_CONFORMANCE_LANE"]
+zig_probe = probe([os.environ["ZIGARS_ZIG_PATH"], "version"])
+zls_probe = probe([os.environ["ZIGARS_ZLS_PATH"], "--version"])
+project_zig_version = zig_probe["stdout"].splitlines()[0] if zig_probe["returncode"] == 0 and zig_probe["stdout"] else ""
+zls_version = zls_probe["stdout"].splitlines()[0] if zls_probe["returncode"] == 0 and zls_probe["stdout"] else ""
+if not project_zig_version:
+    fail(f"could not read `zig version` from {os.environ['ZIGARS_ZIG_PATH']}: {zig_probe}")
+if not zls_version:
+    fail(f"could not read `zls --version` from {os.environ['ZIGARS_ZLS_PATH']}: {zls_probe}")
+for label, expected, actual in [
+    ("Zig", os.environ["ZIGARS_EXPECTED_ZIG_VERSION"], project_zig_version),
+    ("ZLS", os.environ["ZIGARS_EXPECTED_ZLS_VERSION"], zls_version),
+]:
+    if expected and actual != expected:
+        fail(f"lane {lane!r} expected {label} {expected} but found {actual}")
+zig_line = major_minor(project_zig_version)
+zls_line = major_minor(zls_version)
+paired = zig_line is not None and zig_line == zls_line
+# ZLS tracks Zig by major.minor: ZLS 0.17.x pairs with Zig 0.17.x and ZLS
+# 0.16.x with Zig 0.16.x. An unpaired run is not conformance evidence.
+if not paired and os.environ["ZIGARS_ALLOW_UNPAIRED_ZLS"] != "1":
+    fail(f"ZLS {zls_version} does not pair with Zig {project_zig_version}: ZLS tracks Zig by major.minor release; set ZIGARS_ALLOW_UNPAIRED_ZLS=1 to run anyway")
+build_zig_path = os.environ.get("ZIGARS_BUILD_ZIG_PATH", "")
+build_zig_probe = probe([build_zig_path, "version"]) if build_zig_path else None
+toolchain_metadata = {
+    "lane": lane,
+    "project_zig_version": project_zig_version,
+    "zls_version": zls_version,
+    "release_line": f"{zig_line[0]}.{zig_line[1]}" if zig_line else None,
+    "paired": paired,
+    "zigars_build_zig_path": build_zig_path or None,
+    "zigars_build_zig_version": build_zig_probe["stdout"] if build_zig_probe and build_zig_probe["returncode"] == 0 else None,
+}
+
 main_source = (workspace / "src/main.zig").read_text()
 formatted_source = subprocess.check_output([os.environ["ZIGARS_ZIG_PATH"], "fmt", "--stdin"], input=main_source, text=True)
 
@@ -196,7 +246,7 @@ requests = [
         "jsonrpc": "2.0",
         "id": 7,
         "method": "tools/call",
-        "params": {"name": "zig_diagnostics_all", "arguments": {"file": "src/main.zig", "content": main_source}},
+        "params": {"name": "zig_diagnostics_workspace", "arguments": {}},
     },
     {
         "jsonrpc": "2.0",
@@ -222,15 +272,25 @@ requests = [
         "method": "tools/call",
         "params": {"name": "zig_workspace_symbols", "arguments": {"query": "Public", "limit": 10}},
     },
+    {
+        "jsonrpc": "2.0",
+        "id": 12,
+        "method": "tools/call",
+        "params": {"name": "zig_zls_match_check", "arguments": {"probe_backends": True}},
+    },
 ]
 
 stdin = "\n".join(json.dumps(item, separators=(",", ":")) for item in requests) + "\n"
+# The scenarios call tools outside the default `core` profile
+# (zig_zls_match_check), so register every tool.
 argv = [
     os.environ["ZIGARS_BINARY"],
     "--workspace",
     str(workspace),
     "--transport",
     "stdio",
+    "--profile",
+    "full",
     "--zig-path",
     os.environ["ZIGARS_ZIG_PATH"],
     "--zls-path",
@@ -255,7 +315,7 @@ try:
     assert proc.stdout is not None
     selector.register(proc.stdout, selectors.EVENT_READ)
     deadline = time.monotonic() + timeout_seconds
-    expected_ids = set(range(1, 12))
+    expected_ids = set(range(1, 13))
     while not expected_ids.issubset(responses.keys()):
         if time.monotonic() > deadline:
             proc.kill()
@@ -294,7 +354,7 @@ finally:
 
 stdout_path.write_text("".join(stdout_lines))
 
-for response_id in range(1, 12):
+for response_id in range(1, 13):
     if response_id not in responses:
         fail(f"missing JSON-RPC response id {response_id}; stdout saved to {stdout_path}")
     if "error" in responses[response_id]:
@@ -306,10 +366,11 @@ required_tools = {
     "zig_document_symbols",
     "zig_hover",
     "zig_diagnostics",
-    "zig_diagnostics_all",
+    "zig_diagnostics_workspace",
     "zig_format",
     "zig_rename",
     "zig_workspace_symbols",
+    "zig_zls_match_check",
 }
 missing = sorted(required_tools - tools)
 if missing:
@@ -344,7 +405,7 @@ for response_id, name, marker in [
     (4, "zig_document_symbols", "textDocument/documentSymbol"),
     (5, "zig_hover", "textDocument/hover"),
     (6, "zig_diagnostics", "diagnostics"),
-    (7, "zig_diagnostics_all", "ast-check"),
+    (7, "zig_diagnostics_workspace", "diagnostics"),
     (8, "zig_format_preview", "textDocument/formatting"),
     (9, "zig_format_apply", "apply"),
     (10, "zig_rename_preview", "textDocument/rename"),
@@ -355,10 +416,11 @@ for response_id, name, marker in [
     if response_id in (10, 11) and ("unsupported_capability" in text or "zls_unavailable" in text):
         status = "unsupported"
     # Some scenarios are not pure ZLS-method calls and so do not echo an LSP
-    # method marker: ids 6/7 (zig_diagnostics, zig_diagnostics_all) share one
-    # ZLS/ast-check fallback path and answer via textDocument/diagnostic with
-    # real ZLS present; ids 8/9 (zig_format preview/apply) are zig-fmt-backed
-    # apply-gated mutations, not textDocument/formatting. payload() still fails
+    # method marker: id 6 (zig_diagnostics) answers via textDocument/diagnostic
+    # with real ZLS present or the ast-check fallback without it, id 7
+    # (zig_diagnostics_workspace) reads the cached publishDiagnostics, and
+    # ids 8/9 (zig_format preview/apply) are zig-fmt-backed apply-gated
+    # mutations, not textDocument/formatting. payload() still fails
     # the scenario on isError and the apply step is verified by the formatted
     # source-content check below, so a genuine failure is not masked.
     elif marker not in text and response_id not in (3, 6, 7, 8, 9):
@@ -374,6 +436,29 @@ for response_id, name, marker in [
         "evidence_paths": [str(stdout_path), str(stderr_path)],
         "payload_kind": body.get("kind") if isinstance(body, dict) else None,
     })
+
+# zigars itself must see the configured Zig and ZLS on one release line.
+match_body, match_text = payload(12)
+if not isinstance(match_body, dict) or match_body.get("kind") != "zig_zls_match_check":
+    fail(f"zig_zls_match_check returned an unexpected payload: {match_text[:512]}")
+match_status = match_body.get("status")
+if paired and match_status != "match":
+    fail(f"zig_zls_match_check reported {match_status!r} for paired Zig {project_zig_version} and ZLS {zls_version}")
+pairing = match_body.get("pairing") if isinstance(match_body.get("pairing"), dict) else {}
+toolchain_metadata["zigars_match_status"] = match_status
+toolchain_metadata["zigars_expected_zls_line"] = pairing.get("expected_zls_line")
+toolchain_metadata["zigars_validated_zls_version"] = pairing.get("validated_zls_version")
+scenario_results.append({
+    "name": "zig_zls_match_check",
+    "backend": "zls",
+    "backends": ["zls"],
+    "tool": "zig_zls_match_check",
+    "response_id": 12,
+    "status": "passed" if match_status == "match" else "unpaired",
+    "required_marker": "status=match",
+    "evidence_paths": [str(stdout_path), str(stderr_path)],
+    "payload_kind": match_body.get("kind"),
+})
 
 applied_source = (workspace / "src/main.zig").read_text()
 if applied_source != formatted_source:
@@ -393,6 +478,8 @@ report = {
         "python": platform.python_version(),
     },
     "workspace": str(workspace),
+    "lane": lane,
+    "toolchain": toolchain_metadata,
     "timeout_ms": backend_timeout_ms,
     "backends": {
         "zigars": {
@@ -403,12 +490,12 @@ report = {
         "zig": {
             "path": os.environ["ZIGARS_ZIG_PATH"],
             "sha256": sha256_file(os.environ["ZIGARS_ZIG_PATH"]),
-            "version_probe": probe([os.environ["ZIGARS_ZIG_PATH"], "version"]),
+            "version_probe": zig_probe,
         },
         "zls": {
             "path": os.environ["ZIGARS_ZLS_PATH"],
             "sha256": sha256_file(os.environ["ZIGARS_ZLS_PATH"]),
-            "version_probe": probe([os.environ["ZIGARS_ZLS_PATH"], "--version"]),
+            "version_probe": zls_probe,
         },
     },
     "stdio": {
@@ -424,6 +511,7 @@ summary = [
     "# Zigars Real ZLS Conformance",
     "",
     "Result: passed",
+    f"Lane: `{lane}` (Zig {project_zig_version}, ZLS {zls_version}, paired: {str(paired).lower()})",
     f"Source commit: `{source_commit}`",
     f"Platform: `{platform.system()} {platform.release()} {platform.machine()}`",
     f"Report: `{report_path}`",

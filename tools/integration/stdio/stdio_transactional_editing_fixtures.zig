@@ -93,11 +93,6 @@ pub fn run(client: anytype, workspace: []const u8) !void {
     defer client.allocator.free(extracted);
     try client.expectPathString(extracted, "kind", "zig_extract_decl");
     try client.expectPathJson(extracted, "files.1.changed", .{ .bool = true });
-
-    const batch = try client.callTool("zig_code_action_batch", "{}");
-    defer client.allocator.free(batch);
-    try client.expectPathString(batch, "kind", "backend_error");
-    try client.expectPathString(batch, "error_kind", "unavailable");
 }
 
 /// Builds the JSON argument object for patch-session preview calls.
