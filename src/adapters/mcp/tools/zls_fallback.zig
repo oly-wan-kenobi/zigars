@@ -1,11 +1,12 @@
-//! Parser-backed stand-ins for ZLS symbol answers. When ZLS is unavailable,
-//! does not advertise the capability, fails the request, or answers with an
-//! LSP error, `zig_document_symbols` answers from the in-process
-//! `std.zig.Ast` declaration summary and `zig_workspace_symbols` from the
-//! heuristic workspace declaration scan instead of a `backend_error`. Every
-//! such result carries `degraded: true` and a `fallback` object (backend,
-//! LSP method, reason, and the zigars engine that answered), so a caller can
-//! tell it apart from a live ZLS answer, which has neither field.
+//! Stand-ins for ZLS answers. When ZLS is unavailable, does not advertise the
+//! capability, fails the request, or answers with an LSP error,
+//! `zig_document_symbols` answers from the in-process `std.zig.Ast`
+//! declaration summary, `zig_workspace_symbols` from the heuristic workspace
+//! declaration scan, and `zig_diagnostics` from `zig ast-check`, instead of a
+//! `backend_error`. Every such result carries `degraded: true` and a
+//! `fallback` object (backend, LSP method, reason, and the zigars engine that
+//! answered), so a caller can tell it apart from a live ZLS answer, which has
+//! neither field.
 const std = @import("std");
 const mcp = @import("mcp");
 
@@ -15,6 +16,7 @@ const app_context = @import("../../../app/context.zig");
 const project_values = @import("../../../app/usecases/static_analysis/project_values.zig");
 const source_summary_usecase = @import("../../../app/usecases/static_analysis/source_summary.zig");
 const toolchain_awareness = @import("../../../app/usecases/static_analysis/toolchain_awareness.zig");
+const core_adapter = @import("core.zig");
 const static_source = @import("static_source_summary.zig");
 const mcp_errors = @import("../errors.zig");
 const mcp_result = @import("../result.zig");
@@ -103,6 +105,22 @@ pub fn workspaceSymbols(allocator: std.mem.Allocator, context: app_context.Stati
     return mcp_result.structured(allocator, .{ .object = obj });
 }
 
+/// `zig_diagnostics` without ZLS: `zig ast-check` on the saved `file` (the
+/// `zig_check` result, in its command shape). `ok` stays the check's own
+/// verdict, false when it found errors. The caller does not fall back for
+/// inline `content`, which ast-check cannot see.
+pub fn diagnostics(allocator: std.mem.Allocator, context: app_context.CoreCommandContext, args: ?std.json.Value, why: Reason) mcp.tools.ToolError!mcp.tools.ToolResult {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    const fallback = fallbackValue(scratch, why, "zig_check", "ast_check", "Diagnostics come from `zig ast-check` on the saved file, not ZLS: syntax and AST-level errors only, with no type checking or semantic analysis.") catch return error.OutOfMemory;
+    return core_adapter.zigCheckWithFields(allocator, context, args, &.{
+        .{ .name = "kind", .value = .{ .string = why.tool } },
+        .{ .name = "degraded", .value = .{ .bool = true } },
+        .{ .name = "fallback", .value = fallback },
+    });
+}
+
 /// Stamps the degraded-answer marker: `kind` is the invoked tool, `ok` is
 /// true, `degraded` is true, and `fallback` says which LSP method ZLS did
 /// not answer, why, and which zigars engine answered instead.
@@ -110,6 +128,12 @@ fn putMarker(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, why: Reason
     try obj.put(allocator, "kind", .{ .string = why.tool });
     try obj.put(allocator, "ok", .{ .bool = true });
     try obj.put(allocator, "degraded", .{ .bool = true });
+    try obj.put(allocator, "fallback", try fallbackValue(allocator, why, source_tool, engine, note));
+}
+
+/// The `fallback` object: the LSP method ZLS did not answer, why, and the
+/// zigars tool and engine that answered instead.
+fn fallbackValue(allocator: std.mem.Allocator, why: Reason, source_tool: []const u8, engine: []const u8, note: []const u8) error{OutOfMemory}!std.json.Value {
     var fallback: std.json.ObjectMap = .empty;
     try fallback.put(allocator, "backend", .{ .string = "zls" });
     try fallback.put(allocator, "method", .{ .string = why.method });
@@ -117,7 +141,7 @@ fn putMarker(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, why: Reason
     try fallback.put(allocator, "source_tool", .{ .string = source_tool });
     try fallback.put(allocator, "engine", .{ .string = engine });
     try fallback.put(allocator, "note", .{ .string = note });
-    try obj.put(allocator, "fallback", .{ .object = fallback });
+    return .{ .object = fallback };
 }
 
 /// Reads a string argument when it is present with the expected type.

@@ -131,6 +131,13 @@ zigars, and several security defaults, so read the upgrade notes first.
   `degraded: true` and a `fallback` object (`backend`, `method`, `reason`,
   `source_tool`, `engine`); a valid ZLS answer, even an empty one, and path
   errors are returned as before.
+- **`zig_diagnostics` falls back to `zig ast-check`.** It had the same bug:
+  its promised ast-check fallback never ran when ZLS was unavailable. In the
+  same cases as the symbol tools, it now runs `zig ast-check` on the saved
+  file and returns that `zig_check` result with `kind: "zig_diagnostics"`,
+  `degraded: true` and a `fallback` object. `ok` stays the check's verdict.
+  A call with inline `content` gets no fallback, since ast-check would check
+  the saved file instead.
 - **HTTP client configs connect.** `zigars_client_config_generate` with
   `transport: "http"` emitted a stdio launch command (Codex TOML) or mixed
   `command`/`args` with `url` (JSON kinds). HTTP configs now describe only

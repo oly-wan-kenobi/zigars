@@ -67,22 +67,30 @@ to work without ZLS.
 
 ZLS-only tools report a structured `backend_error` with `configured_path`,
 `status`, `restart_attempts`, `last_failure` when available, and `resolution`.
-Two tools answer without ZLS instead: when ZLS is unavailable, does not
-advertise the capability, fails the request, or answers with an LSP error,
-`zig_document_symbols` returns the parser-backed declarations of the file
-(the `zig_decl_summary` `engine: "ast"` payload; inline `content` is parsed
-when given), and `zig_workspace_symbols` returns the declarations whose names
-contain `query` from a heuristic line scan of the workspace. Such a result has
-`degraded: true` and a `fallback` object with `backend`, the LSP `method`,
-`reason` (`zls_unavailable`, `zls_unsupported_capability`,
+Three tools answer without ZLS instead. When ZLS is unavailable, does not
+advertise the capability, fails the request, or answers with an LSP error:
+
+- `zig_document_symbols` returns the parser-backed declarations of the file
+  (the `zig_decl_summary` `engine: "ast"` payload; inline `content` is parsed
+  when given).
+- `zig_workspace_symbols` returns the declarations whose names contain
+  `query` from a heuristic line scan of the workspace.
+- `zig_diagnostics` runs `zig ast-check` on the saved file and returns the
+  `zig_check` command result, with `kind: "zig_diagnostics"`. Its `ok` is the
+  check's verdict, `false` when it finds errors, which are listed under
+  `diagnostics`. ast-check reports syntax and AST-level errors only, with no
+  type checking. A call with inline `content` gets no fallback, because
+  ast-check would check the saved file instead of that text.
+
+Such a result has `degraded: true` and a `fallback` object with `backend`,
+the LSP `method`, `reason` (`zls_unavailable`, `zls_unsupported_capability`,
 `zls_request_failed`, `zls_invalid_response`, or `zls_error_response`),
 `source_tool`, and `engine`; a live ZLS answer has neither field. A path
 outside the workspace is still an error. `zig_diagnostics_workspace` returns
-a short `text` note when no ZLS session is running. Every other ZLS tool,
-including `zig_diagnostics`, returns the `backend_error`; `zig_check` gives
-compiler diagnostics without ZLS. `zls_unsupported_capability` means ZLS
-initialized but did not advertise the requested LSP capability; upgrade or
-reconfigure ZLS for that method.
+a short `text` note when no ZLS session is running. Every other ZLS tool
+returns the `backend_error`; `zig_check` gives compiler diagnostics without
+ZLS. `zls_unsupported_capability` means ZLS initialized but did not advertise
+the requested LSP capability; upgrade or reconfigure ZLS for that method.
 
 For project-level version mismatches, call `zig_toolchain_resolve`. It inspects
 `.zigversion`, `.tool-versions`, `mise.toml`, `build.zig.zon`, active Zig/ZLS

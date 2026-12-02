@@ -106,6 +106,22 @@ pub fn zigCheck(
     context: app_context.CoreCommandContext,
     args: ?std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
+    return zigCheckWithFields(allocator, context, args, &.{});
+}
+
+/// A field added to a completed command's structured result.
+pub const ExtraField = struct { name: []const u8, value: std.json.Value };
+
+/// `zig_check` run on another tool's behalf: the same `zig ast-check` run and
+/// result, with `extra` added to the result of a run that completed (whether
+/// or not it found errors). Argument, sandbox and spawn failures are the plain
+/// `zig_check` errors.
+pub fn zigCheckWithFields(
+    allocator: std.mem.Allocator,
+    context: app_context.CoreCommandContext,
+    args: ?std.json.Value,
+    extra: []const ExtraField,
+) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const file = argString(args, "file") orelse return mcp_errors.missingArgument(allocator, "zig_check", "file", "workspace-relative Zig source path");
     var outcome = core_usecase.check(allocator, context, .{
@@ -113,7 +129,7 @@ pub fn zigCheck(
         .timeout_ms = toolTimeout(context, args),
     }) catch return error.OutOfMemory;
     defer outcome.deinit(allocator);
-    return commandOutcomeResult(allocator, context, "zig_check", outcome);
+    return commandOutcomeResultWithFields(allocator, context, "zig_check", outcome, extra);
 }
 
 /// Handles MCP `zig_compile_error_index` requests by delegating to app logic and shaping owned results/errors.
@@ -321,12 +337,25 @@ fn commandOutcomeResult(
     tool_name: []const u8,
     outcome: core_usecase.CommandOutcome,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
+    return commandOutcomeResultWithFields(allocator, context, tool_name, outcome, &.{});
+}
+
+/// `commandOutcomeResult`, with `extra` added to a completed run's result.
+fn commandOutcomeResultWithFields(
+    allocator: std.mem.Allocator,
+    context: app_context.CoreCommandContext,
+    tool_name: []const u8,
+    outcome: core_usecase.CommandOutcome,
+    extra: []const ExtraField,
+) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (outcome) {
         .ok => |run| blk: {
             var arena = std.heap.ArenaAllocator.init(allocator);
             defer arena.deinit();
-            const value = commandResultValue(arena.allocator(), run) catch return error.OutOfMemory;
+            const scratch = arena.allocator();
+            var value = commandResultValue(scratch, run) catch return error.OutOfMemory;
+            for (extra) |field| value.object.put(scratch, field.name, field.value) catch return error.OutOfMemory;
             break :blk mcp_result.structured(allocator, value);
         },
         .err => |failure| commandFailureResult(allocator, context, tool_name, failure),

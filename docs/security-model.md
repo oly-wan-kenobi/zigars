@@ -147,7 +147,10 @@ The primary boundary is the configured workspace:
   preview-only `zig_rename`, `zig_code_actions`, and `zig_code_action_preview`)
   are the exception: they query the long-lived ZLS session zigars manages, and
   their document sync only refreshes that session's memory, so they are
-  advertised as read-only and non-destructive.
+  advertised as read-only and non-destructive. When ZLS cannot answer,
+  `zig_diagnostics` instead runs `zig ast-check` on the saved file. That uses
+  the Zig binary configured at startup with a fixed argv and a
+  sandbox-resolved path, and it runs no project code and writes nothing.
 - `openWorldHint` comes from the `open_world` risk flag, which every tool that
   runs project code or a caller command must set (the build script or command
   can reach the network), and which `zig_zon_dep_sync` sets for its
