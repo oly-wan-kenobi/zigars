@@ -17,10 +17,17 @@
 //! blocking waits. A `subscriptions/listen` is acknowledged and registered,
 //! then its handler returns: an open stream occupies no thread. See
 //! docs/architecture.md ("Request concurrency").
+//!
+//! The HTTP transport reuses the worker record (`prepareWorker`, `adopt`) for
+//! every request it serves on a connection thread, so each request has its own
+//! cancellation token, request slots, and progress reporter there too, and
+//! `beginBlocking`/`endBlocking` also run the blocking hooks of the thread's
+//! call scope (call_scope.zig), which release the HTTP dispatch lock.
 const std = @import("std");
 const mcp = @import("mcp");
 const cancellation = @import("cancellation");
 
+const call_scope = @import("call_scope.zig");
 const correlation = @import("../correlation.zig");
 const era = @import("era.zig");
 const inbox_mod = @import("inbox.zig");
@@ -119,6 +126,9 @@ pub const Worker = struct {
     progress: ?progress_mod.Reporter = null,
     /// A read-only call started next to the main worker.
     side: bool = false,
+    /// HTTP only: the call waits for its turn behind a running tool call;
+    /// a cancel then drops it before it starts.
+    queued: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     thread: std.Thread = undefined,
 };
 
@@ -126,6 +136,9 @@ pub const Worker = struct {
 /// to route the matching response.
 pub const Waiter = struct {
     id: i64,
+    /// Session whose response may complete the wait (`call_scope.SessionLink.uid`
+    /// of the waiting request; 0 on stdio, where there is one client).
+    owner: u64 = 0,
     /// Owned copy of the response frame, set by the dispatcher.
     frame: ?[]const u8 = null,
     event: std.Io.Event = .unset,
@@ -140,15 +153,9 @@ pub const WaitOutcome = union(enum) {
     timeout,
 };
 
-/// Where a `notifications/cancelled` was applied by the dispatcher.
-pub const CancelRoute = enum {
-    /// Flipped the running worker's token.
-    running,
-    /// Dropped a call that was still queued.
-    queued,
-    /// The running worker had already written its response.
-    answered,
-};
+/// Where a `notifications/cancelled` was applied: the running worker's token
+/// flipped, a still-queued call dropped, or the call had already answered.
+pub const CancelRoute = call_scope.CancelRoute;
 
 /// Worker that the current thread is executing, if it belongs to `server`.
 threadlocal var tls_worker: ?*Worker = null;
@@ -162,8 +169,9 @@ fn identity(server: anytype) *const anyopaque {
     return @ptrCast(server);
 }
 
-/// Returns the worker the calling thread runs for `server`, or null on the
-/// dispatcher, HTTP, and test threads.
+/// Returns the worker the calling thread runs for `server` (a stdio tool
+/// worker, or an HTTP request thread that adopted its worker record), or null
+/// on the dispatcher and test threads.
 pub fn currentWorker(server: anytype) ?*Worker {
     const worker = tls_worker orelse return null;
     return if (@as(*const anyopaque, worker.server) == identity(server)) worker else null;
@@ -204,17 +212,23 @@ pub fn tryLockRuntime(server: anytype, io: std.Io) ?RuntimeGuard {
 
 /// Temporarily releases the runtime lock held by this thread before a wait
 /// that touches no shared runtime state, and wakes the dispatcher so parked
-/// requests can run. No-op when the thread does not hold the lock.
+/// requests can run; then runs the blocking hook of the thread's call scope
+/// (the HTTP transport releases its dispatch lock there). No-op for what the
+/// thread does not hold.
 pub fn beginBlocking(server: anytype, io: std.Io) void {
-    if (tls_runtime_holder != identity(server)) return;
-    tls_runtime_holder = null;
-    tls_runtime_released = identity(server);
-    server.dispatch.runtime_mutex.unlock(io);
-    if (server.dispatch.inbox) |inbox| inbox.wake(io);
+    if (tls_runtime_holder == identity(server)) {
+        tls_runtime_holder = null;
+        tls_runtime_released = identity(server);
+        server.dispatch.runtime_mutex.unlock(io);
+        if (server.dispatch.inbox) |inbox| inbox.wake(io);
+    }
+    // The scope's lock is the outer one: released after the runtime lock.
+    call_scope.beginBlocking(server);
 }
 
-/// Reacquires a runtime lock released by `beginBlocking`.
+/// Reacquires what `beginBlocking` released, outer lock first.
 pub fn endBlocking(server: anytype, io: std.Io) void {
+    call_scope.endBlocking(server);
     if (tls_runtime_released != identity(server)) return;
     server.dispatch.runtime_mutex.lockUncancelable(io);
     tls_runtime_released = null;
@@ -561,7 +575,7 @@ fn deliverResponse(server: anytype, io: std.Io, id: types.RequestId, frame: []co
         .integer => |value| value,
         .string => return false,
     };
-    if (!waiterExpects(server, int_id)) return false;
+    if (!waiterExpects(server, int_id, channelOwner(server))) return false;
     // Copy outside the spin lock. A failed copy leaves the waiter's frame null
     // and it reports the reply unavailable; an unused copy is released below.
     var copy: ?[]const u8 = server.allocator.dupe(u8, frame) catch null;
@@ -569,7 +583,7 @@ fn deliverResponse(server: anytype, io: std.Io, id: types.RequestId, frame: []co
     lockProtocol(server);
     defer unlockProtocol(server);
     const waiter = server.dispatch.waiter orelse return false;
-    if (waiter.id != int_id) return false;
+    if (waiter.id != int_id or waiter.owner != channelOwner(server)) return false;
     waiter.frame = copy;
     copy = null;
     server.dispatch.waiter = null;
@@ -577,11 +591,19 @@ fn deliverResponse(server: anytype, io: std.Io, id: types.RequestId, frame: []co
     return true;
 }
 
-fn waiterExpects(server: anytype, id: i64) bool {
+fn waiterExpects(server: anytype, id: i64, owner: u64) bool {
     lockProtocol(server);
     defer unlockProtocol(server);
     const waiter = server.dispatch.waiter orelse return false;
-    return waiter.id == id;
+    return waiter.id == id and waiter.owner == owner;
+}
+
+/// The client whose messages the calling thread handles: the HTTP session
+/// uid of its call scope, or 0 (stdio and 2026-07-28 HTTP requests).
+fn channelOwner(server: anytype) u64 {
+    const scope = call_scope.current(server) orelse return 0;
+    const session = scope.session orelse return 0;
+    return session.uid;
 }
 
 /// Wakes a worker blocked on a client round trip so it re-checks cancellation
@@ -637,6 +659,14 @@ fn runsAlongside(server: anytype, message: jsonrpc.Message) bool {
         else => return false,
     };
     if (!servable(server, request)) return false;
+    return readOnlyCall(server, request);
+}
+
+/// Whether `request` is a `tools/call` for a registered tool whose derived
+/// `readOnlyHint` is true and that is not cancellable: it writes nothing and
+/// runs no command, project code, or backend, so it never opens a blocking
+/// section and may overlap a running command-backed call.
+pub fn readOnlyCall(server: anytype, request: jsonrpc.Request) bool {
     if (!std.mem.eql(u8, request.method, "tools/call")) return false;
     const tool_name = mcp.tools.getString(request.params, "name") orelse return false;
     const tool = server.tools.get(tool_name) orelse return false;
@@ -664,6 +694,18 @@ fn spawnWorker(server: anytype, io: std.Io, allocator: std.mem.Allocator, frame:
     errdefer parsed.deinit();
     const worker = try allocator.create(Worker);
     errdefer allocator.destroy(worker);
+    prepareWorker(worker, server, io, allocator, frame, parsed);
+    worker.side = side;
+    worker.thread = std.Thread.spawn(.{}, WorkerEntry(@TypeOf(server)).run, .{worker}) catch return error.SpawnFailed;
+    return worker;
+}
+
+/// Fills `worker` for the request `parsed` (a parse of `frame`, which must be
+/// a request): its id, the blocking hooks that release the runtime lock (and
+/// the call scope's lock), and a progress reporter when the request carries a
+/// progress token. `frame` and `parsed` stay owned by the caller and must
+/// outlive the worker's use.
+pub fn prepareWorker(worker: *Worker, server: anytype, io: std.Io, allocator: std.mem.Allocator, frame: []const u8, parsed: jsonrpc.ParsedMessage) void {
     const Entry = WorkerEntry(@TypeOf(server));
     worker.* = .{
         .server = @ptrCast(server),
@@ -673,16 +715,31 @@ fn spawnWorker(server: anytype, io: std.Io, allocator: std.mem.Allocator, frame:
         .frame = frame,
         .parsed = parsed,
         .request_id = correlation.RequestId.from(parsed.message.request.id),
-        .side = side,
     };
     worker.cancellation.blocking_hook = .{ .context = worker, .begin = Entry.begin, .end = Entry.end };
     if (progress_mod.tokenFromParams(parsed.message.request.params)) |token| {
         worker.progress = .{ .token = token, .started_ms = nowMs(io), .interval_ms = server.dispatch.progress_interval_ms };
         worker.cancellation.progress_hook = .{ .context = worker, .report = Entry.progress };
     }
-    worker.thread = std.Thread.spawn(.{}, Entry.run, .{worker}) catch return error.SpawnFailed;
-    return worker;
 }
+
+/// Makes the calling thread run as `worker` (its request slots and token)
+/// until the returned value's `restore`. The HTTP transport handles each
+/// request on its connection thread this way.
+pub fn adopt(worker: *Worker) Adoption {
+    const saved: Adoption = .{ .previous = tls_worker };
+    tls_worker = worker;
+    return saved;
+}
+
+/// Restores the worker an `adopt` replaced.
+pub const Adoption = struct {
+    previous: ?*Worker,
+
+    pub fn restore(self: Adoption) void {
+        tls_worker = self.previous;
+    }
+};
 
 /// A worker is used only for a cancellable `tools/call` that may run now
 /// (see `servable`).
@@ -743,7 +800,7 @@ fn WorkerEntry(comptime ServerPtr: type) type {
             const reporter = if (worker.progress) |*value| value else return;
             var buffer: [192]u8 = undefined;
             const note = reporter.next(nowMs(worker.io), sample, &buffer) orelse return;
-            serverOf(worker).sendProgress(worker.io, worker.allocator, reporter.token, note.progress, null, note.message) catch {};
+            serverOf(worker).sendProgress(worker.io, worker.allocator, reporter.token, note.progress, note.total, note.message) catch {};
         }
     };
 }
@@ -787,6 +844,13 @@ fn stopAll(server: anytype, io: std.Io, allocator: std.mem.Allocator) void {
 /// call. Returns null when the target is neither (the caller classifies it).
 /// Dispatcher thread only.
 pub fn cancelTarget(server: anytype, io: std.Io, target: correlation.RequestId, reason: []const u8) ?CancelRoute {
+    // Over HTTP a cancel reaches only the calls of the session that sent it.
+    if (call_scope.current(server)) |scope| {
+        const session = scope.session orelse return null;
+        const route = session.cancelCall(io, target, reason) orelse return null;
+        if (route == .running) wakeWaiter(server, io);
+        return route;
+    }
     const d = &server.dispatch;
     var running: [1 + max_side_workers]?*Worker = undefined;
     running[0] = d.worker;
@@ -868,6 +932,7 @@ pub fn nextPumpFrame(server: anytype, io: std.Io, allocator: std.mem.Allocator, 
 /// false, registering nothing, while another worker's round trip holds the
 /// single slot (a side worker running next to the main one).
 pub fn armWaiter(server: anytype, waiter: *Waiter) bool {
+    waiter.owner = channelOwner(server);
     lockProtocol(server);
     defer unlockProtocol(server);
     if (server.dispatch.waiter != null) return false;
@@ -899,9 +964,11 @@ pub fn awaitWaiter(server: anytype, io: std.Io, waiter: *Waiter, timeout_ms: u64
     beginBlocking(server, io);
     defer endBlocking(server, io);
     const deadline = nowMs(io) +| timeout_ms;
-    // The dispatcher sets the event on delivery, on a cancel for this call, and
-    // on EOF; bounded slices keep those responsive even if a wake were lost.
-    while (!waiter.event.isSet()) {
+    // The dispatcher sets the event on delivery, on a cancel, and on EOF;
+    // bounded slices keep those responsive even if a wake were lost. A wake
+    // with no response (a cancel aimed at another call) is not an answer.
+    while (true) {
+        if (waiter.event.isSet() and !wokenWithoutResponse(server, waiter)) break;
         if (waiterCancelled(worker) or transportClosed(server, io)) break;
         const now = nowMs(io);
         if (now >= deadline) break;
@@ -911,6 +978,17 @@ pub fn awaitWaiter(server: anytype, io: std.Io, waiter: *Waiter, timeout_ms: u64
     if (waiterCancelled(worker)) return .cancelled;
     if (transportClosed(server, io)) return .closed;
     return .timeout;
+}
+
+/// Whether `waiter` was woken while still registered, so no response was
+/// delivered to it (delivery unregisters the waiter before setting the
+/// event, under the same lock); the event is then reset for the next wake.
+fn wokenWithoutResponse(server: anytype, waiter: *Waiter) bool {
+    lockProtocol(server);
+    defer unlockProtocol(server);
+    if (server.dispatch.waiter != waiter) return false;
+    waiter.event.reset();
+    return true;
 }
 
 fn waiterCancelled(worker: ?*Worker) bool {

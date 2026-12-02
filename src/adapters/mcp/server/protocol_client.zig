@@ -8,9 +8,11 @@
 //! `inputResponses`, or makes the call end with an `InputRequiredResult`
 //! (status `input_required`); one that names no `input_key`, or whose feature
 //! the request did not declare, reports `unsupported` and the tool takes its
-//! deterministic fallback. A handshake-era request over a transport with no
-//! server-to-client channel (the HTTP transport) reports `unsupported` too,
-//! even when the session declared the feature.
+//! deterministic fallback. A handshake-era request whose reply channel cannot
+//! carry a server-to-client request (an HTTP request answered with a single
+//! JSON body) reports `unsupported` too, even when the session declared the
+//! feature; one answered with an SSE stream gets the request on that stream
+//! and its response on a separate POST.
 //!
 //! Elicitation (`elicitation/create`) is the only helper. zigars never sends
 //! `sampling/createMessage` or `roots/list`: both features are deprecated in
@@ -20,6 +22,7 @@ const std = @import("std");
 const mcp = @import("mcp");
 
 const app_ports = @import("../../../app/ports.zig");
+const delivery = @import("delivery.zig");
 const dispatch = @import("dispatch.zig");
 const mcp_result = @import("../result.zig");
 
@@ -71,21 +74,21 @@ pub fn classifyElicitationResponse(response: ?std.json.Value) ResponseStatus {
 }
 
 /// Returns whether the initialized client advertised elicitation support and
-/// the active transport can carry the request to it. Always false for a
-/// modern request (see the module comment) and on a transport that delivers
-/// no messages between replies (`Server.deliversNotifications`): the HTTP
-/// transport answers each POST with one JSON body and drops server-to-client
-/// requests, so waiting for an `elicitation/create` reply there could only
-/// time out.
+/// the reply channel of the request running on this thread can carry the
+/// request to it. Always false for a modern request (see the module comment)
+/// and on a channel that delivers no messages besides the response
+/// (`Server.deliversNotifications`): an HTTP request answered with one JSON
+/// body cannot carry server-to-client requests, so waiting for an
+/// `elicitation/create` reply there could only time out.
 pub fn supportsElicitation(server: anytype) bool {
     if (server.requestEra() == .modern) return false;
     if (!server.deliversNotifications()) return false;
     return server.client_capabilities != null and server.client_capabilities.?.elicitation != null;
 }
 
-/// Why a helper is unavailable on a transport without a server-to-client
-/// channel.
-pub const no_stream_unsupported_reason = "the active transport answers each request with one JSON body and has no stream for server-to-client requests; continue with the deterministic fallback";
+/// Why a helper is unavailable on a reply channel without a server-to-client
+/// stream.
+pub const no_stream_unsupported_reason = "this request is answered with one JSON body, which has no stream for server-to-client requests (over HTTP, send Accept: application/json, text/event-stream); continue with the deterministic fallback";
 
 /// Why a helper is unavailable to a modern request that cannot carry it as
 /// an input request.
@@ -125,7 +128,7 @@ pub fn requestClientProtocol(server: anytype, io: std.Io, allocator: std.mem.All
             .unavailable_reason = if (server.deliversNotifications()) unsupportedProtocolReason(request.feature) else no_stream_unsupported_reason,
         };
     }
-    if (server.transport == null) {
+    if (delivery.outboundTransport(server) == null) {
         return .{
             .supported = true,
             .used = false,

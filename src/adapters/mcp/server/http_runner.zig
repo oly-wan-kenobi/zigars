@@ -5,28 +5,54 @@
 //! client never blocks the others. A watchdog enforces per-phase deadlines by
 //! shutting down the socket of a connection that overstays: waiting for a
 //! request head (including keep-alive idle time), reading a body, or writing a
-//! response. Dispatch itself has no deadline because tools may run long.
-//! JSON-RPC dispatch stays serialized: one dispatch lock guards the server and
-//! the session table (see http_exchange.zig and http_sessions.zig). A
-//! `shutdown` request stops the loop once its response has been written.
-//! Unless `RunConfig.auth` is `.disabled`, every request must carry the
-//! per-launch bearer token (http_auth.zig).
+//! response or one SSE write. Dispatch and an open SSE stream have no deadline
+//! because tools may run long and streams stay open; while a request streams,
+//! the watchdog also notices (POSIX) when the client closes the connection.
+//!
+//! Server code runs under one dispatch lock, which also guards the session
+//! table (see http_exchange.zig and http_sessions.zig); a request releases it
+//! around every cooperative blocking wait, so command-backed tool calls never
+//! hold it while their subprocess runs. Tool calls that are not read-only,
+//! and `shutdown`, take turns FIFO through the tool gate. Long-lived SSE
+//! streams (session GET streams and `subscriptions/listen` responses) are
+//! bounded by `http_stream.max_long_lived` and registered in a stream
+//! registry, through which the server's fanout delivers messages that belong
+//! to no request. A `shutdown` request stops the loop once its response has
+//! been written: queued tool calls are refused, every listen stream gets its
+//! graceful-closure result, and every stream ends. Unless `RunConfig.auth` is
+//! `.disabled`, every request must carry the per-launch bearer token
+//! (http_auth.zig).
 const std = @import("std");
+const builtin = @import("builtin");
+const mcp = @import("mcp");
+const cancellation = @import("cancellation");
 
+const call_scope = @import("call_scope.zig");
+const delivery = @import("delivery.zig");
 const dispatch_mod = @import("dispatch.zig");
 const http_auth = @import("http_auth.zig");
 const http_exchange = @import("http_exchange.zig");
 const http_listener = @import("http_listener.zig");
 const http_policy = @import("http_policy.zig");
 const http_sessions = @import("http_sessions.zig");
+const http_stream = @import("http_stream.zig");
+const listen_mod = @import("listen.zig");
 
 /// Maximum accepted JSON-RPC POST body size for the built-in HTTP transport.
 pub const max_body_size: usize = http_policy.max_body_size;
 
 /// Connections served at once. Further connections wait in the kernel backlog
 /// until a slot frees, which the per-phase deadlines bound for every phase but
-/// dispatch.
+/// dispatch and an open stream. Long-lived streams take at most
+/// `http_stream.max_long_lived` of them.
 pub const max_connections: usize = 32;
+
+comptime {
+    // Pinned sessions (one per busy connection at most) can never fill the
+    // session table, so `initialize` always finds a session to evict.
+    std.debug.assert(http_sessions.max_sessions > max_connections);
+    std.debug.assert(http_stream.max_long_lived < max_connections);
+}
 
 /// Per-phase connection deadlines, in milliseconds.
 pub const Timeouts = struct {
@@ -133,6 +159,10 @@ pub fn serve(server: anytype, io: std.Io, base_allocator: std.mem.Allocator, con
         .listener = &listener,
     };
     defer runner.sessions.deinit(server.allocator);
+    delivery.beginFanout(server, runner.fanout());
+    // Every connection task has ended when serving returns; no other thread
+    // reaches the runner after this.
+    defer delivery.endFanout(server, io);
     if (config.on_listen) |notice| {
         notice.port.store(runner.port, .release);
         notice.event.set(io);
@@ -148,7 +178,10 @@ pub const Phase = enum {
     reading,
     /// Waiting for or running the JSON-RPC dispatch: no deadline.
     dispatching,
-    /// Writing the response.
+    /// An SSE response is open: between two writes, or waiting for its
+    /// request's dispatch. No deadline.
+    streaming,
+    /// Writing the response, or one write of an SSE response.
     writing,
     /// Discarding unread request bytes after the final reply, before close.
     draining,
@@ -162,11 +195,88 @@ pub const Slot = struct {
     deadline_ns: i128 = 0,
     /// Set once the watchdog shut the socket down; the connection then ends.
     expired: bool = false,
+    /// The connection runs on the accept thread (no concurrent task was
+    /// available), so it must never hold a stream open.
+    inline_task: bool = false,
+    /// Run once by the watchdog when the client closes the connection while
+    /// this is set (an SSE response is open).
+    on_disconnect: ?http_stream.Hook = null,
+};
+
+/// FIFO turns for tool calls that are not read-only, and `shutdown`: at most
+/// one runs at a time, as on the stdio dispatcher. A waiting call leaves the
+/// line when it is cancelled or serving stops.
+pub const ToolGate = struct {
+    mutex: std.Io.Mutex = .init,
+    cond: std.Io.Condition = .init,
+    busy: bool = false,
+    stopped: bool = false,
+    /// Tickets of waiting calls, oldest first.
+    line: [max_connections]u64 = undefined,
+    waiting: usize = 0,
+    next_ticket: u64 = 0,
+
+    pub const Outcome = enum { acquired, cancelled, stopped };
+
+    /// How often a waiting call re-checks its cancellation token.
+    const poll_ms: i64 = 50;
+
+    /// Waits for this call's turn. `token` cancels the wait.
+    pub fn acquire(self: *ToolGate, io: std.Io, token: cancellation.Token) Outcome {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        if (self.stopped) return .stopped;
+        if (!self.busy and self.waiting == 0) {
+            self.busy = true;
+            return .acquired;
+        }
+        if (self.waiting == self.line.len) return .stopped;
+        const ticket = self.next_ticket;
+        self.next_ticket += 1;
+        self.line[self.waiting] = ticket;
+        self.waiting += 1;
+        while (true) {
+            if (self.stopped or token.isCancelled()) {
+                self.leave(ticket);
+                self.cond.broadcast(io);
+                return if (self.stopped) .stopped else .cancelled;
+            }
+            if (!self.busy and self.line[0] == ticket) {
+                self.leave(ticket);
+                self.busy = true;
+                return .acquired;
+            }
+            self.cond.waitTimeout(io, &self.mutex, .{ .duration = .{ .clock = .awake, .raw = .fromMilliseconds(poll_ms) } }) catch {};
+        }
+    }
+
+    /// Ends the running call's turn.
+    pub fn release(self: *ToolGate, io: std.Io) void {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        self.busy = false;
+        self.cond.broadcast(io);
+    }
+
+    /// Refuses every waiting and later call.
+    pub fn stop(self: *ToolGate, io: std.Io) void {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        self.stopped = true;
+        self.cond.broadcast(io);
+    }
+
+    fn leave(self: *ToolGate, ticket: u64) void {
+        const index = std.mem.indexOfScalar(u64, self.line[0..self.waiting], ticket) orelse return;
+        std.mem.copyForwards(u64, self.line[index .. self.waiting - 1], self.line[index + 1 .. self.waiting]);
+        self.waiting -= 1;
+    }
 };
 
 /// Connection bookkeeping and dispatch state for one `serve` call.
 pub fn Runner(comptime ServerPtr: type) type {
     const Server = std.meta.Child(ServerPtr);
+    const Sessions = http_sessions.Table(Server.Lifecycle);
     return struct {
         server: ServerPtr,
         io: std.Io,
@@ -177,9 +287,14 @@ pub fn Runner(comptime ServerPtr: type) type {
         auth: Auth,
         timeouts: Timeouts,
         listener: *std.Io.net.Server,
-        /// Serializes JSON-RPC dispatch and guards `sessions`.
+        /// Held while a thread runs server code for a message (released
+        /// around blocking waits); guards `sessions`.
         dispatch_mutex: std.Io.Mutex = .init,
-        sessions: http_sessions.Table(Server.Lifecycle) = .{},
+        sessions: Sessions = .{},
+        /// Turns of tool calls that are not read-only.
+        gate: ToolGate = .{},
+        /// Open GET and listen streams.
+        streams: http_stream.Registry = .{},
         /// Guards `slots` and `stopping`. Taken after `dispatch_mutex` when both are held.
         table_mutex: std.Io.Mutex = .init,
         /// Signaled when a slot frees or serving stops (waited on under `table_mutex`).
@@ -190,6 +305,9 @@ pub fn Runner(comptime ServerPtr: type) type {
         const Self = @This();
         const watchdog_interval_ms: i64 = 100;
 
+        /// One live HTTP session.
+        pub const Session = Sessions.Session;
+
         fn serveUntilStopped(self: *Self) void {
             var watchdog: ?std.Io.Future(std.Io.Cancelable!void) = self.io.concurrent(watchdogTask, .{self}) catch blk: {
                 self.server.logError(self.io, "HTTP connection watchdog unavailable; connection deadlines are not enforced");
@@ -197,6 +315,9 @@ pub fn Runner(comptime ServerPtr: type) type {
             };
             var group: std.Io.Group = .init;
             self.acceptLoop(&group);
+            // Serving ends here whatever ended the loop: refuse queued calls
+            // and close every stream, then let busy connections finish.
+            self.beginStop();
             self.shutDownIdleConnections();
             group.await(self.io) catch {};
             if (watchdog) |*task| task.cancel(self.io) catch {};
@@ -219,7 +340,11 @@ pub fn Runner(comptime ServerPtr: type) type {
                     stream.close(self.io);
                     return;
                 };
-                group.concurrent(self.io, connectionTask, .{ self, slot }) catch self.connectionTask(slot);
+                group.concurrent(self.io, connectionTask, .{ self, slot }) catch {
+                    // Served on this thread: it must not hold a stream open.
+                    self.markInline(slot);
+                    self.connectionTask(slot);
+                };
             }
         }
 
@@ -270,7 +395,7 @@ pub fn Runner(comptime ServerPtr: type) type {
             const timeout_ms: u64 = switch (phase) {
                 .idle => self.timeouts.idle_ms,
                 .reading => self.timeouts.body_ms,
-                .dispatching => 0,
+                .dispatching, .streaming => 0,
                 .writing => self.timeouts.write_ms,
                 .draining => self.timeouts.drain_ms,
             };
@@ -287,13 +412,82 @@ pub fn Runner(comptime ServerPtr: type) type {
 
         /// Stops accepting connections; called after the `shutdown` reply is written.
         pub fn requestStop(self: *Self) void {
+            self.beginStop();
+            http_listener.wakeAccept(self.io, self.listener);
+        }
+
+        /// Stops serving new work: no connection starts a request, queued
+        /// tool calls are refused, every listen stream gets its
+        /// graceful-closure result, and every stream ends once its queue is
+        /// written. Idempotent.
+        fn beginStop(self: *Self) void {
             {
                 self.table_mutex.lockUncancelable(self.io);
                 defer self.table_mutex.unlock(self.io);
                 self.stopping = true;
                 self.slot_freed.broadcast(self.io);
             }
-            http_listener.wakeAccept(self.io, self.listener);
+            self.gate.stop(self.io);
+            // The closure must be queued before the streams stop taking messages.
+            listen_mod.closeAll(self.server, self.io, self.allocator);
+            self.streams.closeAll(self.io);
+        }
+
+        /// Whether `slot`'s connection may hold an SSE stream open.
+        pub fn canHoldStream(self: *Self, slot: *Slot) bool {
+            self.table_mutex.lockUncancelable(self.io);
+            defer self.table_mutex.unlock(self.io);
+            return !slot.inline_task;
+        }
+
+        fn markInline(self: *Self, slot: *Slot) void {
+            self.table_mutex.lockUncancelable(self.io);
+            defer self.table_mutex.unlock(self.io);
+            slot.inline_task = true;
+        }
+
+        /// Runs `hook` once when the client closes `slot`'s connection, until
+        /// `unwatchDisconnect`.
+        pub fn watchDisconnect(self: *Self, slot: *Slot, hook: http_stream.Hook) void {
+            self.table_mutex.lockUncancelable(self.io);
+            defer self.table_mutex.unlock(self.io);
+            slot.on_disconnect = hook;
+        }
+
+        /// Clears `watchDisconnect`; once it returns the hook is never run.
+        pub fn unwatchDisconnect(self: *Self, slot: *Slot) void {
+            self.table_mutex.lockUncancelable(self.io);
+            defer self.table_mutex.unlock(self.io);
+            slot.on_disconnect = null;
+        }
+
+        /// The server's fanout over this runner's sessions and streams.
+        fn fanout(self: *Self) call_scope.Fanout {
+            return .{ .context = self, .wants_log = fanoutWantsLog, .log = fanoutLog, .subscribers = fanoutSubscribers };
+        }
+
+        fn fanoutWantsLog(context: *anyopaque, level: mcp.protocol.LogLevel) bool {
+            const self: *Self = @ptrCast(@alignCast(context));
+            return self.streams.wantsLog(self.io, level);
+        }
+
+        fn fanoutLog(context: *anyopaque, io: std.Io, level: mcp.protocol.LogLevel, json: []const u8) void {
+            const self: *Self = @ptrCast(@alignCast(context));
+            self.streams.logToSessions(io, level, json);
+        }
+
+        /// Every open session's subscription table and channel. The caller
+        /// holds the dispatch lock.
+        fn fanoutSubscribers(context: *anyopaque, out: []call_scope.Subscriber) usize {
+            const self: *Self = @ptrCast(@alignCast(context));
+            var count: usize = 0;
+            for (&self.sessions.slots) |*slot| {
+                const session = &(slot.* orelse continue);
+                if (session.closing or count == out.len) continue;
+                out[count] = .{ .table = &session.link.subscriptions, .channel = session.link.channel };
+                count += 1;
+            }
+            return count;
         }
 
         /// Blocks while every slot is in use. Returns false once serving stops.
@@ -331,6 +525,7 @@ pub fn Runner(comptime ServerPtr: type) type {
                 self.table_mutex.lockUncancelable(self.io);
                 defer self.table_mutex.unlock(self.io);
                 slot.in_use = false;
+                slot.on_disconnect = null;
                 self.slot_freed.signal(self.io);
             }
             stream.close(self.io);
@@ -345,26 +540,36 @@ pub fn Runner(comptime ServerPtr: type) type {
 
         /// Shuts down the socket of every connection past its deadline; its
         /// blocked read or write then fails and the connection task ends.
+        /// Runs the disconnect hook of a streaming connection whose client
+        /// closed it.
         fn expireOverdue(self: *Self) void {
             const now = monotonicNowNs(self.io);
             self.table_mutex.lockUncancelable(self.io);
             defer self.table_mutex.unlock(self.io);
             for (&self.slots) |*slot| {
-                if (!slot.in_use or slot.expired or slot.deadline_ns == 0 or now < slot.deadline_ns) continue;
+                if (!slot.in_use or slot.expired) continue;
+                if (slot.on_disconnect) |hook| {
+                    if (peerClosed(slot.stream)) {
+                        slot.on_disconnect = null;
+                        hook.call(hook.context);
+                    }
+                }
+                if (slot.deadline_ns == 0 or now < slot.deadline_ns) continue;
                 slot.expired = true;
                 slot.stream.shutdown(self.io, .both) catch {};
             }
         }
 
         /// On stop, ends connections that are only waiting for input or
-        /// draining; those dispatching or writing finish their current reply.
+        /// draining; those dispatching, streaming, or writing finish their
+        /// current reply (streams were told to end by `beginStop`).
         fn shutDownIdleConnections(self: *Self) void {
             self.table_mutex.lockUncancelable(self.io);
             defer self.table_mutex.unlock(self.io);
             self.stopping = true;
             for (&self.slots) |*slot| {
                 if (!slot.in_use or slot.expired) continue;
-                if (slot.phase == .dispatching or slot.phase == .writing) continue;
+                if (slot.phase == .dispatching or slot.phase == .writing or slot.phase == .streaming) continue;
                 slot.expired = true;
                 slot.stream.shutdown(self.io, .both) catch {};
             }
@@ -375,6 +580,28 @@ pub fn Runner(comptime ServerPtr: type) type {
 fn monotonicNowNs(io: std.Io) i128 {
     return std.Io.Clock.now(.awake, io).nanoseconds;
 }
+
+/// Whether the client closed its side of `stream`: a non-blocking peek reads
+/// end of stream or a reset. Bytes waiting (a pipelined request) mean it did
+/// not. Implemented where sockets support `MSG_PEEK | MSG_DONTWAIT` (Linux
+/// and the BSD family); elsewhere a vanished client is found by the next
+/// write, which the keepalive comments of long-lived streams make periodic.
+fn peerClosed(stream: std.Io.net.Stream) bool {
+    if (comptime !peek_supported) return false;
+    var byte: [1]u8 = undefined;
+    const posix = std.posix;
+    const rc = posix.system.recvfrom(stream.socket.handle, &byte, 1, posix.MSG.PEEK | posix.MSG.DONTWAIT, null, null);
+    return switch (posix.errno(rc)) {
+        .SUCCESS => rc == 0,
+        .AGAIN, .INTR => false,
+        else => true,
+    };
+}
+
+const peek_supported = switch (builtin.os.tag) {
+    .linux, .macos, .ios, .tvos, .watchos, .visionos, .freebsd, .netbsd, .openbsd => true,
+    else => false,
+};
 
 /// Test-only access to the request policy so the MEDIUM-3 defenses can be
 /// exercised without a live socket. Kept out of the production surface.

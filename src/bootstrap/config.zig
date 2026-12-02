@@ -138,6 +138,9 @@ pub const ParseError = error{
     VersionRequested,
     MissingValue,
     UnknownArgument,
+    /// A flag that takes no value (`--inherit-env`, `--allow-broad-workspace`,
+    /// `--http-no-auth`, `--help`, `--version`) was spelled `--flag=value`.
+    UnexpectedFlagValue,
     InvalidPort,
     InvalidTimeout,
     InvalidTransport,
@@ -168,6 +171,7 @@ pub fn parseErrorHint(err: anyerror) ?[]const u8 {
     return switch (err) {
         error.UnexpandedPlaceholder => "a flag value is an unsubstituted launcher placeholder such as ${user_config.zig_path}; set that option in the client's extension settings (or drop the flag) so it receives a real value",
         error.EmptyFlagValue => "a flag that takes a path or name was given an empty value; drop the flag to use its default",
+        error.UnexpectedFlagValue => "--inherit-env, --allow-broad-workspace, --http-no-auth, --help, and --version take no value; pass the flag alone (for example --inherit-env, not --inherit-env=true)",
         error.InvalidProfile => "--profile accepts core (the default), standard, or full",
         error.ConflictingHttpAuth => "--http-no-auth turns the HTTP bearer-token check off, so it cannot be combined with --http-token-file",
         else => null,
@@ -197,28 +201,39 @@ pub fn parse(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const
 
     var i: usize = 1;
     while (i < raw_args.len) : (i += 1) {
-        const arg = raw_args[i];
-        if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) return ParseError.HelpRequested;
-        if (std.mem.eql(u8, arg, "--version")) return ParseError.VersionRequested;
+        // `arg` is the flag name: the whole argument, or the part before the
+        // first `=` of `--name=value`. `values` yields that inline value or
+        // the next argv entry, so both spellings take the same path below.
+        const flag = splitFlagArg(raw_args[i]);
+        const arg = flag.name;
+        const values: FlagValues = .{ .args = raw_args, .index = &i, .inline_value = flag.inline_value };
+        if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
+            try flag.rejectValue();
+            return ParseError.HelpRequested;
+        }
+        if (std.mem.eql(u8, arg, "--version")) {
+            try flag.rejectValue();
+            return ParseError.VersionRequested;
+        }
 
         if (std.mem.eql(u8, arg, "--workspace")) {
-            try replaceOwned(allocator, &result.workspace, raw_args, &i);
+            try replaceOwned(allocator, &result.workspace, values);
         } else if (std.mem.eql(u8, arg, "--zig-path")) {
-            try replaceOwned(allocator, &result.zig_path, raw_args, &i);
+            try replaceOwned(allocator, &result.zig_path, values);
         } else if (std.mem.eql(u8, arg, "--zls-path")) {
-            try replaceOwned(allocator, &result.zls_path, raw_args, &i);
+            try replaceOwned(allocator, &result.zls_path, values);
         } else if (std.mem.eql(u8, arg, "--zlint-path")) {
-            try replaceOwned(allocator, &result.zlint_path, raw_args, &i);
+            try replaceOwned(allocator, &result.zlint_path, values);
         } else if (std.mem.eql(u8, arg, "--zwanzig-path")) {
-            try replaceOwned(allocator, &result.zwanzig_path, raw_args, &i);
+            try replaceOwned(allocator, &result.zwanzig_path, values);
         } else if (std.mem.eql(u8, arg, "--zflame-path")) {
-            try replaceOwned(allocator, &result.zflame_path, raw_args, &i);
+            try replaceOwned(allocator, &result.zflame_path, values);
         } else if (std.mem.eql(u8, arg, "--diff-folded-path")) {
-            try replaceOwned(allocator, &result.diff_folded_path, raw_args, &i);
+            try replaceOwned(allocator, &result.diff_folded_path, values);
         } else if (std.mem.eql(u8, arg, "--host")) {
-            try replaceOwned(allocator, &result.host, raw_args, &i);
+            try replaceOwned(allocator, &result.host, values);
         } else if (std.mem.eql(u8, arg, "--cache-dir")) {
-            const value = try dupeNext(allocator, raw_args, &i);
+            const value = try dupeNext(allocator, values);
             if (value.len == 0) {
                 allocator.free(value);
                 return ParseError.EmptyFlagValue;
@@ -226,7 +241,7 @@ pub fn parse(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const
             if (result.cache_dir) |old| allocator.free(old);
             result.cache_dir = value;
         } else if (std.mem.eql(u8, arg, "--audit-log")) {
-            const value = try dupeNext(allocator, raw_args, &i);
+            const value = try dupeNext(allocator, values);
             if (value.len == 0) {
                 allocator.free(value);
                 return ParseError.InvalidAuditLogPath;
@@ -234,11 +249,10 @@ pub fn parse(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const
             if (result.audit_log_path) |old| allocator.free(old);
             result.audit_log_path = value;
         } else if (std.mem.eql(u8, arg, "--audit-log-mode")) {
-            const value = try dupeNext(allocator, raw_args, &i);
-            defer allocator.free(value);
+            const value = try values.next();
             result.audit_log_mode = audit.parseMode(value) orelse return ParseError.InvalidAuditLogMode;
         } else if (std.mem.eql(u8, arg, "--http-token-file")) {
-            const value = try dupeNext(allocator, raw_args, &i);
+            const value = try dupeNext(allocator, values);
             if (value.len == 0) {
                 allocator.free(value);
                 return ParseError.EmptyFlagValue;
@@ -246,25 +260,26 @@ pub fn parse(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const
             if (result.http_token_file) |old| allocator.free(old);
             result.http_token_file = value;
         } else if (std.mem.eql(u8, arg, "--http-no-auth")) {
+            try flag.rejectValue();
             result.http_no_auth = true;
         } else if (std.mem.eql(u8, arg, "--inherit-env")) {
+            try flag.rejectValue();
             result.inherit_env = true;
         } else if (std.mem.eql(u8, arg, "--allow-broad-workspace")) {
+            try flag.rejectValue();
             result.allow_broad_workspace = true;
         } else if (std.mem.eql(u8, arg, backend_paths.flag)) {
-            try appendBackendPath(allocator, &backends, raw_args, &i);
+            try appendBackendPath(allocator, &backends, values);
         } else if (std.mem.eql(u8, arg, backend_paths.extra_zig_flag)) {
-            const value = try dupeNext(allocator, raw_args, &i);
+            const value = try dupeNext(allocator, values);
             errdefer allocator.free(value);
             if (value.len == 0) return ParseError.EmptyFlagValue;
             try extra_zig.append(allocator, value);
         } else if (std.mem.eql(u8, arg, "--profile")) {
-            const value = try dupeNext(allocator, raw_args, &i);
-            defer allocator.free(value);
+            const value = try values.next();
             result.profile = profiles.parseProfile(value) orelse return ParseError.InvalidProfile;
         } else if (std.mem.eql(u8, arg, "--transport")) {
-            const value = try dupeNext(allocator, raw_args, &i);
-            defer allocator.free(value);
+            const value = try values.next();
             if (std.mem.eql(u8, value, "stdio")) {
                 result.transport = .stdio;
             } else if (std.mem.eql(u8, value, "http")) {
@@ -273,20 +288,17 @@ pub fn parse(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const
                 return ParseError.InvalidTransport;
             }
         } else if (std.mem.eql(u8, arg, "--port")) {
-            const value = try dupeNext(allocator, raw_args, &i);
-            defer allocator.free(value);
+            const value = try values.next();
             result.port = std.fmt.parseInt(u16, value, 10) catch return ParseError.InvalidPort;
             // Port 0 asks the OS for an ephemeral port, which is non-deterministic
             // and breaks any client that needs to reconnect to a fixed port.
             if (result.port == 0) return ParseError.InvalidPort;
         } else if (std.mem.eql(u8, arg, "--timeout-ms")) {
-            const value = try dupeNext(allocator, raw_args, &i);
-            defer allocator.free(value);
+            const value = try values.next();
             result.timeout_ms = std.fmt.parseInt(i64, value, 10) catch return ParseError.InvalidTimeout;
             if (result.timeout_ms <= 0) return ParseError.InvalidTimeout;
         } else if (std.mem.eql(u8, arg, "--zls-timeout-ms")) {
-            const value = try dupeNext(allocator, raw_args, &i);
-            defer allocator.free(value);
+            const value = try values.next();
             result.zls_timeout_ms = std.fmt.parseInt(i64, value, 10) catch return ParseError.InvalidTimeout;
             if (result.zls_timeout_ms <= 0) return ParseError.InvalidTimeout;
         } else {
@@ -301,12 +313,9 @@ pub fn parse(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const
     return result;
 }
 
-/// Parses the next argv value as `<name>=<path>` and appends an owned entry.
-fn appendBackendPath(allocator: std.mem.Allocator, backends: *std.ArrayList(backend_paths.Entry), args: []const []const u8, index: *usize) !void {
-    index.* += 1;
-    if (index.* >= args.len) return ParseError.MissingValue;
-    if (isLauncherPlaceholder(args[index.*])) return ParseError.UnexpandedPlaceholder;
-    const spec = backend_paths.parseSpec(args[index.*]) catch |err| return switch (err) {
+/// Parses the flag value as `<name>=<path>` and appends an owned entry.
+fn appendBackendPath(allocator: std.mem.Allocator, backends: *std.ArrayList(backend_paths.Entry), values: FlagValues) !void {
+    const spec = backend_paths.parseSpec(try values.next()) catch |err| return switch (err) {
         error.InvalidBackendPath => ParseError.InvalidBackendPath,
         error.UnknownBackend => ParseError.UnknownBackend,
     };
@@ -378,11 +387,11 @@ fn ownedDefaults(allocator: std.mem.Allocator, cwd: []const u8) !Config {
     };
 }
 
-/// Replaces an owned string field with the next argv value, freeing the old value.
+/// Replaces an owned string field with the flag value, freeing the old value.
 /// Empty values are rejected so path-like flags fail at startup rather than at first use.
-fn replaceOwned(allocator: std.mem.Allocator, field: *[]const u8, args: []const []const u8, index: *usize) !void {
+fn replaceOwned(allocator: std.mem.Allocator, field: *[]const u8, values: FlagValues) !void {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const value = try dupeNext(allocator, args, index);
+    const value = try dupeNext(allocator, values);
     if (value.len == 0) {
         allocator.free(value);
         return ParseError.EmptyFlagValue;
@@ -391,14 +400,56 @@ fn replaceOwned(allocator: std.mem.Allocator, field: *[]const u8, args: []const 
     field.* = value;
 }
 
-/// Duplicates the argv value after index and advances index to that value.
-/// Rejects a value that still carries an unsubstituted launcher placeholder.
-fn dupeNext(allocator: std.mem.Allocator, args: []const []const u8, index: *usize) ![]const u8 {
-    index.* += 1;
-    if (index.* >= args.len) return ParseError.MissingValue;
-    if (isLauncherPlaceholder(args[index.*])) return ParseError.UnexpandedPlaceholder;
-    return allocator.dupe(u8, args[index.*]);
+/// Duplicates the flag value (see FlagValues.next).
+fn dupeNext(allocator: std.mem.Allocator, values: FlagValues) ![]const u8 {
+    return allocator.dupe(u8, try values.next());
 }
+
+/// One command-line argument split into a flag name and an optional inline
+/// value. `--name=value` splits at the first `=`, so the value may itself
+/// contain `=` (`--backend-path=zvm=/opt/zvm`) and may be empty (`--name=`).
+/// Any other argument, including the separate-value form, is all name.
+pub const FlagArg = struct {
+    name: []const u8,
+    /// The text after the first `=`, or null when the argument had none.
+    inline_value: ?[]const u8 = null,
+
+    /// Fails with UnexpectedFlagValue when a flag that takes no value was
+    /// spelled `--flag=value`, for example `--inherit-env=true`.
+    fn rejectValue(self: FlagArg) ParseError!void {
+        if (self.inline_value != null) return ParseError.UnexpectedFlagValue;
+    }
+};
+
+/// Splits `raw` into a flag name and inline value; see FlagArg.
+pub fn splitFlagArg(raw: []const u8) FlagArg {
+    if (std.mem.startsWith(u8, raw, "--")) {
+        if (std.mem.indexOfScalar(u8, raw, '=')) |eq| return .{ .name = raw[0..eq], .inline_value = raw[eq + 1 ..] };
+    }
+    return .{ .name = raw };
+}
+
+/// Source of one flag's value: the inline `--name=value` text when present,
+/// otherwise the next argv entry (advancing the caller's index past it).
+const FlagValues = struct {
+    args: []const []const u8,
+    index: *usize,
+    inline_value: ?[]const u8,
+
+    /// Returns the value, borrowed from argv. Rejects a missing separate
+    /// value and a value that still carries an unsubstituted launcher
+    /// placeholder. Empty values pass through so each flag keeps the
+    /// empty-value error it reports for `--flag ""`.
+    fn next(self: FlagValues) ParseError![]const u8 {
+        const value = self.inline_value orelse blk: {
+            self.index.* += 1;
+            if (self.index.* >= self.args.len) return ParseError.MissingValue;
+            break :blk self.args[self.index.*];
+        };
+        if (isLauncherPlaceholder(value)) return ParseError.UnexpandedPlaceholder;
+        return value;
+    }
+};
 
 /// True when `value` contains an MCPB `${user_config.<key>}` placeholder the
 /// host left unsubstituted. No real path, name, or number contains one.
@@ -425,6 +476,9 @@ pub fn usage() []const u8 {
     \\  zigars cli workspace-info --workspace <path> --json
     \\  zigars cli doctor --workspace <path> --probe-backends=false --json
     \\
+    \\A flag that takes a value accepts it as the next argument or after `=`:
+    \\--workspace <path> and --workspace=<path> are the same. Flags without a value
+    \\(--inherit-env, --allow-broad-workspace, --http-no-auth) take no `=value`.
     \\stdio is the safest default for Codex. http is local-only and must bind loopback.
     \\Every HTTP request must send Authorization: Bearer <token>. The token is
     \\generated per launch and written to <cache-dir>/http-<port>.token (mode 0600,

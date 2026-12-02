@@ -1,7 +1,9 @@
 {
   "transport_cases": [
-    { "name": "get_offers_no_sse_stream", "method": "GET", "framing": "none", "status": 405, "contains": ["Allow: POST, DELETE"] },
-    { "name": "put_not_allowed", "method": "PUT", "headers": ["Content-Type: application/json"], "body": "{}", "status": 405, "contains": ["Allow: POST, DELETE"] },
+    { "name": "get_without_event_stream_accept", "method": "GET", "framing": "none", "status": 406, "contains": ["Accept: text/event-stream"] },
+    { "name": "get_stream_requires_session", "method": "GET", "framing": "none", "headers": ["Accept: text/event-stream"], "status": 400, "contains": ["Mcp-Session-Id header is required"] },
+    { "name": "get_stream_unknown_session", "method": "GET", "framing": "none", "headers": ["Accept: text/event-stream", "Mcp-Session-Id: 00000000000000000000000000000000"], "status": 404 },
+    { "name": "put_not_allowed", "method": "PUT", "headers": ["Content-Type: application/json"], "body": "{}", "status": 405, "contains": ["Allow: GET, POST, DELETE"] },
     { "name": "post_without_body_framing", "headers": ["Content-Type: application/json"], "framing": "none", "status": 411, "contains": ["Length Required"] },
     { "name": "post_empty_body", "headers": ["Content-Type: application/json"], "status": 400, "contains": ["empty JSON-RPC payload"] },
     { "name": "post_oversized_body", "headers": ["Content-Type: application/json"], "content_length": 4194305, "status": 413, "contains": ["Payload Too Large"] },

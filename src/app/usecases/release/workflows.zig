@@ -554,6 +554,19 @@ test "release workflows parse CI artifacts and group failures" {
     var groups = std.json.Array.init(allocator);
     try groupFailures(allocator, .{ .array = failures }, "failure_kind", &groups);
     try std.testing.expectEqual(@as(i64, 2), groups.items[0].object.get("count").?.integer);
+
+    // CI-reported and caller-listed paths are quoted in the repro commands.
+    var hostile_failure = std.json.ObjectMap.empty;
+    try hostile_failure.put(allocator, "path", .{ .string = "src/my dir/it's $(id).zig" });
+    var hostile_failures = std.json.Array.init(allocator);
+    try hostile_failures.append(.{ .object = hostile_failure });
+    var commands = std.json.Array.init(allocator);
+    try appendCiReproCommands(allocator, &commands, .{ .array = hostile_failures });
+    try appendChangedFileCommands(allocator, &commands, "src/ok.zig,-x.zig");
+    try std.testing.expectEqualStrings("zig ast-check 'src/my dir/it'\\''s $(id).zig'", commands.items[0].string);
+    try std.testing.expectEqualStrings("zig test 'src/my dir/it'\\''s $(id).zig'", commands.items[1].string);
+    try std.testing.expectEqualStrings("zig ast-check src/ok.zig", commands.items[2].string);
+    try std.testing.expectEqualStrings("zig test ./-x.zig", commands.items[5].string);
 }
 
 test "release workflows cover API diff helper edges" {

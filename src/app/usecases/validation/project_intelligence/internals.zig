@@ -6,6 +6,7 @@
 //! never calls the public orchestrators, only shared types, the support leaf
 //! helpers, domain modules, and effect ports.
 const std = @import("std");
+const shell_words = @import("../../../../domain/shell_words.zig");
 const app_context = @import("../../../context.zig");
 const ports = @import("../../../ports.zig");
 const build_flags = @import("../../../../domain/zig/build_flags.zig");
@@ -828,7 +829,7 @@ pub fn appendCommandsFromMatches(allocator: std.mem.Allocator, commands: *std.js
             else => continue,
         };
         const file = stringField(obj, "file") orelse continue;
-        if (std.mem.endsWith(u8, file, ".zig")) try appendUniqueCommand(allocator, commands, try std.fmt.allocPrint(allocator, "zig test {s}", .{file}));
+        if (std.mem.endsWith(u8, file, ".zig")) try appendUniqueCommand(allocator, commands, try shell_words.pathCommand(allocator, "zig test", file));
     }
 }
 
@@ -846,7 +847,7 @@ pub fn appendCommandsForImpact(allocator: std.mem.Allocator, commands: *std.json
         };
         const file = stringField(obj, "file") orelse continue;
         if (!std.mem.endsWith(u8, file, ".zig")) continue;
-        try appendUniqueCommand(allocator, commands, try std.fmt.allocPrint(allocator, "zig test {s}", .{file}));
+        try appendUniqueCommand(allocator, commands, try shell_words.pathCommand(allocator, "zig test", file));
         try reasons.append(try ownedString(allocator, try std.fmt.allocPrint(allocator, "{s}: {s}", .{ file, reason })));
     }
 }

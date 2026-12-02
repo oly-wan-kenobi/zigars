@@ -37,6 +37,7 @@ pub const RuntimePorts = struct {
     /// tool's own default for long-running tools.
     command_timeout_ms: i64,
     command_runner: infra.process.command_runner.Runner,
+    interactive_runner: infra.process.interactive.Runner,
     workspace_store: infra.workspace.filesystem.Store,
     workspace_scanner: infra.workspace.scanner.Scanner,
     backend_probe: infra.backends.probe.Runner,
@@ -72,6 +73,16 @@ pub const RuntimePorts = struct {
                 .count_command_calls = options.count_command_calls,
                 .non_exited_exit_code = options.non_exited_exit_code,
                 .record_observability = options.record_command_observability,
+                .child_env = app.childEnv(),
+                .trace = app.active_trace,
+            }),
+            .interactive_runner = infra.process.interactive.Runner.init(.{
+                .io = app.io,
+                .default_cwd = app.workspace.root,
+                .default_timeout_ms = command_timeout_ms,
+                .command_calls = &app.command_calls,
+                .cancellation_token = app.active_cancellation,
+                .count_command_calls = options.count_command_calls,
                 .child_env = app.childEnv(),
                 .trace = app.active_trace,
             }),
@@ -147,6 +158,7 @@ pub const RuntimePorts = struct {
         self.refreshDerivedPorts();
         return .{
             .command_runner = self.command_runner.port(),
+            .interactive_process = self.interactive_runner.port(),
             .workspace = self.workspace_store.port(),
             .workspace_scanner = self.workspace_scanner.port(),
             .backend_probe = self.backend_probe.port(),

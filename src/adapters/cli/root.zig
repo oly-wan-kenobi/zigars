@@ -76,6 +76,8 @@ pub const ParseError = error{
     UnknownArgument,
     InvalidBoolean,
     InvalidTimeout,
+    /// `--json` or `--inherit-env` was spelled `--flag=value`; they take no value.
+    UnexpectedFlagValue,
 };
 
 /// True when argv selects explicit CLI mode. The MCP server remains the default.
@@ -107,6 +109,8 @@ pub fn parse(raw_args: []const []const u8) ParseError!Invocation {
             invocation.json = true;
         } else if (std.mem.eql(u8, arg, "--inherit-env")) {
             invocation.shared.inherit_env = true;
+        } else if (assignedValue(arg, "--json") != null or assignedValue(arg, "--inherit-env") != null) {
+            return ParseError.UnexpectedFlagValue;
         } else if (try parseStringFlag(raw_args, &i, arg, "--workspace")) |value| {
             invocation.shared.workspace = value;
         } else if (try parseStringFlag(raw_args, &i, arg, "--cache-dir")) |value| {
@@ -228,6 +232,8 @@ pub fn usage() []const u8 {
     \\  zigars cli workspace-info --workspace <path> --json
     \\  zigars cli doctor --workspace <path> --probe-backends=false --json
     \\
+    \\Flags that take a value accept --flag <value> or --flag=<value>.
+    \\
     \\Common read-only flags:
     \\  --workspace <path>          Workspace root; defaults to the current directory.
     \\  --cache-dir <path>          Workspace-relative cache directory.
@@ -269,6 +275,7 @@ fn parseErrorMessage(err: ParseError) []const u8 {
         ParseError.UnknownArgument => "unknown argument",
         ParseError.InvalidBoolean => "invalid boolean; use true or false",
         ParseError.InvalidTimeout => "invalid timeout; use a positive integer",
+        ParseError.UnexpectedFlagValue => "--json and --inherit-env take no value; pass the flag alone",
     };
 }
 
@@ -337,6 +344,9 @@ test "cli parser rejects non-json and mutating-looking commands" {
     try std.testing.expectError(ParseError.UnknownCommand, parse(&.{ "zigars", "cli", "format", "--json" }));
     try std.testing.expectError(ParseError.InvalidBoolean, parse(&.{ "zigars", "cli", "doctor", "--probe-backends", "maybe", "--json" }));
     try std.testing.expectError(ParseError.InvalidTimeout, parse(&.{ "zigars", "cli", "doctor", "--timeout-ms", "0", "--json" }));
+    try std.testing.expectError(ParseError.UnexpectedFlagValue, parse(&.{ "zigars", "cli", "doctor", "--json=true" }));
+    try std.testing.expectError(ParseError.UnexpectedFlagValue, parse(&.{ "zigars", "cli", "doctor", "--inherit-env=1", "--json" }));
+    try std.testing.expectError(ParseError.UnknownArgument, parse(&.{ "zigars", "cli", "doctor", "--bogus=1", "--json" }));
 }
 
 test "cli exit codes are stable" {

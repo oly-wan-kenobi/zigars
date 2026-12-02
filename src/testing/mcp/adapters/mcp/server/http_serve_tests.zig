@@ -1,10 +1,12 @@
 //! End-to-end checks of the Streamable HTTP runner over a real loopback socket
 //! on an ephemeral port: status codes (202 for notifications, 400 for a
 //! missing session or bad protocol version, 404 for an unknown session, 403 for
-//! a foreign Origin, 415 for a non-JSON media type, 405 with Allow, 413),
-//! independent sessions with DELETE, chunked bodies, idle-connection deadlines,
-//! backpressure at the connection cap, a clean stop on `shutdown`, and the
-//! bearer-token gate (401 with `WWW-Authenticate`) when authentication is on.
+//! a foreign Origin, 415 for a non-JSON media type, 406 for a GET that does not
+//! accept SSE, 405 with Allow, 413), independent sessions with DELETE, chunked
+//! bodies, idle-connection deadlines, backpressure at the connection cap, a
+//! clean stop on `shutdown`, and the bearer-token gate (401 with
+//! `WWW-Authenticate`) when authentication is on. SSE streams, live
+//! cancellation, and concurrent dispatch are pinned in http_stream_tests.zig.
 
 const std = @import("std");
 
@@ -206,12 +208,24 @@ test "http transport issues sessions and enforces the streamable http contract" 
         try expectStatus(reply, 415);
     }
 
-    // GET has no SSE stream: 405 with Allow.
+    // GET opens a session stream only for a client that accepts SSE (406),
+    // inside a session (400/404); other methods get 405 with Allow.
     {
         const reply = try roundTrip(io, port, "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
         defer std.testing.allocator.free(reply);
+        try expectStatus(reply, 406);
+    }
+    {
+        const reply = try roundTrip(io, port, "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n");
+        defer std.testing.allocator.free(reply);
+        try expectStatus(reply, 400);
+        try std.testing.expect(std.mem.indexOf(u8, bodyOf(reply), "Mcp-Session-Id header is required") != null);
+    }
+    {
+        const reply = try roundTrip(io, port, "PUT /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        defer std.testing.allocator.free(reply);
         try expectStatus(reply, 405);
-        try std.testing.expectEqualStrings("POST, DELETE", headerValue(reply, "Allow").?);
+        try std.testing.expectEqualStrings("GET, POST, DELETE", headerValue(reply, "Allow").?);
     }
     // Chunked bodies are accepted; oversized and unframed bodies are not.
     {

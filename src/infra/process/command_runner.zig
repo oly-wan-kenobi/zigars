@@ -134,25 +134,7 @@ pub const Runner = struct {
     /// gets an empty map allocated into `fallback` (fail-closed rather than
     /// inheriting secrets). The caller must deinit `fallback`.
     fn environFor(self: *Self, policy: ports.EnvPolicy, allocator: std.mem.Allocator, fallback: *?child_env_mod.Map) !?*const child_env_mod.Map {
-        if (self.child_env) |env| {
-            const base: ?*const child_env_mod.Map = switch (policy) {
-                .managed => env.forManagedCommands(),
-                .untrusted => env.forUntrustedCommands(),
-            };
-            const trace = if (self.trace) |*value| value else return base;
-            // A request trace overrides the inherited one; inheriting the full
-            // parent environment then needs an explicit copy of it.
-            const source = base orelse env.parent orelse return null;
-            fallback.* = try child_env_mod.withTrace(allocator, source, trace);
-            return &fallback.*.?;
-        }
-        return switch (policy) {
-            .managed => null,
-            .untrusted => blk: {
-                fallback.* = try child_env_mod.allowlisted(allocator, null);
-                break :blk &fallback.*.?;
-            },
-        };
+        return resolveEnviron(self.child_env, if (self.trace) |*value| value else null, policy, allocator, fallback);
     }
 
     /// Records a command execution event from captured process output.
@@ -161,6 +143,36 @@ pub const Runner = struct {
         if (self.observability) |state| state.recordCommand(title, argv, duration_ms, ok, error_name);
     }
 };
+
+/// The environment for a request's policy (see `Runner.environFor`), shared
+/// with the interactive runner. The caller must deinit `fallback`.
+pub fn resolveEnviron(
+    child_env: ?*const child_env_mod.ChildEnv,
+    trace: ?*const ports.TraceEnvironment,
+    policy: ports.EnvPolicy,
+    allocator: std.mem.Allocator,
+    fallback: *?child_env_mod.Map,
+) !?*const child_env_mod.Map {
+    if (child_env) |env| {
+        const base: ?*const child_env_mod.Map = switch (policy) {
+            .managed => env.forManagedCommands(),
+            .untrusted => env.forUntrustedCommands(),
+        };
+        const request_trace = trace orelse return base;
+        // A request trace overrides the inherited one; inheriting the full
+        // parent environment then needs an explicit copy of it.
+        const source = base orelse env.parent orelse return null;
+        fallback.* = try child_env_mod.withTrace(allocator, source, request_trace);
+        return &fallback.*.?;
+    }
+    return switch (policy) {
+        .managed => null,
+        .untrusted => blk: {
+            fallback.* = try child_env_mod.allowlisted(allocator, null);
+            break :blk &fallback.*.?;
+        },
+    };
+}
 
 /// Normalizes process/filesystem failures into the app port error surface.
 pub fn mapPortError(err: anyerror) ports.PortError {

@@ -69,7 +69,8 @@ node src/conformance.mjs ../../../zig-out/bin/zigars [fixture-dir] [--port N] [-
 The runner starts one `zigars --transport http` server, reads the capabilities
 from its `initialize` result, and runs the generic server scenarios back to
 back against that one instance: `server-initialize`, `ping`,
-`completion-complete`, `tools-list`, `resources-list`, `prompts-list`, and
+`logging-set-level`, `completion-complete`, `tools-list`, `resources-list`,
+`resources-subscribe`, `resources-unsubscribe`, `prompts-list`, and
 `dns-rebinding-protection`.
 
 zigars requires `Authorization: Bearer <token>` on every HTTP request by
@@ -81,15 +82,15 @@ realm="zigars"` without the token, add `error="invalid_token"` for a wrong
 token, and answer 200 with the right one. With `--port N` the scenario server
 listens on N and the bearer-gate server on N+1.
 
-Three scenarios are skipped on purpose. zigars advertises `logging` and
-`resources.subscribe` only over stdio, because its HTTP transport answers each
-POST with one JSON body and has no SSE stream to carry `notifications/message`
-or `notifications/resources/updated`:
+No scenario is skipped: the HTTP transport answers requests with SSE streams
+and serves a session GET stream, so it advertises `logging` and
+`resources.subscribe` and `logging-set-level`, `resources-subscribe`, and
+`resources-unsubscribe` run too. (`resources-subscribe` subscribes to the
+reference server's `test://watched-resource`; zigars acknowledges a
+subscription to a resource it does not watch with `_meta` saying no update
+will follow.)
 
-- `logging-set-level`
-- `resources-subscribe`
-- `resources-unsubscribe`
-
-The skip list lives in `src/lib/conformance-plan.mjs`. The run fails if a
-scenario's capability disappears without an entry there, and also if a listed
-capability starts being advertised, so the list cannot go stale.
+Expected skips would live in `EXPECTED_SKIPS` in `src/lib/conformance-plan.mjs`,
+which is empty. The run fails if a scenario's capability disappears without an
+entry there, and also if a listed capability starts being advertised, so the
+list cannot go stale.

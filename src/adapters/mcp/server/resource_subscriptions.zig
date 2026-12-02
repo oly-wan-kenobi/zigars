@@ -3,33 +3,46 @@
 //! `subscriptions/listen` streams (see listen.zig).
 //!
 //! Only resources the server marked subscribable (`Server.allowResourceSubscription`)
-//! accept a subscription; zigars marks its runtime-state resources
-//! (`zigars://jobs`, `zigars://run/events`, `zigars://metrics`). A subscription
-//! records a digest of the resource content. After every request that can change
-//! runtime state (`tools/call`, `tasks/cancel`) the server re-reads each
-//! subscribed resource under the runtime lock and sends
-//! `notifications/resources/updated` for every one whose digest changed: once
-//! for the legacy subscription, and once per listen stream that asked for the
-//! URI, tagged with that stream's `io.modelcontextprotocol/subscriptionId`.
+//! are watched; zigars marks its runtime-state resources (`zigars://jobs`,
+//! `zigars://run/events`, `zigars://metrics`). `resources/subscribe` for any
+//! other URI is acknowledged without a watch, and the result's
+//! `_meta["dev.zigars/subscription"]` says so and lists the watched ones (the
+//! 2025-era counterpart of a listen acknowledgment that leaves an unhonored
+//! URI out). A subscription records a digest of the resource content. After
+//! every request that can change runtime state (`tools/call`, `tasks/cancel`)
+//! the server re-reads each subscribed resource under the runtime lock and
+//! sends `notifications/resources/updated` for every one whose digest
+//! changed: once per legacy subscriber, and once per listen stream that asked
+//! for the URI, tagged with that stream's `io.modelcontextprotocol/subscriptionId`.
 //!
-//! The legacy table is per client: stdio keeps it on the server, the HTTP
-//! transport swaps a session's table in with its lifecycle. Listen streams are
-//! stdio-only and live on the server. Updates need a channel the server can
-//! write to between replies, so the capability is only advertised where
-//! notifications are delivered (see `Server.deliversNotifications`).
+//! The legacy table is per client: stdio keeps it on the server, an HTTP
+//! session on its `call_scope.SessionLink`, whose updates go to the session's
+//! GET stream. Listen streams live on the server; an HTTP one carries the
+//! channel of its own SSE response. Updates need a channel the server can
+//! write to between replies, so the capability is only advertised where the
+//! transport offers one (see `Server.advertisesStreams`).
 const std = @import("std");
 const mcp = @import("mcp");
 
+const call_scope = @import("call_scope.zig");
 const dispatch = @import("dispatch.zig");
+const subscription_table = @import("subscription_table.zig");
 
 const jsonrpc = mcp.jsonrpc;
 const types = mcp.types;
 
 /// Most resources that can be marked subscribable.
-pub const max_subscribable = 8;
+pub const max_subscribable = subscription_table.max_subscribable;
 
 /// Most `subscriptions/listen` streams open at once.
 pub const max_listens = 16;
+
+/// Most legacy subscriber tables one update pass visits: the stdio client or
+/// every HTTP session.
+pub const max_subscribers = 65;
+
+/// Result `_meta` key describing an acknowledged `resources/subscribe`.
+pub const subscription_meta_key = "dev.zigars/subscription";
 
 /// Longest string id of a `subscriptions/listen` request. The id is the
 /// subscription id, stored inline so a stream owns no allocation.
@@ -79,39 +92,27 @@ pub const Listen = struct {
     generation: u64 = 0,
     id: ListenId = .{},
     table: Table = .{},
+    /// The HTTP SSE stream the listen request is answered on; null on stdio,
+    /// where every stream shares the transport.
+    channel: ?call_scope.Channel = null,
 };
 
 /// One client's subscriptions, indexed like `Server.subscribable_uris`.
-/// Guarded by the dispatch bookkeeping (protocol) lock: the dispatcher thread
-/// subscribes while a tool worker publishes updates.
-pub const Table = struct {
-    entries: [max_subscribable]Entry = @splat(.{}),
-
-    pub const Entry = struct {
-        active: bool = false,
-        /// Digest of the content last reported to the client (or read when it subscribed).
-        digest: u64 = 0,
-    };
-
-    /// True when any subscription is active.
-    pub fn any(self: *const Table) bool {
-        for (self.entries) |entry| if (entry.active) return true;
-        return false;
-    }
-};
+pub const Table = subscription_table.Table;
 
 /// Records a subscription to a subscribable resource after reading its
-/// current content as the baseline. Runs under the runtime lock (the dispatcher
+/// current content as the baseline, or acknowledges one zigars does not
+/// watch with `_meta` saying so. Runs under the runtime lock (the dispatcher
 /// routes `resources/subscribe` like `resources/read`).
 pub fn handleSubscribe(server: anytype, io: std.Io, allocator: std.mem.Allocator, request: jsonrpc.Request) !void {
     if (!server.resourceSubscriptionsAdvertised()) return server.sendInvalidParams(io, allocator, request.id, unsupported_message);
     const uri = requestUri(request) orelse return server.sendInvalidParams(io, allocator, request.id, "resources/subscribe requires params.uri to be a string");
-    const index = subscribableIndex(server, uri) orelse return sendNotSubscribable(server, io, allocator, request.id);
+    const index = subscribableIndex(server, uri) orelse return sendNotWatched(server, io, allocator, request.id);
     const digest = contentDigest(server, io, allocator, server.subscribable_uris[index]);
     {
         dispatch.lockProtocol(server);
         defer dispatch.unlockProtocol(server);
-        server.subscriptions.entries[index] = .{ .active = true, .digest = digest };
+        tableFor(server).entries[index] = .{ .active = true, .digest = digest };
     }
     try sendEmpty(server, io, allocator, request.id);
 }
@@ -124,9 +125,18 @@ pub fn handleUnsubscribe(server: anytype, io: std.Io, allocator: std.mem.Allocat
     if (subscribableIndex(server, uri)) |index| {
         dispatch.lockProtocol(server);
         defer dispatch.unlockProtocol(server);
-        server.subscriptions.entries[index] = .{};
+        tableFor(server).entries[index] = .{};
     }
     try sendEmpty(server, io, allocator, request.id);
+}
+
+/// The subscription table of the client whose request runs on this thread:
+/// its HTTP session's, else the server's own (stdio).
+pub fn tableFor(server: anytype) *Table {
+    if (call_scope.current(server)) |scope| {
+        if (scope.session) |session| return &session.subscriptions;
+    }
+    return &server.subscriptions;
 }
 
 /// True for methods after which subscribed resources are re-read: the ones
@@ -136,22 +146,37 @@ pub fn changesRuntimeState(method: []const u8) bool {
 }
 
 /// Re-reads every subscribed resource and sends `notifications/resources/updated`
-/// for each whose content changed since it was last reported, to the legacy
-/// subscriber and to every listen stream that asked for it. Each resource is
-/// read once per call. Takes the runtime lock (re-entrant when the caller
-/// already holds it), so call it only from a thread allowed to block on that
-/// lock: a tool worker, or the dispatcher when no worker runs.
+/// for each whose content changed since it was last reported, to every legacy
+/// subscriber (on its session channel over HTTP) and to every listen stream
+/// that asked for it (on its own channel over HTTP). Each resource is read
+/// once per call. Takes the runtime lock (re-entrant when the caller already
+/// holds it), so call it only from a thread allowed to block on that lock: a
+/// tool worker, the dispatcher when no worker runs, or an HTTP request thread
+/// holding the dispatch lock.
 pub fn publishUpdates(server: anytype, io: std.Io, allocator: std.mem.Allocator) void {
-    var snapshot: Table = undefined;
+    // Legacy subscribers: the stdio client, or every HTTP session (the
+    // fanout lists them while the caller holds the HTTP dispatch lock, which
+    // keeps every session table alive until this pass ends).
+    var subscribers: [max_subscribers]call_scope.Subscriber = undefined;
+    var subscriber_count: usize = 0;
+    if (server.fanout) |fanout| {
+        subscriber_count = fanout.subscribers(fanout.context, subscribers[0..]);
+    } else {
+        subscribers[0] = .{ .table = &server.subscriptions, .channel = null };
+        subscriber_count = 1;
+    }
+    var snapshots: [max_subscribers]Table = undefined;
     var listens: [max_listens]Listen = undefined;
     {
         dispatch.lockProtocol(server);
         defer dispatch.unlockProtocol(server);
-        snapshot = server.subscriptions;
+        for (subscribers[0..subscriber_count], 0..) |subscriber, index| snapshots[index] = subscriber.table.*;
         listens = server.listens;
     }
     var wanted: [max_subscribable]bool = @splat(false);
-    for (snapshot.entries, 0..) |entry, index| wanted[index] = wanted[index] or entry.active;
+    for (snapshots[0..subscriber_count]) |snapshot| {
+        for (snapshot.entries, 0..) |entry, index| wanted[index] = wanted[index] or entry.active;
+    }
     for (listens) |listen| {
         if (!listen.active) continue;
         for (listen.table.entries, 0..) |entry, index| wanted[index] = wanted[index] or entry.active;
@@ -167,18 +192,20 @@ pub fn publishUpdates(server: anytype, io: std.Io, allocator: std.mem.Allocator)
         }
     }
 
-    var changed: [max_subscribable]bool = @splat(false);
+    var changed: [max_subscribers][max_subscribable]bool = @splat(@splat(false));
     var listen_changed: [max_listens][max_subscribable]bool = @splat(@splat(false));
     {
         dispatch.lockProtocol(server);
         defer dispatch.unlockProtocol(server);
-        for (snapshot.entries, 0..) |entry, index| {
-            if (!entry.active or digests[index] == entry.digest) continue;
-            // Skip a subscription dropped while the resource was being read.
-            const current = &server.subscriptions.entries[index];
-            if (!current.active) continue;
-            current.digest = digests[index];
-            changed[index] = true;
+        for (snapshots[0..subscriber_count], 0..) |snapshot, subscriber| {
+            for (snapshot.entries, 0..) |entry, index| {
+                if (!entry.active or digests[index] == entry.digest) continue;
+                // Skip a subscription dropped while the resource was being read.
+                const current = &subscribers[subscriber].table.entries[index];
+                if (!current.active) continue;
+                current.digest = digests[index];
+                changed[subscriber][index] = true;
+            }
         }
         for (listens, 0..) |listen, slot| {
             if (!listen.active) continue;
@@ -192,16 +219,18 @@ pub fn publishUpdates(server: anytype, io: std.Io, allocator: std.mem.Allocator)
             }
         }
     }
-    for (changed, 0..) |was_changed, index| {
-        if (!was_changed) continue;
-        server.notifyResourceUpdated(io, allocator, server.subscribable_uris[index], null) catch {
-            server.logError(io, "Failed to send notifications/resources/updated");
-        };
+    for (changed[0..subscriber_count], 0..) |row, subscriber| {
+        for (row, 0..) |was_changed, index| {
+            if (!was_changed) continue;
+            server.notifyResourceUpdated(io, allocator, server.subscribable_uris[index], null, subscribers[subscriber].channel) catch {
+                server.logError(io, "Failed to send notifications/resources/updated");
+            };
+        }
     }
     for (listen_changed, 0..) |row, slot| {
         for (row, 0..) |was_changed, index| {
             if (!was_changed) continue;
-            server.notifyResourceUpdated(io, allocator, server.subscribable_uris[index], listens[slot].id.value()) catch {
+            server.notifyResourceUpdated(io, allocator, server.subscribable_uris[index], listens[slot].id.value(), listens[slot].channel) catch {
                 server.logError(io, "Failed to send notifications/resources/updated");
             };
         }
@@ -239,16 +268,28 @@ fn requestUri(request: jsonrpc.Request) ?[]const u8 {
     return mcp.tools.getString(request.params, "uri");
 }
 
-/// Answers a subscription to a resource that cannot be watched, naming the ones that can.
-fn sendNotSubscribable(server: anytype, io: std.Io, allocator: std.mem.Allocator, id: mcp.types.RequestId) !void {
-    var buffer: [768]u8 = undefined;
-    var writer = std.Io.Writer.fixed(&buffer);
-    writer.writeAll("This resource does not support subscriptions. Subscribable resources:") catch {};
-    for (server.subscribable_uris[0..server.subscribable_count], 0..) |candidate, index| {
-        writer.print("{s} {s}", .{ if (index == 0) "" else ",", candidate }) catch {};
-    }
-    return server.sendInvalidParams(io, allocator, id, writer.buffered());
+/// Acknowledges a subscription to a resource zigars does not watch: the
+/// result is otherwise empty, and `_meta["dev.zigars/subscription"]` reports
+/// `watched: false` with the resources that are watched, so a client learns
+/// that no `notifications/resources/updated` will follow for this URI.
+fn sendNotWatched(server: anytype, io: std.Io, allocator: std.mem.Allocator, id: mcp.types.RequestId) !void {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var subscribable: std.json.Array = .init(a);
+    for (server.subscribable_uris[0..server.subscribable_count]) |candidate| try subscribable.append(.{ .string = candidate });
+    var detail: std.json.ObjectMap = .empty;
+    try detail.put(a, "watched", .{ .bool = false });
+    try detail.put(a, "reason", .{ .string = not_watched_reason });
+    try detail.put(a, "subscribable", .{ .array = subscribable });
+    var meta: std.json.ObjectMap = .empty;
+    try meta.put(a, subscription_meta_key, .{ .object = detail });
+    var result: std.json.ObjectMap = .empty;
+    try result.put(a, "_meta", .{ .object = meta });
+    try server.sendResponse(io, allocator, .{ .response = jsonrpc.createResponse(id, .{ .object = result }) });
 }
+
+const not_watched_reason = "zigars watches only its runtime-state resources and no filesystem; no notifications/resources/updated is sent for this URI";
 
 /// Sends the empty JSON object response required for subscription ack.
 fn sendEmpty(server: anytype, io: std.Io, allocator: std.mem.Allocator, id: mcp.types.RequestId) !void {

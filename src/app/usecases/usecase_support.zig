@@ -1,6 +1,7 @@
 //! Shared helpers for usecase execution: workspace access, command launching,
 //! and common JSON/argument utilities across tool handlers.
 const std = @import("std");
+const shell_words = @import("../../domain/shell_words.zig");
 const artifact_paths = @import("../../domain/artifact_paths.zig");
 const backend_paths = @import("../../domain/backend_paths.zig");
 const build_flags = @import("../../domain/zig/build_flags.zig");
@@ -773,15 +774,7 @@ pub const classifyDiagnosticMessage = compiler_output.classifyDiagnosticMessage;
 
 /// Allocates a space-joined command string for reporting.
 pub fn commandString(allocator: std.mem.Allocator, argv: []const []const u8) ![]u8 {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    if (argv.len == 0) return allocator.dupe(u8, "");
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    for (argv, 0..) |arg, index| {
-        if (index > 0) try out.append(allocator, ' ');
-        try out.appendSlice(allocator, arg);
-    }
-    return out.toOwnedSlice(allocator);
+    return shell_words.joinArgv(allocator, argv);
 }
 
 /// Returns true when argv contains an exact argument.

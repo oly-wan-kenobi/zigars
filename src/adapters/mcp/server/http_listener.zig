@@ -27,10 +27,14 @@ pub fn listen(io: std.Io, address: *const net.IpAddress) ListenError!net.Server 
 /// Wakes a thread blocked in `accept` on `server` so it can observe a stop
 /// request: shutting the listening socket down makes Linux fail the pending
 /// accept, and a throwaway loopback connection covers platforms where shutdown
-/// does not interrupt it. Both steps are best effort.
+/// does not interrupt it. Both steps are best effort. Windows rejects a
+/// shutdown of a listening socket (`STATUS_INVALID_PARAMETER`, which a debug
+/// build reports with a stack trace), so there only the connection is used.
 pub fn wakeAccept(io: std.Io, server: *const net.Server) void {
-    const as_stream: net.Stream = .{ .socket = server.socket };
-    as_stream.shutdown(io, .both) catch {};
+    if (builtin.os.tag != .windows) {
+        const as_stream: net.Stream = .{ .socket = server.socket };
+        as_stream.shutdown(io, .both) catch {};
+    }
     const wake = server.socket.address.connect(io, .{ .mode = .stream }) catch return;
     wake.close(io);
 }

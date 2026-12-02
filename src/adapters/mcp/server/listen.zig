@@ -20,19 +20,24 @@
 //!   capability is false), so these types are omitted from the
 //!   acknowledgment rather than promised and never sent.
 //!
-//! A stream ends when the client sends `notifications/cancelled` for its id
-//! (no response follows, per the cancellation rules) or when the message loop
-//! stops, which answers every open stream with the graceful-closure result
-//! (`resultType: "complete"` and the subscription id in `_meta`). Streams need
-//! a transport that carries notifications between replies, so the built-in
-//! HTTP transport, which serves 2026-07-28 requests but answers each POST
-//! with one JSON body and has no SSE stream, refuses them with -32600.
+//! On stdio a stream ends when the client sends `notifications/cancelled`
+//! for its id (no response follows, per the cancellation rules) or when the
+//! message loop stops, which answers every open stream with the
+//! graceful-closure result (`resultType: "complete"` and the subscription id
+//! in `_meta`). Over HTTP the listen request is answered with an SSE stream
+//! that stays open: the stream's channel (`Listen.channel`) carries the
+//! acknowledgment and every update, closing the stream ends the subscription
+//! (`closeChannel`), and server shutdown sends the graceful-closure result on
+//! it. A listen request whose reply cannot be a stream (stdio aside, an HTTP
+//! client that does not accept `text/event-stream`) is refused with -32600.
 //!
 //! Functions take the server as `anytype` (always `*Server`) so this module
 //! never imports server.zig.
 const std = @import("std");
 const mcp = @import("mcp");
 
+const call_scope = @import("call_scope.zig");
+const delivery = @import("delivery.zig");
 const dispatch = @import("dispatch.zig");
 const era = @import("era.zig");
 const resource_subscriptions = @import("resource_subscriptions.zig");
@@ -46,7 +51,7 @@ pub const acknowledged_method = "notifications/subscriptions/acknowledged";
 const filter_shape_message = "subscriptions/listen requires params.notifications to be an object";
 const flag_shape_message = "subscriptions/listen params.notifications toolsListChanged, promptsListChanged, and resourcesListChanged must be booleans";
 const uris_shape_message = "subscriptions/listen params.notifications.resourceSubscriptions must be an array of strings";
-const no_stream_message = "subscriptions/listen needs a transport that carries notifications between replies; this transport answers each request with one JSON body";
+const no_stream_message = "subscriptions/listen needs a reply stream that carries notifications: over HTTP send Accept: application/json, text/event-stream so the server can answer with an SSE stream";
 const duplicate_id_message = "subscriptions/listen request id is already the id of an open subscription";
 const long_id_message = std.fmt.comptimePrint("subscriptions/listen string request ids are limited to {d} bytes", .{resource_subscriptions.max_listen_id_len});
 const capacity_message = std.fmt.comptimePrint("Too many open subscriptions (limit {d}); cancel one with notifications/cancelled first", .{resource_subscriptions.max_listens});
@@ -97,7 +102,9 @@ pub fn handleListen(server: anytype, io: std.Io, allocator: std.mem.Allocator, r
     };
     const id = resource_subscriptions.ListenId.from(request.id) orelse return sendError(server, io, allocator, request.id, jsonrpc.ErrorCode.INVALID_REQUEST, long_id_message);
 
-    var stream: resource_subscriptions.Listen = .{ .active = true, .id = id };
+    // Over HTTP the stream is the SSE response of this very request.
+    const channel: ?call_scope.Channel = if (call_scope.current(server)) |scope| scope.listen_channel else null;
+    var stream: resource_subscriptions.Listen = .{ .active = true, .id = id, .channel = channel };
     for (honored.resources, 0..) |wanted, index| {
         if (!wanted) continue;
         stream.table.entries[index] = .{ .active = true, .digest = resource_subscriptions.contentDigest(server, io, allocator, server.subscribable_uris[index]) };
@@ -112,7 +119,10 @@ pub fn handleListen(server: anytype, io: std.Io, allocator: std.mem.Allocator, r
         var free: ?usize = null;
         for (&server.listens, 0..) |*existing, index| {
             if (existing.active) {
-                if (existing.id.eql(request.id)) break :reserve error.DuplicateId;
+                // Ids identify streams on the shared stdio channel only; an
+                // HTTP stream is its own channel, and clients without a
+                // session may reuse each other's ids.
+                if (channel == null and existing.channel == null and existing.id.eql(request.id)) break :reserve error.DuplicateId;
             } else if (free == null) free = index;
         }
         break :reserve free orelse error.Full;
@@ -132,15 +142,42 @@ pub fn handleListen(server: anytype, io: std.Io, allocator: std.mem.Allocator, r
     server.listens[slot] = stream;
 }
 
-/// Ends the open stream whose id is `target` (a client `notifications/cancelled`).
-/// Returns whether one was open. No response is sent for a cancelled request.
+/// Ends the open stdio stream whose id is `target` (a client
+/// `notifications/cancelled`). Returns whether one was open. No response is
+/// sent for a cancelled request. HTTP streams end when their SSE response is
+/// closed instead (`closeChannel`).
 pub fn cancel(server: anytype, target: types.RequestId) bool {
     dispatch.lockProtocol(server);
     defer dispatch.unlockProtocol(server);
     for (&server.listens) |*stream| {
-        if (!stream.active or !stream.id.eql(target)) continue;
+        if (!stream.active or stream.channel != null or !stream.id.eql(target)) continue;
         stream.* = .{};
         return true;
+    }
+    return false;
+}
+
+/// Ends the HTTP stream whose channel id is `channel_id` (its SSE response
+/// closed or failed) without a response. Returns whether one was open.
+pub fn closeChannel(server: anytype, channel_id: u64) bool {
+    dispatch.lockProtocol(server);
+    defer dispatch.unlockProtocol(server);
+    for (&server.listens) |*stream| {
+        const channel = stream.channel orelse continue;
+        if (!stream.active or channel.id != channel_id) continue;
+        stream.* = .{};
+        return true;
+    }
+    return false;
+}
+
+/// Whether an HTTP stream with channel id `channel_id` is registered.
+pub fn channelOpen(server: anytype, channel_id: u64) bool {
+    dispatch.lockProtocol(server);
+    defer dispatch.unlockProtocol(server);
+    for (server.listens) |stream| {
+        const channel = stream.channel orelse continue;
+        if (stream.active and channel.id == channel_id) return true;
     }
     return false;
 }
@@ -156,8 +193,9 @@ pub fn openCount(server: anytype) usize {
 
 /// Ends every open stream with the graceful-closure result: the
 /// `subscriptions/listen` response with `resultType: "complete"`,
-/// `_meta["io.modelcontextprotocol/subscriptionId"]`, and serverInfo. Called
-/// once the message loop has stopped and joined its workers.
+/// `_meta["io.modelcontextprotocol/subscriptionId"]`, and serverInfo, on the
+/// stream's own channel over HTTP. Called once the message loop has stopped
+/// and joined its workers, or when the HTTP transport stops serving.
 pub fn closeAll(server: anytype, io: std.Io, allocator: std.mem.Allocator) void {
     var streams: [resource_subscriptions.max_listens]resource_subscriptions.Listen = undefined;
     {
@@ -168,7 +206,7 @@ pub fn closeAll(server: anytype, io: std.Io, allocator: std.mem.Allocator) void 
     }
     for (&streams) |*stream| {
         if (!stream.active) continue;
-        sendClosure(server, io, allocator, &stream.id) catch {
+        sendClosure(server, io, allocator, &stream.id, stream.channel) catch {
             server.logError(io, "Failed to close a subscriptions/listen stream");
         };
     }
@@ -199,14 +237,16 @@ fn sendAcknowledged(server: anytype, io: std.Io, allocator: std.mem.Allocator, i
     try server.sendNotification(io, allocator, acknowledged_method, .{ .object = params });
 }
 
-fn sendClosure(server: anytype, io: std.Io, allocator: std.mem.Allocator, id: *const resource_subscriptions.ListenId) !void {
+fn sendClosure(server: anytype, io: std.Io, allocator: std.mem.Allocator, id: *const resource_subscriptions.ListenId, channel: ?call_scope.Channel) !void {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var result: std.json.ObjectMap = .empty;
     try result.put(a, "_meta", try subscriptionMeta(a, id.value()));
     const stamped = try era.stampResult(a, .{ .object = result }, try server.serverInfoValue(a));
-    try server.sendResponse(io, allocator, .{ .response = jsonrpc.createResponse(id.value(), stamped) });
+    const response: jsonrpc.Message = .{ .response = jsonrpc.createResponse(id.value(), stamped) };
+    if (channel) |target| return delivery.deliverOn(server, target, io, allocator, response);
+    try server.sendResponse(io, allocator, response);
 }
 
 fn sendError(server: anytype, io: std.Io, allocator: std.mem.Allocator, id: types.RequestId, code: i32, message: []const u8) !void {

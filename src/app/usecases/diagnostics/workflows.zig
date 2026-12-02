@@ -1299,6 +1299,10 @@ test "diagnostics private helpers cover classifier and serializer edge cases" {
     try std.testing.expect(std.mem.startsWith(u8, openocd, "/opt/openocd/bin/openocd "));
     const vendor = try flashCommand(allocator, "pyocd", "pyocd", null, null);
     try std.testing.expect(std.mem.indexOf(u8, vendor, "<board>") != null);
+    // Caller board and image names are quoted; a dashed image is not a flag.
+    try std.testing.expectEqualStrings("probe-rs download --chip 'nrf $(id)' 'fw/my image'\\''s.elf'", try flashCommand(allocator, "probe-rs", "probe-rs", "nrf $(id)", "fw/my image's.elf"));
+    try std.testing.expectEqualStrings("openocd -f <interface.cfg> -f <target.cfg> -c 'program it'\\''s $(id).elf verify reset exit'", try flashCommand(allocator, "openocd", "openocd", null, "it's $(id).elf"));
+    try std.testing.expectEqualStrings("pyocd <flash args for 'my board'> ./-fw.bin", try flashCommand(allocator, "pyocd", "pyocd", "my board", "-fw.bin"));
 
     try std.testing.expectEqualStrings("macho", sniffBinaryFormat("\xcf\xfa\xed\xfepayload"));
     try std.testing.expectEqualStrings("macho", sniffBinaryFormat("\xca\xfe\xba\xbepayload"));

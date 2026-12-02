@@ -235,7 +235,7 @@ the dispatcher's one-call-per-worker model that is not worth making until the
 extension is stable and clients ship it.
 
 Every advertised capability is one the server honors on that transport
-(`Server.deliversNotifications`). Registries are fixed at startup, so every
+(`server/delivery.zig`). Registries are fixed at startup, so every
 `listChanged` is `false` and no `*/list_changed` notification exists. Over
 stdio, `logging` is real: bootstrap gives every copy of the runtime logger a
 shared `logging.Forwarder` and attaches the server to it, so ZLS and
@@ -257,10 +257,17 @@ bootstrap marks subscribable (`zigars://jobs`, `zigars://run/events`,
 `zigars://metrics`). A subscription stores a digest of the resource content;
 after each `tools/call` and `tasks/cancel` the thread that handled it re-reads
 the subscribed resources under the runtime lock and sends
-`notifications/resources/updated` for changed digests. zigars does not claim a
-filesystem watcher. The HTTP transport answers every POST with one JSON body
-and has no SSE stream, so its `initialize` omits `logging` and reports
-`resources.subscribe: false`.
+`notifications/resources/updated` for changed digests. A subscription to a
+resource zigars does not watch is acknowledged with
+`_meta["dev.zigars/subscription"]` (`watched: false` and the watched URIs).
+zigars does not claim a filesystem watcher. Over HTTP the same capabilities
+are advertised and delivered on SSE streams (see Request Concurrency below):
+`Server.sendResponse` writes to the reply channel of the calling thread's
+call scope (`server/call_scope.zig`), and messages that belong to no request
+reach a client through a `Channel` (the session's GET stream or a listen
+stream) or the HTTP runner's fanout, which lists every session's
+subscription table for the digest pass and delivers background log lines to
+every session GET stream whose level admits them.
 
 2026-07-28 clients subscribe with `subscriptions/listen`
 (`src/adapters/mcp/server/listen.zig`) instead. The handler validates the
@@ -277,9 +284,12 @@ tags each stream's `notifications/resources/updated` with
 acknowledged because the registries cannot change. `notifications/cancelled`
 for the listen id frees the slot with no response; when the message loop
 stops, it answers every open stream with the graceful-closure result
-(`resultType: "complete"` and the subscription id in `_meta`). The HTTP
-transport refuses `subscriptions/listen` for the same reason it omits
-`logging`, and `server/discover` reports `resources.subscribe` accordingly.
+(`resultType: "complete"` and the subscription id in `_meta`). Over HTTP the
+listen request is answered with an SSE stream that stays open: the stream's
+channel is stored with the listen entry, the digest pass delivers on it, the
+stream ends (with no response) when the client closes it, and shutdown sends
+the closure result on it. A listen request that cannot be answered with a
+stream is refused with -32600.
 
 The adapter serves two protocol eras on one stdio process
 (`src/adapters/mcp/server/era.zig`, `server/modern.zig`). A request whose
@@ -365,8 +375,9 @@ handlers share the ZLS session and the runtime job/event rings, which are not
 designed for two such calls at once. Read-only calls may overlap the main
 worker because every tool handler, theirs included, runs under the runtime lock
 described below, so handler code never runs on two threads at once; the
-overlap is only with the main worker's blocking sections (a subprocess wait or
-a client round trip), which touch nothing but the main call's locals. The
+overlap is only with the main worker's blocking sections (a subprocess wait, a
+ZLS request wait, or a client round trip), which touch nothing but the main
+call's locals and state with its own lock. The
 per-call runtime fields (`protocol_client`, `active_cancellation`) are written
 by each call's handler wrapper and read only while that handler builds its
 ports, all within one hold of the lock, so a side call cannot leak its token
@@ -380,12 +391,34 @@ The runtime lock (`dispatch.State.runtime_mutex`) makes the remaining overlap
 safe. Tool handlers run under it, as do the `resources/read` and `tasks/*`
 handlers and client-roots syncs. A tool releases it around blocking waits that
 touch only its own locals: the command runner brackets each subprocess run with
-`cancellation.Token.beginBlocking`/`endBlocking`, and a worker-side client round
-trip releases it while waiting for the response. That is why `resources/read`
-and `tasks/*` are served while a `zig build` runs, but wait for a CPU-bound or
-ZLS-bound tool handler to finish. While a worker exists the dispatcher only
-`tryLock`s the runtime lock, so it keeps routing cancellations while the worker
-holds it.
+`cancellation.Token.beginBlocking`/`endBlocking`, the ZLS client brackets the
+write and the wait of each request it sends with the call's token
+(`LspClient.sendRequestCancellable`, used by the ZLS gateway), a build server
+protocol session (`zig build --listen=-`, `src/infra/process/interactive.zig`)
+brackets each write, read, and final wait, and a worker-side client round
+trip releases it while waiting for the response. That is why
+`resources/read`, `tasks/*`, and read-only calls are served while a `zig
+build` runs or ZLS computes a hover, but wait for a CPU-bound handler and
+for the parts of a ZLS call that run under the lock: session start or restart
+(`initialize` included), document sync (`didOpen`/`didChange`), and shaping the
+result. While a worker exists the dispatcher only `tryLock`s the runtime lock,
+so it keeps routing cancellations while the worker holds it.
+
+The ZLS wait is safe to run unlocked because of how ZLS state is shared. Inside
+the section the request touches only its own pending slot, the clock, the
+token, and the client's write path (`write_mutex`); it records `last_error`,
+sends `$/cancelRequest`, and removes the pending slot only after `endBlocking`.
+The client's reader thread already runs unlocked and guards what it shares
+(the pending map, `last_error`, the diagnostics cache) with the client's own
+mutexes. Everything that starts, restarts, or tears down the session, or
+changes document state, runs inside a ZLS tool call that holds the runtime
+lock. Those calls are cancellable (manifest risk `executes_backend`), so at
+most one runs at a time and never on a side worker; what can run during the
+wait reads only the per-request snapshot of the session (`status`,
+`initialize_response`, the `running` flag) or the diagnostics cache under its
+lock (`zig_diagnostics_workspace`). `src/manifest/invariants_tests.zig` pins
+both rules, and a dispatcher test answers a parked `resources/read` and
+`tasks/list` while a real `LspClient` request waits on a scripted ZLS.
 
 Progress rides on the same token. When the call carries
 `params._meta.progressToken`, the worker installs a progress hook on its
@@ -394,7 +427,9 @@ reports a `cancellation.ProgressSample` (argv, elapsed time, stdout/stderr line
 and byte counts) on every poll of its subprocess, about every 50 ms, and the
 hook turns at most one sample per 2 seconds into `notifications/progress`,
 written by the worker thread through the send mutex while the runtime lock is
-released. The hook only runs inside the handler, so no progress follows the
+released. A build server protocol session reports one sample per
+finished build step (`cancellation.StepProgress`); those pass unthrottled, with
+the finished-step count as `progress` and the step closure as `total`. The hook only runs inside the handler, so no progress follows the
 reply.
 
 Other shared state has its own narrow guard: every transport write goes through
@@ -415,21 +450,67 @@ The accept loop gives each connection its own task (at most 32 at once; further
 connections wait in the kernel backlog), so an idle or slow client never blocks
 another. A watchdog shuts down the socket of a connection that overstays its
 phase: 15 s waiting for a request head (including keep-alive idle time), 30 s
-reading a body, 30 s writing a response, 2 s draining unread input before close.
-Dispatch has no deadline. JSON-RPC dispatch is serialized by one dispatch lock
-that also guards the session table: `initialize` mints a session with a random
-`Mcp-Session-Id`, and every later message runs with that session's
-`ClientLifecycle` (handshake state, client info and capabilities, log level)
-swapped into the server. Sessions share the tool runtime. The table holds 64
-sessions and evicts the least recently used. A 2026-07-28 request runs with
-no session swapped in (`server/http_modern.zig` decides this from the body
-`_meta` and the `MCP-Protocol-Version` header, validates the
-`MCP-Protocol-Version`/`Mcp-Method`/`Mcp-Name` headers against the body
-before dispatch, and picks the reply status: 400 for header, version, and
-envelope errors, 404 for methods the revision does not serve, 200 for
-everything dispatched). A tool call over HTTP runs on its
-connection task without a live cancellation token, and a `shutdown` request
-stops the server once its reply is written.
+reading a body, 30 s writing a response or one SSE write, 2 s draining unread
+input before close. Dispatch and an open SSE stream have no deadline. The
+connection task handles its request: it holds one dispatch lock, which also
+guards the session table, while server code runs. `initialize` mints a session
+with a random `Mcp-Session-Id`, and every later message runs with that
+session's `ClientLifecycle` (handshake state, client info and capabilities,
+log level) swapped into the server. Sessions share the tool runtime. The table
+holds 64 sessions and evicts the least recently used one that no request or
+stream pins. A 2026-07-28 request runs with no session swapped in
+(`server/http_modern.zig` decides this from the body `_meta` and the
+`MCP-Protocol-Version` header, validates the
+`MCP-Protocol-Version`/`Mcp-Method`/`Mcp-Name` headers against the body before
+dispatch, and picks the reply status: 400 for header, version, and envelope
+errors, 404 for methods the revision does not serve, 200 for everything
+dispatched).
+
+Each HTTP request runs as a `dispatch.Worker` on its connection thread
+(`dispatch.prepareWorker`/`adopt`), so it has its own request slots, a live
+cancellation token, and a progress reporter, and it installs a call scope
+(`server/call_scope.zig`) naming its reply channel, its session, and blocking
+hooks. `dispatch.beginBlocking`/`endBlocking`, which every cooperative wait
+already goes through (the command runner's subprocess wait, a worker-side
+client round trip, a ZLS request wait), run those hooks after the runtime
+lock: the session's lifecycle is swapped out, its log level and handshake
+state are mirrored onto its `SessionLink`, and the dispatch lock is released
+until the wait ends. So `ping`, the list and read requests, cancels, and
+read-only tool calls are served while a command-backed call waits on its
+subprocess, as over stdio. Tool calls that are not read-only, and `shutdown`,
+take turns FIFO through a tool gate (`http_runner.ToolGate`), so two such
+calls never overlap; a read-only call skips the gate, which is safe because it
+never opens a blocking section and so runs entirely under the dispatch lock.
+A session's `notifications/cancelled` is handled without the dispatch lock:
+the session link finds the call by request id and flips its token, or drops it
+while it waits at the gate; a client's answer to an `elicitation/create` is
+routed to the waiting call the same way and only from the session that was
+asked. A pinned session (a running call, an open GET stream) is never
+evicted, and DELETE only marks it closing until the last unpin.
+
+A `tools/call` whose client accepts `text/event-stream`, and a 2026-07-28
+`subscriptions/listen`, are answered with an SSE stream
+(`server/http_stream.zig`); every other request, and every request from a
+client that does not accept it, gets one JSON body through the one-shot
+capture transport, as before. A stream queues SSE events; its only writer is
+the connection thread. A POST stream is written by its request thread right
+after a message while that thread holds no lock (inside blocking sections,
+which is where progress arrives) and otherwise when it next releases the
+dispatch lock, so a slow client never stalls the lock holder; a notification
+that does not fit 256 KiB of queue is dropped, the response never is. GET and
+listen streams take messages from any thread through a registry (at most 16
+open, one GET per session) and their connection thread writes them, with an
+SSE comment after 15 s of silence; a client that lets 256 KiB pile up is
+dropped. Each write runs under the watchdog's write deadline. While a stream
+is open the watchdog also peeks the socket (`MSG_PEEK | MSG_DONTWAIT`, on
+Linux, macOS, and the BSDs) and kills the stream when the client closed it; a
+failed write does the same everywhere. A dead stream cancels its 2026-07-28
+request, ends a listen subscription, and unregisters a GET stream; a 2025-era
+call keeps running without output. A `shutdown` request stops the server
+once its reply is written: the gate refuses waiting calls, every listen
+stream gets the graceful-closure result, every stream ends once its queue is
+written, and connections that are still dispatching or streaming finish their
+current reply.
 
 ## Heuristic Analysis Rules
 

@@ -176,3 +176,33 @@ test "concurrent recorders keep exact totals and snapshots are consistent copies
     copy.recordAuditWriteOk();
     try std.testing.expectEqual(@as(u64, 1), copy.audit_records_written);
 }
+
+test "command events keep their title and executable after the argv is freed" {
+    var state = observability.State{};
+    const argv = try std.testing.allocator.alloc([]const u8, 2);
+    argv[0] = try std.testing.allocator.dupe(u8, "/opt/zig/zig");
+    argv[1] = try std.testing.allocator.dupe(u8, "test");
+    const title = try std.testing.allocator.dupe(u8, "zig test");
+    state.recordCommand(title, argv, 5, true, null);
+    state.recordCommand(title, argv, 6, true, null);
+    for (argv) |arg| std.testing.allocator.free(arg);
+    std.testing.allocator.free(argv);
+    std.testing.allocator.free(title);
+
+    const snapshot = state.snapshot();
+    try std.testing.expectEqualStrings("/opt/zig/zig", snapshot.command_events[0].argv0);
+    try std.testing.expectEqualStrings("zig test", snapshot.command_events[1].title);
+    // Repeated names share one stored copy.
+    try std.testing.expectEqual(@as(usize, 2), state.command_names.count);
+
+    // Once the table is full, new names are recorded empty rather than borrowed.
+    var full = observability.State{};
+    var name_buffer: [16]u8 = undefined;
+    for (0..observability.max_command_names) |index| {
+        const name = try std.fmt.bufPrint(&name_buffer, "cmd-{d}", .{index});
+        _ = full.command_names.intern(name);
+    }
+    full.recordCommand("brand new", &.{"/bin/new"}, 1, true, null);
+    try std.testing.expectEqualStrings("", full.command_events[0].title);
+    try std.testing.expectEqualStrings("", full.command_events[0].argv0);
+}

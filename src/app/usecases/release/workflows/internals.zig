@@ -7,6 +7,7 @@
 //! from workflows.zig so the use-case module stays focused on the tool
 //! entrypoints. Leaf layer: it never calls the entrypoints.
 const std = @import("std");
+const shell_words = @import("../../../../domain/shell_words.zig");
 const result_limits = @import("../../../../domain/result_limits.zig");
 const app_context = @import("../../../context.zig");
 const support = @import("../../usecase_support.zig");
@@ -271,8 +272,8 @@ pub fn appendCiReproCommands(allocator: std.mem.Allocator, commands: *std.json.A
         const obj = objectValue(failure) orelse continue;
         if (stringField(obj, "path")) |path| {
             if (std.mem.endsWith(u8, path, ".zig")) {
-                try appendUniqueStringJson(allocator, commands, try std.fmt.allocPrint(allocator, "zig ast-check {s}", .{path}));
-                try appendUniqueStringJson(allocator, commands, try std.fmt.allocPrint(allocator, "zig test {s}", .{path}));
+                try appendUniqueStringJson(allocator, commands, try shell_words.pathCommand(allocator, "zig ast-check", path));
+                try appendUniqueStringJson(allocator, commands, try shell_words.pathCommand(allocator, "zig test", path));
             }
         }
     }
@@ -285,8 +286,8 @@ pub fn appendChangedFileCommands(allocator: std.mem.Allocator, commands: *std.js
     var tokens = std.mem.tokenizeAny(u8, text, ", \t\r\n");
     while (tokens.next()) |path| {
         if (!std.mem.endsWith(u8, path, ".zig")) continue;
-        try appendUniqueStringJson(allocator, commands, try std.fmt.allocPrint(allocator, "zig ast-check {s}", .{path}));
-        try appendUniqueStringJson(allocator, commands, try std.fmt.allocPrint(allocator, "zig test {s}", .{path}));
+        try appendUniqueStringJson(allocator, commands, try shell_words.pathCommand(allocator, "zig ast-check", path));
+        try appendUniqueStringJson(allocator, commands, try shell_words.pathCommand(allocator, "zig test", path));
     }
 }
 

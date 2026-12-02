@@ -6,6 +6,7 @@
 //! so the use-case module stays focused on the tool entrypoints. Leaf layer:
 //! it never calls the entrypoints.
 const std = @import("std");
+const shell_words = @import("../../../../domain/shell_words.zig");
 const result_limits = @import("../../../../domain/result_limits.zig");
 
 const app_context = @import("../../../context.zig");
@@ -663,15 +664,32 @@ pub fn isCortexBoard(board: []const u8) bool {
     return containsAny(board, &.{ "rp2040", "pico", "stm32", "nrf", "cortex" });
 }
 
-/// Implements flash command workflow logic using caller-owned inputs.
+/// Builds the suggested flash command. The tool path, board, and image are
+/// quoted as shell words (see shell_words); the `<...>` placeholders zigars
+/// writes for missing values stay as written for the caller to replace.
 pub fn flashCommand(allocator: std.mem.Allocator, flash_name: []const u8, flash_tool: []const u8, board: ?[]const u8, image: ?[]const u8) ![]const u8 {
+    var line: shell_words.CommandLine = try .init(allocator, "");
+    errdefer line.deinit();
+    try shell_words.appendPathOperand(allocator, &line.out, flash_tool);
     if (std.mem.eql(u8, flash_name, "probe-rs")) {
-        return std.fmt.allocPrint(allocator, "{s} download --chip {s} {s}", .{ flash_tool, board orelse "<chip>", image orelse "<firmware>" });
+        try line.raw("download --chip");
+        if (board) |value| try line.word(value) else try line.raw("<chip>");
+        if (image) |value| try line.path(value) else try line.raw("<firmware>");
+        return line.toOwnedSlice();
     }
     if (std.mem.eql(u8, flash_name, "openocd")) {
-        return std.fmt.allocPrint(allocator, "{s} -f <interface.cfg> -f <target.cfg> -c 'program {s} verify reset exit'", .{ flash_tool, image orelse "<firmware>" });
+        // `-c` takes one OpenOCD command, so the whole command is one word.
+        const program = try std.fmt.allocPrint(allocator, "program {s} verify reset exit", .{image orelse "<firmware>"});
+        defer allocator.free(program);
+        try line.raw("-f <interface.cfg> -f <target.cfg> -c ");
+        try shell_words.appendSingleQuoted(allocator, &line.out, program);
+        return line.toOwnedSlice();
     }
-    return std.fmt.allocPrint(allocator, "{s} <flash args for {s}> {s}", .{ flash_tool, board orelse "<board>", image orelse "<firmware>" });
+    try line.raw("<flash args for ");
+    if (board) |value| try shell_words.appendQuoted(allocator, &line.out, value) else try line.out.appendSlice(allocator, "<board>");
+    try line.out.append(allocator, '>');
+    if (image) |value| try line.path(value) else try line.raw("<firmware>");
+    return line.toOwnedSlice();
 }
 
 /// Serializes base fields into an allocator-owned JSON value; allocation failures propagate.

@@ -1,7 +1,7 @@
 //! Pins the project-intelligence use cases through a stub runtime: next-action
 //! routing, patch guarding of generated/out-of-sandbox paths, validate-patch and
 //! semantic impact, profiles/memory/decision records with apply gating, and the
-//! validation plan/run/history projections.
+//! validation plan/run/history projections, and quoting of suggested test commands.
 const std = @import("std");
 
 const app_context = @import("../../context.zig");
@@ -682,4 +682,29 @@ test "project intelligence covers command construction and fallback data paths" 
     })).object;
     try std.testing.expect(!missing_memory.get("memory_available").?.bool);
     try std.testing.expectEqual(@as(i64, 0), missing_memory.get("note_count").?.integer);
+}
+
+test "validation command suggestions quote hostile test file paths" {
+    const internals = @import("project_intelligence/internals.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var hostile = std.json.ObjectMap.empty;
+    try hostile.put(allocator, "file", .{ .string = "src/my dir/it's $(id).zig" });
+    var plain = std.json.ObjectMap.empty;
+    try plain.put(allocator, "file", .{ .string = "src/plain.zig" });
+    var matches = std.json.Array.init(allocator);
+    try matches.append(.{ .object = hostile });
+    try matches.append(.{ .object = plain });
+
+    var commands = std.json.Array.init(allocator);
+    try internals.appendCommandsFromMatches(allocator, &commands, matches);
+    try std.testing.expectEqualStrings("zig test 'src/my dir/it'\\''s $(id).zig'", commands.items[0].string);
+    try std.testing.expectEqualStrings("zig test src/plain.zig", commands.items[1].string);
+
+    var impact_commands = std.json.Array.init(allocator);
+    var reasons = std.json.Array.init(allocator);
+    try internals.appendCommandsForImpact(allocator, &impact_commands, &reasons, .{ .array = matches }, "changed Zig file");
+    try std.testing.expectEqualStrings("zig test 'src/my dir/it'\\''s $(id).zig'", impact_commands.items[0].string);
 }

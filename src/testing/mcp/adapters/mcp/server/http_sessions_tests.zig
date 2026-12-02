@@ -46,7 +46,7 @@ test "find matches exact ids only and remove ends the session" {
     wrong[0] = if (wrong[0] == 'a') 'b' else 'a';
     try std.testing.expect(table.find(&wrong) == null);
 
-    table.remove(std.testing.allocator, session);
+    try std.testing.expect(table.remove(std.testing.allocator, session));
     try std.testing.expect(table.find(&id) == null);
     try std.testing.expectEqual(@as(usize, 0), table.count());
 }

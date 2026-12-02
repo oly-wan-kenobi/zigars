@@ -402,25 +402,28 @@ MCP resource subscriptions cover the runtime-state resources `zigars://jobs`,
 `zigars://run/events`, and `zigars://metrics`. After each `tools/call` or
 `tasks/cancel`, zigars re-reads every resource the client subscribed to and
 sends `notifications/resources/updated` for each one whose content changed,
-after the reply to that request. Subscribing to any other resource is refused
-with an `invalid params` error that lists the subscribable ones: zigars does
-not watch the filesystem, so it could not report changes to files or static
-documents. `zigars_resource_subscribe` and `zigars_resource_unsubscribe` keep
+after the reply to that request. A subscription to any other resource is
+acknowledged without a watch: its result carries
+`_meta["dev.zigars/subscription"]` with `watched: false` and the list of
+subscribable resources, because zigars does not watch the filesystem and so
+never reports changes to files or static documents. `zigars_resource_subscribe` and `zigars_resource_unsubscribe` keep
 separate, inspectable process-local subscription records for client
 coordination.
 
-Server capabilities depend on the transport. Over stdio, `initialize`
-advertises `logging` and `resources.subscribe`: runtime log lines (ZLS session
-warnings, ZLS stderr at `debug`, document sync failures) reach the client as
-`notifications/message` with `logger` set to `zigars/<component>`, filtered by
-`logging/setLevel` (default `info`); per-request protocol tracing stays on
-stderr. The built-in HTTP transport answers each POST with one JSON body and
-offers no SSE stream, so it cannot deliver notifications: it omits `logging`,
-reports `resources.subscribe: false`, and refuses `resources/subscribe`
-(`logging/setLevel` is still accepted). Registries never change after
-startup, so every `listChanged` flag is `false`.
+`initialize` advertises `logging` and `resources.subscribe` over stdio and
+over HTTP: runtime log lines (ZLS session warnings, ZLS stderr at `debug`,
+document sync failures) reach the client as `notifications/message` with
+`logger` set to `zigars/<component>`, filtered by `logging/setLevel` (default
+`info`); per-request protocol tracing stays on stderr. Over HTTP these
+messages travel on SSE streams: a log line produced while a `tools/call`
+answered with an SSE stream runs rides that stream, and resource updates and
+other session log lines go to the session's GET stream, so a client that
+opens no GET stream does not receive them (see
+[agent-clients.md](agent-clients.md)). Registries never change after startup,
+so every `listChanged` flag is `false`.
 
-Long tool calls report progress over stdio. When a `tools/call` carries
+Long tool calls report progress over stdio and, on SSE responses, over HTTP.
+When a `tools/call` carries
 `params._meta.progressToken` (a string or an integer) and the tool runs a
 command (the cancellable tools: builds, tests, backends, project code), zigars
 sends `notifications/progress` for that token at most every 2 seconds while
@@ -430,13 +433,16 @@ names the command with its elapsed time and stdout/stderr line counts, for
 example `zig build: 6.0s, stdout 0 lines, stderr 5 lines`. Progress stops
 before the reply. Clients that reset their request timeout on progress (the
 TypeScript SDK's `resetTimeoutOnProgress`) can then wait out builds longer than
-their default timeout. Tools that do not run a command, calls without a token,
-and HTTP calls get no progress.
+their default timeout. Tools that do not run a command and calls without a
+token get no progress; over HTTP, progress needs a client that accepts
+`text/event-stream`, because a single JSON body carries only the response.
 
-While such a call runs over stdio, a call to a read-only tool (annotation
+While such a call runs, a call to a read-only tool (annotation
 `readOnlyHint: true`: no writes, no commands, no ZLS) is answered right away
-instead of waiting behind it, as long as no other call is already queued; up
-to two run at once. Other calls still wait their turn. See
+instead of waiting behind it, and `ping`, list, read, and cancel requests are
+answered too; over stdio this holds as long as no other call is already
+queued, and up to two run at once. Other tool calls still wait their turn, in
+arrival order, on both transports. See
 [architecture.md](architecture.md#request-concurrency).
 
 `zigars_roots_sync`, `zigars_workspace_map`, and
@@ -489,7 +495,12 @@ event-shaping contract for captured or executed Zig output. Captured text is
 parsed without running commands. Executed mode uses the same allow-listed Zig
 command vocabulary as runtime jobs and reports argv, cwd, timeout, stdout/stderr
 tails, diagnostic summaries, test failures, timing rows, confidence, and
-limitations.
+limitations. `zig_build_events` with `command=build` and step names in
+`args` builds a Zig 0.17+ project over the build server protocol instead:
+per-step events, compile errors decoded from error bundles, a
+`build_protocol` object, and one progress notification per finished step
+(with `total` set to the steps the build finishes), with stderr parsing as the fallback (see
+[build-server-protocol.md](build-server-protocol.md)).
 
 `zigars_validation_history` reads supplied history text or workspace-local
 JSONL history and summarizes it as `view: "runs"` (default: last runs and a
@@ -680,7 +691,8 @@ is also appended to `limitations`. `zig_build_options` merges build.zig line
 references into compiler-backed options by name and lists options the text
 scan found that the configure run did not register under
 `unregistered_scanned_options`. The Zig 0.17 build server protocol
-(`zig build --listen=-`) is evaluated in
+(`zig build --listen=-`), which `zig_build_events` uses for `command=build`
+with step names, is described in
 [build-server-protocol.md](build-server-protocol.md).
 
 Generated build hints follow the project's Zig release too. Zig 0.17 renamed
