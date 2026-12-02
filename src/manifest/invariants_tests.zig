@@ -311,6 +311,33 @@ test "retired tool ids stay unregistered and point at registered replacements" {
     try std.testing.expect(manifest.migrations.find("zig_build") == null);
 }
 
+test "ids retired before the migration table keep their replacement calls" {
+    // These 0.2.0 ids were merged away before the migration table existed, so
+    // they once answered with a bare "Tool not found". Pin each replacement
+    // call so a retired id never loses its migration again.
+    const expected = [_]struct { old: []const u8, replacement: []const u8, args: []const u8 }{
+        .{ .old = "zig_builtin_list_json", .replacement = "zig_builtin_list", .args = "{\"output_format\":\"json\"}" },
+        .{ .old = "zig_builtin_doc_json", .replacement = "zig_builtin_doc", .args = "{\"output_format\":\"json\"}" },
+        .{ .old = "zig_std_search_json", .replacement = "zig_std_search", .args = "{\"output_format\":\"json\"}" },
+        .{ .old = "zig_std_item_json", .replacement = "zig_std_item", .args = "{\"output_format\":\"json\"}" },
+        .{ .old = "zig_lang_ref_search_json", .replacement = "zig_lang_ref_search", .args = "{\"output_format\":\"json\"}" },
+        .{ .old = "zig_import_graph_json", .replacement = "zig_imports", .args = "{\"mode\":\"graph\",\"output_format\":\"json\"}" },
+        .{ .old = "zig_decl_summary_json", .replacement = "zig_decl_summary", .args = "{\"engine\":\"heuristic\",\"output_format\":\"json\"}" },
+        .{ .old = "zig_coverage_map", .replacement = "zig_coverage", .args = "{\"mode\":\"map\"}" },
+        .{ .old = "zig_coverage_diff", .replacement = "zig_coverage", .args = "{\"mode\":\"diff\"}" },
+        .{ .old = "zig_coverage_budget_check", .replacement = "zig_coverage", .args = "{\"mode\":\"budget\"}" },
+        .{ .old = "zigars_setup_elicit", .replacement = "zigars_setup_guidance", .args = "{\"topic\":\"setup\"}" },
+        .{ .old = "zigars_profile_elicit", .replacement = "zigars_setup_guidance", .args = "{\"topic\":\"profile\"}" },
+        .{ .old = "zigars_backend_elicit", .replacement = "zigars_setup_guidance", .args = "{\"topic\":\"backend\"}" },
+    };
+    for (expected) |want| {
+        errdefer std.debug.print("retired id {s}\n", .{want.old});
+        const migration = manifest.migrations.find(want.old) orelse return error.MissingMigration;
+        try std.testing.expectEqualStrings(want.replacement, migration.replacement.?);
+        try std.testing.expectEqualStrings(want.args, migration.replacement_args);
+    }
+}
+
 test "every tool has a unique display title that differs from its id" {
     for (manifest.entries, 0..) |entry, index| {
         const title = entry.meta.title;

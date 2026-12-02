@@ -2,19 +2,22 @@
 
 zigars merged overlapping static-analysis, lint, semantic, test, discovery,
 agent-workflow, docs, and runtime tools into fewer tools that take a selector
-argument (`mode`, `engine`, `format`, `view`, or `topic`, or a boolean such as
-`include_events`), renamed tools whose names misdescribed them, and removed
-stub tools that could never return real data. This is a breaking change to the
-MCP tool surface: the old tool ids are no longer registered. A `tools/call` for
-a retired id still fails with the JSON-RPC `-32602` "Tool not found" error, but
-the message names the replacement call and `error.data` carries it as
-`retired_tool`, `replacement`, `replacement_arguments`, and `note`, so a client
-can retry without reading this page. `zigars_tool_call` with a retired `name`
-answers with a `retired_tool` argument error that carries the same fields.
+argument (`mode`, `engine`, `format`, `output_format`, `view`, or `topic`, or a
+boolean such as `include_events`), renamed tools whose names misdescribed them,
+and removed stub tools that could never return real data. This is a breaking
+change to the MCP tool surface: the old tool ids are no longer registered. A
+`tools/call` for a retired id still fails with the JSON-RPC `-32602` "Tool not
+found" error, but the message names the replacement call and `error.data`
+carries it as `retired_tool`, `replacement`, `replacement_arguments`, and
+`note`, plus `migration_guide` (`docs/tool-migration.md`, this page), so a
+client can retry without reading this page. `zigars_tool_call` with a retired
+`name` answers with a `retired_tool` argument error that carries the same
+fields.
 
-The manifest tool count drops from 304 to 260; with the `zigars_tool_search`
-and `zigars_tool_call` meta-tools that every profile registers, `--profile full`
-registers 262 tools. Under the default `core` profile some replacements are
+The manifest tool count drops from 316 at 0.2.0 to 260 (61 ids retired, 5
+added); with the `zigars_tool_search` and `zigars_tool_call` meta-tools that
+every profile registers, `--profile full` registers 262 tools. Under the
+default `core` profile some replacements are
 registered only by `standard` or `full`; `zigars_tool_search` names the
 smallest profile for each, and `zigars_tool_call` runs the read-only ones.
 Use the table below to rewrite each old call. Arguments not listed in the "Replacement call" column
@@ -55,6 +58,14 @@ fixed default: an omitted value follows the other arguments.
 - `zigars_validation_history` `view`: `runs` (default), `failures`, `flakes`.
 - `zig_panic_trace_analyze` `mode`: `panic` (default), `sanitizer`, `frames`.
 - `zigars_setup_guidance` `topic`: `setup` (default), `profile`, `backend`.
+- `zig_coverage` `mode`: `map` (default), `diff`, `budget`. Unlike the other
+  merged tools, its results keep the per-operation `kind`
+  (`zig_coverage_map`, `zig_coverage_diff`, `zig_coverage_budget_check`).
+- `output_format`: `text` (default), `json` on `zig_builtin_list`,
+  `zig_builtin_doc`, `zig_std_search`, `zig_std_item`, `zig_lang_ref_search`,
+  `zig_imports` (`mode: "graph"`), and `zig_decl_summary`
+  (`engine: "heuristic"`); `json` returns the payload of the former `*_json`
+  tool, which for the five docs tools carries no `kind`.
 - `zigars_job_start` `include_events` (default `false`).
 - `zigars_session_snapshot` `handoff` (default `false`).
 - `zigars_project_memory` `include_builtins` (default `true`).
@@ -115,6 +126,19 @@ fixed default: an omitted value follows the other arguments.
 | `zigars_run_stream` `{command, file, args, timeout_ms, mode}` | `zigars_job_start` `{"include_events":true, command, file, args, timeout_ms, mode}` | Same run, job record, and fields; `include_events: true` adds the `events` page (up to 50) that `zigars_run_stream` always returned. Results now carry `kind: "zigars_job_start"` and echo `include_events`. |
 | `zig_command_plan` `{tool, file, path, args, timeout_ms}` | `zig_tool_plan` `{tool, file, path, args, timeout_ms}` | For command-backed tools both returned the same exact plan (`argv`, `cwd`, `timeout_ms`, `args_policy`, `argv_exact: true`); only `kind` changes to `zig_tool_plan`. For other tools `zig_command_plan` answered `supported: false` with a `supported_tools` list; `zig_tool_plan` returns the dispatch policy with `command_backed` and `argv_exact` instead. |
 | `zig_code_action_apply` `{file, content, start_line, start_char, end_line, end_char, action_index}` | `zig_code_action_preview` `{file, content, start_line, start_char, end_line, end_char, action_index}` | Renamed only. It always returned the selected ZLS code action as a preview and never wrote source; the new name says so. |
+| `zig_builtin_list_json` `{}` | `zig_builtin_list` `{"output_format":"json"}` | Same structured builtin list (`builtins`, `count`, `source`, and ranking metadata). Without `output_format` the tool returns the text list. |
+| `zig_builtin_doc_json` `{query, limit}` | `zig_builtin_doc` `{"output_format":"json", query, limit}` | Same structured builtin search result. |
+| `zig_std_search_json` `{query, limit}` | `zig_std_search` `{"output_format":"json", query, limit}` | Same structured stdlib source-scan result. |
+| `zig_std_item_json` `{name, limit}` | `zig_std_item` `{"output_format":"json", name, limit}` (`mode` defaults to `matches`) | Same structured stdlib match list. `output_format` applies to `mode: "matches"` only; `mode: "signature"` always returns its evidence envelope. |
+| `zig_lang_ref_search_json` `{query, limit}` | `zig_lang_ref_search` `{"output_format":"json", query, limit}` (`mode` defaults to `search`) | Same structured language-reference result. `output_format` applies to `mode: "search"` only. |
+| `zig_import_graph_json` `{limit}` | `zig_imports` `{"mode":"graph", "output_format":"json", limit}` (`mode` resolves to `graph` without `file` or `import`) | Same heuristic import graph as JSON, now with `kind: "zig_imports"` and `mode: "graph"`. |
+| `zig_decl_summary_json` `{file}` | `zig_decl_summary` `{"engine":"heuristic", "output_format":"json", file}` | Same line-scan declaration list as JSON. The default `engine: "ast"` returns parser-backed declarations instead and ignores `output_format`. |
+| `zig_coverage_map` `{coverage, path, content, format, limit}` | `zig_coverage` `{"mode":"map", coverage, path, content, format, limit}` (`mode` defaults to `map`) | Same normalized coverage map; the result `kind` is still `zig_coverage_map`. |
+| `zig_coverage_diff` `{current, baseline}` | `zig_coverage` `{"mode":"diff", current, baseline}` | Same current-versus-baseline comparison; the result `kind` is still `zig_coverage_diff`. |
+| `zig_coverage_budget_check` `{coverage, min_line_rate_bp, min_changed_line_rate_bp, changed_files}` | `zig_coverage` `{"mode":"budget", coverage, min_line_rate_bp, min_changed_line_rate_bp, changed_files}` | Same line-rate and changed-file budget check; the result `kind` is still `zig_coverage_budget_check`. `changed_files` is now advertised as an array; the old string form is still accepted. |
+| `zigars_setup_elicit` `{topic, mode}` | `zigars_setup_guidance` `{"topic":"setup"}` (`topic` defaults to `setup`) | It was an alias of `zigars_setup_guidance`; results now carry `kind: "zigars_setup_guidance"`. `mode` was never read and is not accepted, and `topic` now selects the question set (see below). |
+| `zigars_profile_elicit` `{content, mode}` | `zigars_setup_guidance` `{"topic":"profile"}` | It was an alias of `zigars_profile_guidance`: same profile and toolchain-pin questions, now with `kind: "zigars_setup_guidance"` and `topic: "profile"`. `content` and `mode` were never read and are not accepted. |
+| `zigars_backend_elicit` `{backend, mode}` | `zigars_setup_guidance` `{"topic":"backend"}` | It was an alias of `zigars_backend_guidance`: same optional-backend questions, now with `kind: "zigars_setup_guidance"` and `topic: "backend"`. `backend` and `mode` were never read and are not accepted. |
 
 ## Surviving tools with changed behavior
 
@@ -256,11 +280,12 @@ The tool ids above are unchanged by these, but the advertised metadata is:
   `diff-folded` (`zlint` is new for the backend plan, verify, and
   conformance tools; the `diff_folded` spelling is still accepted but no
   longer advertised).
-- Size arguments advertise and enforce bounds: `limit` 1 to 5000 (handlers
-  also clamp to that range), `max_bytes` up to 4 MiB, `port` 1 to 65535,
-  `seconds` 1 to 3600, `threshold_pct` and `max_regression_pct` 0 to 1000,
-  coverage rates 0 to 10000 basis points, plus non-negative
-  `expected_preimage_bytes`, `action_index`, and `max_warnings`.
+- Size arguments advertise and enforce bounds: `limit` 1 to 5000 (1 to 100
+  for `zigars_tool_search` and `zigars_next_action`), `max_bytes` up to
+  4 MiB, `port` 1 to 65535, `seconds` 1 to 3600, `threshold_pct` and
+  `max_regression_pct` 0 to 1000, coverage rates 0 to 10000 basis points,
+  `action_index` 0 to 1000, `max_warnings` 0 to 100000, and
+  `expected_preimage_bytes` 0 to 2 MiB.
   `zigars_context_pack` `token_budget` advertises the 500 to 50000 range it
   always clamped to. A value outside a bound fails argument validation with
   `below_minimum` or `above_maximum`.
