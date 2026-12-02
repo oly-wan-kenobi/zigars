@@ -54,7 +54,8 @@ enforce them, and the product boundaries that should stay visible.
 
 ## Connection-Time Trust Manifest
 
-The MCP `initialize` result links the manifest under
+The MCP `initialize` result (2025-era sessions) and the `server/discover`
+result (2026-07-28 clients) link the manifest under
 `_meta["dev.zigars/trustManifest"]` as `{"uri": "zigars://trust/manifest",
 "mimeType": "application/json"}`. zigars keeps vendor data in `_meta` with a
 `dev.zigars/` prefix, like the `dev.zigars/correlation` block on tool results,
@@ -72,9 +73,11 @@ local-only HTTP posture (`http_transport`: `authentication` is `bearer`,
 `none` with `--http-no-auth`, or `not_applicable` over stdio, and
 `bearer_token` names the token source and token file, never the token),
 configured backend identities, audit-log status
-when projected into the runtime, release checksum posture, and known
-limitations. Backend availability is only evidence-backed after a doctor probe;
-otherwise the manifest points clients to `zigars_doctor`.
+when projected into the runtime, release checksum posture, the command timeout
+policy (`timeouts`: the quick and long-running command defaults, the per-call
+maximum, and the ZLS request timeout), and known limitations. Backend
+availability is only evidence-backed after a doctor probe; otherwise the
+manifest points clients to `zigars_doctor`.
 
 Audit logging is disabled unless `--audit-log <workspace-path>` is configured.
 When enabled, the default mode records metadata only. Redacted mode masks
@@ -171,11 +174,15 @@ Some quality signals cannot be forced by the local repository alone:
   hosted repository. Repository workflows declare least-privilege token
   permissions, but hosted branch/release policy still lives outside git.
 - Real ZLS, ZLint, zwanzig, zflame, diff-folded, Samply, Tracy, and
-  platform-profiler validation is optional because those backends are not bundled. Use the manual
-  `Backend Conformance` workflow or `.github/scripts/backend-conformance.sh`
-  when release notes need to claim exact real-backend validation. Every public
-  release note should still state real-backend validation status explicitly,
-  using `not run` when no real-backend evidence artifact exists.
+  platform-profiler validation is optional because those backends are not
+  bundled. The manual `Backend Conformance` workflow and
+  `.github/scripts/backend-conformance.sh` exercise real ZLS, ZLint, zwanzig,
+  zflame, and diff-folded; use them when release notes need to claim exact
+  real-backend validation for those backends. They do not run Samply, Tracy,
+  or platform profilers, so their evidence cannot support a claim about those
+  profilers. Every public release note should still state real-backend
+  validation status explicitly, using `not run` when no real-backend evidence
+  artifact exists.
 - Public optional-backend claims should come from a clean-tree manual
   `Release Readiness` artifact, including the generated backend compatibility
   matrix and the `ZLS Conformance` report for real ZLS behavior. A run with
