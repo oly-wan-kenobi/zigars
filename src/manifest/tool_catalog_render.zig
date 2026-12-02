@@ -37,7 +37,9 @@ pub fn parsed(allocator: std.mem.Allocator) !std.json.Parsed(std.json.Value) {
     try obj.put(catalog_allocator, "registry_tool_planning", try toolPlanningValue(catalog_allocator));
     try obj.put(catalog_allocator, "registry_static_analysis_contracts", try staticAnalysisContractsValue(catalog_allocator));
     try obj.put(catalog_allocator, "backend_setup", try backendSetupValue(catalog_allocator, .{}, false));
-    try obj.put(catalog_allocator, "registered_tool_count", .{ .integer = @intCast(aggregate.specs.len) });
+    // Every tool the manifest defines (what `--profile full` registers);
+    // zigars_capabilities adds the active profile's registered_tool_count.
+    try obj.put(catalog_allocator, "manifest_tool_count", .{ .integer = @intCast(aggregate.specs.len) });
     try obj.put(catalog_allocator, "registry_tool_schema_source", .{ .string = "generated from src/manifest/mod.zig" });
     catalog_owned = false;
     return catalog;

@@ -370,6 +370,7 @@
   "schema_paths": {
     "kind": "zigars_capabilities",
     "view": "full",
+    "active_profile": "full",
     "registry_tool_arguments.zig_format.required.file": "string",
     "registry_tool_arguments.zig_format.optional.apply": "boolean",
     "registry_tool_arguments.zigars_context_pack.optional.mode": "string",

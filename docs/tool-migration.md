@@ -182,7 +182,10 @@ return a different result:
   `registry_tool_planning`, and `registry_static_analysis_contracts` maps or
   `backend_setup` (the former payload was about 420 KB). Pass
   `view: "full"` for the previous payload. Every view adds
-  `kind: "zigars_capabilities"` and `view`.
+  `kind: "zigars_capabilities"`, `view`, `active_profile`, and
+  `registered_tool_count`, the number of tools the active `--profile`
+  registered. The former `registered_tool_count`, which always counted every
+  manifest tool, is now `manifest_tool_count`.
 - `zigars_project_profile` now generates the validated profile v2
   (`schema_version: 2`) that `zigars_profile_validate`, `zigars_profile_import`,
   and `zigars_profile_diff` use, instead of its former schema-version-1
