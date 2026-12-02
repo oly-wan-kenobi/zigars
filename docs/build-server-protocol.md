@@ -147,14 +147,16 @@ project's `zig version` (the cached toolchain probe) is 0.17 or newer:
    termination, one deadline for the whole session (`timeout_ms`), the
    request's cancellation token, the managed child environment, bounded stdout
    (64 MiB) and stderr (64 KiB kept, the rest drained), and every blocking call
-   inside the token's `beginBlocking`/`endBlocking`, so the stdio dispatcher
-   serves `resources/read` and `tasks/*` while the build runs.
+   inside the token's `beginBlocking`/`endBlocking`, so zigars serves
+   `resources/read` and `tasks/*` while the build runs, over stdio and over
+   HTTP.
 3. zigars checks the handshake version, compares `bsp_configuration` with the
    configuration path, sends `bsp_build_steps`, reads `bsp_step_started` and
    `bsp_step_completed` until `bsp_build_completed`, sends `exit`, and waits
    for the build runner to exit. Each completed step reports a
-   `cancellation.StepProgress` through the session, which the stdio worker
-   turns into `notifications/progress` with `progress` = finished steps and
+   `cancellation.StepProgress` through the session, which the call's worker
+   (the stdio worker, or the worker an HTTP request adopts, whose progress
+   rides the call's SSE response) turns into `notifications/progress` with `progress` = finished steps and
    `total` = closure size (offset by any time-based progress sent earlier in
    the call, so `progress` keeps increasing), and the step name and status as
    `message`.

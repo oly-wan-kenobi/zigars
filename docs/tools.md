@@ -422,7 +422,8 @@ opens no GET stream does not receive them (see
 [agent-clients.md](agent-clients.md)). Registries never change after startup,
 so every `listChanged` flag is `false`.
 
-Long tool calls report progress over stdio. When a `tools/call` carries
+Long tool calls report progress over stdio and, on SSE responses, over HTTP.
+When a `tools/call` carries
 `params._meta.progressToken` (a string or an integer) and the tool runs a
 command (the cancellable tools: builds, tests, backends, project code), zigars
 sends `notifications/progress` for that token at most every 2 seconds while
@@ -497,8 +498,8 @@ tails, diagnostic summaries, test failures, timing rows, confidence, and
 limitations. `zig_build_events` with `command=build` and step names in
 `args` builds a Zig 0.17+ project over the build server protocol instead:
 per-step events, compile errors decoded from error bundles, a
-`build_protocol` object, and one progress notification per finished step,
-with stderr parsing as the fallback (see
+`build_protocol` object, and one progress notification per finished step
+(with `total` set to the steps the build finishes), with stderr parsing as the fallback (see
 [build-server-protocol.md](build-server-protocol.md)).
 
 `zigars_validation_history` reads supplied history text or workspace-local

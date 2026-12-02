@@ -95,6 +95,21 @@ zigars, and several security defaults, so read the upgrade notes first.
   acknowledged instead of failing with -32602: the empty result carries
   `_meta["dev.zigars/subscription"]` with `watched: false` and the watched
   resources, and no update is ever sent for it.
+- **Startup flags without a value** (`--inherit-env`,
+  `--allow-broad-workspace`, `--http-no-auth`) given as `--flag=value` now
+  fail with `UnexpectedFlagValue` instead of `UnknownArgument`; every flag
+  that takes a value accepts `--flag=value`.
+- **Suggested commands are shell-quoted.** Command strings that carry a
+  workspace path, file, step name, or test filter quote it as one POSIX shell
+  word when it needs quoting (plain paths are unchanged), and a
+  `zig_build_graph` step whose name starts with `-` has `command: null`.
+  Clients that split these strings on spaces should parse them as shell
+  words.
+- **`zig_build_events` on Zig 0.17+** with `command: "build"` and step names
+  in `args` returns `parsing_basis: "build_protocol"` and a new
+  `build_protocol` object instead of stderr-parsed events; the `compiler`,
+  `tests`, and `timings` keys are kept, and `build_protocol.status` says when
+  stderr parsing was used instead.
 
 ### Before this cycle's integration branch (20 commits on `main`)
 
@@ -197,7 +212,8 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
 ### Protocol hygiene
 
 - `notifications/progress` during long command-backed tool calls over stdio
-  when the call carries a `progressToken` (about every 2 s, with the command
+  (and over HTTP on SSE responses, see below) when the call carries a
+  `progressToken` (about every 2 s, with the command
   and its output line counts).
 - Capabilities match behavior: `logging` is real
   (`notifications/message` at or above `logging/setLevel`), and
@@ -369,10 +385,10 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   recognizes both spellings when deciding whether to add
   `--transport stdio`.
 - `resources/read`, `tasks/*`, and read-only tool calls no longer wait for a
-  ZLS-bound `tools/call` over stdio: the ZLS client sends each request and
-  waits for its answer inside the call's blocking section, so the dispatcher
-  releases its runtime lock while ZLS works, as it already did for
-  subprocesses. Session start and restart, document sync, and result shaping
+  ZLS-bound `tools/call`, over stdio or HTTP: the ZLS client sends each
+  request and waits for its answer inside the call's blocking section, so the
+  stdio dispatcher releases its runtime lock (and an HTTP call its dispatch
+  lock) while ZLS works, as it already did for subprocesses. Session start and restart, document sync, and result shaping
   stay under the lock; a manifest invariant keeps every tool that can sync or
   query ZLS cancellable, so no two of them overlap.
 - Suggested commands quote workspace paths and names. `zig test`,
@@ -393,9 +409,9 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   notes, reference trace), `diagnostics_text`, and a `build_protocol` object
   with the steps, their generated files, and the configuration path. A
   `build.zig` that does not compile is answered from the configuration
-  failure. Over stdio, a call with a `progressToken` gets one
-  `notifications/progress` per finished step with `total` set to the step
-  closure. Zig 0.16, unknown versions, other flags in `args`, unknown steps,
+  failure. A call with a `progressToken` gets one `notifications/progress`
+  per finished step with `total` set to the step closure (over HTTP, on the
+  call's SSE response). Zig 0.16, unknown versions, other flags in `args`, unknown steps,
   another handshake version, a changed configuration, a build runner that
   stops early, and a step that fails without an error bundle (a failing test)
   keep stderr parsing, and
