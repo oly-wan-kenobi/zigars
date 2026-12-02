@@ -7,8 +7,8 @@ and other MCP clients can avoid guessing which low-level Zig command to run next
 
 The workflows below name tools from every zigars profile, but the server
 registers only the `core` profile (75 tools) unless it starts with
-`--profile standard` (142) or `--profile full` (262). Each section says which
-of its tools sit outside `core`. When the client does not list a tool, find it
+`--profile standard` (142) or `--profile full` (262). Sections and examples
+that use tools outside `core` say so. When the client does not list a tool, find it
 with `zigars_tool_search`, which reports its `profile` and
 `callable_via_tool_call`. A read-only tool that runs no project code, user
 command, or backend still runs from any profile through `zigars_tool_call`;
