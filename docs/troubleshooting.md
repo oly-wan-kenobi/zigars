@@ -6,6 +6,28 @@ Call `zigars_capabilities` (its default `view: "index"` lists groups, intents,
 and keywords), then search for `fmt`, `formatter`, `formatting`, or `zig fmt`. The formatter tools are
 `zig_format` and `zig_format_check`.
 
+## Tool Not Found Or Needs Another Profile
+
+A direct `tools/call` fails with JSON-RPC `-32602` "Tool not found" when the
+tool id is retired or the active `--profile` does not register the tool. The
+default `core` profile registers 75 of the 262 tools; `--profile standard` and
+`--profile full` register more (see [Tool Profiles](../README.md#tool-profiles)).
+
+Call `zigars_tool_search` with the tool name or a few keywords. Each match
+reports `registered`, the smallest `profile` that registers it, and
+`callable_via_tool_call`. A tool that is read-only and starts no backend,
+project code, or user command runs from any profile through
+`zigars_tool_call {"name":"<tool>","arguments":{...}}`. Any other tool needs
+zigars restarted with the `--profile` it names; `zigars_tool_call` refuses it
+with a `tool_requires_profile` error that carries `required_profile` and
+`restart_argument`.
+
+If no tool matches, the id may have been retired. Look it up in
+[tool-migration.md](tool-migration.md), which lists the replacement call,
+usually a merged tool plus a selector argument such as `mode`, `engine`, or
+`format`. For ids in that table, the "Tool not found" message and `error.data`
+also name the replacement.
+
 ## Server Refuses To Serve The Workspace
 
 ``zigars: refusing to serve `<dir>` as the workspace`` on stderr, with exit
@@ -63,6 +85,13 @@ the current environment. If ZVM is the project-approved manager,
 `zigars_zvm_install_plan` and `zigars_zvm_switch_plan` return explicit commands;
 they do not install or switch versions on their own.
 
+Of these tools, only `zig_toolchain_resolve` is in the default `core` profile;
+the rest are registered by `--profile full`. The two ZVM plan tools are
+read-only, so they also run through `zigars_tool_call` from any profile.
+`zig_zls_match_check`, `zig_toolchain_pin`, and `zig_toolchain_pin_check` run
+backend commands, so `zigars_tool_call` refuses them with
+`tool_requires_profile`; restart zigars with `--profile full` to call them.
+
 For executable checks, call:
 
 ```json
@@ -107,12 +136,29 @@ directly for complete logs or narrow the check with file-focused tools such as
 
 ## HTTP Host Is Rejected
 
-zigars' HTTP transport is local-only by default. Use stdio for normal agent
-clients, or bind HTTP to `127.0.0.1`, `localhost`, or `::1` when a local wrapper
-needs an HTTP endpoint. Non-loopback hosts such as `0.0.0.0` are rejected because
-zigars does not currently provide an authenticated remote HTTP mode.
+zigars' HTTP transport is local-only. Use stdio for normal agent clients, or
+bind HTTP to `127.0.0.1`, `localhost`, or `::1` when a local wrapper needs an
+HTTP endpoint. Non-loopback hosts such as `0.0.0.0` are rejected at startup
+(`UnsafeHttpHost`): zigars has no remote HTTP mode. Local HTTP requests still
+need the bearer token described next.
 
-## HTTP Requests Get 400, 403, 404, or 415
+## HTTP Requests Get 401
+
+Every HTTP request must send `Authorization: Bearer <token>`. Without it the
+server answers 401 with `WWW-Authenticate: Bearer realm="zigars"`; with a wrong
+token the header adds `error="invalid_token"`.
+
+By default zigars generates a new token at each launch and writes it,
+owner-only, to `<cache-dir>/http-<port>.token`, which is
+`<workspace>/.zigars-cache/http-8080.token` with the default cache directory
+and port. At startup stderr prints the file's path (never the token itself).
+Read the token from that file after every restart, or start zigars with
+`--http-token-file <path>` so the client can keep a stable token stored in a
+private file (32-512 characters: letters, digits, `-._~+/`, trailing `=`).
+`--http-no-auth` turns the check off for local testing only: any local process
+or user that can reach the port can then call every tool.
+
+## HTTP Requests Get 400, 403, 404, 406, or 415
 
 The HTTP transport follows MCP Streamable HTTP (2025-11-25 sessions and
 2026-07-28 session-less requests):
@@ -123,9 +169,17 @@ The HTTP transport follows MCP Streamable HTTP (2025-11-25 sessions and
   body `method`, and, for `tools/call`, `prompts/get`, and `resources/read`,
   `Mcp-Name` equal to `params.name` or `params.uri`. Such a request needs no
   `Mcp-Session-Id`.
+- 400 with `"code":-32602` and a message naming
+  `io.modelcontextprotocol/clientCapabilities`: every 2026-07-28 request's
+  `params._meta` must carry that key, an object (`{}` declares no
+  capabilities), next to `io.modelcontextprotocol/protocolVersion`.
 - 404 with `"code":-32601` for a 2026-07-28 request: the method was removed
   in that revision (`ping`, `logging/setLevel`, resource subscriptions,
   `tasks/*`).
+- A 2026-07-28 `subscriptions/listen` answered with HTTP 200 and error
+  `-32600` ("needs a reply stream that carries notifications"): send
+  `Accept: application/json, text/event-stream` so zigars can answer with an
+  SSE stream.
 
 - 400 with "Mcp-Session-Id header is required": send `initialize` first, then
   send the `Mcp-Session-Id` header it returns on every later request.
@@ -137,6 +191,8 @@ The HTTP transport follows MCP Streamable HTTP (2025-11-25 sessions and
 - 403: the `Origin` header is not `http://<loopback host>:<server port>`, or the
   `Host` header is not loopback. Browser pages on other ports cannot call the
   endpoint.
+- 406 on `GET`: a 2025-11-25 session's standalone stream needs
+  `Accept: text/event-stream`.
 - 415: send `Content-Type: application/json`.
 
 ## Quoted `args` Values
@@ -150,11 +206,15 @@ arguments instead of being split ambiguously.
 zigars validates MCP tool arguments before running handlers. Invalid calls return
 an `argument_error` structured result with:
 
-- `code`: `missing_required_argument`, `invalid_type`, `unknown_argument`, or
-  `invalid_arguments`
+- `code`: `missing_required_argument`, `invalid_type`, `unknown_argument`,
+  `invalid_arguments`, `invalid_enum_value`, `below_minimum`, `above_maximum`,
+  or `invalid_argument` (a value the tool's own checks reject);
+  `zigars_tool_call` adds `unknown_tool` and `retired_tool` for its `name`
+  argument
 - `field`: the relevant argument name (`name[index]` for a bad array
   element), or `null` for a non-object payload
-- `expected` and `actual`: compact JSON type names
+- `expected` and `actual`: compact JSON type names, or the accepted values or
+  bound and the value sent
 
 Inspect the `tools/list` `inputSchema` for required fields, enums, defaults, and
 path hints. Call `zigars_capabilities` when you need grouping or discovery
@@ -166,4 +226,7 @@ keywords (`view: "index"`), argument risk (`view: "arguments"`), planning
 Call `zig_package_cache_doctor` when fetch/build errors mention package hashes,
 local cache paths, or generated artifact directories. It reports `.zig-cache`,
 `zig-out`, `.zigars-cache`, `zig-pkg`, dependency hash risks, and whether cache
-directories are unexpectedly tracked by git.
+directories are unexpectedly tracked by git. It is registered by
+`--profile standard` and runs `git`, so `zigars_tool_call` cannot run it under
+the default `core` profile; restart zigars with `--profile standard` (or
+`full`) to call it.
