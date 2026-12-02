@@ -9,8 +9,13 @@ identical across machines, timestamps, backend versions, or workspace states.
 
 - No LLM calls run inside zigars server tools.
 - Tool outputs depend on the tool arguments, workspace state, configured Zig
-  toolchain, optional backend versions, process environment, host platform, and
-  documented external command behavior.
+  toolchain, optional backend versions, the environment of spawned commands,
+  host platform, and documented external command behavior. Spawned commands get
+  an allowlisted environment (`PATH`, `HOME`, locale, temp and cache
+  directories, `ZIG_*`, and the others listed in
+  [security-model.md](security-model.md)), not the server's full environment;
+  `--inherit-env` passes the full environment to zigars-managed commands, and
+  `zig_profile_run` always uses the allowlist.
 - Command-backed tools execute argv vectors directly, without a shell, and
   report command metadata such as argv, cwd, exit status, timeout, truncation,
   and captured output where the tool exposes it.
