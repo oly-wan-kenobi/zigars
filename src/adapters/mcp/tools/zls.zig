@@ -8,9 +8,10 @@ const app_context = @import("../../../app/context.zig");
 const ports = @import("../../../app/ports.zig");
 const editing_workflows = @import("../../../app/usecases/editing/workflows.zig");
 const code_intel = @import("../../../app/usecases/zls/code_intel.zig");
+const source_summary_usecase = @import("../../../app/usecases/static_analysis/source_summary.zig");
 const zls_workflows = @import("../../../app/usecases/zls/workflows.zig");
 const core_adapter = @import("core.zig");
-const static_source_adapter = @import("static_source_summary.zig");
+const zls_fallback = @import("zls_fallback.zig");
 const mcp_errors = @import("../errors.zig");
 const mcp_result = @import("../result.zig");
 
@@ -103,24 +104,85 @@ pub fn zigSignatureHelp(allocator: std.mem.Allocator, context: app_context.Conte
     return positionTool(allocator, context, args, "zig_signature_help", "textDocument/signatureHelp");
 }
 
-/// Returns document symbols from ZLS, falling back to the parser-based
-/// declaration summary when ZLS is unavailable or errors. The fallback keeps the
-/// tool useful without a configured ZLS, at lower fidelity than a live LSP.
+/// Returns document symbols from ZLS. When ZLS is unavailable, lacks the
+/// capability, fails the request, or answers with an LSP error, it answers
+/// from the parser-based declaration summary instead, marked `degraded: true`
+/// with a `fallback` object (see zls_fallback.zig). Argument and sandbox
+/// errors, and a valid (even empty) ZLS answer, are returned as-is.
 pub fn zigDocumentSymbols(allocator: std.mem.Allocator, context: app_context.Context, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    const result = fileOnlyTool(allocator, context, args, "zig_document_symbols", "textDocument/documentSymbol");
-    return result catch static_source_adapter.zigDeclSummary(allocator, context.staticAnalysis() catch |err| return contextError(allocator, "zig_document_symbols", "static_analysis_context", err), args);
+    const tool_name = "zig_document_symbols";
+    const method = "textDocument/documentSymbol";
+    const zls_ctx = context.zls() catch |err| return contextError(allocator, tool_name, "zls_context", err);
+    var outcome = code_intel.fileOnly(allocator, zls_ctx, .{
+        .method = method,
+        .file = argString(args, "file"),
+        .content = argString(args, "content"),
+    }) catch return error.OutOfMemory;
+    defer outcome.deinit(allocator);
+    const reason = switch (outcome) {
+        .ok => |response| if (try lspAnswerFailed(allocator, response.payload)) "zls_error_response" else return lspStructuredTool(allocator, response.method, response.payload),
+        .err => |failure| fallbackReason(failure) orelse return zlsFailureResult(allocator, context, tool_name, method, argString(args, "file"), failure),
+    };
+    const static_ctx = context.staticAnalysis() catch |err| return contextError(allocator, tool_name, "static_analysis_context", err);
+    return zls_fallback.documentSymbols(allocator, static_ctx, args, .{ .tool = tool_name, .method = method, .reason = reason });
 }
 
-/// Handles MCP `zig_workspace_symbols` requests by delegating to app logic and shaping owned results/errors.
+/// Searches ZLS workspace symbols. When ZLS cannot answer (the same cases as
+/// `zig_document_symbols`), it answers from the heuristic workspace
+/// declaration scan instead, marked `degraded: true` with a `fallback` object.
 pub fn zigWorkspaceSymbols(allocator: std.mem.Allocator, context: app_context.Context, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const query = argString(args, "query") orelse return mcp_errors.missingArgument(allocator, "zig_workspace_symbols", "query", "string");
-    const zls_ctx = context.zls() catch |err| return contextError(allocator, "zig_workspace_symbols", "zls_context", err);
+    const tool_name = "zig_workspace_symbols";
+    const method = "workspace/symbol";
+    const query = argString(args, "query") orelse return mcp_errors.missingArgument(allocator, tool_name, "query", "string");
+    const zls_ctx = context.zls() catch |err| return contextError(allocator, tool_name, "zls_context", err);
     var outcome = code_intel.workspaceSymbols(allocator, zls_ctx, .{ .query = query }) catch return error.OutOfMemory;
     defer outcome.deinit(allocator);
-    return switch (outcome) {
-        .ok => |response| lspStructuredTool(allocator, response.method, response.payload),
-        .err => |failure| zlsFailureResult(allocator, context, "zig_workspace_symbols", "workspace/symbol", null, failure),
+    const reason = switch (outcome) {
+        .ok => |response| if (try lspAnswerFailed(allocator, response.payload)) "zls_error_response" else return lspStructuredTool(allocator, response.method, response.payload),
+        .err => |failure| fallbackReason(failure) orelse return zlsFailureResult(allocator, context, tool_name, method, null, failure),
+    };
+    const static_ctx = context.staticAnalysis() catch |err| return contextError(allocator, tool_name, "static_analysis_context", err);
+    return zls_fallback.workspaceSymbols(allocator, static_ctx, args, .{ .tool = tool_name, .method = method, .reason = reason });
+}
+
+/// Machine-readable reason a ZLS failure is answered by a parser fallback,
+/// or null when the failure is the caller's (missing argument, a path
+/// outside the workspace, an oversized document) and is reported as-is.
+fn fallbackReason(failure: code_intel.Failure) ?[]const u8 {
+    return switch (failure) {
+        .unavailable => "zls_unavailable",
+        .unsupported_capability => "zls_unsupported_capability",
+        .invalid_response => "zls_invalid_response",
+        .missing_file, .invalid_action_index => null,
+        .sync_failed, .request_failed => |port_failure| if (callerPortError(port_failure.err))
+            null
+        else if (port_failure.err == error.Unavailable)
+            "zls_unavailable"
+        else
+            "zls_request_failed",
+    };
+}
+
+/// True for gateway errors caused by the request's file or content (sandbox
+/// rejections and document/retention limits) or by memory exhaustion rather
+/// than by ZLS itself.
+fn callerPortError(err: anyerror) bool {
+    return err == error.OutOfMemory or err == error.PathOutsideWorkspace or err == error.EmptyPath or err == error.UnsafeWindowsPath or
+        err == error.DocumentTooLarge or err == error.OpenDocumentLimitExceeded or err == error.RetainedContentLimitExceeded;
+}
+
+/// True when a raw ZLS response is not a usable answer: unparseable JSON, a
+/// non-object payload, or a JSON-RPC `error` member. A `result` of null or an
+/// empty array is a valid answer.
+fn lspAnswerFailed(allocator: std.mem.Allocator, payload: []const u8) error{OutOfMemory}!bool {
+    var parsed = std.json.parseFromSlice(std.json.Value, allocator, payload, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return true,
+    };
+    defer parsed.deinit();
+    return switch (parsed.value) {
+        .object => |object| object.get("error") != null,
+        else => true,
     };
 }
 
@@ -708,4 +770,150 @@ test "zls MCP adapter maps failures malformed payloads and diagnostics summaries
     try std.testing.expect(context_failure.is_error);
 
     try gateway.verify();
+}
+
+/// zls adapter test context that also binds the workspace ports the parser
+/// fallbacks read through.
+fn zlsFallbackTestContext(gateway: ports.ZlsGateway, store: ports.WorkspaceStore, scanner: ports.WorkspaceScanner) app_context.Context {
+    var context = zlsAdapterTestContext(gateway);
+    context.zls_state = .{ .status = "unavailable", .running = false };
+    context.ports.workspace = store;
+    context.ports.workspace_scanner = scanner;
+    return context;
+}
+
+/// Read expectation for the fallback's sandboxed source read of `path`.
+fn sourceRead(path: []const u8) ports.WorkspaceReadRequest {
+    return .{ .path = path, .max_bytes = source_summary_usecase.default_source_read_limit, .provenance = source_summary_usecase.provenance };
+}
+
+/// build.zig.zon read the toolchain stamp makes; absent in these fixtures.
+const build_zon_read: ports.WorkspaceReadRequest = .{ .path = "build.zig.zon", .max_bytes = 256 * 1024, .provenance = "static_analysis.toolchain_minimum" };
+
+test "zig_document_symbols falls back to the parser when ZLS cannot answer" {
+    const fakes = @import("../../../testing/fakes/root.zig");
+    const allocator = std.testing.allocator;
+    var gateway = fakes.FakeZlsGateway.init(allocator);
+    defer gateway.deinit();
+    var store = fakes.FakeWorkspaceStore.init(allocator);
+    defer store.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(allocator);
+    defer scanner.deinit();
+    const context = zlsFallbackTestContext(gateway.port(), store.port(), scanner.port());
+    const source = "pub const Thing = struct {};\nfn helper() void {}\n";
+
+    // ZLS unavailable: the file is read through the sandbox and parsed.
+    try gateway.expectCapabilityError(.{ .capability = "documentSymbolProvider" }, error.Unavailable);
+    try store.expectRead(sourceRead("src/main.zig"), source);
+    try store.expectReadError(build_zon_read, error.FileNotFound);
+    const file_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"file\":\"src/main.zig\"}", .{});
+    defer file_args.deinit();
+    const unavailable = try zigDocumentSymbols(allocator, context, file_args.value);
+    defer mcp_result.deinitToolResult(allocator, unavailable);
+    const obj = unavailable.structuredContent.?.object;
+    try std.testing.expect(!unavailable.is_error);
+    try std.testing.expectEqualStrings("zig_document_symbols", obj.get("kind").?.string);
+    try std.testing.expect(obj.get("ok").?.bool);
+    try std.testing.expect(obj.get("degraded").?.bool);
+    const fallback = obj.get("fallback").?.object;
+    try std.testing.expectEqualStrings("zls_unavailable", fallback.get("reason").?.string);
+    try std.testing.expectEqualStrings("textDocument/documentSymbol", fallback.get("method").?.string);
+    try std.testing.expectEqualStrings("zig_decl_summary", fallback.get("source_tool").?.string);
+    try std.testing.expectEqualStrings("parser_backed", obj.get("capability_tier").?.string);
+    try std.testing.expectEqual(@as(usize, 2), obj.get("declarations").?.array.items.len);
+
+    // Unsupported capability with inline content: the path is resolved under
+    // the sandbox, the unsaved content is parsed, and nothing is read.
+    try gateway.expectCapability(.{ .capability = "documentSymbolProvider" }, .{ .capability = "documentSymbolProvider", .supported = false, .basis = "unit" });
+    try store.expectResolve(.{ .path = "src/new.zig", .provenance = source_summary_usecase.provenance }, "/repo/src/new.zig");
+    try store.expectReadError(build_zon_read, error.FileNotFound);
+    const content_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"file\":\"src/new.zig\",\"content\":\"pub fn unsaved() void {}\\n\"}", .{});
+    defer content_args.deinit();
+    const unsupported = try zigDocumentSymbols(allocator, context, content_args.value);
+    defer mcp_result.deinitToolResult(allocator, unsupported);
+    const unsupported_obj = unsupported.structuredContent.?.object;
+    try std.testing.expectEqualStrings("zls_unsupported_capability", unsupported_obj.get("fallback").?.object.get("reason").?.string);
+    const decls = unsupported_obj.get("declarations").?.array.items;
+    try std.testing.expectEqual(@as(usize, 1), decls.len);
+    try std.testing.expectEqualStrings("unsaved", decls[0].object.get("name").?.string);
+
+    // An LSP error answer also falls back.
+    try expectCapability(&gateway, "documentSymbolProvider", true);
+    try gateway.expectSync(.{ .file = "src/main.zig", .content = null, .provenance = code_intel.provenance }, .{ .uri = "file:///repo/src/main.zig", .basis = "workspace" });
+    try gateway.expectRequest(.{
+        .method = "textDocument/documentSymbol",
+        .uri = "file:///repo/src/main.zig",
+        .payload = "{\"textDocument\":{\"uri\":\"file:///repo/src/main.zig\"}}",
+    }, .{ .method = "textDocument/documentSymbol", .payload = "{\"error\":{\"code\":-32603,\"message\":\"internal\"}}" });
+    try store.expectRead(sourceRead("src/main.zig"), source);
+    try store.expectReadError(build_zon_read, error.FileNotFound);
+    const errored = try zigDocumentSymbols(allocator, context, file_args.value);
+    defer mcp_result.deinitToolResult(allocator, errored);
+    try std.testing.expectEqualStrings("zls_error_response", errored.structuredContent.?.object.get("fallback").?.object.get("reason").?.string);
+
+    // A valid empty ZLS answer is returned as-is, without a fallback.
+    try expectCapability(&gateway, "documentSymbolProvider", true);
+    try gateway.expectSync(.{ .file = "src/main.zig", .content = null, .provenance = code_intel.provenance }, .{ .uri = "file:///repo/src/main.zig", .basis = "workspace" });
+    try gateway.expectRequest(.{
+        .method = "textDocument/documentSymbol",
+        .uri = "file:///repo/src/main.zig",
+        .payload = "{\"textDocument\":{\"uri\":\"file:///repo/src/main.zig\"}}",
+    }, .{ .method = "textDocument/documentSymbol", .payload = "{\"result\":[]}" });
+    const empty = try zigDocumentSymbols(allocator, context, file_args.value);
+    defer mcp_result.deinitToolResult(allocator, empty);
+    const empty_obj = empty.structuredContent.?.object;
+    try std.testing.expect(empty_obj.get("ok").?.bool);
+    try std.testing.expect(empty_obj.get("degraded") == null);
+    try std.testing.expectEqual(@as(usize, 0), empty_obj.get("result").?.array.items.len);
+
+    // A path outside the workspace is the caller's error, not a ZLS failure.
+    try expectCapability(&gateway, "documentSymbolProvider", true);
+    try gateway.expectSyncError(.{ .file = "../escape.zig", .content = null, .provenance = code_intel.provenance }, error.PathOutsideWorkspace);
+    const escape_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"file\":\"../escape.zig\"}", .{});
+    defer escape_args.deinit();
+    const escaped = try zigDocumentSymbols(allocator, context, escape_args.value);
+    defer mcp_result.deinitToolResult(allocator, escaped);
+    try std.testing.expect(escaped.is_error);
+    try std.testing.expect(escaped.structuredContent.?.object.get("degraded") == null);
+
+    try gateway.verify();
+    try store.verify();
+}
+
+test "zig_workspace_symbols falls back to the heuristic workspace scan when ZLS is unavailable" {
+    const fakes = @import("../../../testing/fakes/root.zig");
+    const allocator = std.testing.allocator;
+    var gateway = fakes.FakeZlsGateway.init(allocator);
+    defer gateway.deinit();
+    var store = fakes.FakeWorkspaceStore.init(allocator);
+    defer store.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(allocator);
+    defer scanner.deinit();
+    const context = zlsFallbackTestContext(gateway.port(), store.port(), scanner.port());
+
+    try gateway.expectCapabilityError(.{ .capability = "workspaceSymbolProvider" }, error.Unavailable);
+    try scanner.expectScan(.{ .max_files = zls_fallback.workspace_scan_limit, .provenance = "static_analysis.workspace_symbol_cache" }, &.{ "src/main.zig", "src/util.zig" });
+    const scan_read = "static_analysis.workspace_symbol_cache";
+    try store.expectRead(.{ .path = "src/main.zig", .max_bytes = source_summary_usecase.default_source_read_limit, .provenance = scan_read }, "pub fn main() void {}\nfn mainHelper() void {}\n");
+    try store.expectRead(.{ .path = "src/util.zig", .max_bytes = source_summary_usecase.default_source_read_limit, .provenance = scan_read }, "pub fn other() void {}\n");
+    const args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"query\":\"MAIN\",\"limit\":1}", .{});
+    defer args.deinit();
+    const result = try zigWorkspaceSymbols(allocator, context, args.value);
+    defer mcp_result.deinitToolResult(allocator, result);
+    const obj = result.structuredContent.?.object;
+    try std.testing.expectEqualStrings("zig_workspace_symbols", obj.get("kind").?.string);
+    try std.testing.expect(obj.get("degraded").?.bool);
+    const fallback = obj.get("fallback").?.object;
+    try std.testing.expectEqualStrings("zls_unavailable", fallback.get("reason").?.string);
+    try std.testing.expectEqualStrings("workspace/symbol", fallback.get("method").?.string);
+    try std.testing.expectEqualStrings("heuristic", fallback.get("engine").?.string);
+    // Two declarations match "main" case-insensitively; limit keeps one.
+    try std.testing.expectEqual(@as(i64, 1), obj.get("match_count").?.integer);
+    try std.testing.expect(obj.get("truncated").?.bool);
+    try std.testing.expectEqual(@as(i64, 2), obj.get("file_count").?.integer);
+    try std.testing.expectEqualStrings("advisory_orientation", obj.get("capability_tier").?.string);
+
+    try gateway.verify();
+    try store.verify();
+    try scanner.verify();
 }

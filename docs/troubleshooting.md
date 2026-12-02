@@ -45,9 +45,20 @@ to work without ZLS.
 
 ZLS-only tools report a structured `backend_error` with `configured_path`,
 `status`, `restart_attempts`, `last_failure` when available, and `resolution`.
-Fallback-capable tools such as `zig_document_symbols`, diagnostics summaries,
-and workspace symbols return degraded advisory output instead of failing when
-the ZLS session is unavailable. `zls_unsupported_capability` means ZLS
+Two tools answer without ZLS instead: when ZLS is unavailable, does not
+advertise the capability, fails the request, or answers with an LSP error,
+`zig_document_symbols` returns the parser-backed declarations of the file
+(the `zig_decl_summary` `engine: "ast"` payload; inline `content` is parsed
+when given), and `zig_workspace_symbols` returns the declarations whose names
+contain `query` from a heuristic line scan of the workspace. Such a result has
+`degraded: true` and a `fallback` object with `backend`, the LSP `method`,
+`reason` (`zls_unavailable`, `zls_unsupported_capability`,
+`zls_request_failed`, `zls_invalid_response`, or `zls_error_response`),
+`source_tool`, and `engine`; a live ZLS answer has neither field. A path
+outside the workspace is still an error. `zig_diagnostics_workspace` returns
+a short `text` note when no ZLS session is running. Every other ZLS tool,
+including `zig_diagnostics`, returns the `backend_error`; `zig_check` gives
+compiler diagnostics without ZLS. `zls_unsupported_capability` means ZLS
 initialized but did not advertise the requested LSP capability; upgrade or
 reconfigure ZLS for that method.
 
