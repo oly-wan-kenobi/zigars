@@ -24,7 +24,11 @@ Prefer stdio for local agent integrations:
 
 Use a pinned `--workspace` for one-project configs. For current-workspace
 configs, omit `--workspace` only when the client starts the MCP server with the
-active project as its process working directory.
+active project as its process working directory. Without `--workspace`, zigars
+refuses to start when that directory is a filesystem root (`/`), your home
+directory, or a directory that contains it, and some clients start servers in
+exactly those directories. `--allow-broad-workspace` lifts only the
+home-directory refusal (see [security-model.md](security-model.md)).
 
 ## Tool Profiles
 
@@ -34,8 +38,8 @@ the profile by how many tools you want the client to see in `tools/list`:
 | `--profile` | Tools | `tools/list` size | Adds |
 |---|---|---|---|
 | `core` (default) | 75 | about 68 KB | discovery, build/test/check, formatting and edits, ZLS, docs, agent workflows |
-| `standard` | 142 | about 157 KB | static analysis, ZLint/zwanzig lint, public API lifecycle, CI reports, trust/safety |
-| `full` | 262 | about 281 KB | toolchain/environment, dependencies, releases, profiling and performance, runtime diagnostics, artifacts, observability, rollout |
+| `standard` | 142 | about 150 KB | static analysis, ZLint/zwanzig lint, public API lifecycle, CI reports, trust/safety |
+| `full` | 262 | about 274 KB | toolchain/environment, dependencies, releases, profiling and performance, runtime diagnostics, artifacts, observability, rollout |
 
 Add the flag to the server `args`, for example
 `"--profile", "standard"`. The tool list is fixed at startup, so restart the
@@ -53,7 +57,9 @@ example opencode or Claude Desktop) should keep `core`.
 write it. Use `apply=false` to inspect the generated MCP JSON, Codex TOML,
 Claude JSON, Gemini JSON, or Markdown notes; use `apply=true` only after the
 target path is correct for the active workspace. Applied configs are registered
-with artifact provenance, preimage identity, and a generated content hash.
+with artifact provenance, preimage identity, and a generated content hash. The
+tool is in the `full` profile and can write files, so `zigars_tool_call`
+refuses it; start zigars with `--profile full` to call it.
 
 ## Shared Agent Instructions
 
@@ -183,7 +189,9 @@ zigars does not implement the `io.modelcontextprotocol/tasks` extension:
 2026-07-28 request. Long-running commands are ordinary `tools/call` requests
 that report `notifications/progress` when given a progress token and stop on
 `notifications/cancelled`; `zigars_job_start` also keeps the result under a
-job id for `zigars_job_status` and `zigars_job_result`.
+job id for `zigars_job_status` and `zigars_job_result`. The job tools are in
+the `full` profile, and `zigars_job_start` runs commands, so it needs
+`--profile full`.
 
 ## Protocol Feature Fallbacks
 
@@ -372,7 +380,10 @@ rejected. Clients should expect the following:
   request: a request without it gets 400, and an unknown or ended session gets
   404 (start a new session with `initialize`). `DELETE` with the header ends the
   session. Each session has its own handshake state, client capabilities, and
-  log level; all sessions share one tool runtime.
+  log level; all sessions share one tool runtime. zigars keeps at most 64
+  sessions: an `initialize` on a full table evicts the least recently used
+  session that has no tool call in progress and no open GET stream (its later
+  requests get 404), and gets 503 when every session is busy that way.
 - POST bodies must be `Content-Type: application/json`, framed by
   `Content-Length` or chunked transfer encoding, and at most 4 MiB. A
   notification or client response gets `202 Accepted` with no body.
@@ -399,8 +410,9 @@ rejected. Clients should expect the following:
   lines from background threads, or from calls answered with JSON. Open it
   after `notifications/initialized`, as the SDK clients do; without it those
   messages are dropped. Host, Origin, and bearer checks apply to GET as to
-  POST. GET and listen streams together are limited to 16 (503 beyond), and
-  an idle one carries an SSE comment every 15 s. `DELETE` ends the session,
+  POST. GET and listen streams together are limited to 16: a further GET gets
+  503, and a further `subscriptions/listen` gets 200 with a -32600 error. An
+  idle stream carries an SSE comment every 15 s. `DELETE` ends the session,
   closes its GET stream, and cancels its running tool calls.
 - While a command-backed tool call runs, the server keeps answering: `ping`,
   list, read, and `notifications/cancelled` requests, and calls to read-only
@@ -443,7 +455,10 @@ Use `zigars_adoption_pack` for the initial evidence bundle, then
 `zigars_smoke_plan` to list client and backend smoke scenarios. If public
 backend support is part of the recommendation, feed observed backend
 conformance JSON into `zigars_conformance_report`; do not treat configured paths
-or planning output as proof that an optional backend works.
+or planning output as proof that an optional backend works. All three are
+`full`-profile tools: under a smaller profile, run the read-only
+`zigars_adoption_pack` and `zigars_smoke_plan` through `zigars_tool_call`;
+`zigars_conformance_report` can write a report, so it needs `--profile full`.
 
 Client launch environments differ. A profile is mature only when path handling,
 workspace selection, stdio framing, refresh after tool changes, and structured
@@ -457,14 +472,16 @@ client's behavior.
   client process does not inherit an interactive shell environment.
 - Keep `--zls-path` on the `--zig-path` release line: ZLS 0.17.x with Zig
   0.17.x, ZLS 0.16.x with Zig 0.16.x. zigars supports projects on both lines;
-  `zig_zls_match_check` confirms the pairing.
+  `zig_zls_match_check` (`--profile full`; it runs the Zig and ZLS probes, so
+  `zigars_tool_call` refuses it) confirms the pairing.
 - Call `zigars_workspace_info` first when paths resolve unexpectedly.
 - Call `zigars_doctor {"probe_backends":true,"timeout_ms":1000}` when backend
   tools are missing or executable paths are unclear.
 - Use `zigars_job_start`, `zigars_job_result`, `tasks/list`, or `tasks/result`
   when the client wants retained build/test evidence instead of a one-shot tool
-  response.
-- Use `zigars_resource_query` or `resources/read` for `zigars://jobs`,
+  response. `zigars_job_start` needs `--profile full`.
+- Use `zigars_resource_query` (`full` profile, read-only, so reachable through
+  `zigars_tool_call`) or `resources/read` for `zigars://jobs`,
   `zigars://run/events`, `zigars://workspace/roots`, and dynamic
   `zigars://file/{+path}/...` resources (raw `src/main.zig` or encoded
   `src%2Fmain.zig` paths both work).
