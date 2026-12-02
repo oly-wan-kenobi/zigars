@@ -12,7 +12,10 @@ test "process command runner maps output limits counters and provenance" {
     var runner = Runner.init(.{
         .io = std.testing.io,
         .default_cwd = ".",
-        .default_timeout_ms = 1000,
+        // This test is about output limits, not timeouts. Under kcov the
+        // spawned shell is traced too and can take over a second to start,
+        // so a 1 s budget made the coverage job fail intermittently.
+        .default_timeout_ms = 30_000,
         .command_calls = &calls,
     });
 
