@@ -88,18 +88,22 @@ const catalog_detail_sections = [_][]const u8{ "registry_tool_arguments", "regis
 
 /// Sections every non-index view keeps so a client can still tell which
 /// catalog and version it is reading.
-const catalog_identity_sections = [_][]const u8{ "name", "version", "schema_version", "registered_tool_count" };
+const catalog_identity_sections = [_][]const u8{ "name", "version", "schema_version", "manifest_tool_count" };
 
 /// Projects the enriched tool catalog onto one view and tags it with
-/// `kind: zigars_capabilities` and `view`. The returned top-level map is owned
-/// by `allocator`; its values borrow from `catalog`, which must outlive it.
-/// A non-object catalog is returned unchanged.
-pub fn catalogViewValue(allocator: std.mem.Allocator, catalog: std.json.Value, view: CatalogView) !std.json.Value {
+/// `kind: zigars_capabilities`, `view`, the server's `active_profile`, and
+/// `registered_tool_count` (the tools that profile put in tools/list; the
+/// catalog's `manifest_tool_count` counts every manifest tool). The returned
+/// top-level map is owned by `allocator`; its values borrow from `catalog`,
+/// which must outlive it. A non-object catalog is returned unchanged.
+pub fn catalogViewValue(allocator: std.mem.Allocator, catalog: std.json.Value, view: CatalogView, surface: app_context.ToolSurfaceView) !std.json.Value {
     if (catalog != .object) return catalog;
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = "zigars_capabilities" });
     try obj.put(allocator, "view", .{ .string = @tagName(view) });
+    try obj.put(allocator, "active_profile", .{ .string = surface.profile });
+    try obj.put(allocator, "registered_tool_count", if (surface.registered_tool_count) |count| .{ .integer = @intCast(count) } else .null);
     var it = catalog.object.iterator();
     while (it.next()) |entry| {
         const key = entry.key_ptr.*;

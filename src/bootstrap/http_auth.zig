@@ -1,7 +1,11 @@
 //! Startup composition of the HTTP transport's bearer token
 //! (src/domain/http_auth.zig): resolves the token before the server starts,
 //! publishes the generated token file once the listener is bound, reports on
-//! stderr, and removes the file when the server shuts down cleanly.
+//! stderr, and removes the file when the server stops: on a `shutdown`
+//! request through `deinit`, and on Ctrl-C or SIGTERM (on Windows also
+//! Ctrl-Break and closing the console) through the handlers in
+//! infra/http/token_cleanup.zig. A killed server leaves the file until the
+//! next launch on that port replaces it.
 //!
 //! The token never reaches stdout or a log line: stderr names only the file
 //! that holds it. The server keeps a SHA-256 digest (adapters/mcp/server/
@@ -12,6 +16,7 @@ const app_context = @import("../app/context.zig");
 const config_mod = @import("config.zig");
 const http_token = @import("../domain/http_auth.zig");
 const mcp_server = @import("../adapters/mcp/server.zig");
+const token_cleanup = @import("../infra/http/token_cleanup.zig");
 const token_file = @import("../infra/http/token_file.zig");
 
 const Io = std.Io;
@@ -42,12 +47,18 @@ pub const HttpAuth = struct {
     pending: ?[http_token.generated_token_len]u8 = null,
     /// The generated file was written and is removed again by `deinit`.
     published: bool = false,
+    /// `publish` installed the Ctrl-C/SIGTERM cleanup; `deinit` restores the
+    /// previous signal dispositions.
+    cleanup_armed: bool = false,
 
     /// Removes a published token file that still holds this run's token,
-    /// wipes any unwritten token, and frees the path.
+    /// restores the signal dispositions `publish` replaced, wipes any
+    /// unwritten token, and frees the path.
     pub fn deinit(self: *HttpAuth) void {
         self.wipePending();
         if (self.published) self.removePublished();
+        // After the removal: a signal in between finds no file and only exits.
+        if (self.cleanup_armed) token_cleanup.disarm();
         if (self.path) |path| self.allocator.free(path);
         self.* = undefined;
     }
@@ -77,7 +88,8 @@ pub const HttpAuth = struct {
                 return err;
             };
             self.published = true;
-            diagnostics.print("zigars: HTTP bearer token written to {s} (owner-only, removed on clean shutdown); clients must send `Authorization: Bearer <file contents>`\n", .{path}) catch {};
+            self.armSignalCleanup(diagnostics);
+            diagnostics.print("zigars: HTTP bearer token written to {s} (owner-only, removed when zigars stops on a shutdown request, Ctrl-C, or SIGTERM); clients must send `Authorization: Bearer <file contents>`\n", .{path}) catch {};
             return;
         }
         diagnostics.print("zigars: HTTP requests must send `Authorization: Bearer <token>` with the token from --http-token-file {s}\n", .{path}) catch {};
@@ -93,6 +105,22 @@ pub const HttpAuth = struct {
                 .token_file = self.path,
             },
         };
+    }
+
+    /// Installs the Ctrl-C/SIGTERM handlers that remove the generated file.
+    /// Only the generated file `publish` just wrote is armed: a
+    /// `--http-token-file` belongs to the operator and is never deleted.
+    fn armSignalCleanup(self: *HttpAuth, diagnostics: *Io.Writer) void {
+        const path = self.path orelse return;
+        const bearer = switch (self.auth) {
+            .bearer => |token| token,
+            .disabled => return,
+        };
+        token_cleanup.arm(path, bearer.digest) catch |err| {
+            diagnostics.print("zigars: Ctrl-C or SIGTERM will leave the HTTP bearer token file `{s}` behind ({s}); a shutdown request still removes it\n", .{ path, @errorName(err) }) catch {};
+            return;
+        };
+        self.cleanup_armed = true;
     }
 
     fn wipePending(self: *HttpAuth) void {

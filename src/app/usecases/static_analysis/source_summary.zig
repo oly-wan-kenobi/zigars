@@ -94,6 +94,19 @@ pub fn readSource(allocator: std.mem.Allocator, context: app_context.StaticAnaly
     };
 }
 
+/// Uses caller-supplied `request.contents` (an unsaved editor buffer) as the
+/// source of `request.file` without reading the file. The path must still
+/// resolve under the workspace sandbox and pass the generated/cache-path
+/// filter, and the contents obey the same size cap as a workspace read. The
+/// returned SourceRead borrows `request.contents`.
+pub fn sourceFromContent(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, request: SourceRequest) SourceError!SourceRead {
+    if (zig_analysis.skipWorkspacePath(request.file)) return error.SkippedWorkspacePath;
+    if (request.contents.len > default_source_read_limit) return error.DocumentTooLarge;
+    const resolved = try context.workspace_store.resolve(allocator, .{ .path = request.file, .provenance = provenance });
+    resolved.deinit(allocator);
+    return .{ .file = request.file, .bytes = request.contents };
+}
+
 /// Reads a sandboxed workspace file and returns its parser summary. Parse
 /// failures other than OOM collapse to InvalidRequest so a malformed source is
 /// a caller-facing error rather than a leaked parser error. The summary is

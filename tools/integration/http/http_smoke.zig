@@ -96,6 +96,8 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":47,\"method\":\"tools/call\",\"params\":{\"name\":\"zig_build\",\"arguments\":{\"args\":\"--webui=0.0.0.0\"}}}", "network_listener", &scenarios);
     // A retired tool id still fails as an unknown tool, but names its replacement.
     try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":48,\"method\":\"tools/call\",\"params\":{\"name\":\"zig_code_action_batch\",\"arguments\":{}}}", "\"retired_tool\":\"zig_code_action_batch\"", &scenarios);
+    // A merged id also carries the selector arguments of its replacement call.
+    try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":49,\"method\":\"tools/call\",\"params\":{\"name\":\"zig_coverage_map\",\"arguments\":{}}}", "\"replacement_arguments\":{\"mode\":\"map\"}", &scenarios);
     try expectEscapedStringIdRoundTrip(allocator, io, port, &scenarios);
     try http_transport_smoke.run(allocator, io, port, expected.value, &scenarios);
     try http_stream_smoke.run(allocator, io, port, &scenarios);

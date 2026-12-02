@@ -47,7 +47,14 @@ pub fn run(client: anytype, workspace: []const u8) !void {
     try client.expectZlsUnavailable("zig_references", "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0}");
     try client.expectZlsUnavailable("zig_completion", "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0}");
     try client.expectZlsUnavailable("zig_signature_help", "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0}");
-    try client.expectZlsUnavailable("zig_workspace_symbols", "{\"query\":\"main\"}");
+    // Without ZLS the symbol tools answer from the parser, marked degraded.
+    inline for (.{ .{ "zig_document_symbols", "{\"file\":\"src/main.zig\"}" }, .{ "zig_workspace_symbols", "{\"query\":\"main\"}" } }) |call| {
+        const symbols = try client.callTool(call[0], call[1]);
+        defer client.allocator.free(symbols);
+        try client.expectPathString(symbols, "kind", call[0]);
+        try client.expectPathJson(symbols, "degraded", .{ .bool = true });
+        try client.expectPathString(symbols, "fallback.reason", "zls_unavailable");
+    }
     try client.expectZlsUnavailable("zig_code_actions", "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0}");
     try client.expectZlsUnavailable("zig_code_action_preview", "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0}");
     try client.expectZlsUnavailable("zig_rename", "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0,\"new_name\":\"renamed\"}");

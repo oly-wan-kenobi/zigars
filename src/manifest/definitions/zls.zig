@@ -124,7 +124,7 @@ pub const zig_signature_help = tool(.{
 /// List ZLS document symbols for a Zig source file.
 pub const zig_document_symbols = tool(.{
     .title = "Document Symbols",
-    .description = "List ZLS document symbols for a Zig source file.",
+    .description = "List ZLS document symbols for a Zig source file. When ZLS cannot answer, returns the parser-backed declarations instead, marked degraded=true with a fallback reason.",
     .input_schema = schema(&.{ .{ "file", "string", true }, .{ "content", "string", false } }),
     .read_only = true,
     .group = .zls,
@@ -134,7 +134,7 @@ pub const zig_document_symbols = tool(.{
 /// Search ZLS workspace symbols matching a query.
 pub const zig_workspace_symbols = tool(.{
     .title = "Workspace Symbols",
-    .description = "Search ZLS workspace symbols matching a query.",
+    .description = "Search ZLS workspace symbols matching a query. When ZLS cannot answer, returns heuristic workspace declaration matches instead, marked degraded=true with a fallback reason.",
     .input_schema = types.schemaWithHints(&.{ .{ "query", "string", true }, .{ "limit", "integer", false } }, &.{
         types.fieldHint("query", .{ .description = "Symbol name or prefix to search across the workspace." }),
     }),

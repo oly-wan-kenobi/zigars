@@ -77,7 +77,8 @@ zigars, and several security defaults, so read the upgrade notes first.
   send `Authorization: Bearer <token>`; anything else gets 401 with
   `WWW-Authenticate: Bearer realm="zigars"`. zigars generates the token per
   launch and writes it, mode 0600, to `<cache-dir>/http-<port>.token`
-  (stderr prints the path, never the token; a clean shutdown removes it).
+  (stderr prints the path, never the token; a `shutdown` request, Ctrl-C,
+  or SIGTERM removes it).
   `--http-token-file <path>` supplies a fixed token for client configs, and
   `--http-no-auth` restores unauthenticated loopback HTTP for local testing.
   The trust manifest's `http_transport.authentication` is now `bearer`,
@@ -110,6 +111,49 @@ zigars, and several security defaults, so read the upgrade notes first.
   `build_protocol` object instead of stderr-parsed events; the `compiler`,
   `tests`, and `timings` keys are kept, and `build_protocol.status` says when
   stderr parsing was used instead.
+
+### Fixes from the documentation audit
+
+- **Every retired id now names its replacement.** The 13 ids removed before
+  the migration table existed (the seven `*_json` twins,
+  `zig_coverage_map`, `zig_coverage_diff`, `zig_coverage_budget_check`, and
+  the three `*_elicit` aliases) answered with a bare "Tool not found". They
+  now carry `retired_tool`, `replacement`, `replacement_arguments`, `note`,
+  and `migration_guide` like the other 48, and
+  [docs/tool-migration.md](docs/tool-migration.md) lists them.
+- **`zig_document_symbols` and `zig_workspace_symbols` answer without ZLS.**
+  The promised parser fallback ran only on an internal error, so an
+  unavailable ZLS returned `backend_error`. Now, when ZLS is unavailable,
+  lacks the capability, fails the request, or answers with an LSP error,
+  `zig_document_symbols` returns the parser-backed declarations of the file
+  (parsing inline `content` when given) and `zig_workspace_symbols` the
+  matching declarations from a heuristic workspace scan. Both results carry
+  `degraded: true` and a `fallback` object (`backend`, `method`, `reason`,
+  `source_tool`, `engine`); a valid ZLS answer, even an empty one, and path
+  errors are returned as before.
+- **HTTP client configs connect.** `zigars_client_config_generate` with
+  `transport: "http"` emitted a stdio launch command (Codex TOML) or mixed
+  `command`/`args` with `url` (JSON kinds). HTTP configs now describe only
+  the endpoint and bearer auth: Codex TOML `url` plus
+  `bearer_token_env_var = "ZIGARS_HTTP_TOKEN"`; Claude and generic MCP JSON
+  `type: "http"`, `url`, and `headers.Authorization`; Gemini `httpUrl` and
+  `headers`. The URL is `http://<host>:<port>/mcp` (IPv6 hosts bracketed).
+  The result adds `http_connection` (URL, header, token variable, token
+  file); start the server with `server_argv`. stdio configs are unchanged.
+- **`zigars_capabilities` counts the active profile.** `registered_tool_count`
+  reported the manifest total (262) under every profile. It now counts the
+  tools the active `--profile` registered (75 under `core`) next to a new
+  `active_profile`; the total is `manifest_tool_count`, also in the
+  `zigars://tools/capabilities` and `zigars://tools/schema` catalogs and in
+  `zigars_tool_index_check`, which called it `registered_tool_count`.
+- **Ctrl-C and SIGTERM remove the HTTP token file.** Only a `shutdown`
+  request did; a signal left `<cache-dir>/http-<port>.token` behind. The
+  generated file is now also removed on SIGINT and SIGTERM (on Windows
+  Ctrl-C, Ctrl-Break, closing the console, logoff, and shutdown), only while
+  it still holds that run's token, and the signal then ends the process as
+  before; a signal ignored at startup stays ignored. A `--http-token-file`
+  is never removed, and a killed server's file is replaced on the next
+  launch on that port.
 
 ### Before this cycle's integration branch (20 commits on `main`)
 

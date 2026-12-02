@@ -3,6 +3,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 const app_context = @import("../app/context.zig");
+const manifest = @import("../manifest/mod.zig");
 const runtime_mod = @import("runtime_state.zig");
 
 /// Runtime field category used to audit bootstrap/app ownership boundaries.
@@ -97,6 +98,10 @@ pub fn fromRuntime(runtime: *runtime_mod.App, port_bindings: app_context.PortSet
             .arch = @tagName(builtin.cpu.arch),
             .is_windows = builtin.os.tag == .windows,
             .is_linux = builtin.os.tag == .linux,
+        },
+        .tool_surface = .{
+            .profile = manifest.profiles.profileName(runtime.config.profile),
+            .registered_tool_count = manifest.registeredToolCount(runtime.config.profile),
         },
         .zls_state = .{
             .status = runtime.zls.status,

@@ -370,6 +370,7 @@
   "schema_paths": {
     "kind": "zigars_capabilities",
     "view": "full",
+    "active_profile": "full",
     "registry_tool_arguments.zig_format.required.file": "string",
     "registry_tool_arguments.zig_format.optional.apply": "boolean",
     "registry_tool_arguments.zigars_context_pack.optional.mode": "string",
@@ -1474,6 +1475,9 @@
     "kind": "zigars_client_config_generate",
     "schema_version": 1,
     "generated_config.kind": "codex-toml",
+    "generated_config.transport": "http",
+    "http_connection.token_env_var": "ZIGARS_HTTP_TOKEN",
+    "http_connection.authorization_header": "Bearer ${ZIGARS_HTTP_TOKEN}",
     "target_path": ".zigars-cache/adoption/http-codex.toml",
     "artifact_identity.path": ".zigars-cache/adoption/http-codex.toml",
     "preimage_identity.exists": false,

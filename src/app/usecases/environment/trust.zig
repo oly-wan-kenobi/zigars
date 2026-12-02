@@ -413,7 +413,7 @@ pub fn bearerTokenPostureValue(allocator: std.mem.Allocator, auth: app_context.H
     try obj.put(allocator, "header", .{ .string = "Authorization: Bearer <token>" });
     try obj.put(allocator, "token_source", if (auth.token_source) |source| .{ .string = source } else .null);
     try obj.put(allocator, "token_file", if (auth.token_file) |path| .{ .string = path } else .null);
-    try obj.put(allocator, "generated_token", .{ .string = "32 random bytes as 64 hex characters, new on every launch, written to <cache_root>/http-<port>.token with mode 0600 and removed on clean shutdown" });
+    try obj.put(allocator, "generated_token", .{ .string = "32 random bytes as 64 hex characters, new on every launch, written to <cache_root>/http-<port>.token with mode 0600; removed on a shutdown request, Ctrl-C, or SIGTERM, while a killed server leaves it for the next launch on that port to replace" });
     try obj.put(allocator, "comparison", .{ .string = "SHA-256 digests compared in constant time" });
     try obj.put(allocator, "rejection", .{ .string = "401 with WWW-Authenticate: Bearer realm=\"zigars\" (plus error=\"invalid_token\" for a wrong token)" });
     try obj.put(allocator, "token_file_flag", .{ .string = http_token.token_file_flag });

@@ -477,8 +477,11 @@ Every HTTP request must send `Authorization: Bearer <token>`. By default zigars
 generates a token per launch and writes it, owner-only (mode 0600), to
 `<cache-dir>/http-<port>.token`, which is
 `<workspace>/.zigars-cache/http-8080.token` unless you pass `--cache-dir` or
-`--port`. stderr prints the file's path, never the token, and a clean shutdown
-removes the file. Requests without the token get 401 with
+`--port`. stderr prints the file's path, never the token. A `shutdown`
+request, Ctrl-C, or SIGTERM removes the file (on Windows also Ctrl-Break or
+closing the console); a killed or crashed server leaves it, and the next
+launch on that port replaces it. A `--http-token-file` is never removed.
+Requests without the token get 401 with
 `WWW-Authenticate: Bearer realm="zigars"`:
 
 ```sh

@@ -21,7 +21,7 @@ pub fn zigarsCapabilities(allocator: std.mem.Allocator, context: app_context.Con
     const view_name = argString(args, "view") orelse "index";
     const view = std.meta.stringToEnum(discovery.CatalogView, view_name) orelse
         return mcp_errors.invalidArgument(allocator, "zigars_capabilities", "view", "one of index, arguments, planning, contracts, full", view_name, "Set view to index (groups, intents, keywords), arguments, planning, contracts, or full, or omit it.");
-    return catalogStructured(allocator, "zigars_capabilities", view, discovery.catalogText(allocator, context) catch return error.OutOfMemory);
+    return catalogStructured(allocator, "zigars_capabilities", view, context.tool_surface, discovery.catalogText(allocator, context) catch return error.OutOfMemory);
 }
 
 /// Handles MCP `zigars_backend_catalog` requests by delegating to app logic and shaping owned results/errors.
@@ -78,7 +78,7 @@ fn structured(allocator: std.mem.Allocator, value: std.json.Value) mcp.tools.Too
 
 /// Parses catalog JSON, projects the requested view, and returns both
 /// structuredContent and a text fallback.
-fn catalogStructured(allocator: std.mem.Allocator, tool_name: []const u8, view: discovery.CatalogView, bytes: []u8) mcp.tools.ToolError!mcp.tools.ToolResult {
+fn catalogStructured(allocator: std.mem.Allocator, tool_name: []const u8, view: discovery.CatalogView, surface: app_context.ToolSurfaceView, bytes: []u8) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
     defer allocator.free(bytes);
     const parsed = std.json.parseFromSlice(std.json.Value, allocator, bytes, .{}) catch |err| {
@@ -93,7 +93,7 @@ fn catalogStructured(allocator: std.mem.Allocator, tool_name: []const u8, view: 
         }, err);
     };
     defer parsed.deinit();
-    var projected = discovery.catalogViewValue(allocator, parsed.value, view) catch return error.OutOfMemory;
+    var projected = discovery.catalogViewValue(allocator, parsed.value, view, surface) catch return error.OutOfMemory;
     // The projection borrows the parsed values; only its top-level map is owned.
     defer if (projected == .object) projected.object.deinit(allocator);
     return structured(allocator, projected);

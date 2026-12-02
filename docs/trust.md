@@ -30,8 +30,11 @@ enforce them, and the product boundaries that should stay visible.
    with `WWW-Authenticate: Bearer realm="zigars"`. By default zigars generates
    the token at startup (32 random bytes as 64 hex characters) and writes it
    to `<cache-dir>/http-<port>.token` with mode 0600, after the port is bound;
-   stderr names that file but never prints the token, and a clean shutdown
-   removes it. `--http-token-file <path>` supplies the token instead, and
+   stderr names that file but never prints the token. A `shutdown` request,
+   Ctrl-C, or SIGTERM (on Windows also Ctrl-Break or closing the console)
+   removes it; a killed or crashed server leaves it until the next launch on
+   that port replaces it. `--http-token-file <path>` supplies the token
+   instead (zigars never removes that file), and
    `--http-no-auth` turns the check off for local testing. The token keeps
    other local processes and users out; it is not network authentication, so
    non-loopback binds stay refused. The Streamable HTTP endpoint also rejects

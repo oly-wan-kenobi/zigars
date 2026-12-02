@@ -113,15 +113,6 @@ pub fn runDefaultProfile(comptime Client: type, allocator: std.mem.Allocator, io
     try stderr_capture.expectNoLeaks(allocator, io, "stdio-default-profile");
 }
 
-/// Number of manifest tools the core profile registers.
-fn coreToolCount() usize {
-    var count: usize = 0;
-    for (zigars.manifest.entries) |entry| {
-        if (zigars.manifest.idInProfile(entry.id, .core)) count += 1;
-    }
-    return count;
-}
-
 /// Default-profile assertions over an initialized-on-demand client.
 fn expectDefaultProfile(client: anytype) !void {
     const init = try client.request("initialize", "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"zigars-stdio-default-profile\",\"version\":\"0\"}}");
@@ -142,8 +133,8 @@ fn expectDefaultProfile(client: anytype) !void {
         const parsed = try std.json.parseFromSlice(JsonValue, client.allocator, tools, .{});
         defer parsed.deinit();
         const listed = parsed.value.object.get("tools").?.array.items;
-        if (listed.len != coreToolCount()) {
-            try smoke.stderrPrint(client.io, "default profile registered {d} tools, expected the core profile's {d}\n", .{ listed.len, coreToolCount() });
+        if (listed.len != zigars.manifest.registeredToolCount(.core)) {
+            try smoke.stderrPrint(client.io, "default profile registered {d} tools, expected the core profile's {d}\n", .{ listed.len, zigars.manifest.registeredToolCount(.core) });
             return error.AssertionFailed;
         }
         if (smoke.findTool(listed, "zig_flamegraph") != null) return error.AssertionFailed;
@@ -164,6 +155,14 @@ fn expectDefaultProfile(client: anytype) !void {
     try client.expectPathString(search, "tools.0.profile", "standard");
     try client.expectPathJson(search, "tools.0.callable_via_tool_call", .{ .bool = true });
     try client.expectPathString(search, "tools.0.inputSchema.type", "object");
+
+    // zigars_capabilities counts the tools this profile registered and
+    // reports the whole manifest separately.
+    const capabilities = try client.callTool("zigars_capabilities", "{}");
+    defer client.allocator.free(capabilities);
+    try client.expectPathString(capabilities, "active_profile", "core");
+    try client.expectPathJson(capabilities, "registered_tool_count", .{ .integer = @intCast(zigars.manifest.registeredToolCount(.core)) });
+    try client.expectPathJson(capabilities, "manifest_tool_count", .{ .integer = @intCast(zigars.manifest.entries.len) });
 
     // The meta-call runs that read-only tool through its real handler.
     const cycles = try client.callTool("zigars_tool_call", "{\"name\":\"zig_import_cycles\",\"arguments\":{\"limit\":5}}");

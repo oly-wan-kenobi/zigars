@@ -403,7 +403,7 @@ fn ownedString(allocator: std.mem.Allocator, value: []const u8) !std.json.Value 
 }
 
 /// Maps read source arg error failures to structured MCP errors.
-fn readSourceArgError(
+pub fn readSourceArgError(
     allocator: std.mem.Allocator,
     context: app_context.StaticAnalysisContext,
     tool_name: []const u8,
@@ -427,7 +427,7 @@ fn readSourceArgError(
 }
 
 /// Maps analysis tool error failures to structured MCP errors.
-fn analysisToolError(
+pub fn analysisToolError(
     allocator: std.mem.Allocator,
     tool_name: []const u8,
     operation: []const u8,
