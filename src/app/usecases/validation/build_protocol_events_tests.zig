@@ -153,6 +153,9 @@ test "a passing zig init test build is answered over the build server protocol" 
     try std.testing.expectEqualStrings("test", field(steps[4], "name").string);
     try std.testing.expectEqualStrings("local_cache", field(field(steps[0], "generated_files").array.items[0], "prefix").string);
     try std.testing.expectEqual(@as(i64, 5), field(field(value, "summary"), "step_count").integer);
+    // The stderr-path objects are present too, so consumers see one shape.
+    try std.testing.expectEqual(@as(i64, 0), field(field(value, "compiler"), "error_count").integer);
+    try std.testing.expect(field(value, "tests") == .object and field(value, "timings") == .array);
 
     // zigars sent exactly what Zig 0.17.1 accepted: the step request, then exit.
     const session = h.sessions.session(0);
@@ -178,6 +181,7 @@ test "a compile error is answered with the error bundle's diagnostics" {
     try std.testing.expectEqualStrings("build_protocol", field(value, "parsing_basis").string);
     try std.testing.expect(!field(value, "ok").bool);
     try std.testing.expectEqual(@as(i64, 1), field(field(value, "summary"), "compiler_error_count").integer);
+    try std.testing.expectEqual(@as(i64, 1), field(field(value, "compiler"), "error_count").integer);
     try std.testing.expect(std.mem.startsWith(u8, field(value, "diagnostics_text").string, "src/main.zig:9:16: error: no field named 'y' in struct 'main.Point'\n"));
     var found = false;
     for (field(field(value, "build_protocol"), "steps").array.items) |step| {

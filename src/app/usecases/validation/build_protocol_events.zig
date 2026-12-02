@@ -25,6 +25,7 @@ const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
 const build_configuration = @import("../../../domain/zig/build_configuration.zig");
 const build_protocol = @import("../../../domain/zig/build_protocol.zig");
+const project_values = @import("../static_analysis/project_values.zig");
 const types = @import("project_intelligence/types.zig");
 
 const Allocator = std.mem.Allocator;
@@ -468,6 +469,12 @@ const Report = struct {
         try obj.put(a, "parsing_basis", .{ .string = "build_protocol" });
         try obj.put(a, "events", .{ .array = events });
         try obj.put(a, "diagnostics_text", .{ .string = text });
+        // The same `compiler`, `tests`, and `timings` objects the stderr path
+        // returns, built from the decoded diagnostics (the protocol carries no
+        // test output or timings).
+        try obj.put(a, "compiler", try project_values.compilerInsightsValue(a, "", text, self.argv));
+        try obj.put(a, "tests", try project_values.testFailureTriageValue(a, "", "", self.argv, ok));
+        try obj.put(a, "timings", .{ .array = std.json.Array.init(a) });
         var summary = std.json.ObjectMap.empty;
         try summary.put(a, "event_count", .{ .integer = @intCast(events.items.len) });
         try summary.put(a, "compiler_error_count", .{ .integer = @intCast(all.items.len) });

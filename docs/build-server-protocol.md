@@ -174,7 +174,9 @@ in `args`). Step names never reach the command line: they travel as indices
 over the protocol.
 
 The result keeps the `zig_build_events` shape (`kind`, `ok`, `argv`, `events`,
-`summary`, `confidence`, `limitations`) with `parsing_basis:
+`compiler`, `tests`, `timings`, `summary`, `confidence`, `limitations`; the
+`compiler` object is built from the decoded diagnostics, and `tests` and
+`timings` stay empty) with `parsing_basis:
 "build_protocol"`, one `build_step` event per finished step and one
 `compiler_error` event per diagnostic, `diagnostics_text` (the diagnostics in
 the compiler's text layout), and a `build_protocol` object: `status` (`used`,
