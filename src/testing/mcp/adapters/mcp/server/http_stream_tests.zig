@@ -180,9 +180,19 @@ const Running = struct {
 
     /// Sends `shutdown` in `session` and waits for `serve` to return.
     fn stop(self: *Running, io: Io, session: []const u8) !void {
+        try self.requestShutdown(io, session);
+        try self.awaitStopped(io);
+    }
+
+    /// Sends `shutdown` in `session`; `serve` stops once its open streams end.
+    fn requestShutdown(self: *Running, io: Io, session: []const u8) !void {
         const reply = try post(io, self.port, session, "", "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"shutdown\"}");
         defer std.testing.allocator.free(reply);
         try expectStatus(reply, 200);
+    }
+
+    /// Waits for `serve` to return.
+    fn awaitStopped(self: *Running, io: Io) !void {
         if (self.task) |*task| task.await(io);
         self.task = null;
         if (self.result) |err| return err;
@@ -519,9 +529,7 @@ test "calls queued behind shutdown are refused, and an SSE reply still gets its 
     try expectContains(queued.received.items, "\"id\":21");
     try expectContains(queued.received.items, "Server is shutting down");
     try std.testing.expectEqual(@as(u32, 0), running.fixture.counter.load(.acquire));
-    if (running.task) |*task| task.await(io);
-    running.task = null;
-    if (running.result) |err| return err;
+    try running.awaitStopped(io);
 }
 
 test "an SSE event that cannot be queued leaves the queue as it was" {
@@ -709,11 +717,15 @@ test "subscriptions/listen over HTTP stays open with tagged updates until the gr
     }
     try std.testing.expect(try stream.readUntil("\"io.modelcontextprotocol/subscriptionId\":\"l1\"},\"uri\":\"test://counter\""));
 
-    // Shutdown answers the open stream with the graceful-closure result.
-    try running.stop(io, session);
+    // Shutdown answers the open stream with the graceful-closure result. The
+    // stream is read while it is open, as a client would: once serving has
+    // stopped, the server has closed a connection whose client never closed
+    // its side, and Windows may then drop what the client had not read.
+    try running.requestShutdown(io, session);
     try stream.readToEnd();
     try expectContains(stream.received.items, "\"id\":\"l1\",\"result\":{\"resultType\":\"complete\"");
     try std.testing.expect(std.mem.endsWith(u8, stream.received.items, "0\r\n\r\n"));
+    try running.awaitStopped(io);
 }
 
 test "a 2026-07-28 call is cancelled when the client closes its SSE stream" {
