@@ -1,7 +1,8 @@
 # Zigars Tools
 
 `zigars_capabilities` exposes the tool catalog in views: `index` (default:
-groups, common intents, keywords, safety notes, and the tool count),
+groups, common intents, keywords, safety notes, the `active_profile` with its
+`registered_tool_count`, and the `manifest_tool_count` of every tool),
 `arguments` (per-tool argument schemas and risk), `planning` (per-tool
 planning contracts), `contracts` (static-analysis evidence contracts), and
 `full` (all of them plus backend setup). Tool grouping, discovery keywords,
