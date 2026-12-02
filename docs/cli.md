@@ -16,6 +16,11 @@ zigars cli workspace-info --workspace /absolute/path/to/zig/project --json
 zigars cli doctor --workspace /absolute/path/to/zig/project --probe-backends=false --json
 ```
 
+Flags that take a value accept it as the next argument or after `=`:
+`--workspace /path` and `--workspace=/path` are the same, as are
+`--probe-backends false` and `--probe-backends=false`. `--json` and
+`--inherit-env` take no value.
+
 `--workspace` uses the same workspace canonicalization and cache-root policy as
 the MCP server. If it is omitted, the current directory is used. Unlike server
 mode, the read-only CLI reports do not refuse a home-directory or
@@ -34,6 +39,21 @@ without running optional backend probes. `--probe-backends=true` runs the same
 bounded backend probes used by `zigars_doctor`. Doctor findings can report
 `ok=false` inside JSON while the process still exits successfully when the
 command itself ran.
+
+## Server Mode Flag Syntax
+
+In server mode every flag that takes a value also accepts both spellings:
+`--workspace /path/to/project` or `--workspace=/path/to/project`, `--profile full`
+or `--profile=full`, `--backend-path zvm=/opt/zvm` or
+`--backend-path=zvm=/opt/zvm`. Only the first `=` separates the flag name from
+its value, so a value may itself contain `=`. `--name=` gives a flag an empty
+value, which fails the same way as `--name ""` (for example
+`EmptyFlagValue` for path flags). MCP Registry clients that render the
+`server.json` named arguments as `--workspace=<path>` therefore work unchanged.
+
+Flags that take no value (`--inherit-env`, `--allow-broad-workspace`,
+`--http-no-auth`, `--help`, `--version`) reject `=value`: `--inherit-env=true`
+exits with `UnexpectedFlagValue` and a hint to pass the flag alone.
 
 ## Server Mode Tool Profile
 

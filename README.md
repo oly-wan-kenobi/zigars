@@ -453,6 +453,11 @@ Options:
 --extra-zig-path <path>        (repeatable)
 ```
 
+Every flag that takes a value also accepts `--flag=value` (for example
+`--workspace=/path/to/zig/project` or `--backend-path=zvm=/opt/zvm`); flags
+without a value, such as `--inherit-env`, reject `=value`. See
+[docs/cli.md](docs/cli.md#server-mode-flag-syntax).
+
 The server refuses to start, with a stderr diagnostic and exit code 3, when the
 workspace (`--workspace`, or the current directory when it is omitted) is a
 filesystem root, your home directory, or a directory that contains your home

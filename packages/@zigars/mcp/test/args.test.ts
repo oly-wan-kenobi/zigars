@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { VALUE_TAKING_FLAGS, hasTransport, normalizeZigarsArgs } from "../src/args";
+import { VALUE_TAKING_FLAGS, hasTransport, normalizeZigarsArgs, splitFlag } from "../src/args";
 
 test("adds stdio transport when caller does not provide one", () => {
   assert.deepEqual(
@@ -97,6 +97,8 @@ test("value-taking flags match the zigars server usage text", (t) => {
     }
   }
   assert.deepEqual([...VALUE_TAKING_FLAGS].sort(), [...usageValueFlags].sort());
+  // hasTransport mirrors the server's `--name=value` split (splitFlagArg).
+  assert.match(source, /pub fn splitFlagArg\(/);
 
   // Every flag the parser recognizes by literal must appear in the usage text,
   // otherwise the comparison above would miss it.
@@ -106,4 +108,37 @@ test("value-taking flags match the zigars server usage text", (t) => {
     }
     assert.equal(usageFlags.has(match[1]), true, `${match[1]} is parsed but missing from the usage text`);
   }
+});
+
+test("splitFlag splits --name=value at the first equals sign only", () => {
+  assert.deepEqual(splitFlag("--backend-path=zvm=/opt/zvm"), { name: "--backend-path", inlineValue: "zvm=/opt/zvm" });
+  assert.deepEqual(splitFlag("--workspace="), { name: "--workspace", inlineValue: "" });
+  assert.deepEqual(splitFlag("--workspace"), { name: "--workspace" });
+  assert.deepEqual(splitFlag("/tmp/a=b"), { name: "/tmp/a=b" });
+  assert.deepEqual(splitFlag("-h=1"), { name: "-h=1" });
+});
+
+test("an inline --flag=value never consumes the next argument", () => {
+  for (const flag of VALUE_TAKING_FLAGS) {
+    assert.equal(hasTransport([`${flag}=x`, "--transport", "http"]), true, `${flag}=x consumed the next argument`);
+    assert.equal(hasTransport([`${flag}=x`, "--transport=http"]), true);
+    assert.equal(hasTransport([`${flag}=--transport`]), false, `${flag}=--transport mistaken for --transport`);
+  }
+  assert.equal(hasTransport(["--workspace=/tmp/example", "--profile=full"]), false);
+  assert.deepEqual(
+    normalizeZigarsArgs(["--workspace=/tmp/example", "--profile=full"]),
+    ["--transport", "stdio", "--workspace=/tmp/example", "--profile=full"],
+  );
+  assert.deepEqual(
+    normalizeZigarsArgs(["--backend-path=zvm=/opt/zvm", "--transport=stdio", "--workspace=/tmp/example"]),
+    ["--backend-path=zvm=/opt/zvm", "--transport=stdio", "--workspace=/tmp/example"],
+  );
+});
+
+test("both spellings of --transport count as an explicit transport", () => {
+  assert.equal(hasTransport(["--transport=http"]), true);
+  assert.equal(hasTransport(["--transport", "http"]), true);
+  // A bare --transport is still the caller's choice; the server reports the missing value.
+  assert.equal(hasTransport(["--transport"]), true);
+  assert.equal(hasTransport(["--transports=http"]), false);
 });

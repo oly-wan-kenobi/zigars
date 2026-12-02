@@ -289,6 +289,19 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   names an unsupported version. 2025-era `initialize` sessions are
   unchanged.
 
+### Startup flags, ZLS waits, suggested commands, and build events
+
+- Every server flag that takes a value also accepts `--flag=value`
+  (`--workspace=/path`, `--profile=full`, `--backend-path=zvm=/opt/zvm`), so
+  MCP Registry clients that render `server.json` named arguments in that
+  form start zigars instead of exiting with `UnknownArgument`. Only the first
+  `=` splits, and `--flag=` fails like `--flag ""`. Flags without a value
+  (`--inherit-env`, `--allow-broad-workspace`, `--http-no-auth`) reject
+  `=value` with the new `UnexpectedFlagValue` error and a hint; `zigars cli`
+  does the same for `--json=...` and `--inherit-env=...`. The npm shim
+  recognizes both spellings when deciding whether to add
+  `--transport stdio`.
+
 ### Code structure
 
 - Every non-test Zig source above about 1,800 lines is split into focused
