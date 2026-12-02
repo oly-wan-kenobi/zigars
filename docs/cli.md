@@ -23,8 +23,10 @@ Flags that take a value accept it as the next argument or after `=`:
 
 `--workspace` uses the same workspace canonicalization and cache-root policy as
 the MCP server. If it is omitted, the current directory is used. Unlike server
-mode, the read-only CLI reports do not refuse a home-directory or
-filesystem-root workspace.
+mode, the read-only CLI reports accept a home-directory workspace (the CLI has
+no `--allow-broad-workspace` flag and does not need one). A filesystem-root
+workspace still fails: stderr prints
+`zigars cli: workspace error: PathOutsideWorkspace` and the exit code is 3.
 
 Probe commands get the same allowlisted child environment as in server mode.
 `--inherit-env` passes the full environment instead (see
@@ -57,9 +59,9 @@ exits with `UnexpectedFlagValue` and a hint to pass the flag alone.
 
 ## Server Mode Tool Profile
 
-`--profile` applies to server mode only; the CLI commands above ignore it.
-In server mode it fixes which MCP tools are registered for the life of the
-process:
+`--profile` applies to server mode only; the CLI commands above reject it as an
+unknown argument (exit code 2). In server mode it fixes which MCP tools are
+registered for the life of the process:
 
 ```sh
 zigars --workspace /absolute/path/to/zig/project                     # core (default): 75 tools

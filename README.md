@@ -128,8 +128,8 @@ server starts and stays the same for every client and request.
 | Profile | Tools | `tools/list` size | Registers |
 |---|---|---|---|
 | `core` (default) | 75 | about 68 KB | discovery, build/test/check, formatting and transactional edits, ZLS code intelligence, docs, and agent workflows |
-| `standard` | 142 | about 157 KB | `core` plus static analysis, ZLint/zwanzig lint, public API lifecycle, CI reports, and trust/safety audits |
-| `full` | 262 | about 281 KB | every tool, adding toolchain and environment profiles, dependencies and security, releases, profiling and performance, runtime diagnostics, artifacts, observability, and rollout |
+| `standard` | 142 | about 150 KB | `core` plus static analysis, ZLint/zwanzig lint, public API lifecycle, CI reports, and trust/safety audits |
+| `full` | 262 | about 274 KB | every tool, adding toolchain and environment profiles, dependencies and security, releases, profiling and performance, runtime diagnostics, artifacts, observability, and rollout |
 
 Every profile registers two meta-tools. `zigars_tool_search` searches all
 tools, registered or not, and returns each one's name, description,
@@ -283,26 +283,29 @@ Known limitations:
 - Optional: `zwanzig` for linting/static-analysis backend tools
 - Optional: `zflame` and `diff-folded` for flamegraphs and flamegraph diffs
 - Optional: `samply` and `tracy-capture` for apply-gated profiler captures,
-  passed per tool call with `samply_path` or `tracy_capture_path`
+  configured at startup with `--backend-path samply=<path>` or
+  `--backend-path tracy-capture=<path>`, or found by name on `PATH`
 - Optional: `lldb`, `heaptrack`, `valgrind`, AFL++ `afl-fuzz`, LLVM binary
   tools, QEMU, and flash tools for apply-gated runtime diagnostic workflows,
-  passed per tool call with the matching path argument when needed
+  configured the same way with `--backend-path <name>=<path>` when they are not
+  on `PATH`
 
 Optional backend setup, verification commands, and failure triage are documented
 in [docs/backends.md](docs/backends.md). Cataloged backend setup for Zig, ZLS,
 ZLint, zwanzig, zflame, and diff-folded is available at runtime through
 `zigars_backend_catalog` and in `zigars_capabilities` `view: "full"` under
 `backend_setup`; profiler
-and runtime diagnostic backend paths are supplied per tool call.
+and runtime diagnostic backends are configured at startup with `--backend-path`
+(see [Run](#run)).
 Release candidates that claim real optional-backend coverage should also run the
 manual `Release Readiness` workflow with the exact backend versions, clean-tree
 source metadata, and generated backend compatibility matrix. Maintainers can use
 the repo-pinned setup in `tools/release/real_backend_pins.json` (ZLS 0.17.0 and
 0.16.1, zwanzig, zflame, diff-folded) through
 `.github/scripts/setup-real-backends.sh`. The `ZLS Conformance` workflow runs
-on every push and pull request with those pinned ZLS releases: a Zig 0.17.1
-lane with ZLS 0.17.0 and a support-window lane where the Zig 0.17.1-built
-zigars drives a Zig 0.16.0 project with ZLS 0.16.1.
+on pushes to `main`, on pull requests, and on manual dispatch with those pinned
+ZLS releases: a Zig 0.17.1 lane with ZLS 0.17.0 and a support-window lane where
+the Zig 0.17.1-built zigars drives a Zig 0.16.0 project with ZLS 0.16.1.
 
 ## Install
 
@@ -446,6 +449,8 @@ Options:
 --cache-dir <path>
 --timeout-ms <n>
 --zls-timeout-ms <n>
+--audit-log <workspace-path>   (JSONL audit of MCP messages; off by default)
+--audit-log-mode metadata|redacted|full   (default metadata)
 --profile core|standard|full   (default core; see Tool Profiles)
 --inherit-env
 --allow-broad-workspace
@@ -529,7 +534,12 @@ Use `zigars_client_config_generate` when you want zigars to preview a client
 configuration artifact with preimage, hash, and provenance metadata. Use
 `zigars_adoption_pack`, `zigars_smoke_plan`, and `zigars_conformance_report` to
 package observed setup evidence, client smoke scenarios, and conservative
-public support claims before recommending a client/backend profile.
+public support claims before recommending a client/backend profile. These four
+tools are registered only by `--profile full`. Under the default `core` profile,
+`zigars_adoption_pack` and `zigars_smoke_plan` still run through
+`zigars_tool_call` because they are read-only; `zigars_client_config_generate`
+and `zigars_conformance_report` are not, so they need a server started with
+`--profile full`.
 
 ### Codex
 
@@ -592,7 +602,9 @@ Useful project instruction:
 When working on Zig code, prefer the zigars MCP tools for Zig version/env,
 build, check, test, formatting, ZLS diagnostics, symbols, references, docs,
 static analysis, and profiling before falling back to direct shell commands.
-Source writes require apply=true.
+Source writes require apply=true. When a zigars tool you need is not listed,
+find it with zigars_tool_search and run it with zigars_tool_call if it is
+read-only.
 ```
 
 ## Tool Groups
@@ -604,6 +616,14 @@ tools search local files with provenance metadata, heuristic/advisory tools are
 orientation aids, external-backend-backed tools report the backend executable
 and probe metadata, and curated fallback means bundled partial data. Real
 optional-backend support is claimed only from a release evidence artifact.
+
+Groups below without a profile note are registered by the default `core`
+profile; a group marked `standard` or `full` needs that `--profile` (or a
+larger one). A read-only tool outside the active profile still runs through
+`zigars_tool_call`, as long as it does not start a backend, project code, or a
+user command; `zigars_tool_search` reports this as `callable_via_tool_call`.
+[docs/tool-index.generated.md](docs/tool-index.generated.md) lists every tool
+with its group's profile.
 
 - Discovery/meta: `zigars_capabilities`, `zigars_backend_catalog`,
   `zigars_doctor`,
@@ -629,12 +649,12 @@ optional-backend support is claimed only from a release evidence artifact.
 - ZLS edits/session: `zig_rename`, `zig_code_actions`,
   `zig_code_action_preview`, `zig_document_open`, `zig_document_change`,
   `zig_document_close`, `zig_document_status`
-- Docs: `zig_builtin_list`, `zig_builtin_doc`, `zig_builtin_list_json`,
-  `zig_std_search`, `zig_std_search_json`, `zig_std_item`,
-  `zig_lang_ref_search` for language-reference sections
-- Static analysis: `zig_imports` (`mode`: `graph`, `file`, or `resolve`),
-  `zig_decl_summary` (`engine`: `ast` or `heuristic`; `public_only=true` for
-  the public API), `zig_allocations`,
+- Docs: `zig_builtin_list`, `zig_builtin_doc`, `zig_std_search`,
+  `zig_std_item`, and `zig_lang_ref_search` for language-reference sections;
+  each returns JSON with `output_format: "json"`
+- Static analysis (`standard`; `zig_zon_dep_sync` needs `full`): `zig_imports`
+  (`mode`: `graph`, `file`, or `resolve`), `zig_decl_summary` (`engine`: `ast`
+  or `heuristic`; `public_only=true` for the public API), `zig_allocations`,
   `zig_error_sets`, `zig_dead_decl_candidates`,
   `zig_build_graph`, `zig_build_targets`, `zig_build_options`,
   `zig_file_owner`, `zig_test_discover` (`engine`: `heuristic` workspace test
@@ -653,26 +673,27 @@ optional-backend support is claimed only from a release evidence artifact.
   which executes `build.zig`, and they fall back to the heuristic scan
   otherwise or with `source: "heuristic"`; semantic index exports are
   preview-first workspace artifacts)
-- CI/test artifacts: `zig_ci_annotations`, `zig_junit`, `zig_matrix_check`
-  (annotations expose parser confidence and raw output; JUnit is explicitly
-  command-level; matrix entries expose direct status fields)
-- ZLint: `zig_zlint` (`format`: `json` or `sarif`), `zig_zlint_rules`,
-  `zig_zlint_fix` (`zlint_backed`, optional), plus backend-agnostic normalized
-  lint intelligence tools
+- CI/test artifacts (`standard`): `zig_ci_annotations`, `zig_junit`,
+  `zig_matrix_check` (annotations expose parser confidence and raw output;
+  JUnit is explicitly command-level; matrix entries expose direct status
+  fields)
+- ZLint (`standard`): `zig_zlint` (`format`: `json` or `sarif`),
+  `zig_zlint_rules`, `zig_zlint_fix` (`zlint_backed`, optional), plus
+  backend-agnostic normalized lint intelligence tools
   `zig_lint_compare`, `zig_lint_profile`, `zig_lint_gate`, `zig_lint_fix_plan`,
   `zig_lint_baseline`, `zig_lint_suppressions`, and `zig_lint_trend`
-- zwanzig: `zig_zwanzig` (`format`: `json` or `sarif`), `zig_zwanzig_rules`,
-  `zig_analysis_graphs` (`zwanzig_backed`, optional)
-- Profiling/zflame: `zig_profile_plan` returns structured external-capture
-  plans for `perf`, macOS `sample`/`xctrace`, DTrace, VTune, and already-folded
-  stacks; `zig_profile_run` runs an explicit user-provided argv command
-  without a shell, with the workspace as cwd; `zig_flamegraph` and `zig_flamegraph_diff`
-  render through zflame and diff-folded with artifact metadata.
-  `zig_profile_run` can execute project code and create normal build/profile
-  artifacts. zigars does not own profiler capture semantics.
-- Coverage/performance workflows: `zig_coverage_run`, `zig_coverage_map`,
-  `zig_coverage_merge`, `zig_coverage_diff`, `zig_coverage_baseline`, and
-  `zig_coverage_budget_check` normalize LCOV or zigars JSON evidence and check
+- zwanzig (`standard`): `zig_zwanzig` (`format`: `json` or `sarif`),
+  `zig_zwanzig_rules`, `zig_analysis_graphs` (`zwanzig_backed`, optional)
+- Profiling/zflame (`full`): `zig_profile_plan` returns structured
+  external-capture plans for `perf`, macOS `sample`/`xctrace`, DTrace, VTune,
+  and already-folded stacks; `zig_profile_run` runs an explicit user-provided
+  argv command without a shell, with the workspace as cwd; `zig_flamegraph`
+  and `zig_flamegraph_diff` render through zflame and diff-folded with artifact
+  metadata. `zig_profile_run` can execute project code and create normal
+  build/profile artifacts. zigars does not own profiler capture semantics.
+- Coverage/performance workflows (`full`): `zig_coverage_run`,
+  `zig_coverage` (`mode`: `map`, `diff`, or `budget`), `zig_coverage_merge`,
+  and `zig_coverage_baseline` normalize LCOV or zigars JSON evidence and check
   line-rate budgets; `zig_bench_discover`, `zig_bench_run`,
   `zig_bench_baseline`, `zig_benchmark_history`, `zig_bench_compare`,
   `zig_perf_budget_check`, and `zig_profile_regression` discover benchmark
@@ -685,7 +706,7 @@ optional-backend support is claimed only from a release evidence artifact.
   `zig_bench_run`, `zig_samply_record`, and `zig_tracy_capture` can execute
   project code or external profiler commands, always without a shell and with
   preview-first artifact writes.
-- Runtime diagnostics: `zig_debug_plan`, `zig_lldb_backtrace`,
+- Runtime diagnostics (`full`): `zig_debug_plan`, `zig_lldb_backtrace`,
   `zig_core_inspect`, `zig_panic_trace_analyze`, `zig_crash_repro_plan`,
   `zig_heaptrack_run`,
   `zig_heaptrack_summary`, `zig_valgrind_memcheck`, `zig_callgrind_report`,
@@ -699,32 +720,33 @@ optional-backend support is claimed only from a release evidence artifact.
   planning, and embedded/flash workflow guidance. Command-running variants are
   preview-first, run without a shell, and keep external debugger, fuzzer,
   emulator, and flash semantics with the selected backend.
-- Artifact registry: `zigars_artifact_index`, `zigars_artifact_read`, and
-  `zigars_artifact_prune` expose workspace-local generated artifacts, bounded
-  hashes, provenance records, and apply-gated registry cleanup. Pruning removes
-  stale registry entries only; it does not delete generated files.
-- Observability: `zigars_metrics` (`view: "full"`),
-  `zigars_backend_health_history`,
+- Artifact registry (`full`): `zigars_artifact_index`, `zigars_artifact_read`,
+  and `zigars_artifact_prune` expose workspace-local generated artifacts,
+  bounded hashes, provenance records, and apply-gated registry cleanup. Pruning
+  removes stale registry entries only; it does not delete generated files.
+- Observability (`full`, except `zigars_metrics`): `zigars_metrics`
+  (`view: "full"`), `zigars_backend_health_history`,
   `zigars_zls_timeline`, and `zigars_tool_latency` report in-process counters,
   backend probe history, ZLS status transitions, artifact counts, command
   durations observed by shared helpers, and per-tool dispatch latency.
-- Trust and safety: `zigars_trust_report`, `zigars_command_provenance`,
-  `zigars_risk_audit`, `zigars_clean_tree_gate`, `zig_generated_file_trace`,
-  `zigars_edit_policy_check`, and `zigars_generated_route` summarize path policy,
-  generated/vendor edit routing, backend identities, dependency hashes, manifest
-  risk flags, and clean-tree evidence without broadening zigars' sandbox
-  boundary.
-- Result contracts and release drift: `zigars_result_shape` and
+- Trust and safety (`standard`): `zigars_trust_report`,
+  `zigars_command_provenance`, `zigars_risk_audit`, `zigars_clean_tree_gate`,
+  `zig_generated_file_trace`, `zigars_edit_policy_check`, and
+  `zigars_generated_route` summarize path policy, generated/vendor edit
+  routing, backend identities, dependency hashes, manifest risk flags, and
+  clean-tree evidence without broadening zigars' sandbox boundary.
+- Result contracts and release drift (`full`): `zigars_result_shape` and
   `zigars_output_budget_plan` describe compact, standard, and deep output modes
   with explicit omissions; `zigars_docs_drift_check`,
   `zigars_release_claim_check`, and `zigars_tool_index_check` provide fast
   public-doc and generated-index drift checks before running the full release
   gate.
-- Public adoption: `zigars_adoption_pack`, `zigars_client_config_generate`,
-  `zigars_smoke_plan`, and `zigars_conformance_report` package client setup
-  evidence, preview/apply-gated config artifacts, transport smoke scenarios,
-  and conservative conformance claims without installing tools or claiming
-  unobserved optional-backend support.
+- Public adoption (`full`): `zigars_adoption_pack`,
+  `zigars_client_config_generate`, `zigars_smoke_plan`, and
+  `zigars_conformance_report` package client setup evidence, preview/apply-gated
+  config artifacts, transport smoke scenarios, and conservative conformance
+  claims without installing tools or claiming unobserved optional-backend
+  support.
 
 Standard MCP `tools/list` publishes each registered argument schema with
 properties, required fields, defaults, enums, and path hints for the tools the
