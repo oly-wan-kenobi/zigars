@@ -60,9 +60,14 @@ After the server starts, these calls are useful first checks:
 zigars_workspace_info
 zigars_doctor {"probe_backends":false}
 zigars_capabilities
-zigars_setup_guidance
-zigars_smoke_plan
+zigars_tool_call {"name":"zigars_setup_guidance","arguments":{}}
+zigars_tool_call {"name":"zigars_smoke_plan","arguments":{}}
 ```
+
+`zigars_setup_guidance` and `zigars_smoke_plan` are registered only by
+`--profile full`. Under the default `core` profile they run through
+`zigars_tool_call` because they are read-only; with `--profile full` call them
+directly.
 
 ## What zigars Provides
 
@@ -81,6 +86,13 @@ changes in Zig workspaces. Source writes require explicit `apply=true`.
 | Profiling and performance | `zig_profile_plan`, `zig_flamegraph`, `zig_coverage_run`, `zig_bench_run`, `zig_perf_budget_check` | Command-running tools are apply-gated and preserve backend provenance. |
 | Runtime diagnostics | `zig_debug_plan`, `zig_lldb_backtrace`, `zig_valgrind_memcheck`, `zig_fuzz_plan`, `zig_binary_size` | Uses explicit local backend paths when needed. |
 | Release and adoption | `zigars_capabilities`, `zigars_doctor`, `zigars_client_config_generate`, `zigars_release_claim_check`, `zigars_smoke_plan` | Helps clients discover capabilities and package setup evidence. |
+
+The default `core` profile registers the Zig command, formatting, ZLS, and docs
+tools above, plus `zigars_capabilities` and `zigars_doctor`. The static
+analysis and lint tools need `--profile standard`; the profiling, performance,
+runtime diagnostic, and other release and adoption tools need `--profile full`.
+A read-only tool outside the active profile still runs through
+`zigars_tool_call` when it starts no backend, project code, or user command.
 
 Protocol features are additive. Clients that understand `outputSchema`,
 `resource_link`, or MCP elicitation get richer integration. Clients that do not
@@ -104,7 +116,7 @@ deterministic evidence and the workspace is the `--workspace` directory.
 | Static analysis | `zig_imports`, `zig_decl_summary`, `zig_error_sets`, `zig_test_discover` |
 | Semantic index | `zig_semantic_index_build`, `zig_semantic_index_status`, `zig_semantic_query`, `zig_semantic_refs`, `zig_scip_export` |
 | Linting | `zig_zlint` and `zig_zwanzig` (each with `format`: `json` or `sarif`), `zig_lint_gate`, `zig_lint_baseline` |
-| Coverage and benchmarks | `zig_coverage_run`, `zig_coverage_map`, `zig_coverage_budget_check`, `zig_bench_run`, `zig_bench_compare` |
+| Coverage and benchmarks | `zig_coverage_run`, `zig_coverage` (`mode`: `map`, `diff`, or `budget`), `zig_bench_run`, `zig_bench_compare` |
 | Profiling | `zig_profile_plan`, `zig_profile_run`, `zig_flamegraph`, `zig_flamegraph_diff`, `zig_samply_record`, `zig_tracy_capture` |
 | Runtime diagnostics | `zig_debug_plan`, `zig_lldb_backtrace`, `zig_valgrind_memcheck`, `zig_fuzz_plan`, `zig_qemu_test`, `zig_flash_plan` |
 | Artifact registry | `zigars_artifact_index`, `zigars_artifact_read`, `zigars_artifact_prune` |
@@ -115,7 +127,8 @@ The server registers the `core` profile by default (discovery, agent workflow,
 core Zig, formatting and edits, ZLS, and docs groups). Pass `--profile standard`
 to add static analysis, linting, and trust tools, or `--profile full` for every
 group above. From any profile, `zigars_tool_search` finds every tool with its
-schema and `zigars_tool_call` runs the read-only ones. The registered tool list
+schema and `zigars_tool_call` runs the read-only ones that start no backend,
+project code, or user command. The registered tool list
 and schemas are available from MCP `tools/list`; `zigars_capabilities` covers
 every tool (`view: "arguments"` for argument schemas).
 
@@ -199,7 +212,7 @@ Common server arguments:
 | `--zls-timeout-ms <n>` | ZLS request timeout. |
 | `--audit-log <workspace-path>` | Append a JSONL audit of MCP messages to a workspace path. Off by default. |
 | `--audit-log-mode metadata\|redacted\|full` | Audit detail: `metadata` (default) stores sizes and hashes, `redacted` masks secret-like fields, `full` records raw payloads and is meant only for local forensic debugging. |
-| `--profile core\|standard\|full` | Tool surface: `core` (default, 75 tools) is the everyday build, test, format, ZLS, docs, and agent workflow subset; `standard` (142) adds static analysis, lint, API, CI-report, and trust tools; `full` (262) registers every tool. `zigars_tool_search` and `zigars_tool_call` reach the rest from any profile. |
+| `--profile core\|standard\|full` | Tool surface: `core` (default, 75 tools) is the everyday build, test, format, ZLS, docs, and agent workflow subset; `standard` (142) adds static analysis, lint, API, CI-report, and trust tools; `full` (262) registers every tool. From any profile, `zigars_tool_search` finds the rest and `zigars_tool_call` runs the read-only ones. |
 | `--inherit-env` | Pass the full environment to zigars-managed commands instead of the default allowlist (`PATH`, `HOME`, locale, temp/cache dirs, `ZIG_*`, ...). |
 | `--allow-broad-workspace` | Serve a workspace that is the home directory or contains it. Without it the server refuses to start there; filesystem roots are always refused. |
 | `--backend-path <name>=<path>` | Repeatable. Executable for an optional per-call backend (`zvm`, `lldb`, `samply`, `tracy-capture`, `qemu-<arch>`, ...). Per-call path arguments must equal it. |
