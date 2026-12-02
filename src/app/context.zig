@@ -176,6 +176,8 @@ pub const PortSet = struct {
     /// Optional capabilities assembled by the runtime; missing entries must be
     /// treated as unavailable effects by callers.
     command_runner: ?ports.CommandRunner = null,
+    /// Subprocess sessions zigars talks to while they run (`zig build --listen=-`).
+    interactive_process: ?ports.InteractiveProcess = null,
     workspace: ?ports.WorkspaceStore = null,
     workspace_scanner: ?ports.WorkspaceScanner = null,
     analysis_cache: ?ports.StaticCache = null,
@@ -198,6 +200,7 @@ pub const PortSet = struct {
     pub fn hasEffects(self: PortSet) bool {
         // Keep this logic centralized so callers observe one consistent behavior path.
         return self.command_runner != null or
+            self.interactive_process != null or
             self.workspace != null or
             self.workspace_scanner != null or
             self.analysis_cache != null or
@@ -505,6 +508,8 @@ pub const ProjectIntelligenceContext = struct {
     toolchain_version: ?ports.ToolchainVersionProbe = null,
     observability: ?ports.ObservabilitySink = null,
     protocol_client: ?ports.ProtocolClient = null,
+    /// Build server protocol sessions for `zig_build_events`; null keeps the stderr path.
+    interactive_process: ?ports.InteractiveProcess = null,
 
     /// Reuses project intelligence dependencies for static analysis helpers.
     pub fn staticAnalysis(self: ProjectIntelligenceContext) StaticAnalysisContext {
@@ -883,6 +888,7 @@ pub const Context = struct {
             .toolchain_version = self.ports.toolchain_version,
             .observability = self.ports.observability,
             .protocol_client = self.ports.protocol_client,
+            .interactive_process = self.ports.interactive_process,
         };
     }
 };

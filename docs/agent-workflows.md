@@ -67,7 +67,11 @@ expose a `failure_summary` field.
 Use `zig_build_events` and `zig_test_events` for captured stdout/stderr when a
 client already ran a Zig command. They extract diagnostic, build-step, test, and
 timing events and keep the raw command output as the audit source. Without
-captured text, they run bounded allow-listed Zig commands. `zig_test_timing`
+captured text, they run bounded allow-listed Zig commands. For a Zig 0.17+ project,
+`zig_build_events` with `command: "build"` and step names in `args` (for
+example `"install test"`) reads step events and compile errors from the Zig
+build server protocol and reports one progress notification per finished
+step; `build_protocol.status` says when it fell back to stderr parsing. `zig_test_timing`
 extracts timing rows from captured test output only.
 
 Use `zigars_validation_history` to summarize retained JSONL validation

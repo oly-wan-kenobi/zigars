@@ -319,6 +319,23 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   `null`, or it is left out of command lists) because `zig build` would read
   it as an option. `next_zigars_command` for `zig_flamegraph` JSON-escapes its
   paths.
+- `zig_build_events` with `command: "build"` and step names in `args` builds a
+  Zig 0.17+ project over the build server protocol (`zig build --listen=-`):
+  `parsing_basis: "build_protocol"`, one `build_step` event per finished step,
+  compile errors decoded from error bundles (path, line, column, source line,
+  notes, reference trace), `diagnostics_text`, and a `build_protocol` object
+  with the steps, their generated files, and the configuration path. A
+  `build.zig` that does not compile is answered from the configuration
+  failure. Over stdio, a call with a `progressToken` gets one
+  `notifications/progress` per finished step with `total` set to the step
+  closure. Zig 0.16, unknown versions, other flags in `args`, unknown steps,
+  another handshake version, a changed configuration, a build runner that
+  stops early, and a step that fails without an error bundle (a failing test)
+  keep stderr parsing, and
+  `build_protocol.status`/`reason_code` say why. `zig_test_events` is
+  unchanged. New pieces: the pure decoder `src/domain/zig/build_protocol.zig`
+  (pinned by byte captures of Zig 0.17.1 sessions) and the
+  `InteractiveProcess` port with `src/infra/process/interactive.zig`.
 
 ### Code structure
 

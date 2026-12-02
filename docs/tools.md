@@ -489,7 +489,12 @@ event-shaping contract for captured or executed Zig output. Captured text is
 parsed without running commands. Executed mode uses the same allow-listed Zig
 command vocabulary as runtime jobs and reports argv, cwd, timeout, stdout/stderr
 tails, diagnostic summaries, test failures, timing rows, confidence, and
-limitations.
+limitations. `zig_build_events` with `command=build` and step names in
+`args` builds a Zig 0.17+ project over the build server protocol instead:
+per-step events, compile errors decoded from error bundles, a
+`build_protocol` object, and one progress notification per finished step,
+with stderr parsing as the fallback (see
+[build-server-protocol.md](build-server-protocol.md)).
 
 `zigars_validation_history` reads supplied history text or workspace-local
 JSONL history and summarizes it as `view: "runs"` (default: last runs and a
@@ -680,7 +685,8 @@ is also appended to `limitations`. `zig_build_options` merges build.zig line
 references into compiler-backed options by name and lists options the text
 scan found that the configure run did not register under
 `unregistered_scanned_options`. The Zig 0.17 build server protocol
-(`zig build --listen=-`) is evaluated in
+(`zig build --listen=-`), which `zig_build_events` uses for `command=build`
+with step names, is described in
 [build-server-protocol.md](build-server-protocol.md).
 
 Generated build hints follow the project's Zig release too. Zig 0.17 renamed

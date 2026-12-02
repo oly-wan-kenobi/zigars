@@ -4,7 +4,8 @@
 //! Token.beginBlocking/endBlocking so the owner can release shared runtime
 //! state for the duration of the wait. Work that waits on a subprocess also
 //! reports ProgressSample values through Token.reportProgress, which the owner
-//! may turn into client-visible progress.
+//! may turn into client-visible progress; a build that reports its steps
+//! sends a StepProgress inside the sample.
 
 const std = @import("std");
 
@@ -83,6 +84,22 @@ pub const ProgressSample = struct {
     stderr_lines: u64 = 0,
     stdout_bytes: u64 = 0,
     stderr_bytes: u64 = 0,
+    /// Set when the work reports finished build steps (the Zig build server
+    /// protocol) instead of subprocess output; the owner then reports step
+    /// counts rather than elapsed time.
+    step: ?StepProgress = null,
+};
+
+/// One finished build step out of the steps a build will finish.
+/// `name` and `status` are borrowed for the duration of the report call.
+pub const StepProgress = struct {
+    /// Steps finished so far, this one included.
+    completed: u32,
+    /// Steps the build finishes in total (the closure of the requested steps).
+    total: u32,
+    name: []const u8,
+    /// `success`, `failure`, `skipped`, ...
+    status: []const u8,
 };
 
 /// Owner callback that receives progress samples on the token holder's thread.

@@ -58,12 +58,15 @@ pub const zigars_validation_run = tool(.{
 });
 
 /// Parse captured Zig build output or run a bounded Zig build command and return structured build/test/diagnostic event records.
+/// With command=build and step names in args, Zig 0.17+ builds run over the
+/// build server protocol (src/app/usecases/validation/build_protocol_events.zig).
 pub const zig_build_events = tool(.{
     .title = "Build Events",
-    .description = "Parse captured Zig build output or run a bounded Zig build command and return structured build/test/diagnostic event records.",
+    .description = "Parse captured Zig build output or run a bounded Zig build command and return structured build/test/diagnostic event records. With command=build and step names in args, a Zig 0.17+ project builds over the build server protocol: per-step events, compile errors from error bundles, and a progress notification per finished step; other runs parse stderr.",
     .input_schema = schemaWithHints(&.{ .{ "text", "string", false }, .{ "command", "string", false }, .{ "file", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
         validation_command_hint,
         types.fieldHint("text", .{ .description = "Captured zig build output to parse instead of running the build." }),
+        types.fieldHint("args", .{ .description = "Extra whitespace-split argv fragments; zigars does not invoke a shell. With command=build, step names and -D options use the Zig 0.17 build server protocol and any other flag keeps stderr parsing." }),
     }),
     .read_only = false,
     .group = .agent_workflows,

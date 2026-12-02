@@ -383,10 +383,12 @@ handlers and client-roots syncs. A tool releases it around blocking waits that
 touch only its own locals: the command runner brackets each subprocess run with
 `cancellation.Token.beginBlocking`/`endBlocking`, the ZLS client brackets the
 write and the wait of each request it sends with the call's token
-(`LspClient.sendRequestCancellable`, used by the ZLS gateway), and a
-worker-side client round trip releases it while waiting for the response. That
-is why `resources/read`, `tasks/*`, and read-only calls are served while a
-`zig build` runs or ZLS computes a hover, but wait for a CPU-bound handler and
+(`LspClient.sendRequestCancellable`, used by the ZLS gateway), a build server
+protocol session (`zig build --listen=-`, `src/infra/process/interactive.zig`)
+brackets each write, read, and final wait, and a worker-side client round
+trip releases it while waiting for the response. That is why
+`resources/read`, `tasks/*`, and read-only calls are served while a `zig
+build` runs or ZLS computes a hover, but wait for a CPU-bound handler and
 for the parts of a ZLS call that run under the lock: session start or restart
 (`initialize` included), document sync (`didOpen`/`didChange`), and shaping the
 result. While a worker exists the dispatcher only `tryLock`s the runtime lock,
@@ -415,7 +417,9 @@ reports a `cancellation.ProgressSample` (argv, elapsed time, stdout/stderr line
 and byte counts) on every poll of its subprocess, about every 50 ms, and the
 hook turns at most one sample per 2 seconds into `notifications/progress`,
 written by the worker thread through the send mutex while the runtime lock is
-released. The hook only runs inside the handler, so no progress follows the
+released. A build server protocol session reports one sample per
+finished build step (`cancellation.StepProgress`); those pass unthrottled, with
+the finished-step count as `progress` and the step closure as `total`. The hook only runs inside the handler, so no progress follows the
 reply.
 
 Other shared state has its own narrow guard: every transport write goes through

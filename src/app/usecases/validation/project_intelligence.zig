@@ -61,6 +61,8 @@ pub const ToolRisk = types.ToolRisk;
 pub const CapabilityEntry = types.CapabilityEntry;
 const ArgvList = types.ArgvList;
 
+// zig_build_events over the Zig build server protocol (command=build with steps).
+const build_protocol_events = @import("build_protocol_events.zig");
 // Internal implementation helpers extracted to project_intelligence/internals.zig.
 const internals = @import("project_intelligence/internals.zig");
 const appendCapabilityMatch = internals.appendCapabilityMatch;
@@ -687,6 +689,10 @@ fn validationFailureHistoryValue(allocator: std.mem.Allocator, tool_name: []cons
 }
 
 /// Serializes command events fields into an allocator-owned JSON value; allocation failures propagate.
+/// `command=build` with step names in `args` runs over the Zig 0.17 build
+/// server protocol when the project Zig supports it (build_protocol_events.zig);
+/// otherwise, and whenever the protocol cannot give the whole answer, the
+/// command runs with stderr parsing and the result's `build_protocol` says why.
 pub fn commandEventsValue(
     allocator: std.mem.Allocator,
     context: app_context.ProjectIntelligenceContext,
@@ -695,6 +701,12 @@ pub fn commandEventsValue(
 ) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     if (request.text) |text| return buildEventsValue(allocator, tool_name, text, "", &.{}, false, "captured_text");
+    var protocol_section: ?std.json.Value = null;
+    if (build_protocol_events.applies(request)) {
+        const outcome = try build_protocol_events.run(allocator, context, tool_name, request);
+        if (outcome.value) |value| return value;
+        protocol_section = outcome.section;
+    }
     var argv = try buildEventArgv(allocator, context, request);
     defer argv.deinit(allocator);
     var result = context.command_runner.run(allocator, .{
@@ -704,10 +716,16 @@ pub fn commandEventsValue(
         .max_stdout_bytes = workflows.command_output_limit,
         .max_stderr_bytes = workflows.command_output_limit,
         .provenance = tool_name,
-    }) catch |err| return commandErrorEventsValue(allocator, tool_name, argv.items, context.workspace.root, request.timeout_ms, err);
+    }) catch |err| {
+        var failed = try commandErrorEventsValue(allocator, tool_name, argv.items, context.workspace.root, request.timeout_ms, err);
+        if (protocol_section) |section| try failed.object.put(allocator, "build_protocol", section);
+        return failed;
+    };
     defer result.deinit(allocator);
     const term = result.effectiveTerm();
-    return buildEventsValue(allocator, tool_name, result.stderr, result.stdout, argv.items, !term.failed() and !result.timed_out, "executed_command");
+    var value = try buildEventsValue(allocator, tool_name, result.stderr, result.stdout, argv.items, !term.failed() and !result.timed_out, "executed_command");
+    if (protocol_section) |section| try value.object.put(allocator, "build_protocol", section);
+    return value;
 }
 
 /// Serializes test timing fields into an allocator-owned JSON value; allocation failures propagate.
