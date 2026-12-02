@@ -301,6 +301,13 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   does the same for `--json=...` and `--inherit-env=...`. The npm shim
   recognizes both spellings when deciding whether to add
   `--transport stdio`.
+- `resources/read`, `tasks/*`, and read-only tool calls no longer wait for a
+  ZLS-bound `tools/call` over stdio: the ZLS client sends each request and
+  waits for its answer inside the call's blocking section, so the dispatcher
+  releases its runtime lock while ZLS works, as it already did for
+  subprocesses. Session start and restart, document sync, and result shaping
+  stay under the lock; a manifest invariant keeps every tool that can sync or
+  query ZLS cancellable, so no two of them overlap.
 
 ### Code structure
 

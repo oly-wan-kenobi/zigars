@@ -164,6 +164,8 @@ pub const LspClient = struct {
 
     /// Send an LSP request, emitting `$/cancelRequest` and returning error.Cancelled if the token fires.
     /// The cancel notification is best-effort; ZLS may still deliver the response.
+    /// The write and the wait run between `token.beginBlocking()` and
+    /// `token.endBlocking()` (see sendRawRequestWithCancellation).
     pub fn sendRequestCancellable(self: *LspClient, allocator: std.mem.Allocator, method: []const u8, params: anytype, token: cancellation.Token) ![]const u8 {
         if (token.isCancelled()) return error.Cancelled;
         const id = self.next_id.fetchAdd(1, .monotonic);
@@ -236,6 +238,18 @@ pub const LspClient = struct {
     /// Core send-and-wait: registers a pending slot, writes the message, then polls
     /// the event with 50 ms slices until the response arrives, the deadline passes,
     /// or the optional cancellation token fires.
+    ///
+    /// With a token, the write and the wait run between `token.beginBlocking()`
+    /// and `token.endBlocking()`, so the token's owner (the stdio dispatcher)
+    /// can release its runtime lock and serve `resources/read`, `tasks/*`, and
+    /// read-only tool calls while ZLS works. That section touches only this
+    /// call's locals, the pending slot's event, the clock, the token, and the
+    /// client's own write path (`write_mutex`); everything that records state
+    /// (`$/cancelRequest`, `last_error`, the pending map) runs after
+    /// `endBlocking`. Nothing else restarts or tears down this client
+    /// meanwhile: a restart runs only inside a ZLS tool call, and ZLS tool calls
+    /// are cancellable, so they never overlap one another (see
+    /// docs/architecture.md, "Request Concurrency").
     fn sendRawRequestWithCancellation(self: *LspClient, allocator: std.mem.Allocator, id: i64, msg: []const u8, timeout_ms: i64, timeout_label: []const u8, token: ?cancellation.Token) ![]const u8 {
         const stdin = self.zls_stdin orelse return error.NotConnected;
 
@@ -246,40 +260,31 @@ pub const LspClient = struct {
         {
             self.pending_mutex.lock();
             defer self.pending_mutex.unlock();
-            try self.pending.put(self.allocator, id, pending);
+            self.pending.put(self.allocator, id, pending) catch |err| {
+                self.allocator.destroy(pending);
+                return err;
+            };
         }
 
         errdefer self.removePending(id);
 
-        try self.writeMessage(stdin, msg);
-
-        const started_ns = std.Io.Clock.now(.awake, self.io).nanoseconds;
-        while (true) {
-            if (token) |value| {
-                if (value.isCancelled()) {
-                    self.sendCancelRequestNotification(id);
-                    self.removePending(id);
-                    return error.Cancelled;
-                }
-            }
-            const now_ns = std.Io.Clock.now(.awake, self.io).nanoseconds;
-            const elapsed_ms: i64 = @intCast(@divTrunc(@max(0, now_ns - started_ns), std.time.ns_per_ms));
-            if (elapsed_ms >= timeout_ms) {
+        const outcome = outcome: {
+            if (token) |value| value.beginBlocking();
+            defer if (token) |value| value.endBlocking();
+            break :outcome try self.writeAndWait(stdin, msg, pending, timeout_ms, token);
+        };
+        switch (outcome) {
+            .responded => {},
+            .cancelled => {
+                self.sendCancelRequestNotification(id);
+                self.removePending(id);
+                return error.Cancelled;
+            },
+            .timed_out => {
                 self.rememberLastError(timeout_label);
                 self.removePending(id);
                 return error.RequestTimeout;
-            }
-            const remaining_ms = timeout_ms - elapsed_ms;
-            const wait_ms = @max(1, @min(remaining_ms, 50));
-            pending.event.waitTimeout(self.io, .{ .duration = .{ .raw = std.Io.Duration.fromMilliseconds(wait_ms), .clock = .awake } }) catch |err| switch (err) {
-                error.Timeout => continue,
-                else => {
-                    self.rememberLastError(timeout_label);
-                    self.removePending(id);
-                    return error.RequestTimeout;
-                },
-            };
-            break;
+            },
         }
 
         const removed = self.takePending(id) orelse return error.NoResponse;
@@ -291,6 +296,33 @@ pub const LspClient = struct {
 
         defer self.allocator.free(response);
         return try allocator.dupe(u8, response);
+    }
+
+    /// How the blocking part of a request ended.
+    const WaitOutcome = enum { responded, cancelled, timed_out };
+
+    /// Writes `msg` and waits in 50 ms slices until `pending` is signalled, the
+    /// token fires, or `timeout_ms` passes. Runs inside the caller's blocking
+    /// section, so it reads only its arguments, the clock, and the token, and
+    /// writes only through `writeMessage` (guarded by `write_mutex`).
+    fn writeAndWait(self: *LspClient, stdin: std.Io.File, msg: []const u8, pending: *PendingRequest, timeout_ms: i64, token: ?cancellation.Token) !WaitOutcome {
+        try self.writeMessage(stdin, msg);
+        const started_ns = std.Io.Clock.now(.awake, self.io).nanoseconds;
+        while (true) {
+            if (token) |value| {
+                if (value.isCancelled()) return .cancelled;
+            }
+            const now_ns = std.Io.Clock.now(.awake, self.io).nanoseconds;
+            const elapsed_ms: i64 = @intCast(@divTrunc(@max(0, now_ns - started_ns), std.time.ns_per_ms));
+            if (elapsed_ms >= timeout_ms) return .timed_out;
+            const remaining_ms = timeout_ms - elapsed_ms;
+            const wait_ms = @max(1, @min(remaining_ms, 50));
+            pending.event.waitTimeout(self.io, .{ .duration = .{ .raw = std.Io.Duration.fromMilliseconds(wait_ms), .clock = .awake } }) catch |err| switch (err) {
+                error.Timeout => continue,
+                else => return .timed_out,
+            };
+            return .responded;
+        }
     }
 
     /// Emit `$/cancelRequest` for an in-flight request.
