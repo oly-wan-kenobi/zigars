@@ -235,6 +235,12 @@ Uncovered-line and missing-file counts are diagnostics, not gates: kcov sees no
 executable lines in comptime-only Zig files (for example the manifest definition
 tables), so those files always appear in `missing_files` and a zero-missing gate
 would be unsatisfiable.
+
+When the gate fails, the command prints one `coverage failed:` line per reason
+to stderr. When a test binary fails under kcov, the summary's `coverage.error`
+keeps up to 4 KB of that binary's output. The excerpt starts at the first test
+the Zig runner marks `FAIL (`, or is the end of the output when no test is
+marked. The full stdout and stderr go to `coverage/kcov/<binary>.failure.log`.
 `src/testing/coverage_imports.zig` is the explicit coverage-only import list for
 metadata and contract modules that otherwise have no direct unit-test entrypoint;
 adding a file there should be a conscious coverage decision, not a substitute

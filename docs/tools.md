@@ -73,7 +73,11 @@ Public feature claims use this vocabulary:
   project's build.zig with default options; results say so in
   `compiler_probe` and fall back to the heuristic scan otherwise.
 - LSP-backed: ZLS provided the result for that call; unsupported capabilities
-  and missing sessions are structured results.
+  and missing sessions are structured results. When ZLS cannot answer,
+  `zig_document_symbols`, `zig_workspace_symbols`, and `zig_diagnostics` fall
+  back to the parser, a heuristic scan, or `zig ast-check`, and mark the result
+  `degraded: true` (see
+  [troubleshooting.md](troubleshooting.md#zls-tools-are-unavailable)).
 - Parser-backed: zigars parsed Zig source with `std.zig.Ast`; this is syntactic,
   not compiler semantic analysis.
 - Source-scan-backed: zigars scanned local files and reports source paths,

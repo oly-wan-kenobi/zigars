@@ -24,7 +24,10 @@ trust boundary, see [trust.md](trust.md).
 - LSP/ZLS-backed: the configured ZLS session provided the result for that call.
   This proves the result came from ZLS with the observed document/session state.
   It does not prove compiler semantic completeness, and unsupported or missing
-  ZLS capabilities are reported as structured degraded states.
+  ZLS capabilities are reported as structured degraded states. A ZLS tool that
+  answered through its fallback (`degraded: true`) is not LSP-backed. Its
+  `fallback.engine` names the tier that answered: `ast` (parser-backed),
+  `heuristic`, or `ast_check` (command-backed `zig ast-check`).
 - Parser-backed: zigars parsed Zig source with `std.zig.Ast`. This proves the
   result is based on Zig syntax accepted by that parser path. It is not type
   checking, comptime execution, build graph evaluation, or whole-program

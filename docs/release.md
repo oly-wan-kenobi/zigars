@@ -140,7 +140,9 @@ release-note validation until rerun from a clean tree.
 CI also uploads a `zigars-coverage` artifact. The artifact includes
 `coverage/summary.json` with the installed library, executable, tooling, and fuzz
 test binary results, per-suite floors, measured kcov coverage, configured coverage
-floors, and floor pass/fail fields.
+floors, and floor pass/fail fields. It also includes the per-binary kcov reports
+under `coverage/kcov/`, plus a `<binary>.failure.log` with the full output of
+any test binary that failed under kcov.
 
 `release-check` includes `zig build artifact-hygiene`, which fails if known
 generated directories such as `.zig-cache/`, `zig-out/`, `zig-pkg/`, `dist/`, or

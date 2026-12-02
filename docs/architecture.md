@@ -321,8 +321,12 @@ stops, it answers every open stream with the graceful-closure result
 listen request is answered with an SSE stream that stays open: the stream's
 channel is stored with the listen entry, the digest pass delivers on it, the
 stream ends (with no response) when the client closes it, and shutdown sends
-the closure result on it. A listen request that cannot be answered with a
-stream is refused with -32600.
+the closure result on it. If the listen connection unregisters its stream
+before that delivery arrives, it queues the closure itself
+(`listen.closureJson` through `Stream.enqueueFinal`). Only one of the two is
+delivered, so a client gets exactly one closure. A call refused because
+serving stopped gets its shutting-down error on its stream the same way. A
+listen request that cannot be answered with a stream is refused with -32600.
 
 The adapter serves two protocol eras on one stdio process
 (`src/adapters/mcp/server/era.zig`, `server/modern.zig`). A request whose

@@ -648,7 +648,10 @@ with its group's profile.
   `zig_extract_decl`, `zig_update_imports`, `zig_organize_imports`
 - ZLS intelligence: `zig_diagnostics`, `zig_diagnostics_workspace`,
   `zig_hover`, `zig_definition`, `zig_references`, `zig_completion`,
-  `zig_signature_help`, `zig_document_symbols`, `zig_workspace_symbols`
+  `zig_signature_help`, `zig_document_symbols`, `zig_workspace_symbols`. When
+  ZLS cannot answer, `zig_diagnostics` runs `zig ast-check` and the two symbol
+  tools use the parser or a workspace scan; those results are marked
+  `degraded: true`.
 - ZLS edits/session: `zig_rename`, `zig_code_actions`,
   `zig_code_action_preview`, `zig_document_open`, `zig_document_change`,
   `zig_document_close`, `zig_document_status`
