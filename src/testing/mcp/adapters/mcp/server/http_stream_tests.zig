@@ -479,6 +479,75 @@ test "ping and read-only calls are answered while a call waits, and cancels stop
     try running.stop(io, session);
 }
 
+test "calls queued behind shutdown are refused, and an SSE reply still gets its response" {
+    const io = std.testing.io;
+    var running: Running = undefined;
+    try running.init();
+    defer running.deinit();
+    try running.start(io);
+    defer running.abort(io);
+    const session = try running.openSession(io);
+    defer std.testing.allocator.free(session);
+    const port = running.port;
+
+    // A running call holds the tool gate; shutdown, then a call that is not
+    // read-only, wait behind it in that order.
+    var first: Conn = undefined;
+    try openPost(&first, io, port, session, "", "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"wait_cancel\",\"arguments\":{}}}");
+    defer first.deinit();
+    try std.testing.expect(waitFor(io, &running.fixture.started, 1));
+    var shutdown: Conn = undefined;
+    try openPost(&shutdown, io, port, session, "", "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"shutdown\"}");
+    defer shutdown.deinit();
+    sleepMs(io, 100);
+    var queued: Conn = undefined;
+    try openPost(&queued, io, port, session, sse_accept, "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"tools/call\",\"params\":{\"name\":\"bump\",\"arguments\":{}}}");
+    defer queued.deinit();
+    sleepMs(io, 100);
+
+    // Ending the running call lets shutdown run; the call behind it must not.
+    {
+        const reply = try post(io, port, session, "", "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":10}}");
+        defer std.testing.allocator.free(reply);
+        try expectStatus(reply, 202);
+    }
+    try first.readToEnd();
+    try shutdown.readToEnd();
+    try expectStatus(shutdown.received.items, 200);
+    try queued.readToEnd();
+    try expectContains(queued.received.items, "text/event-stream");
+    try expectContains(queued.received.items, "\"id\":21");
+    try expectContains(queued.received.items, "Server is shutting down");
+    try std.testing.expectEqual(@as(u32, 0), running.fixture.counter.load(.acquire));
+    if (running.task) |*task| task.await(io);
+    running.task = null;
+    if (running.result) |err| return err;
+}
+
+test "an SSE event that cannot be queued leaves the queue as it was" {
+    const xs: [256]u8 = @splat('x');
+    const ys: [256]u8 = @splat('y');
+    const payload = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{\"data\":\"" ++ xs ++ "\"}}\n" ++ ys;
+    var failures: usize = 0;
+    var fail_index: usize = 0;
+    while (fail_index < 16) : (fail_index += 1) {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index, .resize_fail_index = 0 });
+        const allocator = failing.allocator();
+        var out: std.ArrayListUnmanaged(u8) = .empty;
+        defer out.deinit(allocator);
+        out.appendSlice(allocator, "event: message\ndata: {}\n\n") catch continue;
+        const kept = out.items.len;
+        http_stream.appendEvent(&out, allocator, payload) catch {
+            failures += 1;
+            // No partial event is left to corrupt the next one.
+            try std.testing.expectEqual(kept, out.items.len);
+            try std.testing.expectEqualStrings("event: message\ndata: {}\n\n", out.items);
+            continue;
+        };
+    }
+    try std.testing.expect(failures > 0);
+}
+
 test "a session GET stream carries resource updates and log lines until DELETE" {
     const io = std.testing.io;
     var running: Running = undefined;

@@ -964,9 +964,11 @@ pub fn awaitWaiter(server: anytype, io: std.Io, waiter: *Waiter, timeout_ms: u64
     beginBlocking(server, io);
     defer endBlocking(server, io);
     const deadline = nowMs(io) +| timeout_ms;
-    // The dispatcher sets the event on delivery, on a cancel for this call, and
-    // on EOF; bounded slices keep those responsive even if a wake were lost.
-    while (!waiter.event.isSet()) {
+    // The dispatcher sets the event on delivery, on a cancel, and on EOF;
+    // bounded slices keep those responsive even if a wake were lost. A wake
+    // with no response (a cancel aimed at another call) is not an answer.
+    while (true) {
+        if (waiter.event.isSet() and !wokenWithoutResponse(server, waiter)) break;
         if (waiterCancelled(worker) or transportClosed(server, io)) break;
         const now = nowMs(io);
         if (now >= deadline) break;
@@ -976,6 +978,17 @@ pub fn awaitWaiter(server: anytype, io: std.Io, waiter: *Waiter, timeout_ms: u64
     if (waiterCancelled(worker)) return .cancelled;
     if (transportClosed(server, io)) return .closed;
     return .timeout;
+}
+
+/// Whether `waiter` was woken while still registered, so no response was
+/// delivered to it (delivery unregisters the waiter before setting the
+/// event, under the same lock); the event is then reset for the next wake.
+fn wokenWithoutResponse(server: anytype, waiter: *Waiter) bool {
+    lockProtocol(server);
+    defer unlockProtocol(server);
+    if (server.dispatch.waiter != waiter) return false;
+    waiter.event.reset();
+    return true;
 }
 
 fn waiterCancelled(worker: ?*Worker) bool {

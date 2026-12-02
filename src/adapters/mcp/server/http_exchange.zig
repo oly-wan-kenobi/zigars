@@ -98,6 +98,8 @@ pub const bodies = struct {
 
 /// Message of the error answering a call cancelled before its turn came.
 const cancelled_before_start = "Request cancelled before it started";
+const shutting_down_message = "Server is shutting down";
+const session_ended_reason = "the client ended the session";
 
 /// Message of the error refusing a listen when the long-lived streams are full.
 const streams_full_message = std.fmt.comptimePrint("Too many open streams (limit {d}); close a GET or subscriptions/listen stream first", .{http_stream.max_long_lived});
@@ -237,6 +239,9 @@ fn handleGet(runner: anytype, slot: anytype, request: *http.Server.Request, head
         error.Stopped => .{ .status = .service_unavailable, .body = bodies.shutting_down, .keep_alive = false },
     });
     defer runner.streams.unregister(runner.io, &stream);
+    // A DELETE that ran between pinning the session and registering the
+    // stream found no stream to close; the session is gone for this client.
+    if (sessionClosing(runner, session)) return send(request, .{ .status = .not_found, .body = bodies.session_not_found });
     runner.watchDisconnect(slot, .{ .context = &stream, .call = markStreamDead });
     defer runner.unwatchDisconnect(slot);
 
@@ -261,7 +266,7 @@ fn handleDelete(runner: anytype, slot: anytype, request: *http.Server.Request, h
                 // Its GET stream closes and its calls stop; pinned work
                 // finishes before the session is freed.
                 runner.streams.closeSession(runner.io, session.link.uid);
-                session.link.cancelAll(runner.io, "the client ended the session");
+                session.link.cancelAll(runner.io, session_ended_reason);
                 _ = runner.sessions.remove(runner.server.allocator, session);
             },
         }
@@ -528,6 +533,9 @@ fn serveRequest(runner: anytype, slot: anytype, request: *http.Server.Request, b
     // A 2025-era session's tool call can be cancelled by request id.
     const tracked_call: call_scope.TrackedCall = .{ .request_id = worker.request_id, .cancellation = &worker.cancellation, .answered = &worker.answered, .done = &worker.done, .queued = &worker.queued };
     const tracked = if (session) |live| is_tool_call and live.link.addCall(io, &tracked_call) else false;
+    // A DELETE that ran between pinning the session and tracking the call
+    // found no call to cancel: cancel it here, as DELETE would have.
+    if (tracked and sessionClosing(runner, session.?)) worker.cancellation.request(session_ended_reason);
     if (barrier and outcome == .served) {
         worker.queued.store(true, .release);
         outcome = switch (runner.gate.acquire(io, worker.cancellation.token())) {
@@ -539,6 +547,9 @@ fn serveRequest(runner: anytype, slot: anytype, request: *http.Server.Request, b
     }
     if (outcome == .served) {
         if (!call.run(body, if (streaming) stream.transport() else capture.transport(), streaming)) outcome = .stopped;
+        // A `shutdown` refuses the calls queued behind it before its turn
+        // ends; serving stops once its reply is written (`requestStop`).
+        if (call.stop) runner.gate.stop(io);
         if (barrier) runner.gate.release(io);
     }
     worker.done.store(true, .release);
@@ -553,6 +564,14 @@ fn serveRequest(runner: anytype, slot: anytype, request: *http.Server.Request, b
         }
         runner.unwatchDisconnect(slot);
         if (listen_registered) runner.streams.unregister(io, &stream);
+        // A call refused because serving stops still gets its response (a
+        // cancelled one gets none, as the cancellation contract allows).
+        if (outcome == .stopped) {
+            if (errorBody(runner.allocator, message.id, -32000, shutting_down_message)) |owned| {
+                defer runner.allocator.free(owned);
+                stream.enqueue(owned, true);
+            }
+        }
         stream.flush();
         const keep = wire.finish(request, &stream);
         if (session) |live| closeSession(runner, live, post_stream_reserved);
@@ -643,6 +662,13 @@ fn openSession(runner: anytype, headers: *const http_policy.RequestHeaders) Sess
     const lookup = resolveSession(runner, headers);
     if (lookup == .found) runner.sessions.pin(lookup.found);
     return lookup;
+}
+
+/// Whether `session` (pinned) was ended by a DELETE.
+fn sessionClosing(runner: anytype, session: anytype) bool {
+    runner.dispatch_mutex.lockUncancelable(runner.io);
+    defer runner.dispatch_mutex.unlock(runner.io);
+    return session.closing;
 }
 
 /// Releases `openSession`'s pin and, with `post_stream`, the session's SSE

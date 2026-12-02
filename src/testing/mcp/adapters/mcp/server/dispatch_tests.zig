@@ -692,6 +692,23 @@ test "only one worker at a time holds the client round-trip slot" {
     dispatch.disarmWaiter(&server, &second);
 }
 
+test "a wake that delivers no response does not end a client round trip" {
+    const dispatch = @import("../../../../../adapters/mcp/server/dispatch.zig");
+    const io = std.testing.io;
+    var server = Server.init(std.testing.allocator, .{ .name = "dispatch", .version = "1" });
+    defer server.deinit();
+    var waiter: dispatch.Waiter = .{ .id = 7 };
+    try std.testing.expect(dispatch.armWaiter(&server, &waiter));
+    // A cancel aimed at another call wakes the single waiter slot without a
+    // response; the round trip must keep waiting instead of giving up.
+    waiter.event.set(io);
+    const started = std.Io.Clock.now(.awake, io).nanoseconds;
+    const outcome = dispatch.awaitWaiter(&server, io, &waiter, 300);
+    const elapsed_ms = @divTrunc(std.Io.Clock.now(.awake, io).nanoseconds - started, std.time.ns_per_ms);
+    try std.testing.expect(outcome == .timeout);
+    try std.testing.expect(elapsed_ms >= 250);
+}
+
 /// Scripted ZLS for the ZLS-wait test. It answers the first request only once
 /// the dispatcher has answered both parked runtime requests (`resources/read`
 /// id 3 and `tasks/list` id 4), so they can only be served while the tool waits

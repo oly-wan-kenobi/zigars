@@ -226,8 +226,10 @@ pub const Stream = struct {
     fn closeVtable(_: *anyopaque) void {}
 };
 
-/// Appends `json` as one SSE `message` event.
+/// Appends `json` as one SSE `message` event; on failure `out` is left as it was.
 pub fn appendEvent(out: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, json: []const u8) !void {
+    const start = out.items.len;
+    errdefer out.shrinkRetainingCapacity(start);
     try out.appendSlice(allocator, "event: message\n");
     var lines = std.mem.splitScalar(u8, json, '\n');
     while (lines.next()) |line| {
