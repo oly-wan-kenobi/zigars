@@ -2,7 +2,8 @@
 //! HTTP transport assertion suite, and shuts it down cleanly. The initialize
 //! handshake (which opens the smoke's MCP session) and trust manifest URI are
 //! checked here; the Streamable HTTP status/session/framing matrix lives in
-//! http_transport_smoke.zig, and per-tool-family result path checks are
+//! http_transport_smoke.zig, a streamed `tools/call` with progress in
+//! http_stream_smoke.zig, and per-tool-family result path checks are
 //! delegated to focused sibling modules to keep this file readable.
 //!
 //! The main server runs with its default per-launch bearer token: the smoke
@@ -15,6 +16,7 @@ const std = @import("std");
 const cli_io = @import("../../common/cli_io.zig");
 const coverage_config = @import("../../coverage/coverage_config.zig");
 const http_smoke_tools_list = @import("http_smoke_tools_list.zig");
+const http_stream_smoke = @import("http_stream_smoke.zig");
 const http_tool_contract_smoke = @import("http_tool_contract_smoke.zig");
 const http_transport_smoke = @import("http_transport_smoke.zig");
 const runtime_ux_smoke = @import("http_runtime_ux_smoke.zig");
@@ -96,6 +98,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     try smoke.assertHttpRpcContains(allocator, io, port, "{\"jsonrpc\":\"2.0\",\"id\":48,\"method\":\"tools/call\",\"params\":{\"name\":\"zig_code_action_batch\",\"arguments\":{}}}", "\"retired_tool\":\"zig_code_action_batch\"", &scenarios);
     try expectEscapedStringIdRoundTrip(allocator, io, port, &scenarios);
     try http_transport_smoke.run(allocator, io, port, expected.value, &scenarios);
+    try http_stream_smoke.run(allocator, io, port, &scenarios);
 
     try http_tool_contract_smoke.assertToolPaths(allocator, io, port, 3, "zigars_capabilities", "{\"view\":\"full\"}", expected.value, "schema_paths", &scenarios);
     try http_tool_contract_smoke.assertToolPaths(allocator, io, port, 4, "zigars_doctor", "{\"probe_backends\":false}", expected.value, "doctor_paths", &scenarios);
@@ -369,9 +372,9 @@ fn waitForInitialize(allocator: std.mem.Allocator, io: Io, port: u16, token_work
         const trust_uri = try smoke.trustManifestUri(valueAt(parsed.value, "result").?);
         try smoke.expectStringEq(io, trust_uri, "zigars://trust/manifest", "initialize trust manifest URI");
         if (valueAt(parsed.value, "result.serverInfo.icons.0.src") == null) return error.AssertionFailed;
-        // HTTP replies are single JSON bodies: no log or resource-update channel.
-        if (valueAt(parsed.value, "result.capabilities.logging") != null) return error.AssertionFailed;
-        try smoke.expectJsonEq(io, valueAt(parsed.value, "result.capabilities.resources.subscribe").?, .{ .bool = false }, "http capabilities.resources.subscribe");
+        // SSE streams carry log lines and resource updates over HTTP too.
+        if (valueAt(parsed.value, "result.capabilities.logging") == null) return error.AssertionFailed;
+        try smoke.expectJsonEq(io, valueAt(parsed.value, "result.capabilities.resources.subscribe").?, .{ .bool = true }, "http capabilities.resources.subscribe");
         // tasks/list and tasks/cancel are advertised; task-augmented tools/call
         // is not, because no tool declares execution.taskSupport.
         if (valueAt(parsed.value, "result.capabilities.tasks.list") == null) return error.AssertionFailed;

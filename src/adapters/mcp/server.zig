@@ -20,6 +20,8 @@ const transport_mod = mcp.transport;
 const prompts_mod = mcp.prompts;
 const resources_mod = mcp.resources;
 const audit = @import("server/audit.zig");
+const call_scope = @import("server/call_scope.zig");
+const delivery = @import("server/delivery.zig");
 const cancellation_notice = @import("server/cancellation_notice.zig");
 const completion_ext = @import("server/completion.zig");
 const dispatch_mod = @import("server/dispatch.zig");
@@ -127,15 +129,15 @@ pub const ServerState = enum {
 /// Lifecycle of one MCP client: the handshake state, what the client declared
 /// in `initialize`, and its `logging/setLevel` threshold. stdio serves a single
 /// client straight from the `Server` fields; the HTTP transport keeps one per
-/// session and swaps it in around each dispatch (`Server.swapLifecycle`).
+/// session and swaps it in while a thread handles that session's message
+/// (`Server.swapLifecycle`). An HTTP session's resource subscriptions live in
+/// its `call_scope.SessionLink`, which is never swapped.
 pub const ClientLifecycle = struct {
     state: ServerState = .uninitialized,
     /// Name and version are owned by the server allocator.
     client_info: ?types.Implementation = null,
     client_capabilities: ?types.ClientCapabilities = null,
     log_level: protocol.LogLevel = .info,
-    /// Resources this client subscribed to (`resources/subscribe`).
-    subscriptions: resource_subscriptions.Table = .{},
 
     /// Frees the owned client name/version strings.
     pub fn deinit(self: *ClientLifecycle, allocator: std.mem.Allocator) void {
@@ -169,11 +171,11 @@ pub const Server = struct {
     stdio_transport: ?*transport_mod.StdioTransport = null,
     correlation_generator: correlation.Generator = .{},
     /// Correlation of the message being serialized right now on the dispatcher
-    /// (or HTTP) thread; tags outbound audit records. A tool worker keeps its own
+    /// thread; tags outbound audit records. A tool worker keeps its own
     /// copy in `dispatch.Worker`. Install it with `installCorrelation` and read
     /// it through `currentCorrelation`, which hides it from other threads.
     active_correlation: ?*const correlation.Context = null,
-    /// Inbound request executing on the dispatcher (or HTTP) thread, carrying its
+    /// Inbound request executing on the dispatcher thread, carrying its
     /// cancellation token. A tool worker keeps its own in `dispatch.Worker`.
     active_request: ?ActiveRequest = null,
     /// Reader task, tool worker, queues, and the locks that make them safe; see
@@ -213,9 +215,10 @@ pub const Server = struct {
     /// Slices borrow the resource map keys.
     subscribable_uris: [resource_subscriptions.max_subscribable][]const u8 = undefined,
     subscribable_count: usize = 0,
-    /// Resources the current client subscribed to (swapped per HTTP session).
+    /// Resources the stdio client subscribed to; an HTTP session keeps its
+    /// own table on its `call_scope.SessionLink`.
     subscriptions: resource_subscriptions.Table = .{},
-    /// Open MCP 2026-07-28 `subscriptions/listen` streams (stdio only; see
+    /// Open MCP 2026-07-28 `subscriptions/listen` streams (see
     /// server/listen.zig). Guarded by the dispatch bookkeeping lock.
     listens: [resource_subscriptions.max_listens]resource_subscriptions.Listen = @splat(.{}),
     /// Last stream generation handed out (guarded with `listens`).
@@ -235,6 +238,17 @@ pub const Server = struct {
     /// random, drawn on first use, never leaves the process. Guarded by the
     /// dispatch bookkeeping lock.
     mrtr_key: ?[mrtr.key_len]u8 = null,
+    /// Installed by the HTTP runner while it serves: delivers session log
+    /// lines from threads that handle no request and lists every session's
+    /// resource subscriptions (server/call_scope.zig). Null on stdio. Set
+    /// before serving starts and cleared after it ends; a thread that may
+    /// run outside serving (a ZLS reader logging) reaches it only through
+    /// the counted access in server/delivery.zig.
+    fanout: ?call_scope.Fanout = null,
+    /// Threads inside a fanout call (server/delivery.zig).
+    fanout_users: std.atomic.Value(u32) = .init(0),
+    /// The fanout admits new users.
+    fanout_active: std.atomic.Value(bool) = .init(false),
     /// Maximum accepted JSON-RPC POST body size for the built-in HTTP transport.
     pub const max_http_body_size: usize = http_runner.max_body_size;
 
@@ -344,9 +358,6 @@ pub const Server = struct {
         const level = @atomicLoad(protocol.LogLevel, &self.log_level, .monotonic);
         @atomicStore(protocol.LogLevel, &self.log_level, other.log_level, .monotonic);
         other.log_level = level;
-        dispatch_mod.lockProtocol(self);
-        defer dispatch_mod.unlockProtocol(self);
-        std.mem.swap(resource_subscriptions.Table, &self.subscriptions, &other.subscriptions);
     }
 
     // Tools, resources, templates, and prompts are registered once at startup
@@ -378,23 +389,24 @@ pub const Server = struct {
         self.subscribable_count += 1;
     }
 
-    /// Whether the active transport carries notifications between replies.
-    /// The built-in HTTP transport answers each POST with one JSON body and
-    /// offers no SSE stream, so it cannot deliver log messages, progress, or
-    /// resource updates.
+    /// Whether the channel of the request running on this thread carries
+    /// messages besides its response: always on stdio (one stream for
+    /// everything); over HTTP only when the request is answered with an SSE
+    /// stream (the client sent `Accept: text/event-stream`), never for a
+    /// single JSON body (server/delivery.zig).
     pub fn deliversNotifications(self: *const Self) bool {
-        return !std.mem.eql(u8, self.transport_name, "http");
+        return delivery.deliversNotifications(self);
     }
 
     /// Whether `initialize` advertises (and the server honors) `resources.subscribe`.
     pub fn resourceSubscriptionsAdvertised(self: *const Self) bool {
         const enabled = if (self.capabilities.resources) |cap| cap.subscribe else false;
-        return enabled and self.subscribable_count > 0 and self.deliversNotifications();
+        return enabled and self.subscribable_count > 0 and delivery.advertisesStreams(self);
     }
 
     /// Whether `initialize` advertises the `logging` capability.
     pub fn loggingAdvertised(self: *const Self) bool {
-        return self.capabilities.logging != null and self.deliversNotifications();
+        return self.capabilities.logging != null and delivery.advertisesStreams(self);
     }
 
     /// Add a resource whose returned content follows a zigars-owned cleanup contract.
@@ -945,10 +957,12 @@ pub const Server = struct {
         return protocol_client.requestClientProtocol(self, io, allocator, request);
     }
 
-    /// Emits the resource updated notification through the active transport:
-    /// for the legacy subscription when `subscription_id` is null, else on the
-    /// `subscriptions/listen` stream with that id (tagged in `_meta`).
-    pub fn notifyResourceUpdated(self: *Self, io: std.Io, allocator: std.mem.Allocator, uri: []const u8, subscription_id: ?types.RequestId) !void {
+    /// Emits the resource updated notification: for the legacy subscription
+    /// when `subscription_id` is null, else on the `subscriptions/listen`
+    /// stream with that id (tagged in `_meta`). It goes to `channel` (a client
+    /// stream that is not the calling thread's reply channel) when given,
+    /// else through the active transport.
+    pub fn notifyResourceUpdated(self: *Self, io: std.Io, allocator: std.mem.Allocator, uri: []const u8, subscription_id: ?types.RequestId, channel: ?call_scope.Channel) !void {
         // Keep resource response shaping centralized so capability contracts remain stable.
         var response_arena = std.heap.ArenaAllocator.init(allocator);
         defer response_arena.deinit();
@@ -957,7 +971,9 @@ pub const Server = struct {
         var params: std.json.ObjectMap = .empty;
         if (subscription_id) |id| try params.put(response_allocator, "_meta", try listen_mod.subscriptionMeta(response_allocator, id));
         try params.put(response_allocator, "uri", .{ .string = uri });
-        try self.sendNotification(io, allocator, "notifications/resources/updated", .{ .object = params });
+        const notification: jsonrpc.Message = .{ .notification = jsonrpc.createNotification("notifications/resources/updated", .{ .object = params }) };
+        if (channel) |target| return delivery.deliverOn(self, target, io, allocator, notification);
+        try self.sendResponse(io, allocator, notification);
     }
 
     /// Longest `data` string a forwarded log line carries.
@@ -968,16 +984,8 @@ pub const Server = struct {
         return @backingInt(level) >= @backingInt(@atomicLoad(protocol.LogLevel, &self.log_level, .monotonic));
     }
 
-    /// Where `forwardLog` sends a log line.
-    pub const LogRoute = enum {
-        /// Nowhere.
-        drop,
-        /// To the legacy session, filtered by `logging/setLevel`.
-        session,
-        /// To the 2026-07-28 request running on the calling thread, which
-        /// asked for it with `_meta["io.modelcontextprotocol/logLevel"]`.
-        request,
-    };
+    /// Where `forwardLog` sends a log line (server/delivery.zig).
+    pub const LogRoute = delivery.LogRoute;
 
     /// Where a log line at `level` goes right now (see `forwardLog`). A thread
     /// handling a 2026-07-28 request never feeds the legacy session: its lines
@@ -985,19 +993,20 @@ pub const Server = struct {
     /// meets, its response is not yet out, and the transport carries
     /// notifications. Any other thread (a legacy request, a ZLS reader, the
     /// dispatcher between requests) feeds the legacy session as before.
-    pub fn logRoute(self: *const Self, level: protocol.LogLevel) LogRoute {
+    pub fn logRoute(self: *Self, level: protocol.LogLevel) LogRoute {
         if (request_context.ownActiveRequest(self)) |active| {
             if (active.request_era.era == .modern) {
                 const threshold = active.request_era.log_level orelse return .drop;
-                if (active.responded or !self.loggingAdvertised()) return .drop;
+                if (active.responded or !self.loggingAdvertised() or !self.deliversNotifications()) return .drop;
                 return if (@backingInt(level) >= @backingInt(threshold)) .request else .drop;
             }
         }
+        if (delivery.sessionLogRoute(self, level)) |route| return route;
         return if (self.log_forwarding.load(.acquire) and self.logLevelEnabled(level)) .session else .drop;
     }
 
     /// Whether `forwardLog` would send a line at `level` right now.
-    pub fn wantsLog(self: *const Self, level: protocol.LogLevel) bool {
+    pub fn wantsLog(self: *Self, level: protocol.LogLevel) bool {
         return self.logRoute(level) != .drop;
     }
 
@@ -1030,6 +1039,7 @@ pub const Server = struct {
         const notification: jsonrpc.Message = .{ .notification = jsonrpc.createNotification("notifications/message", .{ .object = params }) };
         const json = jsonrpc.serializeMessage(allocator, notification) catch return;
         audit.appendAudit(self, allocator, audit.auditEventForOutboundMessage(self, notification, json));
+        if (delivery.forwardLog(self, io, route, level, json)) return;
         self.dispatch.send_mutex.lockUncancelable(io);
         defer self.dispatch.send_mutex.unlock(io);
         if (route == .session and !self.log_forwarding.load(.acquire)) return;
@@ -1050,7 +1060,7 @@ pub const Server = struct {
     /// Legacy results and every error response go out as built.
     pub fn sendResponse(self: *Self, io: std.Io, allocator: std.mem.Allocator, message: jsonrpc.Message) !void {
         // Keep this logic centralized so callers observe one consistent behavior path.
-        if (self.transport) |t| {
+        if (delivery.outboundTransport(self)) |t| {
             var stamp_arena = std.heap.ArenaAllocator.init(allocator);
             defer stamp_arena.deinit();
             const outbound = self.modernProjection(stamp_arena.allocator(), message) catch blk: {
@@ -1068,6 +1078,14 @@ pub const Server = struct {
             if (dispatch_mod.currentWorker(self)) |worker| dispatch_mod.noteResponse(worker, message);
             // Request-scoped log lines stop once the request is answered.
             self.noteActiveResponse(message);
+            // An HTTP reply channel belongs to this thread's request alone and
+            // never blocks on the network, so it needs no send mutex.
+            if (call_scope.current(self) != null) {
+                t.send(io, allocator, json) catch {
+                    self.logError(io, "Failed to send response");
+                };
+                return;
+            }
             // The dispatcher and a tool worker both write; one frame at a time.
             self.dispatch.send_mutex.lockUncancelable(io);
             defer self.dispatch.send_mutex.unlock(io);

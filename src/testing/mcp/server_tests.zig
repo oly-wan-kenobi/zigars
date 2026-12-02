@@ -463,7 +463,7 @@ test "Server routes JSON-RPC methods and serializes registered surfaces" {
 
     try server.sendLogMessage(std.testing.io, allocator, .debug, "debug log");
     try server.sendProgress(std.testing.io, allocator, .{ .string = "tok" }, 0.5, 1.0, "half");
-    try server.notifyResourceUpdated(std.testing.io, allocator, "file:///resource", null);
+    try server.notifyResourceUpdated(std.testing.io, allocator, "file:///resource", null, null);
 
     const sent = try joinedSent(allocator, &transport);
     try std.testing.expect(transport.sent.items.len >= 23);
@@ -822,7 +822,7 @@ test "protocol response builders release response allocations" {
     try server.runWithTransport(std.testing.io, allocator, transport.transport());
     try server.sendLogMessage(std.testing.io, allocator, .info, "info log");
     try server.sendProgress(std.testing.io, allocator, .{ .string = "tok" }, 0.5, 1.0, "half");
-    try server.notifyResourceUpdated(std.testing.io, allocator, "file:///resource", null);
+    try server.notifyResourceUpdated(std.testing.io, allocator, "file:///resource", null, null);
 
     const sent = try joinedSent(allocator, &transport);
     defer allocator.free(sent);

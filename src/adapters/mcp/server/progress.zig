@@ -2,7 +2,8 @@
 //! tool calls.
 //!
 //! A `tools/call` whose `params._meta.progressToken` is a string or an integer
-//! and that runs on a tool worker gets a `Reporter`. The command runner reports
+//! and that runs on a tool worker (the stdio worker, or the worker record an
+//! HTTP request adopts) gets a `Reporter`. The command runner reports
 //! a `cancellation.ProgressSample` on every poll of its subprocess (about every
 //! 50 ms); the reporter passes one on at most every `default_interval_ms`, with
 //! the elapsed time of the call as a strictly increasing `progress` value (no
