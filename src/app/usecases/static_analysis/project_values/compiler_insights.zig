@@ -4,6 +4,7 @@
 //! follow-up command, plus the line-record and command-text helpers they
 //! share with the rest of project_values.zig.
 const std = @import("std");
+const shell_words = @import("../../../../domain/shell_words.zig");
 
 const compiler_output = @import("../../../../domain/zig/compiler_output.zig");
 
@@ -170,9 +171,9 @@ pub fn compilerNextCommand(allocator: std.mem.Allocator, primary: CompilerLine, 
     const path = primary.path orelse return .{ .string = try commandString(allocator, argv) };
     if (path.len > 0 and std.mem.endsWith(u8, path, ".zig")) {
         if (argvContains(argv, "test")) {
-            return .{ .string = try std.fmt.allocPrint(allocator, "{s} test {s}", .{ zig, path }) };
+            return .{ .string = try shell_words.toolPathCommand(allocator, zig, "test", path) };
         }
-        return .{ .string = try std.fmt.allocPrint(allocator, "{s} ast-check {s}", .{ zig, path }) };
+        return .{ .string = try shell_words.toolPathCommand(allocator, zig, "ast-check", path) };
     }
     return .{ .string = try commandString(allocator, argv) };
 }
@@ -227,15 +228,7 @@ pub fn appendUniqueCommand(allocator: std.mem.Allocator, commands: *std.json.Arr
 
 /// Formats argv entries into display command text.
 pub fn commandString(allocator: std.mem.Allocator, argv: []const []const u8) ![]u8 {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    if (argv.len == 0) return allocator.dupe(u8, "");
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    for (argv, 0..) |arg, index| {
-        if (index > 0) try out.append(allocator, ' ');
-        try out.appendSlice(allocator, arg);
-    }
-    return out.toOwnedSlice(allocator);
+    return shell_words.joinArgv(allocator, argv);
 }
 
 /// Reads the argv contains argument from JSON input without taking ownership of borrowed strings.

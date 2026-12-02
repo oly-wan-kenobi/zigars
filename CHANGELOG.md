@@ -308,6 +308,17 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   subprocesses. Session start and restart, document sync, and result shaping
   stay under the lock; a manifest invariant keeps every tool that can sync or
   query ZLS cancellable, so no two of them overlap.
+- Suggested commands quote workspace paths and names. `zig test`,
+  `zig ast-check`, and `zig fmt --check` suggestions, `zig build <step>`
+  commands (including `zig_target_matrix_plan` targets), `--test-filter` values,
+  rerun and next commands built from an executed argv, profiler capture
+  commands, and flash commands write each caller- or checkout-derived word as
+  one POSIX shell word through `src/domain/shell_words.zig`; words that need
+  no quoting are unchanged. A path starting with `-` gets a `./` prefix, and a
+  build step whose name starts with `-` gets no command (its `command` is
+  `null`, or it is left out of command lists) because `zig build` would read
+  it as an option. `next_zigars_command` for `zig_flamegraph` JSON-escapes its
+  paths.
 
 ### Code structure
 

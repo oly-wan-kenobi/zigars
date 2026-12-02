@@ -58,6 +58,16 @@ The primary boundary is the configured workspace:
 - Tool arguments are validated against typed metadata before handlers run.
 - Free-form `args` are split into argv vectors and are not passed through a
   shell.
+- Suggested commands in results (`command`, `commands`, `rerun_command`,
+  `next_command`, `verification_command`, profiler and flash commands, and
+  similar fields) are never run by zigars, but people and agents paste them
+  into a shell. Every file path, step name, test filter, target, and other
+  caller- or checkout-derived word in them is written as one POSIX shell word
+  (`src/domain/shell_words.zig`): plain words are unchanged, anything else is
+  single-quoted, so a file named `x$(touch pwned).zig` stays a file name. A
+  path that starts with `-` gets a `./` prefix so it is not read as a flag,
+  and a `zig build` step whose name starts with `-` gets no command, because
+  the build runner would read it as an option.
 - Forwarded `args` cannot carry Zig flags that move work outside the
   workspace. One policy (`src/domain/zig/build_flags.zig`) covers every tool
   that forwards `args` to `zig`: `zig_build`, `zig_test`,

@@ -5,10 +5,15 @@
 const std = @import("std");
 
 const flamegraph_model = @import("../../../domain/profiling/flamegraph.zig");
+const shell_words = @import("../../../domain/shell_words.zig");
+
+/// Binary placeholder used when the caller names none; it stays unquoted in
+/// commands so the caller can see what to replace.
+pub const default_binary = "zig-out/bin/<app>";
 
 /// Carries request data across use case and port boundaries.
 pub const Request = struct {
-    binary: []const u8 = "zig-out/bin/<app>",
+    binary: []const u8 = default_binary,
     detected_platform: []const u8,
     platform: ?[]const u8 = null,
     output_prefix: []const u8 = ".zigars-cache/profile/profile",
@@ -56,7 +61,7 @@ fn capturePlansValue(allocator: std.mem.Allocator, binary: []const u8, output_pr
         .required_profiler = "perf",
         .captured_output = try std.fmt.allocPrint(allocator, "{s}.perf.data", .{output_prefix}),
         .zflame_format = .perf,
-        .command = try std.fmt.allocPrint(allocator, "perf record -F 997 -g -o {s}.perf.data -- {s}", .{ output_prefix, binary }),
+        .command = try std.fmt.allocPrint(allocator, "perf record -F 997 -g -o {s} -- {s}", .{ try outputWord(allocator, output_prefix, ".perf.data"), try binaryWord(allocator, binary) }),
         .prerequisites = &.{ "Linux perf installed", "kernel perf_event permissions allow sampling", "binary built with symbols or usable debug info" },
         .limitations = &.{ "perf privilege, callchain mode, kernel settings, and symbolization quality are external to zigars", flamegraph_model.capture_semantics },
         .svg_output = svg_output,
@@ -67,7 +72,7 @@ fn capturePlansValue(allocator: std.mem.Allocator, binary: []const u8, output_pr
         .required_profiler = "sample",
         .captured_output = try std.fmt.allocPrint(allocator, "{s}.sample.txt", .{output_prefix}),
         .zflame_format = .sample,
-        .command = try std.fmt.allocPrint(allocator, "sample <pid> 10 -file {s}.sample.txt", .{output_prefix}),
+        .command = try std.fmt.allocPrint(allocator, "sample <pid> 10 -file {s}", .{try outputWord(allocator, output_prefix, ".sample.txt")}),
         .prerequisites = &.{ "macOS sample available", "target process is already running", "terminal has required sampling permissions" },
         .limitations = &.{ "sample attaches to an existing pid instead of launching the binary", flamegraph_model.capture_semantics },
         .svg_output = svg_output,
@@ -78,7 +83,7 @@ fn capturePlansValue(allocator: std.mem.Allocator, binary: []const u8, output_pr
         .required_profiler = "xctrace",
         .captured_output = try std.fmt.allocPrint(allocator, "{s}.trace", .{output_prefix}),
         .zflame_format = .xctrace,
-        .command = try std.fmt.allocPrint(allocator, "xcrun xctrace record --template \"Time Profiler\" --output {s}.trace --launch -- {s}", .{ output_prefix, binary }),
+        .command = try std.fmt.allocPrint(allocator, "xcrun xctrace record --template \"Time Profiler\" --output {s} --launch -- {s}", .{ try outputWord(allocator, output_prefix, ".trace"), try binaryWord(allocator, binary) }),
         .prerequisites = &.{ "Xcode command line tools", "Time Profiler template available", "binary can be launched by xctrace" },
         .limitations = &.{ "xctrace capture templates and trace contents are controlled by Apple tooling", flamegraph_model.capture_semantics },
         .svg_output = svg_output,
@@ -89,7 +94,7 @@ fn capturePlansValue(allocator: std.mem.Allocator, binary: []const u8, output_pr
         .required_profiler = "dtrace",
         .captured_output = try std.fmt.allocPrint(allocator, "{s}.dtrace.txt", .{output_prefix}),
         .zflame_format = .dtrace,
-        .command = try std.fmt.allocPrint(allocator, "sudo dtrace -x ustackframes=100 -n 'profile-997 /pid == $target/ {{ @[ustack()] = count(); }}' -c '{s}' -o {s}.dtrace.txt", .{ binary, output_prefix }),
+        .command = try std.fmt.allocPrint(allocator, "sudo dtrace -x ustackframes=100 -n 'profile-997 /pid == $target/ {{ @[ustack()] = count(); }}' -c {s} -o {s}", .{ try dtraceCommandWord(allocator, binary), try outputWord(allocator, output_prefix, ".dtrace.txt") }),
         .prerequisites = &.{ "DTrace available on the host", "required privileges granted", "target binary and symbols visible to DTrace" },
         .limitations = &.{ "DTrace availability and restrictions vary by OS release and security policy", flamegraph_model.capture_semantics },
         .svg_output = svg_output,
@@ -100,7 +105,7 @@ fn capturePlansValue(allocator: std.mem.Allocator, binary: []const u8, output_pr
         .required_profiler = "vtune",
         .captured_output = try std.fmt.allocPrint(allocator, "{s}.vtune", .{output_prefix}),
         .zflame_format = .vtune,
-        .command = try std.fmt.allocPrint(allocator, "vtune -collect hotspots -result-dir {s}.vtune -- {s}", .{ output_prefix, binary }),
+        .command = try std.fmt.allocPrint(allocator, "vtune -collect hotspots -result-dir {s} -- {s}", .{ try outputWord(allocator, output_prefix, ".vtune"), try binaryWord(allocator, binary) }),
         .prerequisites = &.{ "Intel VTune installed", "project license/environment configured", "VTune can launch or attach to the target" },
         .limitations = &.{ "VTune collection mode, result schema, and permissions are external to zigars", flamegraph_model.capture_semantics },
         .svg_output = svg_output,
@@ -111,7 +116,7 @@ fn capturePlansValue(allocator: std.mem.Allocator, binary: []const u8, output_pr
         .required_profiler = "already-folded recursive stacks",
         .captured_output = try std.fmt.allocPrint(allocator, "{s}.folded", .{output_prefix}),
         .zflame_format = .recursive,
-        .command = try std.fmt.allocPrint(allocator, "<external folded-stack producer> > {s}.folded", .{output_prefix}),
+        .command = try std.fmt.allocPrint(allocator, "<external folded-stack producer> > {s}", .{try outputWord(allocator, output_prefix, ".folded")}),
         .prerequisites = &.{ "input is folded-stack text in recursive format", "capture or stack collapsing happened outside zigars" },
         .limitations = &.{ "zigars renders folded stacks but does not verify how they were captured or collapsed", flamegraph_model.capture_semantics },
         .svg_output = svg_output,
@@ -164,7 +169,9 @@ fn nextZigarsCommandValue(allocator: std.mem.Allocator, format: flamegraph_model
     try obj.put(allocator, "format", .{ .string = format.name() });
     try obj.put(allocator, "input", .{ .string = input });
     try obj.put(allocator, "output", .{ .string = output });
-    try obj.put(allocator, "command", .{ .string = try std.fmt.allocPrint(allocator, "zig_flamegraph {{\"format\":\"{s}\",\"input\":\"{s}\",\"output\":\"{s}\"}}", .{ format.name(), input, output }) });
+    // The arguments are JSON, so the paths are JSON-escaped, not shell-quoted.
+    const arguments = try std.json.Stringify.valueAlloc(allocator, .{ .format = format.name(), .input = input, .output = output }, .{});
+    try obj.put(allocator, "command", .{ .string = try std.fmt.allocPrint(allocator, "zig_flamegraph {s}", .{arguments}) });
     obj_owned = false;
     return .{ .object = obj };
 }
@@ -202,4 +209,30 @@ fn stringArrayValue(allocator: std.mem.Allocator, values: []const []const u8) !s
     for (values) |value| try array.append(.{ .string = value });
     array_owned = false;
     return .{ .array = array };
+}
+
+/// The binary as one shell word: the `default_binary` placeholder as written,
+/// anything else as a quoted file operand (see shell_words.quotePathOperand).
+fn binaryWord(allocator: std.mem.Allocator, binary: []const u8) ![]const u8 {
+    if (std.mem.eql(u8, binary, default_binary)) return binary;
+    return shell_words.quotePathOperand(allocator, binary);
+}
+
+/// `output_prefix` ++ `suffix` as one quoted file operand.
+fn outputWord(allocator: std.mem.Allocator, output_prefix: []const u8, suffix: []const u8) ![]const u8 {
+    const path = try std.mem.concat(allocator, u8, &.{ output_prefix, suffix });
+    defer allocator.free(path);
+    return shell_words.quotePathOperand(allocator, path);
+}
+
+/// The binary for `dtrace -c`, which takes a command string: always
+/// single-quoted (as the plan always wrote it), with a `./` prefix when the
+/// path starts with `-`.
+fn dtraceCommandWord(allocator: std.mem.Allocator, binary: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    const operand = if (binary.len > 0 and binary[0] == '-') try std.mem.concat(allocator, u8, &.{ "./", binary }) else try allocator.dupe(u8, binary);
+    defer allocator.free(operand);
+    try shell_words.appendSingleQuoted(allocator, &out, operand);
+    return out.toOwnedSlice(allocator);
 }

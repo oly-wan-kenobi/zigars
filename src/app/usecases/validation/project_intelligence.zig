@@ -1,5 +1,6 @@
 //! Validation intelligence orchestration for next-step planning and patch safety checks.
 const std = @import("std");
+const shell_words = @import("../../../domain/shell_words.zig");
 
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
@@ -355,8 +356,8 @@ pub fn impactValue(
                 try importers.append(try impactHitValue(allocator, file.path, target, "imports_target"));
             }
             if (std.mem.eql(u8, file.path, target)) {
-                try appendUniqueCommand(allocator, &commands, try std.fmt.allocPrint(allocator, "zig ast-check {s}", .{target}));
-                try appendUniqueCommand(allocator, &commands, try std.fmt.allocPrint(allocator, "zig test {s}", .{target}));
+                try appendUniqueCommand(allocator, &commands, try shell_words.pathCommand(allocator, "zig ast-check", target));
+                try appendUniqueCommand(allocator, &commands, try shell_words.pathCommand(allocator, "zig test", target));
                 try appendPublicDeclsForFile(allocator, &public_api, target, contents);
             }
             if (looksLikeTestFile(file.path) and referencesFileStem(contents, target)) {
@@ -484,8 +485,8 @@ pub fn semanticImpactValue(
         if (file.len == 0 or std.mem.eql(u8, file, "/dev/null")) continue;
         try appendUniqueFileObject(allocator, &touched, file, "input_changed_file", "high");
         if (std.mem.endsWith(u8, file, ".zig")) {
-            try appendUniqueCommand(allocator, &commands, try std.fmt.allocPrint(allocator, "zig ast-check {s}", .{file}));
-            try appendUniqueCommand(allocator, &commands, try std.fmt.allocPrint(allocator, "zig test {s}", .{file}));
+            try appendUniqueCommand(allocator, &commands, try shell_words.pathCommand(allocator, "zig ast-check", file));
+            try appendUniqueCommand(allocator, &commands, try shell_words.pathCommand(allocator, "zig test", file));
         }
         try collectImportersForFile(allocator, root.get("imports") orelse .null, &importers, file);
         try collectTestsForFile(allocator, root.get("tests") orelse .null, &tests, file);

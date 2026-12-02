@@ -1,6 +1,7 @@
 //! Architecture-neutral agent ergonomics over parser-backed and heuristic
 //! workspace evidence.
 const std = @import("std");
+const shell_words = @import("../../../domain/shell_words.zig");
 
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
@@ -642,7 +643,7 @@ fn appendHeuristicTests(allocator: std.mem.Allocator, tests: *std.ArrayList(Test
             .line = line_no,
             .name = if (project_values.testNameFromLine(trimmed)) |name| try allocator.dupe(u8, name) else null,
             .declaration = try allocator.dupe(u8, trimmed),
-            .command = try std.fmt.allocPrint(allocator, "zig test {s}", .{file}),
+            .command = try shell_words.pathCommand(allocator, "zig test", file),
         });
     }
 }

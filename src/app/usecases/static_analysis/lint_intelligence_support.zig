@@ -4,6 +4,7 @@
 //! lint_intelligence.zig so the orchestrator module stays focused. Leaf layer:
 //! it never calls the public orchestrators.
 const std = @import("std");
+const shell_words = @import("../../../domain/shell_words.zig");
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
 const compiler_output = @import("../../../domain/zig/compiler_output.zig");
@@ -265,8 +266,8 @@ pub fn compilerNextCommand(allocator: std.mem.Allocator, primary: compiler_outpu
     const zig = if (argv.len > 0) argv[0] else "zig";
     const path = primary.path orelse return .{ .string = try commandString(allocator, argv) };
     if (path.len > 0 and std.mem.endsWith(u8, path, ".zig")) {
-        if (argvContains(argv, "test")) return .{ .string = try std.fmt.allocPrint(allocator, "{s} test {s}", .{ zig, path }) };
-        return .{ .string = try std.fmt.allocPrint(allocator, "{s} ast-check {s}", .{ zig, path }) };
+        if (argvContains(argv, "test")) return .{ .string = try shell_words.toolPathCommand(allocator, zig, "test", path) };
+        return .{ .string = try shell_words.toolPathCommand(allocator, zig, "ast-check", path) };
     }
     return .{ .string = try commandString(allocator, argv) };
 }
@@ -526,15 +527,7 @@ pub fn argvValue(allocator: std.mem.Allocator, argv: []const []const u8) !std.js
 
 /// Formats argv entries into display command text.
 pub fn commandString(allocator: std.mem.Allocator, argv: []const []const u8) ![]u8 {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    if (argv.len == 0) return allocator.dupe(u8, "");
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    for (argv, 0..) |arg, index| {
-        if (index > 0) try out.append(allocator, ' ');
-        try out.appendSlice(allocator, arg);
-    }
-    return out.toOwnedSlice(allocator);
+    return shell_words.joinArgv(allocator, argv);
 }
 
 /// Reads the argv contains argument from JSON input without taking ownership of borrowed strings.
