@@ -3,9 +3,12 @@
 //! `subscriptions/listen` streams (see listen.zig).
 //!
 //! Only resources the server marked subscribable (`Server.allowResourceSubscription`)
-//! accept a subscription; zigars marks its runtime-state resources
-//! (`zigars://jobs`, `zigars://run/events`, `zigars://metrics`). A subscription
-//! records a digest of the resource content. After every request that can change
+//! are watched; zigars marks its runtime-state resources (`zigars://jobs`,
+//! `zigars://run/events`, `zigars://metrics`). `resources/subscribe` for any
+//! other URI is acknowledged without a watch, and the result's
+//! `_meta["dev.zigars/subscription"]` says so and lists the watched ones (the
+//! 2025-era counterpart of a listen acknowledgment that leaves an unhonored
+//! URI out). A subscription records a digest of the resource content. After every request that can change
 //! runtime state (`tools/call`, `tasks/cancel`) the server re-reads each
 //! subscribed resource under the runtime lock and sends
 //! `notifications/resources/updated` for every one whose digest changed: once
@@ -30,6 +33,9 @@ pub const max_subscribable = 8;
 
 /// Most `subscriptions/listen` streams open at once.
 pub const max_listens = 16;
+
+/// Result `_meta` key describing an acknowledged `resources/subscribe`.
+pub const subscription_meta_key = "dev.zigars/subscription";
 
 /// Longest string id of a `subscriptions/listen` request. The id is the
 /// subscription id, stored inline so a stream owns no allocation.
@@ -101,12 +107,13 @@ pub const Table = struct {
 };
 
 /// Records a subscription to a subscribable resource after reading its
-/// current content as the baseline. Runs under the runtime lock (the dispatcher
+/// current content as the baseline, or acknowledges one zigars does not
+/// watch with `_meta` saying so. Runs under the runtime lock (the dispatcher
 /// routes `resources/subscribe` like `resources/read`).
 pub fn handleSubscribe(server: anytype, io: std.Io, allocator: std.mem.Allocator, request: jsonrpc.Request) !void {
     if (!server.resourceSubscriptionsAdvertised()) return server.sendInvalidParams(io, allocator, request.id, unsupported_message);
     const uri = requestUri(request) orelse return server.sendInvalidParams(io, allocator, request.id, "resources/subscribe requires params.uri to be a string");
-    const index = subscribableIndex(server, uri) orelse return sendNotSubscribable(server, io, allocator, request.id);
+    const index = subscribableIndex(server, uri) orelse return sendNotWatched(server, io, allocator, request.id);
     const digest = contentDigest(server, io, allocator, server.subscribable_uris[index]);
     {
         dispatch.lockProtocol(server);
@@ -239,16 +246,28 @@ fn requestUri(request: jsonrpc.Request) ?[]const u8 {
     return mcp.tools.getString(request.params, "uri");
 }
 
-/// Answers a subscription to a resource that cannot be watched, naming the ones that can.
-fn sendNotSubscribable(server: anytype, io: std.Io, allocator: std.mem.Allocator, id: mcp.types.RequestId) !void {
-    var buffer: [768]u8 = undefined;
-    var writer = std.Io.Writer.fixed(&buffer);
-    writer.writeAll("This resource does not support subscriptions. Subscribable resources:") catch {};
-    for (server.subscribable_uris[0..server.subscribable_count], 0..) |candidate, index| {
-        writer.print("{s} {s}", .{ if (index == 0) "" else ",", candidate }) catch {};
-    }
-    return server.sendInvalidParams(io, allocator, id, writer.buffered());
+/// Acknowledges a subscription to a resource zigars does not watch: the
+/// result is otherwise empty, and `_meta["dev.zigars/subscription"]` reports
+/// `watched: false` with the resources that are watched, so a client learns
+/// that no `notifications/resources/updated` will follow for this URI.
+fn sendNotWatched(server: anytype, io: std.Io, allocator: std.mem.Allocator, id: mcp.types.RequestId) !void {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var subscribable: std.json.Array = .init(a);
+    for (server.subscribable_uris[0..server.subscribable_count]) |candidate| try subscribable.append(.{ .string = candidate });
+    var detail: std.json.ObjectMap = .empty;
+    try detail.put(a, "watched", .{ .bool = false });
+    try detail.put(a, "reason", .{ .string = not_watched_reason });
+    try detail.put(a, "subscribable", .{ .array = subscribable });
+    var meta: std.json.ObjectMap = .empty;
+    try meta.put(a, subscription_meta_key, .{ .object = detail });
+    var result: std.json.ObjectMap = .empty;
+    try result.put(a, "_meta", .{ .object = meta });
+    try server.sendResponse(io, allocator, .{ .response = jsonrpc.createResponse(id, .{ .object = result }) });
 }
+
+const not_watched_reason = "zigars watches only its runtime-state resources and no filesystem; no notifications/resources/updated is sent for this URI";
 
 /// Sends the empty JSON object response required for subscription ack.
 fn sendEmpty(server: anytype, io: std.Io, allocator: std.mem.Allocator, id: mcp.types.RequestId) !void {

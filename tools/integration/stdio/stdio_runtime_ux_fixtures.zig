@@ -26,14 +26,14 @@ pub fn run(client: anytype) !void {
     const encoded_resource = try client.request("resources/read", "{\"uri\":\"zigars://file/src%2Ftests.zig/symbols\"}");
     defer client.allocator.free(encoded_resource);
     if (std.mem.indexOf(u8, encoded_resource, "zigars_dynamic_file_resource") == null) return error.AssertionFailed;
-    // zigars://jobs is subscribable (runtime state); files and documents are not.
+    // zigars://jobs is watched (runtime state); files and documents are not:
+    // their subscription is acknowledged with _meta saying no update follows.
     const subscribed = try client.request("resources/subscribe", "{\"uri\":\"zigars://jobs\"}");
     defer client.allocator.free(subscribed);
     if (std.mem.indexOf(u8, subscribed, "{}") == null) return error.AssertionFailed;
-    if (client.request("resources/subscribe", "{\"uri\":\"zigars://workspace\"}")) |unexpected| {
-        client.allocator.free(unexpected);
-        return error.AssertionFailed;
-    } else |err| if (err != error.McpError) return err;
+    const unwatched = try client.request("resources/subscribe", "{\"uri\":\"zigars://workspace\"}");
+    defer client.allocator.free(unwatched);
+    if (std.mem.indexOf(u8, unwatched, "\"dev.zigars/subscription\":{\"watched\":false") == null) return error.AssertionFailed;
 
     const prompts = try client.request("prompts/list", null);
     defer client.allocator.free(prompts);
