@@ -4,9 +4,16 @@ This file records local release/adoption hardening evidence that is useful for a
 maintainer handoff. It is not a substitute for clean-tree `Release Readiness`
 workflow evidence when release notes claim public optional-backend support.
 
-## Phase 7 Docs, Skills, Release, And Adoption
+## Phase 7 Docs, Skills, Release, And Adoption (Historical)
 
 Date: 2026-05-27
+
+This is a historical record, kept as written. It predates the Zig 0.17.1
+toolchain (it ran Zig 0.16.0) and the split release pipeline (separate
+`build`, `attest`, `release`, and `publish-npm` jobs), and some scope items,
+such as protocol sampling in `zigars_failure_fusion`, no longer describe the
+shipped server. Its commands and test counts are not evidence for any current
+release.
 
 Scope:
 

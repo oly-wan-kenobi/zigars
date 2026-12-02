@@ -13,8 +13,9 @@ zig build release-check
 
 `release-check` is intentionally broader than test execution. It also checks
 formatting, generated docs/JSON drift, `zig build test`, ReleaseSafe
-compilation, coverage with release-binary HTTP/stdio fixture coverage,
-fake-backend conformance report contracts, backend scenario manifest drift,
+compilation, the HTTP smoke and stdio fixtures against the ReleaseSafe binary,
+kcov coverage (unit binaries plus HTTP/stdio fixtures against the Debug
+binary), fake-backend conformance report contracts, backend scenario manifest drift,
 artifact hygiene, architecture guard, hex architecture inventory, public MCP
 contracts, structured tool/resource/CLI error contracts, line-budget headroom,
 workflow permissions, and public claim/security/capability documentation checks.
@@ -62,11 +63,14 @@ transport shape, but they are not the primary place to prove business behavior.
 
 ## Unit Tests
 
-`zig build test` runs four compiled test binaries: `zigars-lib-tests`,
-`zigars-exe-tests`, `zigars-tools-tests`, and `zigars-fuzz-tests`. All four have
-non-zero floors in `tools/coverage/coverage_config.zig`, including the executable module
-and fuzz corpus smoke, so the release summary cannot pass with an untested
-installed binary entrypoint or missing fuzz smoke coverage. The suites cover CLI
+`zig build test` runs five compiled test binaries: `zigars-lib-tests`,
+`zigars-exe-tests`, `zigars-tools-tests`, `zigars-fuzz-tests`, and
+`zigars-cancellation-tests` (the cancellation primitives, a module of their own
+so the other binaries do not run their tests). The first four are installed by
+`zig build install-test-bins` for coverage and have non-zero floors in
+`tools/coverage/coverage_config.zig`, including the executable module and fuzz
+corpus smoke, so the release summary cannot pass with an untested installed
+binary entrypoint or missing fuzz smoke coverage. The suites cover CLI
 startup helpers and embedded version wiring, CLI parsing and deinit ownership,
 workspace sandboxing, strict symlink rejection, command execution, argument
 validation, tool risk metadata, output-limit handling, docs/index metadata,
@@ -146,8 +150,8 @@ default and full profiles (counts, byte sizes, and a ratchet in
 `structuredContent`, `ping` and `tools/list` during a slow `zig_build`,
 cancellation without orphaned processes, leak-free resource reads, and resource
 templates expanded with the SDK `UriTemplate`. It also connects the SDK v2
-client in default and dual-era mode, and in modern-only mode once zigars
-implements `server/discover`.
+client in default, dual-era, and modern-only mode; the modern-only run happens
+because zigars offers 2026-07-28 through `server/discover`.
 
 `src/conformance.mjs` first checks the bearer-token gate against a server
 started with `--http-token-file` (`zigars-bearer-auth`: 401 with
@@ -162,8 +166,11 @@ without an `EXPECTED_SKIPS` entry, or if a listed one is advertised again.
 
 ## Real Backend Conformance
 
-Default CI does not require real optional backend binaries. Before claiming real
-ZLS, ZLint, zwanzig, zflame, or diff-folded support in release notes, run:
+The default `CI` workflow does not require real optional backend binaries. The
+separate `ZLS Conformance` workflow provisions the pinned real ZLS releases on
+pushes to `main` and on pull requests (see [backends.md](backends.md)). Before
+claiming real ZLS, ZLint, zwanzig, zflame, or diff-folded support in release
+notes, run:
 
 ```sh
 bash .github/scripts/backend-conformance.sh
@@ -215,8 +222,9 @@ least 26, fuzz tests at least 2, and total/`src`/`tools` line coverage at
 they are set from measured CI coverage with a margin for run-to-run seed
 variance, may only be raised as coverage improves, and lowering one requires
 changing both the constant and its pinned test in the same reviewed commit.
-Use `zig-out/bin/zigars-tools coverage --min-tests <count>` after
-`zig build install-test-bins` to override only the aggregate test-count floor.
+`zig build coverage` and `zig build release-check` always apply these floors;
+the build does not install the `zigars-tools` helper, so there is no supported
+command for running coverage with a different test-count floor.
 
 The coverage helper writes per-binary reports under `coverage/kcov/`, merges
 them, parses Cobertura XML, and fails when kcov is unavailable, produces no
@@ -238,13 +246,36 @@ coverage output, and the custom fuzz test runner. The runner is harness code for
 Zig's fuzz mode; the fuzz targets themselves live under `src/testing/fuzz_tests.zig`
 and remain part of `zig build test` and coverage accounting.
 
-During `zig build release-check`, the release coverage command also runs the
-HTTP smoke and stdio fixtures under kcov against the ReleaseSafe binary. That
-keeps public transport conformance in the coverage gate while unit binaries keep
-typed domain/app/adapter/infra behavior covered. The coverage job uploads the
-complete `coverage/` directory as the `zigars-coverage` artifact. A
-build/test/ReleaseSafe plus HTTP/stdio transport smoke matrix runs on macOS and
-Windows to catch path, process, transport, and executable suffix issues.
+`zig build coverage`, and the coverage command in `zig build release-check`,
+also run the HTTP smoke and stdio fixtures under kcov against the Debug
+`zigars` binary, so server code paths count toward the floors. That keeps
+public transport conformance in the coverage gate while unit binaries keep
+typed domain/app/adapter/infra behavior covered. Separately, `release-check`
+runs the same HTTP smoke and stdio fixtures against the ReleaseSafe binary
+without kcov. The `Test quality summary` CI job uploads the complete
+`coverage/` directory as the `zigars-coverage` artifact.
+
+## Continuous Integration
+
+GitHub Actions runs these jobs. `CI` runs on pushes to `main` and on pull
+requests. `ZLS Conformance` runs on the same events and on manual dispatch.
+`CodeQL` runs on pushes to `main`, on pull requests, and weekly. Scorecard runs
+on pushes to `main`, weekly, and on branch-protection changes, and only for the
+default branch of a public repository. `Backend Conformance` and
+`Release Readiness` are manual; the tag-triggered `Release` workflow is
+described in [release.md](release.md).
+
+| Workflow | Job | Runner | Runs |
+|---|---|---|---|
+| `CI` | `Zig 0.17.1` | Ubuntu | `zig build release-check` (with kcov), `zig build test --fuzz=10K`, `zig build dist release-asset-smoke`, and a `--help`/`--version` CLI smoke of a ReleaseSafe build |
+| `CI` | `Test quality summary` | Ubuntu | `zig build coverage`, uploading `zigars-coverage` |
+| `CI` | `macOS smoke` | macOS | `zig build fmt-check`, `test`, `release-safe`, `smoke`, and `stdio-fixtures` |
+| `CI` | `Windows release gate` | Windows | The pure-Zig gates of `release-check`, without the Linux-bound kcov coverage and bash backend-conformance contract smoke: `fmt-check`, `docs-check`, `json-check`, `backend-contract-scenarios`, `public-contracts`, `artifact-hygiene`, `architecture-guard`, `hex-architecture-inventory`, `test`, `release-safe`, `smoke`, and `stdio-fixtures` |
+| `CI` | `MCP SDK contract and conformance` | Ubuntu | The SDK contract and official conformance runs above against a Debug build, uploading `zigars-mcp-contract` |
+| `CI` | `npm shim (<os>, <runtime>)` | Ubuntu and Windows, each with Node 18, Node 22, and Bun | `@zigars/mcp` tests (`npm run test:node` or `bun run test:bun`); on Ubuntu also the committed `dist/` sync check (Node 22) and the `@zigars/skills` tests (Node) |
+| `ZLS Conformance` | `Real ZLS <zls> with Zig <zig> (<lane>)` | Ubuntu | The `current` and `support-window` real ZLS lanes, uploading `zigars-zls-conformance-<lane>` |
+| `CodeQL` | `Analyze (<language>)` | Ubuntu | CodeQL for `javascript-typescript` (the npm packages and scripts) and `actions` (the workflows) |
+| `Scorecard supply-chain security` | `Scorecard analysis` | Ubuntu | OpenSSF Scorecard, publishing results and uploading SARIF |
 
 ## Public Contracts
 
