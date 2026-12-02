@@ -82,6 +82,19 @@ zigars, and several security defaults, so read the upgrade notes first.
   `--http-no-auth` restores unauthenticated loopback HTTP for local testing.
   The trust manifest's `http_transport.authentication` is now `bearer`,
   `none`, or `not_applicable`, with details under `bearer_token`.
+- **HTTP streams.** The HTTP transport answers SSE-accepting `tools/call`
+  requests with `text/event-stream` responses, serves a session GET stream,
+  and advertises `logging` and `resources.subscribe`. `GET` no longer
+  returns 405 with `Allow: POST, DELETE`: it is 406 without
+  `Accept: text/event-stream`, 400/404 without a valid session, and an SSE
+  stream otherwise; other unsupported methods get 405 with
+  `Allow: GET, POST, DELETE`. Clients that send only `Accept:
+  application/json` keep single JSON bodies.
+- **`resources/subscribe` to an unwatched resource** (anything but
+  `zigars://jobs`, `zigars://run/events`, and `zigars://metrics`) is
+  acknowledged instead of failing with -32602: the empty result carries
+  `_meta["dev.zigars/subscription"]` with `watched: false` and the watched
+  resources, and no update is ever sent for it.
 
 ### Before this cycle's integration branch (20 commits on `main`)
 
@@ -186,18 +199,19 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
 - `notifications/progress` during long command-backed tool calls over stdio
   when the call carries a `progressToken` (about every 2 s, with the command
   and its output line counts).
-- Capabilities match behavior: `logging` is real over stdio
+- Capabilities match behavior: `logging` is real
   (`notifications/message` at or above `logging/setLevel`), and
   `resources/subscribe` covers `zigars://jobs`, `zigars://run/events`, and
-  `zigars://metrics`. The HTTP transport, which has no SSE stream, advertises
-  neither.
-- `zigars_patch_session_apply` asks a 2025-era stdio client that declared
+  `zigars://metrics`. Over HTTP both travel on SSE streams (see "Streamable
+  HTTP streams and live cancellation" below).
+- `zigars_patch_session_apply` asks a 2025-era client that declared
   elicitation to confirm: the confirmation request was built but never
   reached the client, because the editing context did not carry the
-  protocol client. Over HTTP, which has no stream for server-to-client
-  requests, elicitation counts as unsupported whatever the session declared,
-  so an `apply=true` call takes the apply-gated path instead of failing
-  closed on an `elicitation/create` that could never be delivered.
+  protocol client. Over HTTP the request rides the call's SSE response; a
+  call answered with a single JSON body has no stream for server-to-client
+  requests, so there elicitation counts as unsupported whatever the session
+  declared and an `apply=true` call takes the apply-gated path instead of
+  failing closed on an `elicitation/create` that could never be delivered.
 - Vendor data lives in `_meta`; patch-session elicitations use form mode;
   `serverInfo` carries an icon; the `initialize` instructions cover first
   calls, profiles, tool search, apply gating, evidence labels, and supported
@@ -222,7 +236,8 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   capabilities a 2026-07-28 request gets (tools, resources with `subscribe`
   where streams deliver updates, prompts, completions, `extensions: {}`), the
   instructions, and the trust manifest link.
-- `subscriptions/listen` (stdio) opens a stream: the server acknowledges with
+- `subscriptions/listen` opens a stream (stdio, and HTTP as an SSE
+  response): the server acknowledges with
   `notifications/subscriptions/acknowledged` and the honored filter, then
   sends `notifications/resources/updated` for the requested runtime
   resources (`zigars://jobs`, `zigars://run/events`, `zigars://metrics`)
@@ -288,6 +303,58 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   standard headers and gets 202, or 400 with an id-less -32022 when it
   names an unsupported version. 2025-era `initialize` sessions are
   unchanged.
+
+### Streamable HTTP streams and live cancellation
+
+- A `tools/call` whose `Accept` lists `text/event-stream` is answered with
+  an SSE stream that carries the call's `notifications/progress` (with a
+  progress token, about every 2 s while a command runs), its
+  `notifications/message` log lines (a 2025-era session's
+  `logging/setLevel`, or a 2026-07-28 request's `logLevel`), and, for a
+  2025-era session that declared elicitation, `elicitation/create` (its
+  answer comes back on a separate POST in the same session), then the
+  response, which ends the stream. Events carry no ids and streams are not
+  resumable. Every other request, and every client that does not list
+  `text/event-stream`, gets one JSON body as before.
+- A 2025-era session can open one standalone GET stream (406 without
+  `Accept: text/event-stream`, 409 for a second one). It carries
+  `notifications/resources/updated` for the session's subscriptions and the
+  session's log lines from background threads (ZLS) and from calls answered
+  with JSON. The HTTP `initialize` now advertises `logging` and
+  `resources.subscribe`; `server/discover` reports them for 2026-07-28
+  clients.
+- `subscriptions/listen` is served over HTTP for 2026-07-28 clients as a
+  long-lived SSE response with the acknowledgment and tagged resource
+  updates; closing the stream ends the subscription, and shutdown sends the
+  graceful-closure result on it.
+- HTTP tool calls get a live cancellation token. The dispatch lock is
+  released around every cooperative blocking wait (subprocesses, client
+  round trips, ZLS waits that use the token's blocking hooks), so `ping`,
+  list, read, and cancel requests and read-only tool calls are answered
+  while a command-backed call runs; other tool calls and `shutdown` take
+  turns in arrival order, as over stdio. `notifications/cancelled` from a
+  session stops its running call (and the call's process tree) or drops it
+  while it waits for its turn; a 2026-07-28 call answered with an SSE
+  stream is cancelled when the client closes the stream, while a 2025-era
+  call keeps running, as each revision asks. `DELETE` cancels the session's
+  calls and closes its GET stream.
+- Limits: 16 long-lived (GET and listen) streams, one GET stream and eight
+  SSE replies per session, 256 KiB of queued messages per stream (a GET or
+  listen client that falls behind is dropped; a reply drops notifications
+  but never its response), the 30 s write deadline on every SSE write, and
+  an SSE comment after 15 s of silence on long-lived streams. A closed
+  connection is noticed within about 100 ms on Linux, macOS, and the BSDs
+  (also a half-close after the request), elsewhere at the next write. A
+  stream is never written while a server lock is held, so a slow client
+  cannot stall other requests.
+- The official conformance runner now also runs `logging-set-level`,
+  `resources-subscribe`, and `resources-unsubscribe`; the HTTP smoke checks a
+  streamed `zig_test` call with progress.
+- Fixed: a command event in the observability rings kept a borrowed pointer
+  to the command's argv, which the runner frees when the command ends, so
+  `zigars_metrics` could read freed memory (and crash a Debug build) after
+  any command ran. Command titles and executables are now stored in the
+  observability state.
 
 ### Code structure
 

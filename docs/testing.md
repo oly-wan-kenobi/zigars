@@ -88,10 +88,16 @@ without a token and warns. The fixture's `transport_cases` matrix pins the
 Streamable HTTP contract over raw sockets: 401 with `WWW-Authenticate` for a
 missing, wrong, repeated, or non-Bearer credential (checked after Host and
 Origin, before the method); 202 for notifications and client responses; 400,
-404, 403, 415, 405 (with `Allow`), 411, and 413 rejections; chunked bodies; DELETE ending one of
-two independent sessions; and 2026-07-28 requests served without a session,
-with `HeaderMismatch` (-32020), unsupported-version, envelope, and
-method-not-found rejections and a Base64 `Mcp-Name`. The helper also enforces a
+404, 403, 415, 406 (a GET that does not accept SSE), 405 (with `Allow`), 411,
+and 413 rejections; chunked bodies; DELETE ending one of two independent
+sessions; and 2026-07-28 requests served without a session, with
+`HeaderMismatch` (-32020), unsupported-version, envelope, and method-not-found
+rejections and a Base64 `Mcp-Name`. A streamed `tools/call`
+(`tools/integration/http/http_stream_smoke.zig`) runs `zig_test` on
+`tests/fixtures/http-smoke/slow_test.zig` with a progress token and
+`Accept: application/json, text/event-stream`, and must get an SSE response
+with at least one `notifications/progress` before the response; the same call
+from a JSON-only client must get one JSON body. The helper also enforces a
 minimum scenario floor from `tools/coverage/coverage_config.zig` so this integration
 gate cannot silently shrink. HTTP smoke also exercises the coverage, benchmark,
 Samply, Tracy, and performance evidence tool surface in parser or preview modes
@@ -148,9 +154,11 @@ started with `--http-token-file` (`zigars-bearer-auth`: 401 with
 `WWW-Authenticate` without the token or with a wrong one, 200 with it). It then
 starts one `zigars --transport http --http-no-auth` server, because the
 conformance CLI cannot send an `Authorization` header, and runs the generic
-`@modelcontextprotocol/conformance` server scenarios against it. It skips `logging-set-level`, `resources-subscribe`, and `resources-unsubscribe`,
-because zigars advertises `logging` and `resources.subscribe` only over stdio,
-and fails if the advertised capabilities stop matching that skip list.
+`@modelcontextprotocol/conformance` server scenarios against it, all ten of
+them, `logging-set-level`, `resources-subscribe`, and `resources-unsubscribe`
+included, because the HTTP transport advertises `logging` and
+`resources.subscribe`. The runner fails if a scenario's capability disappears
+without an `EXPECTED_SKIPS` entry, or if a listed one is advertised again.
 
 ## Real Backend Conformance
 
