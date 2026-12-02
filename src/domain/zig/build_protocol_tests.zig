@@ -234,3 +234,25 @@ fn decodeAndFree(allocator: std.mem.Allocator, body: []const u8) !void {
     const completed = try build_protocol.decodeStepCompleted(allocator, body);
     completed.deinit(allocator);
 }
+
+test "notes that point back at their own message are decoded a bounded number of times" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    // One error message (at word 3) whose 200 notes all point back at it:
+    // without a budget, decoding it would visit 200^max_note_depth messages.
+    const notes_len = 200;
+    var extra: [3 + 4 + notes_len]u32 = undefined;
+    extra[0] = 1; // one top-level message
+    extra[1] = 7; // listed at word 7
+    extra[2] = 0; // no @compileLog output
+    extra[3] = 1; // msg: string 1
+    extra[4] = 1; // count
+    extra[5] = 0; // no source location
+    extra[6] = notes_len;
+    extra[7] = 3; // the list entry: the message at word 3
+    for (extra[8..]) |*word| word.* = 3;
+    // The note indices start at word 7, so the list entry doubles as note 0.
+    const bundle: build_protocol.ErrorBundle = .{ .extra = &extra, .string_bytes = "\x00loop\x00" };
+    try std.testing.expectError(error.Malformed, build_protocol.diagnostics(allocator, bundle));
+}

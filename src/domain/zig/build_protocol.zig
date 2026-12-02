@@ -329,12 +329,17 @@ pub const max_messages: usize = 10_000;
 pub const max_note_depth: usize = 4;
 /// Most reference-trace entries kept per location.
 pub const max_references: usize = 64;
+/// Most messages (errors and notes together) decoded from one bundle. Notes
+/// refer to messages by index, so a bundle whose notes point back at the
+/// same message would otherwise decode that message over and over, up to
+/// `max_note_depth` levels deep.
+pub const max_decoded_messages: usize = 50_000;
 
 /// Decodes the messages of `bundle` into diagnostics. Allocates with
 /// `allocator` (meant for an arena; partial results are not freed on error).
 pub fn diagnostics(allocator: Allocator, bundle: ErrorBundle) (Allocator.Error || DecodeError)!Diagnostics {
     if (bundle.isEmpty()) return .{ .items = &.{} };
-    const reader: BundleReader = .{ .bundle = bundle };
+    var reader: BundleReader = .{ .bundle = bundle };
     const list_len = try reader.word(0);
     const list_start = try reader.word(1);
     const log_index = try reader.word(2);
@@ -351,6 +356,8 @@ pub fn diagnostics(allocator: Allocator, bundle: ErrorBundle) (Allocator.Error |
 /// Bounds-checked access to a bundle's words and strings.
 const BundleReader = struct {
     bundle: ErrorBundle,
+    /// Messages left to decode before the bundle is rejected.
+    remaining: usize = max_decoded_messages,
 
     fn word(self: BundleReader, index: usize) DecodeError!u32 {
         if (index >= self.bundle.extra.len) return error.Malformed;
@@ -371,7 +378,9 @@ const BundleReader = struct {
 
     /// Decodes the ErrorMessage at `index` (msg, count, src_loc, notes_len,
     /// then notes_len message indices) and its notes.
-    fn message(self: BundleReader, allocator: Allocator, index: u32, severity: []const u8, depth: usize) (Allocator.Error || DecodeError)!Diagnostic {
+    fn message(self: *BundleReader, allocator: Allocator, index: u32, severity: []const u8, depth: usize) (Allocator.Error || DecodeError)!Diagnostic {
+        if (self.remaining == 0) return error.Malformed;
+        self.remaining -= 1;
         const msg = try self.string(try self.word(index));
         const count = try self.word(@as(usize, index) + 1);
         const src_loc = try self.word(@as(usize, index) + 2);
