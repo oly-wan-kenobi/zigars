@@ -11,6 +11,14 @@ Use this skill when Zig code crosses an ABI, FFI, serialization, or target layou
 boundary. The goal is to collect layout evidence and avoid source-only ABI
 assumptions.
 
+The layout and audit tools this skill names are registered only when zigars
+runs with `--profile standard`, and the binary tools only with
+`--profile full`. If they are missing from the client's tool list, run the
+read-only ones through `zigars_tool_call` (find names with
+`zigars_tool_search`) and ask for zigars to be restarted with
+`--profile full` before using the ones that `zigars_tool_call` refuses (they
+run Zig or a backend, or write).
+
 ## Workflow
 
 1. Identify the boundary: C ABI, `extern`, `packed`, `callconv`, pointer

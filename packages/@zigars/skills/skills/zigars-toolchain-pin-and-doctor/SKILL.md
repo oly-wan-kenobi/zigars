@@ -11,6 +11,13 @@ Use this skill to make a project's Zig toolchain, ZLS, and optional backends
 reproducible on this machine. The skill is scoped to setup and conformance, not
 to scaffolding new projects or refactoring existing source.
 
+Most tools this skill names are registered only when zigars runs with
+`--profile full`. If they are missing from the client's tool list, run the
+read-only ones through `zigars_tool_call` (find names with
+`zigars_tool_search`) and ask for zigars to be restarted with
+`--profile full` before using the ones that `zigars_tool_call` refuses (they
+run Zig or a backend, or write).
+
 ## Workflow
 
 1. Run `zigars_doctor` with `probe_backends: false` first to capture current
