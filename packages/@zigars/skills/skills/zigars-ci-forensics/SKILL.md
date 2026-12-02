@@ -11,6 +11,13 @@ Use this skill when CI artifacts are the primary evidence. The goal is to
 preserve raw CI authority while using zigars to normalize, group, and reproduce
 failures locally.
 
+The CI tools this skill names are registered only when zigars runs with
+`--profile standard` (or `full`). If they are missing from the client's tool
+list, run the read-only ones through `zigars_tool_call` (find names with
+`zigars_tool_search`) and ask for zigars to be restarted with
+`--profile standard` before using the ones that `zigars_tool_call` refuses
+(they run Zig or a backend, or write).
+
 ## Workflow
 
 1. Preserve the raw artifact first: log text, annotation payload, JUnit XML,

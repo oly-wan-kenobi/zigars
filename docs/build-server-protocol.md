@@ -36,8 +36,9 @@ the configure result and exit before the make phase:
 `--print-configuration` on Zig 0.17+ (see
 `src/domain/zig/build_configuration.zig` and
 `src/app/usecases/static_analysis/compiler_build_graph.zig`). The protocol
-below addresses steps by the same indices, so that parser is the first
-building block of a protocol client.
+below addresses steps by the same indices, and the protocol client
+(`src/app/usecases/validation/build_protocol_events.zig`) uses that parser to
+map step names to them.
 
 ## Wire Format
 
@@ -228,6 +229,5 @@ re-run: the result is an error (`ok: false`, `error_kind`) with
 - Watch mode (`BuildSteps.flags.watch`) is not used.
 - Each protocol run starts three processes (two configuration reads and the
   session); the configuration reads hit Zig's cache after the first run.
-- Progress reaches stdio clients only: HTTP tool calls have no progress hook.
 - The live evidence is from Linux; the Windows process-tree path is shared
   with the command runner but this session flow was not run there.

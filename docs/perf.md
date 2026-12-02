@@ -32,19 +32,26 @@ reserved for MCP JSON-RPC in server mode.
 
 zigars accepts MCP `notifications/cancelled` messages and reuses the request
 correlation model for request-id matching. Cancellation is cooperative: active
-tool calls expose a request-scoped token to command, workspace-write, and ZLS
-request ports. Unknown, already-completed, malformed, or non-cancellable targets
+tool calls expose a request-scoped token to command, workspace-write, ZLS
+request, and build server protocol session (`zig build --listen=-`) ports. A
+cancelled command or build session has its whole process tree terminated.
+Unknown, already-completed, malformed, or non-cancellable targets
 are counted in runtime metrics instead of creating a second request identity
 system.
 
-The server still runs one tool call at a time. Over stdio, a cancellable tool
-(one that runs a subprocess or backend) runs on a worker thread: further
-`tools/call` requests queue in arrival order and start as soon as it finishes,
-while `ping`, list requests, `resources/read`, `tasks/*`, and
-`notifications/cancelled` are answered meanwhile. A cancel for a call that is
-still queued drops it without a response. See "Request Concurrency" in
-`docs/architecture.md`. Cancellation support is cooperative and does not imply
-concurrent tool execution.
+Tool calls overlap only in bounded ways (see
+[Request Concurrency](architecture.md#request-concurrency)). Over stdio, a
+cancellable tool (one that runs a subprocess or backend) runs on a worker
+thread. While it runs, up to two calls to read-only tools that run no command
+or backend start on side workers when nothing is queued ahead of them; other
+`tools/call` requests queue in arrival order and start when the running calls
+finish. `ping`, list requests, `resources/read`, `tasks/*`, and
+`notifications/cancelled` are answered meanwhile, and a cancel for a call that
+is still queued drops it without a response. Over HTTP each request runs on
+its connection thread with its own live cancellation token: calls that are not
+read-only take turns through a tool gate, read-only calls skip it, and a
+cancel flips the running call's token or drops a call that waits at the
+gate.
 
 ## Startup And Latency Metrics
 

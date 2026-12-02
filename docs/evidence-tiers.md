@@ -12,7 +12,8 @@ trust boundary, see [trust.md](trust.md).
 - Command-backed: zigars invoked an explicit argv vector, usually a `zig`
   command, without a shell and returned captured command metadata. This proves
   what the command reported for that workspace, toolchain, arguments, timeout,
-  and process environment. It does not prove behavior outside that command's
+  and child environment (an allowlist of the server's environment unless
+  zigars runs with `--inherit-env`). It does not prove behavior outside that command's
   scope, and commands can still run project code or build scripts. On Zig
   0.17+, `zig_build_graph`, `zig_build_targets`, and `zig_build_options` are
   command-backed by `zig build --print-configuration` and report
