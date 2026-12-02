@@ -246,9 +246,13 @@ local processes and other users on the machine cannot drive tools (including
   directory's access control list. A server that cannot bind its port never
   touches another server's token file.
 - stderr names the token file; the token itself is never printed and never
-  reaches stdout. A clean shutdown removes the file, but only while it still
-  holds that run's token. A killed server leaves the file behind; the next
-  start on that port replaces it.
+  reaches stdout. A `shutdown` request, Ctrl-C (SIGINT), or SIGTERM removes
+  the file (on Windows, Ctrl-C, Ctrl-Break, or closing the console), but only
+  while it still holds that run's token; the signal handler then lets the
+  signal end the process as before, and a signal the server was started
+  ignoring stays ignored. A killed or crashed server leaves the file behind;
+  the next start on that port replaces it. A `--http-token-file` is never
+  removed.
 - Clients send `Authorization: Bearer <token>` on every request, including
   DELETE and requests inside an open session. A request without it, with
   another scheme, with a wrong token, or with two `Authorization` headers gets
