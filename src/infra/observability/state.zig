@@ -160,7 +160,39 @@ pub const ZlsEvent = struct {
     restart_attempts: u64 = 0,
 };
 
-/// Bounded history event for one subprocess invocation.
+/// Most distinct command titles and executable paths kept for command events.
+pub const max_command_names = 32;
+/// Longest command title or executable path kept; longer ones are truncated.
+pub const max_command_name_len = 256;
+
+/// Stable storage for command event strings. The command runner frees a
+/// command's argv once it ends, so an event must not borrow it; events point
+/// here instead. Entries are written once and never rewritten, so a slice into
+/// one stays valid for the owning `State`'s lifetime, snapshots included.
+pub const CommandNames = struct {
+    bytes: [max_command_names][max_command_name_len]u8 = undefined,
+    lens: [max_command_names]usize = @splat(0),
+    count: usize = 0,
+
+    /// Returns the stored copy of `value` (truncated to `max_command_name_len`),
+    /// storing it first when new; "" once the table is full.
+    pub fn intern(self: *CommandNames, value: []const u8) []const u8 {
+        const kept = value[0..@min(value.len, max_command_name_len)];
+        for (0..self.count) |index| {
+            const existing = self.bytes[index][0..self.lens[index]];
+            if (std.mem.eql(u8, existing, kept)) return existing;
+        }
+        if (self.count == max_command_names) return "";
+        const index = self.count;
+        @memcpy(self.bytes[index][0..kept.len], kept);
+        self.lens[index] = kept.len;
+        self.count += 1;
+        return self.bytes[index][0..kept.len];
+    }
+};
+
+/// Bounded history event for one subprocess invocation. `title` and `argv0`
+/// point into the owning state's `command_names`.
 pub const CommandEvent = struct {
     sequence: u64 = 0,
     title: []const u8 = "",
@@ -215,6 +247,7 @@ pub const State = struct {
     method_stats: [max_method_stats]MethodStats = @splat(.{}),
     tool_call_correlations: [max_tool_call_correlations]ToolCallCorrelation = @splat(.{}),
     command_events: [max_command_events]CommandEvent = @splat(.{}),
+    command_names: CommandNames = .{},
     backend_events: [max_backend_events]BackendEvent = @splat(.{}),
     zls_events: [max_zls_events]ZlsEvent = @splat(.{}),
     startup_phases: [max_startup_phases]StartupPhase = @splat(.{}),
@@ -384,8 +417,8 @@ pub const State = struct {
         const safe_duration: u64 = if (duration_ms <= 0) 0 else @intCast(duration_ms);
         self.command_events[index] = .{
             .sequence = sequence,
-            .title = title,
-            .argv0 = if (argv.len > 0) argv[0] else "",
+            .title = self.command_names.intern(title),
+            .argv0 = if (argv.len > 0) self.command_names.intern(argv[0]) else "",
             .duration_ms = @intCast(safe_duration),
             .ok = ok,
             .error_name = error_name,

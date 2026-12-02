@@ -26,18 +26,15 @@ export const SCENARIO_CAPABILITY = Object.freeze({
   "prompts-list": "prompts",
 });
 
-const NO_SSE = "the zigars HTTP transport answers each POST with a single JSON body and has no SSE stream";
-
 /**
  * Scenarios whose capability zigars deliberately does not advertise over
  * HTTP, with the reason. A scenario is skipped only when its capability is
- * absent AND it is listed here; any other absence fails the run.
+ * absent AND it is listed here; any other absence fails the run. Empty: the
+ * HTTP transport's SSE streams carry notifications/message and
+ * notifications/resources/updated, so it advertises logging and
+ * resources.subscribe and every generic scenario runs.
  */
-export const EXPECTED_SKIPS = Object.freeze({
-  "logging-set-level": `logging is advertised only over stdio: ${NO_SSE} to carry notifications/message`,
-  "resources-subscribe": `resources.subscribe is advertised only over stdio: ${NO_SSE} to deliver notifications/resources/updated`,
-  "resources-unsubscribe": `resources.subscribe is advertised only over stdio: ${NO_SSE} to deliver notifications/resources/updated`,
-});
+export const EXPECTED_SKIPS = Object.freeze({});
 
 /**
  * Whether `capabilities` advertises the dotted capability `path`. A

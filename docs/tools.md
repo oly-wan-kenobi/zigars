@@ -402,23 +402,25 @@ MCP resource subscriptions cover the runtime-state resources `zigars://jobs`,
 `zigars://run/events`, and `zigars://metrics`. After each `tools/call` or
 `tasks/cancel`, zigars re-reads every resource the client subscribed to and
 sends `notifications/resources/updated` for each one whose content changed,
-after the reply to that request. Subscribing to any other resource is refused
-with an `invalid params` error that lists the subscribable ones: zigars does
-not watch the filesystem, so it could not report changes to files or static
-documents. `zigars_resource_subscribe` and `zigars_resource_unsubscribe` keep
+after the reply to that request. A subscription to any other resource is
+acknowledged without a watch: its result carries
+`_meta["dev.zigars/subscription"]` with `watched: false` and the list of
+subscribable resources, because zigars does not watch the filesystem and so
+never reports changes to files or static documents. `zigars_resource_subscribe` and `zigars_resource_unsubscribe` keep
 separate, inspectable process-local subscription records for client
 coordination.
 
-Server capabilities depend on the transport. Over stdio, `initialize`
-advertises `logging` and `resources.subscribe`: runtime log lines (ZLS session
-warnings, ZLS stderr at `debug`, document sync failures) reach the client as
-`notifications/message` with `logger` set to `zigars/<component>`, filtered by
-`logging/setLevel` (default `info`); per-request protocol tracing stays on
-stderr. The built-in HTTP transport answers each POST with one JSON body and
-offers no SSE stream, so it cannot deliver notifications: it omits `logging`,
-reports `resources.subscribe: false`, and refuses `resources/subscribe`
-(`logging/setLevel` is still accepted). Registries never change after
-startup, so every `listChanged` flag is `false`.
+`initialize` advertises `logging` and `resources.subscribe` over stdio and
+over HTTP: runtime log lines (ZLS session warnings, ZLS stderr at `debug`,
+document sync failures) reach the client as `notifications/message` with
+`logger` set to `zigars/<component>`, filtered by `logging/setLevel` (default
+`info`); per-request protocol tracing stays on stderr. Over HTTP these
+messages travel on SSE streams: a log line produced while a `tools/call`
+answered with an SSE stream runs rides that stream, and resource updates and
+other session log lines go to the session's GET stream, so a client that
+opens no GET stream does not receive them (see
+[agent-clients.md](agent-clients.md)). Registries never change after startup,
+so every `listChanged` flag is `false`.
 
 Long tool calls report progress over stdio. When a `tools/call` carries
 `params._meta.progressToken` (a string or an integer) and the tool runs a
@@ -430,13 +432,16 @@ names the command with its elapsed time and stdout/stderr line counts, for
 example `zig build: 6.0s, stdout 0 lines, stderr 5 lines`. Progress stops
 before the reply. Clients that reset their request timeout on progress (the
 TypeScript SDK's `resetTimeoutOnProgress`) can then wait out builds longer than
-their default timeout. Tools that do not run a command, calls without a token,
-and HTTP calls get no progress.
+their default timeout. Tools that do not run a command and calls without a
+token get no progress; over HTTP, progress needs a client that accepts
+`text/event-stream`, because a single JSON body carries only the response.
 
-While such a call runs over stdio, a call to a read-only tool (annotation
+While such a call runs, a call to a read-only tool (annotation
 `readOnlyHint: true`: no writes, no commands, no ZLS) is answered right away
-instead of waiting behind it, as long as no other call is already queued; up
-to two run at once. Other calls still wait their turn. See
+instead of waiting behind it, and `ping`, list, read, and cancel requests are
+answered too; over stdio this holds as long as no other call is already
+queued, and up to two run at once. Other tool calls still wait their turn, in
+arrival order, on both transports. See
 [architecture.md](architecture.md#request-concurrency).
 
 `zigars_roots_sync`, `zigars_workspace_map`, and

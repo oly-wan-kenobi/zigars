@@ -250,10 +250,13 @@ test "resource subscriptions notify after a tool call changes the resource" {
     defer transport.deinit(allocator);
     try server.runWithTransport(std.testing.io, allocator, transport.transport());
 
-    // A resource zigars cannot watch is refused with the subscribable list.
-    const refused = try responseFor(allocator, &transport, 2);
-    defer refused.deinit();
-    try std.testing.expect(std.mem.indexOf(u8, refused.value.object.get("error").?.object.get("message").?.string, "zigars://jobs") != null);
+    // A resource zigars cannot watch is acknowledged without a watch: the
+    // result's _meta says so and lists the subscribable resources.
+    const unwatched = try responseFor(allocator, &transport, 2);
+    defer unwatched.deinit();
+    const detail = unwatched.value.object.get("result").?.object.get("_meta").?.object.get("dev.zigars/subscription").?.object;
+    try std.testing.expect(!detail.get("watched").?.bool);
+    try std.testing.expectEqualStrings("zigars://jobs", detail.get("subscribable").?.array.items[0].string);
     // Exactly one update: the job start, not the read-only calls, and none after unsubscribe.
     try std.testing.expectEqual(@as(usize, 1), countSent(&transport, "\"method\":\"notifications/resources/updated\""));
     try std.testing.expectEqual(@as(usize, 1), countSent(&transport, "\"uri\":\"zigars://jobs\""));

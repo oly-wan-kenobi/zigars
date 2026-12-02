@@ -1,6 +1,7 @@
 //! `notifications/cancelled` for the first-party server: applies a cancel to
-//! an open `subscriptions/listen` stream, the running or queued tool worker,
-//! or the request active on this thread, and classifies a cancel for a
+//! an open `subscriptions/listen` stream, the running or queued tool worker
+//! (over HTTP, a running or waiting tool call of the sending session), or the
+//! request active on this thread, and classifies a cancel for a
 //! request that already finished (`completed_late`) through a fixed-size ring
 //! of recently completed request ids. Each outcome is recorded for
 //! observability and the audit sink.
@@ -145,7 +146,7 @@ fn recordCancellationEvent(server: anytype, status: []const u8, request_id: corr
     }
 }
 
-/// Returns whether a request handled on the dispatcher (or HTTP) thread can
+/// Returns whether a request handled on the dispatcher thread can
 /// cooperatively observe cancellation.
 pub fn isCancellableMethod(method: []const u8) bool {
     _ = method;

@@ -188,16 +188,16 @@ jobs:
         # First checks the HTTP bearer-token gate (zigars-bearer-auth): a
         # server started with --http-token-file must answer 401 with
         # WWW-Authenticate without the token or with a wrong one, and 200
-        # with it. Then runs server-initialize, ping, completion-complete,
-        # tools-list, resources-list, prompts-list, and
+        # with it. Then runs server-initialize, ping, logging-set-level,
+        # completion-complete, tools-list, resources-list,
+        # resources-subscribe, resources-unsubscribe, prompts-list, and
         # dns-rebinding-protection back to back against one
         # `zigars --transport http --http-no-auth` instance: the conformance
-        # CLI cannot send an Authorization header. Skipped on purpose:
-        # logging-set-level, resources-subscribe, and resources-unsubscribe.
-        # zigars advertises logging and resources.subscribe only over stdio,
-        # because its HTTP transport has no SSE stream to carry the
-        # notifications. The runner fails if the advertised capabilities stop
-        # matching that skip list. Runs even when an earlier test step failed.
+        # CLI cannot send an Authorization header. Nothing is skipped: the
+        # HTTP transport's SSE streams carry notifications/message and
+        # notifications/resources/updated, so it advertises logging and
+        # resources.subscribe. The runner fails if a scenario's capability
+        # disappears. Runs even when an earlier test step failed.
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: node src/conformance.mjs ../../../zig-out/bin/zigars --json "${RUNNER_TEMP}/conformance-report.json"
 

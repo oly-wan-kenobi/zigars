@@ -130,7 +130,8 @@ v2 client (`@modelcontextprotocol/client` 2.4.0) negotiates only with
 `versionNegotiation: { mode: "auto" }`, over stdio and over the HTTP
 transport, which serves 2026-07-28 requests without a session (see below).
 
-`subscriptions/listen` over stdio opens a stream: zigars sends
+`subscriptions/listen` opens a stream (over stdio on the shared channel, over
+HTTP as the request's own SSE response): zigars sends
 `notifications/subscriptions/acknowledged` with
 `_meta["io.modelcontextprotocol/subscriptionId"]` set to the listen request
 id and the part of the `notifications` filter it honors, then
@@ -142,11 +143,14 @@ them after every `tools/call`. It never honors `toolsListChanged`,
 `promptsListChanged`, or `resourcesListChanged`: those lists are fixed while
 the process runs, so the acknowledgment leaves them out and nothing is ever
 sent for them. The stream occupies no request slot and blocks nothing else.
-Send `notifications/cancelled` with the listen id to close it (no response
-follows); when the server exits it answers each open stream with
+Over stdio, send `notifications/cancelled` with the listen id to close it;
+over HTTP, close the SSE response (no response follows either way). When the
+server exits it answers each open stream with
 `{"resultType":"complete","_meta":{"io.modelcontextprotocol/subscriptionId":
 <id>}}`. Up to 16 streams may be open; a malformed filter is -32602, and a
-reused open id, a string id over 128 bytes, or a 17th stream is -32600.
+reused open id on stdio, a string id over 128 bytes, or a 17th stream is
+-32600. Over HTTP the listen request must accept `text/event-stream`;
+otherwise it is refused with -32600.
 
 Log messages are per request in 2026-07-28. A request that carries
 `_meta["io.modelcontextprotocol/logLevel"]` receives, as
@@ -156,7 +160,8 @@ session restarts and document-sync failures), at or above that level and
 before its response. Lines from background threads, such as ZLS's own
 stderr, belong to no request and go only to a 2025-era session. A request
 without the key never receives one, whatever level a 2025-era session on the
-same process set. Logging is deprecated in 2026-07-28 and zigars always
+same process set. Over HTTP the lines ride the request's SSE response, so a
+request answered with a single JSON body receives none. Logging is deprecated in 2026-07-28 and zigars always
 writes its diagnostics to stderr, so this is a convenience, not the place to
 look for errors.
 
@@ -191,12 +196,13 @@ argument, workspace guard, generated/vendor policy, and stale-preimage checks
 remain mandatory. Clients without elicitation support keep the older
 apply-gated behavior.
 
-- A 2025-era stdio session that declared `elicitation` in `initialize`
-  receives an `elicitation/create` request; only an accept writes, and a
-  decline, cancel, malformed answer, or timeout leaves the files untouched.
-  A 2025-era HTTP session never does: the HTTP transport has no stream for
-  server-to-client requests, so it takes the apply-gated path whatever the
-  session declared.
+- A 2025-era session that declared `elicitation` in `initialize` receives an
+  `elicitation/create` request; only an accept writes, and a decline, cancel,
+  malformed answer, or timeout leaves the files untouched. Over HTTP the
+  request rides the call's SSE response and the client POSTs its answer in
+  the same session; a call answered with a single JSON body (the client does
+  not accept `text/event-stream`) cannot carry it and takes the apply-gated
+  path whatever the session declared.
 - A 2026-07-28 request that declares form elicitation in
   `_meta["io.modelcontextprotocol/clientCapabilities"]` (`"elicitation": {}`
   or `{"form": {}}`) gets, instead of the tool result,
@@ -327,10 +333,10 @@ zigars --transport http --host 127.0.0.1 --port 8080 --workspace /absolute/path/
 ```
 
 The HTTP transport implements MCP Streamable HTTP for both protocol eras
-(2026-07-28 requests and 2025-11-25 sessions) in JSON-response mode at any
-path, for example `http://127.0.0.1:8080/mcp`. zigars supports it as a local
-loopback endpoint; non-loopback bind hosts are rejected. Clients should expect
-the following:
+(2026-07-28 requests and 2025-11-25 sessions) at any path, for example
+`http://127.0.0.1:8080/mcp`, answering with single JSON bodies or SSE streams.
+zigars supports it as a local loopback endpoint; non-loopback bind hosts are
+rejected. Clients should expect the following:
 
 - Every request must send `Authorization: Bearer <token>`. zigars generates
   the token per launch and writes it, owner-only, to
@@ -373,9 +379,42 @@ the following:
 - In a session, `MCP-Protocol-Version`, when sent, must be a supported
   revision (2025-11-25, 2025-06-18, 2025-03-26, or 2024-11-05). Without it,
   2025-03-26 is assumed.
-- `GET` returns 405 with `Allow: POST, DELETE`. There is no server-sent event
-  stream, so server-to-client requests and notifications are not delivered over
-  HTTP.
+- A `tools/call` whose `Accept` lists `text/event-stream` (as
+  `application/json, text/event-stream`, which MCP clients send) is answered
+  with an SSE stream (`Content-Type: text/event-stream`, chunked): the call's
+  `notifications/progress` (with a progress token), its
+  `notifications/message` log lines (a 2025-era session's level, or a
+  2026-07-28 request's `logLevel`), and a 2025-era session's
+  `elicitation/create` (answer it with a POST in the same session), then the
+  JSON-RPC response, which ends the stream. Events carry no ids; streams are
+  not resumable and `Last-Event-ID` is ignored. A 2026-07-28
+  `subscriptions/listen` is answered the same way and stays open. Every other
+  request, and any request from a client that does not list
+  `text/event-stream`, gets one JSON body exactly as before. A session has at
+  most 8 POST streams open at once; further calls get JSON bodies.
+- A 2025-era session may open one standalone stream with `GET` (with
+  `Accept: text/event-stream`, else 406; a second gets 409). It carries the
+  messages that belong to no request: `notifications/resources/updated` for
+  the session's `resources/subscribe` subscriptions and the session's log
+  lines from background threads, or from calls answered with JSON. Open it
+  after `notifications/initialized`, as the SDK clients do; without it those
+  messages are dropped. Host, Origin, and bearer checks apply to GET as to
+  POST. GET and listen streams together are limited to 16 (503 beyond), and
+  an idle one carries an SSE comment every 15 s. `DELETE` ends the session,
+  closes its GET stream, and cancels its running tool calls.
+- While a command-backed tool call runs, the server keeps answering: `ping`,
+  list, read, and `notifications/cancelled` requests, and calls to read-only
+  tools, are served at once; other tool calls and `shutdown` wait their turn
+  in arrival order. `notifications/cancelled` for a 2025-era session's call
+  stops it (its subprocess tree is terminated) or drops it while it still
+  waits for its turn (its POST then gets a -32000 error, or its stream ends
+  without a response). A 2026-07-28 call answered with an SSE stream is
+  cancelled when the client closes the stream, as 2026-07-28 requires; a
+  2025-era call keeps running when its stream drops, as 2025-11-25 asks
+  ("Disconnection SHOULD NOT be interpreted as the client cancelling its
+  request"). The server notices a closed connection within about 100 ms on
+  Linux, macOS, and the BSDs, also when the client only half-closes it after
+  sending the request; elsewhere at its next write.
 - Requests whose `Origin` is not the server's own origin (`http://`, a loopback
   host, and the bound port) get 403. Requests whose `Host` is not loopback get
   403 too.

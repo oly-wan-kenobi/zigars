@@ -1,7 +1,8 @@
 //! Pure request policy for the Streamable HTTP transport: loopback Host and
 //! same-origin `Origin` checks (DNS-rebinding defense), the bearer-token
-//! verdict (http_auth.zig), the JSON media-type gate, `MCP-Protocol-Version`
-//! validation, and `Mcp-Session-Id` shape rules,
+//! verdict (http_auth.zig), the JSON media-type gate, whether `Accept` admits
+//! an SSE reply, `MCP-Protocol-Version` validation, and `Mcp-Session-Id`
+//! shape rules,
 //! plus collection of the MCP 2026-07-28 standard request headers
 //! (`Mcp-Method`, `Mcp-Name`) that http_modern.zig validates. Nothing here
 //! touches sockets or server state, so every rule is unit-testable.
@@ -80,6 +81,9 @@ pub const RequestHeaders = struct {
     auth: http_auth.Verdict = .missing,
     /// `Content-Type` is `application/json` (parameters such as charset allowed).
     json_content_type: bool = false,
+    /// An `Accept` header lists `text/event-stream` (with a nonzero `q`): the
+    /// reply may be an SSE stream.
+    accepts_event_stream: bool = false,
     session_id: Copied(max_session_id_len) = .{},
     protocol_version: Copied(max_protocol_version_len) = .{},
     /// `Mcp-Method` (MCP 2026-07-28 standard request header).
@@ -105,6 +109,8 @@ pub fn collect(request: *const http.Server.Request, port: u16, auth: *const http
             if (!originMatchesServer(header.value, port)) headers.origin_ok = false;
         } else if (std.ascii.eqlIgnoreCase(header.name, "content-type")) {
             headers.json_content_type = isJsonContentType(header.value);
+        } else if (std.ascii.eqlIgnoreCase(header.name, "accept")) {
+            if (acceptsEventStream(header.value)) headers.accepts_event_stream = true;
         } else if (std.ascii.eqlIgnoreCase(header.name, "mcp-session-id")) {
             headers.session_id.set(header.value);
         } else if (std.ascii.eqlIgnoreCase(header.name, "mcp-protocol-version")) {
@@ -143,6 +149,38 @@ pub fn isJsonContentType(value: []const u8) bool {
     const media_end = std.mem.indexOfScalar(u8, value, ';') orelse value.len;
     const media = std.mem.trim(u8, value[0..media_end], " \t");
     return std.ascii.eqlIgnoreCase(media, "application/json");
+}
+
+/// True when an `Accept` value lists `text/event-stream` with a nonzero
+/// quality: `application/json, text/event-stream` (what MCP clients send)
+/// qualifies; `*/*`, `text/*`, and `text/event-stream;q=0` do not, so a client
+/// that does not name the media type keeps getting single JSON bodies.
+pub fn acceptsEventStream(value: []const u8) bool {
+    var ranges = std.mem.splitScalar(u8, value, ',');
+    while (ranges.next()) |range| {
+        var parts = std.mem.splitScalar(u8, range, ';');
+        const media = std.mem.trim(u8, parts.first(), " \t");
+        if (!std.ascii.eqlIgnoreCase(media, "text/event-stream")) continue;
+        var acceptable = true;
+        while (parts.next()) |param| {
+            const trimmed = std.mem.trim(u8, param, " \t");
+            if (trimmed.len < 2 or !std.ascii.eqlIgnoreCase(trimmed[0..2], "q=")) continue;
+            acceptable = !qualityIsZero(std.mem.trim(u8, trimmed[2..], " \t"));
+        }
+        if (acceptable) return true;
+    }
+    return false;
+}
+
+/// Whether an HTTP quality value (`0`, `0.`, `0.0` ... `0.000`) is zero.
+fn qualityIsZero(weight: []const u8) bool {
+    if (weight.len == 0 or weight[0] != '0') return false;
+    if (weight.len == 1) return true;
+    if (weight[1] != '.') return false;
+    for (weight[2..]) |c| {
+        if (c != '0') return false;
+    }
+    return true;
 }
 
 /// True when `version` is a protocol revision this server negotiates.

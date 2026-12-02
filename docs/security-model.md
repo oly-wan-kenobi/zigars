@@ -261,7 +261,8 @@ not separate processes running as the same user: they can read the token file
 like any other file in the workspace.
 
 Because any local web page can make the browser send requests to a loopback
-port, the HTTP endpoint applies these checks before it reads a request body:
+port, the HTTP endpoint applies these checks to every method, including the
+GET that opens a session's SSE stream, before it reads a request body:
 
 - `Host` must name a loopback host. This defeats DNS rebinding.
 - A present `Origin` must be the server's own origin: `http`, a loopback host,
@@ -276,10 +277,19 @@ requests.
 `Mcp-Session-Id` values are 128-bit random hex strings that scope the MCP
 lifecycle (handshake, client capabilities, log level) per client. They are not
 credentials: the bearer token is, and any client that has it can open a
-session.
+session. They do scope what a client can reach: a `notifications/cancelled`
+cancels only its own session's calls, an answer to an `elicitation/create`
+completes the wait only when it comes from the session that was asked, and a
+session's GET stream carries only that session's resource updates and log
+lines.
 
 Connection deadlines bound how long a client can hold a connection while idle,
-reading, writing, or draining. Bodies are capped at 4 MiB (413). The listener
+reading, writing (each SSE write included), or draining. Bodies are capped at
+4 MiB (413). SSE streams are bounded too: at most 16 long-lived streams (GET
+and `subscriptions/listen`) at once, one GET stream per session, eight SSE
+replies per session, and 256 KiB of queued messages per stream; a client that
+stops reading is dropped rather than blocking the server, because no thread
+ever writes to a stream's socket while holding a server lock. The listener
 sets `SO_REUSEADDR` but not `SO_REUSEPORT`, so a restart can rebind at once,
 while a second server on the same port still fails with `AddressInUse`.
 
@@ -299,7 +309,7 @@ cleanup of owned tool, resource, and prompt results.
 | Source writes | Mutating tools are preview-first and require `apply=true`; patch sessions also check preimage hashes. | Agents and users decide whether a preview is correct before applying it, and rerun previews after unrelated edits. |
 | Generated/vendor paths | Policy tools classify generated, cache, artifact, and vendored paths and route them to source or regeneration steps. Artifact writers never write Zig, ZON, or C-family source or `.git/`. | Maintainers still own generator behavior, dependency policy, and review of regenerated diffs. An artifact written with `apply=true` may still replace an existing non-source file at the chosen path. |
 | Command execution | Commands use argv vectors without shell expansion, bounded output/timeouts, and an allowlisted environment; timeouts, cancellation, and output limits terminate the whole process tree. Forwarded zig `args` cannot redirect output, caches, toolchain, build/test logic, or system roots outside the workspace. | `zig build`, profilers, and user-provided commands still execute local project code. |
-| MCP transport | stdio is local-process only; HTTP binds only loopback hosts, requires the per-launch bearer token (`Authorization: Bearer`, 401 otherwise), a loopback `Host`, a same-origin `Origin` when present, and a JSON media type, and bounds connections with deadlines. | Do not place the HTTP endpoint behind a remote proxy; keep the token file private, and use `--http-no-auth` only for local testing. Processes running as the same user can read the token file. |
+| MCP transport | stdio is local-process only; HTTP binds only loopback hosts, requires the per-launch bearer token (`Authorization: Bearer`, 401 otherwise), a loopback `Host`, and a same-origin `Origin` when present on every method (the GET that opens an SSE stream included) and a JSON media type on POST, and bounds connections with deadlines and SSE streams by count and queued bytes. | Do not place the HTTP endpoint behind a remote proxy; keep the token file private, and use `--http-no-auth` only for local testing. Processes running as the same user can read the token file. |
 | Optional backends | Backend executables come only from startup flags or the startup `PATH`; per-call paths must match them. Backend absence and unsupported capabilities are structured results. | Pin and validate backend versions when release or CI decisions depend on them, and keep untrusted directories off the server's `PATH`. |
 
 See [security-audit.md](security-audit.md) for the release-review checklist.
