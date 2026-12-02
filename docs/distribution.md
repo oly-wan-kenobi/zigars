@@ -88,7 +88,17 @@ Minimum behavior:
 - verify the archive SHA-256 before extraction;
 - cache the extracted binary in a user cache directory keyed by version and
   platform target;
+- bound each download: up to three attempts with backoff for network errors,
+  timeouts, HTTP 429, and 5xx responses, a per-attempt time limit (30 s for
+  the checksum file, 300 s for the archive, overridable with
+  `ZIGARS_MCP_DOWNLOAD_TIMEOUT_MS`), and a 256 MiB archive size cap;
+- extract with the system `tar`; on Windows always the absolute
+  `%SystemRoot%\System32\tar.exe`, so a `tar.exe` in the client's working
+  directory never runs;
 - execute the cached binary without a shell;
+- relay `SIGINT`, `SIGTERM`, and `SIGHUP` to zigars (`SIGTERM` on Windows) and
+  exit with zigars' status, so an MCP client that stops the launcher also stops
+  the server;
 - pass `--transport stdio` unless the caller explicitly supplies a transport;
 - forward workspace, Zig, ZLS, and optional backend path arguments unchanged;
 - print npm-shim diagnostics to stderr only, preserving stdout for MCP JSON-RPC;
@@ -130,9 +140,10 @@ Minimum behavior:
 - avoid claiming skills are part of base MCP; clients consume them through their
   own skill/plugin mechanisms.
 
-The initial package should ship `zigars-development`, the dogfooding skill used
-while changing zigars itself. See [dogfooding.md](dogfooding.md) for the repo
-development strategy.
+The package ships the domain-specific skills listed in [skills.md](skills.md),
+such as compile-error triage, incremental validation, safe refactoring, and
+release-claim auditing. There is no separate skill for developing zigars
+itself; see [dogfooding.md](dogfooding.md) for the repo development strategy.
 
 ## MCPB Contract
 
@@ -242,14 +253,16 @@ writes `zigars-mcpb-checksums.txt` with SHA-256 hashes for registry
 | Kimi Code | CLI or VS Code MCP config using npm shim | direct binary config | Keep CLI and VS Code guidance separate until both are smoke-tested. |
 | Generic MCP clients | standard `mcpServers` JSON using npm shim | direct binary config | Use absolute workspace paths unless the client reliably starts servers in the project root. |
 
-Every public client profile should include the same validation sequence:
+Every public client profile should include the same validation sequence.
+`zigars_smoke_plan` is a read-only `full`-profile tool, so under the default
+`core` profile it runs through `zigars_tool_call`:
 
 ```text
 tools/list
 zigars_capabilities
 zigars_workspace_info
 zigars_doctor {"probe_backends":false}
-zigars_smoke_plan
+zigars_tool_call {"name":"zigars_smoke_plan","arguments":{}}
 ```
 
 Before a profile is called mature, capture a client-specific smoke transcript
