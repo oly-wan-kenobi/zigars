@@ -3,6 +3,19 @@
 Zigars exposes deterministic workflow tools so Codex, Claude, Gemini CLI, Hermes,
 and other MCP clients can avoid guessing which low-level Zig command to run next.
 
+## Tool Profiles
+
+The workflows below name tools from every zigars profile, but the server
+registers only the `core` profile (75 tools) unless it starts with
+`--profile standard` (142) or `--profile full` (262). Each section says which
+of its tools sit outside `core`. When the client does not list a tool, find it
+with `zigars_tool_search`, which reports its `profile` and
+`callable_via_tool_call`. A read-only tool that runs no project code, user
+command, or backend still runs from any profile through `zigars_tool_call`;
+`zigars_tool_call` refuses any other tool with `tool_requires_profile`, so
+restart zigars with the `--profile` it names. See
+[tools.md](tools.md#tool-profiles-and-meta-tools).
+
 ## Start Here
 
 Call `zigars_context_pack` when entering a workspace. It returns the workspace,
@@ -18,13 +31,16 @@ and `profile` route to concrete zigars tools.
 Use `zigars_agent_guide` (`topic: "tools"`, `"runtime"`, or `"mcp"`) and
 `zigars_prompt_pack` when a client needs compact operating instructions,
 client-specific MCP guidance, or workflow prompt text for compile errors, tests, refactors, API changes,
-releases, and performance work.
+releases, and performance work. `zigars_prompt_pack` is a `full` tool that
+also runs through `zigars_tool_call`.
 
 When a client wants retained build or test evidence, use `zigars_job_start`
 (with `include_events: true` to get the first page of run events inline)
 instead of a direct one-shot command. Then read
 `zigars_job_status`, `zigars_job_result`, `zigars_run_events`, or the MCP task
-methods for the retained job id. Job state is bounded and process-local, so
+methods for the retained job id. The job tools are registered only with
+`--profile full`, and `zigars_job_start` runs a command, so `zigars_tool_call`
+cannot start a job. Job state is bounded and process-local, so
 long-term evidence should still be captured in normal CI or artifact outputs.
 
 ## Finish Gate
@@ -83,6 +99,13 @@ database.
 
 ## Runtime Diagnostics
 
+Every tool in this section is registered only with `--profile full`. The
+crash-log parsers (`zig_panic_trace_analyze`, `zig_crash_repro_plan`) and the
+binary, cross-target, and embedded planning tools except `zig_flash_plan` also
+run through `zigars_tool_call`. `zig_debug_plan` and `zig_flash_plan` can probe
+a backend, and the debugger, memory, fuzzing, and QEMU runners run one, so
+those need the `full` profile.
+
 Use `zig_debug_plan` when a crash or core dump needs debugger orientation before
 running anything. It returns exact LLDB-oriented argv plans and optional backend
 probe status. `zig_lldb_backtrace` and `zig_core_inspect` execute only with
@@ -105,15 +128,22 @@ static-inspection tools; `zig_flash_plan` never flashes hardware.
 
 ## Impact And Tests
 
-Use `zigars_impact` for touched files or symbols. It reports direct importers,
-symbol hits, likely tests, public API declarations, recommended commands,
-confidence, and limitations. It is a heuristic text/import scan, not semantic
-dependency proof.
+`zigars_impact` is in `core`. The other tools in this section are `standard`:
+`zig_import_cycles`, `zig_symbol_dossier`, `zig_insertion_sites`, and
+`zig_safety_site_catalog` also run through `zigars_tool_call`, while
+`zig_test_select`, `zig_test_discover`, `zig_module_surface`,
+`zig_test_name_resolve`, and `zig_test_fixture_inventory` probe the project
+Zig and need `--profile standard`.
 
-Use `zigars_impact` (default `mode: "semantic"`) when parser-backed semantic-index evidence is
-available. It maps changed files, symbols, or diff paths to touched files,
-importers, declarations, tests, public API, recommended checks, unknowns, and
-skipped validation. `zig_test_select` (default `mode: "semantic"`) turns that
+Use `zigars_impact` for touched files, symbols, or a diff. Its default
+`mode: "semantic"` reads parser-backed semantic-index evidence and maps
+changed files, symbols, or diff paths to touched files, importers,
+declarations, tests, public API, recommended checks, unknowns, and skipped
+validation. `mode: "heuristic"` is a heuristic text/import scan of files and
+symbols, not semantic dependency proof; only that mode reports
+`direct_importers`, `symbol_hits`, and `likely_tests`, with public API
+declarations, recommended commands, confidence, and limitations.
+`zig_test_select` (default `mode: "semantic"`) turns that
 evidence into focused test commands with an explicit `zig build test` fallback. These tools improve
 routing, but release decisions still need compiler-backed validation or CI.
 
@@ -149,9 +179,11 @@ those structured notes with query/category filters and, unless
 agents, including generated-path and apply-gate rules.
 
 Use `zigars_next_action` with `mode: "match"` to rank zigars tools for a goal,
-error, or diff, and with `mode: "sequence"` when a client needs an ordered tool
+and with `mode: "sequence"` when a client needs an ordered tool
 sequence with execution-risk markers and a stop condition before calling
-tools. The default `mode: "route"` returns the next few tool steps.
+tools. The default `mode: "route"` returns the next few tool steps. Pass the
+task, error text, or diff as `goal`; there is no `error` argument, but
+`mode: "route"` also takes `changed_files` and `last_error`.
 
 ## Edit Safety
 
@@ -178,7 +210,8 @@ file hashes still match the recorded session output.
 Use `zig_generated_file_trace`, `zigars_edit_policy_check`, and
 `zigars_generated_route` when a requested edit touches generated, cache, artifact,
 or vendored files. Route those changes to source inputs or regeneration commands
-instead of editing derived output directly.
+instead of editing derived output directly. These three tools are `standard`
+and also run through `zigars_tool_call`.
 
 Use `zig_move_decl`, `zig_extract_decl`, `zig_update_imports`, and
 `zig_organize_imports` for preview-first refactor edits, then validate with
@@ -190,7 +223,7 @@ compares public declarations from supplied text or from
 `git show <baseline>:<file>` against the current file and marks removed or
 signature-changed declarations as breaking change risk. The default
 `mode: "baseline"` compares against a baseline artifact from
-`zig_api_baseline_init` instead.
+`zig_api_baseline_init` instead. Both API tools need `--profile standard`.
 
 ## Project Profile
 
@@ -212,33 +245,45 @@ Then use
 `zigars_backend_conformance` to make the toolchain, setup files, and backend
 evidence reproducible.
 
+Apart from `zigars_project_profile` (`core`), the tools in this section are
+registered only with `--profile full`. `zigars_profile_validate`,
+`zigars_profile_bootstrap`, `zigars_profile_diff`, `zigars_setup_guidance`, and
+`zigars_backend_install_plan` also run through `zigars_tool_call`;
+`zigars_profile_import`, `zigars_env_pack`, `zig_toolchain_pin`,
+`zig_zls_match_check`, `zigars_dev_env_generate`, and
+`zigars_backend_conformance` need the `full` profile.
+
 ## Examples
 
-- Compile error triage: `zigars_context_pack -> zigars_next_action ->
+Each example names the smallest `--profile` that registers every tool in it.
+
+- Compile error triage (`full`, for `zigars_job_start`):
+  `zigars_context_pack -> zigars_next_action ->
   zigars_job_start -> zig_compile_error_index -> zigars_failure_fusion ->
   zigars_validate_patch`.
-- Changed Zig file validation: `zigars_patch_guard -> zigars_impact ->
+- Changed Zig file validation (`standard`, for `zig_test_select`):
+  `zigars_patch_guard -> zigars_impact ->
   zig_test_select -> zigars_validation_plan -> zigars_validation_run`.
-- Transactional refactor: `zigars_patch_session_create ->
+- Transactional refactor (`core`): `zigars_patch_session_create ->
   zigars_patch_session_preview -> zigars_patch_session_apply ->
   zigars_patch_session_validate`.
-- Retained test evidence: `zigars_prompt_pack -> zig_test_select ->
+- Retained test evidence (`full`): `zigars_prompt_pack -> zig_test_select ->
   zigars_job_start -> zigars_job_result -> tasks/result`.
-- Handoff after an interrupted run: `zigars_session_snapshot` (with
+- Handoff after an interrupted run (`core`): `zigars_session_snapshot` (with
   `handoff: true`) `-> zigars_next_action` (with `mode: "sequence"`).
-- Reproducible setup: `zigars_setup_guidance -> zigars_project_profile ->
+- Reproducible setup (`full`): `zigars_setup_guidance -> zigars_project_profile ->
   zigars_env_pack -> zig_zls_match_check -> zigars_backend_conformance`.
-- Profiling workflow routing: `zigars_next_action -> zig_profile_plan ->
+- Profiling workflow routing (`full`): `zigars_next_action -> zig_profile_plan ->
   zig_profile_run` when an explicit command is needed, then `zig_flamegraph` or
   `zig_flamegraph_diff` for rendering captured data.
-- Performance evidence routing: `zig_bench_discover -> zig_bench_run ->
+- Performance evidence routing (`full`): `zig_bench_discover -> zig_bench_run ->
   zig_bench_compare -> zig_perf_budget_check -> zig_profile_regression`, then
   `zig_samply_record` or `zig_tracy_capture` only when an apply-gated profiler
   capture is appropriate.
-- Runtime crash routing: `zig_crash_repro_plan -> zig_panic_trace_analyze`
+- Runtime crash routing (`full`): `zig_crash_repro_plan -> zig_panic_trace_analyze`
   (`mode: "sanitizer"` for sanitizer logs) `-> zig_debug_plan ->
   zig_lldb_backtrace`, using `apply=true` only when the
   debugger capture should run.
-- Cross-target and embedded routing: `zig_target_runtime_plan ->
+- Cross-target and embedded routing (`full`): `zig_target_runtime_plan ->
   zig_cross_smoke -> zig_qemu_test`, or `zig_embedded_detect ->
   zig_board_profile -> zig_flash_plan` for firmware workflows.
