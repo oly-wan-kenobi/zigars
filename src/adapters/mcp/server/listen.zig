@@ -240,13 +240,26 @@ fn sendAcknowledged(server: anytype, io: std.Io, allocator: std.mem.Allocator, i
 fn sendClosure(server: anytype, io: std.Io, allocator: std.mem.Allocator, id: *const resource_subscriptions.ListenId, channel: ?call_scope.Channel) !void {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    const a = arena.allocator();
-    var result: std.json.ObjectMap = .empty;
-    try result.put(a, "_meta", try subscriptionMeta(a, id.value()));
-    const stamped = try era.stampResult(a, .{ .object = result }, try server.serverInfoValue(a));
-    const response: jsonrpc.Message = .{ .response = jsonrpc.createResponse(id.value(), stamped) };
+    const response = try closureMessage(server, arena.allocator(), id.value());
     if (channel) |target| return delivery.deliverOn(server, target, io, allocator, response);
     try server.sendResponse(io, allocator, response);
+}
+
+/// The serialized graceful-closure result for the stream whose request id is
+/// `id`; the caller owns the bytes. An HTTP listen stream writes it itself
+/// when serving stops, since it may end before `closeAll` reaches it.
+pub fn closureJson(server: anytype, allocator: std.mem.Allocator, id: types.RequestId) ![]u8 {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    return jsonrpc.serializeMessage(allocator, try closureMessage(server, arena.allocator(), id));
+}
+
+/// The graceful-closure response for `id`; containers live in `a`.
+fn closureMessage(server: anytype, a: std.mem.Allocator, id: types.RequestId) !jsonrpc.Message {
+    var result: std.json.ObjectMap = .empty;
+    try result.put(a, "_meta", try subscriptionMeta(a, id));
+    const stamped = try era.stampResult(a, .{ .object = result }, try server.serverInfoValue(a));
+    return .{ .response = jsonrpc.createResponse(id, stamped) };
 }
 
 fn sendError(server: anytype, io: std.Io, allocator: std.mem.Allocator, id: types.RequestId, code: i32, message: []const u8) !void {

@@ -569,8 +569,17 @@ fn serveRequest(runner: anytype, slot: anytype, request: *http.Server.Request, b
         if (outcome == .stopped) {
             if (errorBody(runner.allocator, message.id, -32000, shutting_down_message)) |owned| {
                 defer runner.allocator.free(owned);
-                stream.enqueue(owned, true);
+                stream.enqueueFinal(owned);
             }
+        }
+        // A listen stream that ends because serving stops gets its graceful
+        // closure here when `beginStop` did not deliver it first: the stream
+        // may already have been unregistered or marked closing by then.
+        if (is_listen and listen_registered and outcome == .served and runner.isStopping()) {
+            if (listen_mod.closureJson(server, runner.allocator, message.id)) |owned| {
+                defer runner.allocator.free(owned);
+                stream.enqueueFinal(owned);
+            } else |_| {}
         }
         stream.flush();
         const keep = wire.finish(request, &stream);

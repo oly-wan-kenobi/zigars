@@ -814,6 +814,26 @@ test "a stream queues SSE events, drops what does not fit, and carries nothing a
     try std.testing.expectEqualStrings("event: message\ndata: a\ndata: b\n\n", lines.items);
 }
 
+test "a final response is queued once, even after the stream was closed" {
+    const Sink = struct {
+        fn write(_: *anyopaque, _: []const u8) error{WriteFailed}!void {}
+    };
+    var sink: u8 = 0;
+    var stream: http_stream.Stream = .{ .kind = .listen, .io = std.testing.io, .allocator = std.testing.allocator, .wire = .{ .context = &sink, .write = Sink.write } };
+    defer stream.deinit();
+    stream.close();
+    // A message queued after close is dropped...
+    stream.enqueue("{\"jsonrpc\":\"2.0\",\"id\":\"l1\",\"result\":{}}", true);
+    try std.testing.expect(!stream.isAnswered());
+    // ...but the stream's own thread can still queue its final response, once.
+    stream.enqueueFinal("{\"jsonrpc\":\"2.0\",\"id\":\"l1\",\"result\":{\"resultType\":\"complete\"}}");
+    try std.testing.expect(stream.isAnswered());
+    const queued = stream.pending.items.len;
+    try std.testing.expect(queued > 0);
+    stream.enqueueFinal("{\"jsonrpc\":\"2.0\",\"id\":\"l1\",\"result\":{}}");
+    try std.testing.expectEqual(queued, stream.pending.items.len);
+}
+
 test "the stream registry bounds long-lived streams and gives each session one GET stream" {
     const io = std.testing.io;
     const Sink = struct {
