@@ -14,9 +14,10 @@ Entrypoints and composition:
 - `src/bootstrap/runtime_state.zig` owns process composition state such as
   workspace config, counters, backend probes, and infra-owned cache/session state
   handles.
-- Runtime job, event, subscription, and client-root rings live in
+- Runtime job, event, subscription, and workspace-root rings live in
   `src/infra/runtime_ux/state.zig` and are intentionally bounded and
-  process-local.
+  process-local. The root ring holds the roots `zigars_roots_sync` records;
+  zigars does not request MCP client roots.
 
 MCP adapter boundary:
 
@@ -40,8 +41,10 @@ MCP adapter boundary:
 - `src/adapters/mcp/tools/*.zig` groups MCP projections by workflow area.
   Application behavior belongs under `src/app/usecases/**`; root-level tool
   modules and direct root implementation aliases must stay absent.
-- `src/adapters/mcp/handlers.zig` resolves manifest handler references to
-  functions by handler module namespace. It does not map individual tools.
+- `src/adapters/mcp/handler_refs.zig` maps each manifest tool id to its
+  adapter module and exported handler name (`handlerFor`), and
+  `src/adapters/mcp/handlers.zig` resolves those references to functions by
+  handler module namespace.
 - `src/adapters/mcp/registry.zig` adapts typed metadata to MCP tools and
   validates JSON arguments before handlers run. `src/adapters/mcp/schema.zig`
   owns the transport-specific projection from manifest schema metadata to MCP
@@ -54,12 +57,18 @@ Manifest and catalog:
 
 - `src/manifest/mod.zig` is the typed tool manifest owner. It derives ids,
   tables, and lookup helpers from focused manifest modules:
-  `src/manifest/types.zig` defines the schema vocabulary,
-  `src/manifest/definitions.zig` lists tool definitions, and
-  `src/manifest/groups.zig` owns group keyword metadata.
+  `src/manifest/types.zig` defines the schema vocabulary, the modules under
+  `src/manifest/definitions/` hold the tool definitions per group,
+  `src/manifest/all_definitions.zig` flattens the base modules in stable
+  `ToolId` order, `src/manifest/definitions.zig` appends the extension
+  modules, `src/manifest/groups.zig` owns group keyword metadata, and
+  `src/manifest/profiles.zig` decides which groups each `--profile`
+  registers.
 - Together these manifest files hold names, descriptions, argument schemas,
-  grouping, discovery keywords, handler references, planning policies, MCP
-  read-only annotations, and risk metadata.
+  grouping, discovery keywords, planning policies, the `read_only`
+  declaration, and risk metadata. `src/manifest/annotations.zig` derives the
+  MCP annotations from them; handler mapping lives in the adapter
+  (`handler_refs.zig`).
 - `src/manifest/tool_catalog_render.zig` renders the public tool catalog by
   projecting static manifest metadata, domain-owned backend setup metadata, and
   domain-owned static-analysis contracts. `src/infra/runtime_ux/catalog.zig` is
@@ -93,15 +102,20 @@ exceptions.
 
 ## Enforced Hexagonal Rules
 
-The authoritative rule implementations are `tools/quality/architecture_guard.zig`,
-`tools/quality/hex_arch_inventory.zig`, and the build wiring in `build.zig`. This
-section describes the contract those tools enforce.
+The authoritative rule implementations are `tools/quality/architecture_guard.zig`
+with its rule ids, layers, and policy tables in
+`tools/quality/architecture_guard/policy.zig`, path and import classification
+in `architecture_guard/classify.zig`, and import resolution and cycle detection
+in `architecture_guard/module_graph.zig`; `tools/quality/hex_arch_inventory.zig`;
+and the build wiring in `build.zig`. This section describes the contract those
+tools enforce.
 
 | Area | Rule |
 |---|---|
 | `src/domain/**` | Pure domain code may import only `std` and other domain modules. It must not import MCP, app, adapters, infra, bootstrap, manifest, broad runtime state, retired handler facades, or concrete effect modules. |
 | `src/app/**` | App code owns typed requests, results, errors, use cases, context, and ports. It may import `std`, domain, and app modules. Effects must be expressed through app ports, not concrete process, workspace, artifact, ZLS, backend, clock, ID, or observability implementations. |
 | `src/adapters/mcp/**` | MCP adapters own JSON argument mapping, schema projection, public result rendering, and structured public error mapping. Production adapter code may depend on MCP, app/domain values, manifest metadata, and adapter-local modules; it must not import infra, bootstrap, broad runtime, retired handler facades, or concrete effects. |
+| Other `src/adapters/**` (such as `src/adapters/cli`) | Non-MCP adapters depend on app use cases and domain types. Production code must not import infra, bootstrap, the MCP adapter, MCP contracts, broad runtime, retired handler facades, or concrete effect modules (`adapter_other_import_wall`). |
 | `src/infra/**` | Infra implements app ports using concrete effects. It may depend on app port contracts and domain values, but not MCP, adapters, bootstrap composition, manifest dispatch, public MCP result renderers, or handler modules. |
 | `src/bootstrap/**` | Bootstrap is the composition root. It may wire adapters, infra, runtime state, and registration, but reusable policy belongs in app/domain code. |
 | `src/manifest/**` | Manifest code is metadata-only: tool definitions, schema vocabulary, groups, risk flags, planning metadata, and invariants. It must not import runtime `App`, handlers, adapters, infra, bootstrap, MCP `ToolResult`, or app use cases. |
@@ -154,14 +168,26 @@ Both commands are part of `zig build release-check`.
 
 When adding or changing a tool:
 
-1. Add or update one entry in `src/manifest/definitions.zig`. That entry
-   names the schema, group, handler reference, planning policy, read-only
-   annotation, and risk flags. Add or update group-level discovery keywords in
-   `src/manifest/groups.zig` only when the tool introduces a new searchable
-   intent.
-2. Add application behavior under `src/app/usecases/**` and expose it through
-   the appropriate `src/adapters/mcp/tools/*.zig` module.
-   Only add a new namespace to `src/adapters/mcp/handlers.zig` when introducing a new
+1. Add or update the tool's definition in its group module under
+   `src/manifest/definitions/` (for example `definitions/agent.zig`). A tool
+   in a base module is also aliased in `src/manifest/all_definitions.zig`;
+   the extension modules (`phase6`, `performance`, `diagnostics`, `adoption`,
+   `meta`) are listed whole in `src/manifest/definitions.zig`. Append rather
+   than reorder: declaration order fixes the `ToolId` values. The definition
+   names the schema, group, planning policy, `read_only` declaration, and
+   risk flags. Choose the group with its profile in mind:
+   `src/manifest/profiles.zig` lists the groups `core` and `standard`
+   register, and every other group is `full`-only. Add or update group-level
+   discovery keywords in `src/manifest/groups.zig` only when the tool
+   introduces a new searchable intent, and keep
+   `src/manifest/tool_catalog.json` in sync: its `common_intents` may prefer
+   only registered tool ids, so update them when a tool is renamed or removed
+   and add one when the tool answers a new common request.
+2. Map the tool id to its adapter module and exported handler name in
+   `handlerFor` (`src/adapters/mcp/handler_refs.zig`). Add application
+   behavior under `src/app/usecases/**` and expose it through the appropriate
+   `src/adapters/mcp/tools/*.zig` module. Only add a `HandlerModule` value and
+   a namespace in `src/adapters/mcp/handlers.zig` when introducing a new
    handler module, not for routine tool additions.
 3. Regenerate docs with `zig build tool-index`.
 4. Add focused tests for argument validation, risk metadata, and any parsing or
@@ -194,9 +220,15 @@ shared helpers. `zig build release-check` scans the public handler modules for
 raw `InvalidArguments`, `ExecutionFailed`, `ResourceNotFound`, and unchecked
 `splitToolArgs` propagation so new tools keep the same error contract.
 
-`read_only` is the MCP annotation. It does not mean "no side effects at all":
-`zig_build`, `zig_test`, `zigars_validate_patch`, failure-triage tools, and
-`zig_profile_run` can execute code or create normal build/profile artifacts.
+`read_only` in a tool definition is a coarse manifest declaration, not the
+MCP annotation: `zig_build`, `zig_test`, `zigars_validate_patch`, and the
+failure-triage tools declare it although they execute project code and create
+normal build artifacts. The MCP `readOnlyHint` is derived from `read_only` and
+the risk flags (`src/manifest/annotations.zig`): a tool that writes, runs
+project code or a user command, changes session or explicit LSP document
+state, or spawns a backend process per call is not advertised read-only (ZLS
+read requests are the one exception to the backend rule), so those tools and
+`zig_profile_run` advertise `readOnlyHint: false`.
 Use `riskFor` for finer-grained trust decisions. Apply-gated tools advertise
 `writes_require_apply` and `preview_by_default` so clients can distinguish
 preview workflows from default mutations.
@@ -253,7 +285,8 @@ never feeds the legacy session, so a modern request without the key gets no
 requests) still go to the legacy session only. `server/discover` reports
 `logging` where these messages can be delivered. Resource subscriptions
 (`src/adapters/mcp/server/resource_subscriptions.zig`) cover the resources
-bootstrap marks subscribable (`zigars://jobs`, `zigars://run/events`,
+`src/adapters/mcp/resources.zig` marks subscribable
+(`subscribable_resource_uris`: `zigars://jobs`, `zigars://run/events`,
 `zigars://metrics`). A subscription stores a digest of the resource content;
 after each `tools/call` and `tasks/cancel` the thread that handled it re-reads
 the subscribed resources under the runtime lock and sends
@@ -355,9 +388,11 @@ future client frame. Three kinds of threads cooperate:
   `executes_backend`). It adopts a cancellation token whose flip the dispatcher
   controls.
 - While that worker runs, up to two side workers (`dispatch.max_side_workers`)
-  run read-only calls: tools whose derived `readOnlyHint` is true, so they
-  write nothing, run no command, project code, or backend (ZLS included), and
-  leave ZLS document state alone.
+  run read-only calls: tools whose derived `readOnlyHint` is true and that are
+  not cancellable, so they write nothing, run no command, project code, or
+  backend (ZLS included), and leave ZLS document state alone. ZLS read tools
+  are `readOnlyHint: true` but cancellable, so they never run on a side
+  worker.
 
 Scheduling rules while a worker runs:
 
@@ -378,10 +413,11 @@ described below, so handler code never runs on two threads at once; the
 overlap is only with the main worker's blocking sections (a subprocess wait, a
 ZLS request wait, or a client round trip), which touch nothing but the main
 call's locals and state with its own lock. The
-per-call runtime fields (`protocol_client`, `active_cancellation`) are written
+per-call runtime fields (`protocol_client`, `active_cancellation`,
+`active_trace`) are written
 by each call's handler wrapper and read only while that handler builds its
-ports, all within one hold of the lock, so a side call cannot leak its token
-or client into the main call. A side call starts only when nothing is queued,
+ports, all within one hold of the lock, so a side call cannot leak its token,
+trace, or client into the main call. A side call starts only when nothing is queued,
 so it never overtakes a call that arrived earlier, and at most two run at
 once. The single client round-trip slot is first come, first served: a second
 worker that needs it gets a `timeout` status naming the busy slot instead of
@@ -389,7 +425,7 @@ displacing the first.
 
 The runtime lock (`dispatch.State.runtime_mutex`) makes the remaining overlap
 safe. Tool handlers run under it, as do the `resources/read` and `tasks/*`
-handlers and client-roots syncs. A tool releases it around blocking waits that
+handlers and the subscription digest pass. A tool releases it around blocking waits that
 touch only its own locals: the command runner brackets each subprocess run with
 `cancellation.Token.beginBlocking`/`endBlocking`, the ZLS client brackets the
 write and the wait of each request it sends with the call's token
@@ -451,7 +487,14 @@ connections wait in the kernel backlog), so an idle or slow client never blocks
 another. A watchdog shuts down the socket of a connection that overstays its
 phase: 15 s waiting for a request head (including keep-alive idle time), 30 s
 reading a body, 30 s writing a response or one SSE write, 2 s draining unread
-input before close. Dispatch and an open SSE stream have no deadline. The
+input before close. Dispatch and an open SSE stream have no deadline. Every
+request first passes the request gate in `server/http_exchange.zig`: a `Host` that is
+not a loopback host, or an `Origin` other than the server's own, gets 403;
+then, unless the server runs with `--http-no-auth`, a request without the
+per-launch bearer token gets 401 with `WWW-Authenticate: Bearer
+realm="zigars"`, and a wrong token adds `error="invalid_token"`
+(`server/http_auth.zig` keeps only the token's SHA-256 digest and compares in
+constant time). The
 connection task handles its request: it holds one dispatch lock, which also
 guards the session table, while server code runs. `initialize` mints a session
 with a random `Mcp-Session-Id`, and every later message runs with that
@@ -486,13 +529,17 @@ the session link finds the call by request id and flips its token, or drops it
 while it waits at the gate; a client's answer to an `elicitation/create` is
 routed to the waiting call the same way and only from the session that was
 asked. A pinned session (a running call, an open GET stream) is never
-evicted, and DELETE only marks it closing until the last unpin.
+evicted. DELETE closes the session's GET stream, cancels its tool calls, and
+removes it; a pinned session is only marked closing and freed at the last
+unpin.
 
 A `tools/call` whose client accepts `text/event-stream`, and a 2026-07-28
 `subscriptions/listen`, are answered with an SSE stream
 (`server/http_stream.zig`); every other request, and every request from a
 client that does not accept it, gets one JSON body through the one-shot
-capture transport, as before. A stream queues SSE events; its only writer is
+capture transport, as before. One session holds at most 8 POST SSE replies at
+once (`max_session_post_streams`); its further requests get single JSON bodies
+until one ends. A stream queues SSE events; its only writer is
 the connection thread. A POST stream is written by its request thread right
 after a message while that thread holds no lock (inside blocking sections,
 which is where progress arrives) and otherwise when it next releases the
