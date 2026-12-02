@@ -386,6 +386,7 @@ fn runKcov(
         defer allocator.free(result.stdout);
         defer allocator.free(result.stderr);
         if (!termOk(result.term)) {
+            saveFailureOutput(allocator, io, out_dir, command.name, result.stdout, result.stderr);
             try recordCommandFailure(allocator, error_message, command.name, result.stdout, result.stderr);
             return error.KcovFailed;
         }
@@ -515,16 +516,35 @@ fn recordCommandFailure(allocator: Allocator, error_message: *?[]const u8, phase
         error_message.* = try std.fmt.allocPrint(allocator, "{s} exited unsuccessfully without output", .{phase});
         return;
     }
-    error_message.* = try std.fmt.allocPrint(allocator, "{s} exited unsuccessfully: {s}{s}", .{ phase, if (detail.len > failure_detail_limit) "..." else "", failureDetail(detail) });
+    const kept = failureDetail(detail);
+    const elided = @intFromPtr(kept.ptr) != @intFromPtr(detail.ptr);
+    error_message.* = try std.fmt.allocPrint(allocator, "{s} exited unsuccessfully: {s}{s}", .{ phase, if (elided) "..." else "", kept });
+}
+
+/// Writes a failed command's whole stdout and stderr to
+/// `<out_dir>/kcov/<name>.failure.log`, next to the summary that CI uploads,
+/// since the summary keeps only an excerpt. Best effort.
+fn saveFailureOutput(allocator: Allocator, io: Io, out_dir: []const u8, name: []const u8, stdout: []const u8, stderr: []const u8) void {
+    const path = std.fmt.allocPrint(allocator, "{s}/kcov/{s}.failure.log", .{ out_dir, name }) catch return;
+    defer allocator.free(path);
+    const text = std.mem.concat(allocator, u8, &.{ "== stdout ==\n", stdout, "\n== stderr ==\n", stderr }) catch return;
+    defer allocator.free(text);
+    writeFile(io, path, text) catch {};
 }
 
 /// Most bytes of a failed command's output kept in the summary.
 const failure_detail_limit: usize = 4096;
 
-/// The last `failure_detail_limit` bytes of `detail`: a test runner reports
-/// its failures and the stack trace after the progress lines, so the end of
-/// the output is the part that names what failed.
+/// The part of `detail` that names what failed, at most
+/// `failure_detail_limit` bytes: from the line of the first test the Zig
+/// test runner marks `FAIL (` (its error and stack trace follow; a test that
+/// printed output gets the mark on a line of its own), or else the end of
+/// the output, where a crash or the pass/fail totals appear.
 fn failureDetail(detail: []const u8) []const u8 {
+    if (std.mem.indexOf(u8, detail, "FAIL (")) |mark| {
+        const line_start = if (std.mem.lastIndexOfScalar(u8, detail[0..mark], '\n')) |nl| nl + 1 else 0;
+        return detail[line_start..@min(detail.len, line_start + failure_detail_limit)];
+    }
     return detail[detail.len - @min(detail.len, failure_detail_limit) ..];
 }
 
@@ -612,9 +632,12 @@ test "parseTestCount counts passed tests when the runner reports skips" {
 test "a failed command keeps the end of its output" {
     const allocator = std.testing.allocator;
     var short: ?[]const u8 = null;
-    try recordCommandFailure(allocator, &short, "lib", "", "1/2 a...OK\n2/2 b...FAIL\n");
+    try recordCommandFailure(allocator, &short, "lib", "", "1/2 a...OK\n2/2 b...OK\n");
+    allocator.free(short.?);
+    short = null;
+    try recordCommandFailure(allocator, &short, "lib", "", "1/2 a...OK\n2/2 b...FAIL (TestUnexpectedResult)\n");
     defer allocator.free(short.?);
-    try std.testing.expectEqualStrings("lib exited unsuccessfully: 1/2 a...OK\n2/2 b...FAIL", short.?);
+    try std.testing.expectEqualStrings("lib exited unsuccessfully: ...2/2 b...FAIL (TestUnexpectedResult)", short.?);
 
     var progress: [failure_detail_limit * 2]u8 = @splat('.');
     const tail = "error: 'x.test.flaky' failed";
@@ -625,6 +648,15 @@ test "a failed command keeps the end of its output" {
     try std.testing.expect(std.mem.endsWith(u8, long.?, tail));
     try std.testing.expect(std.mem.startsWith(u8, long.?, "lib exited unsuccessfully: ..."));
     try std.testing.expect(long.?.len < failure_detail_limit + 64);
+
+    // A FAIL line far before the end is kept, not the trailing progress.
+    var mid: [failure_detail_limit * 3]u8 = @splat('.');
+    const fail_line = "\n7/9 x.test.flaky...FAIL (TestUnexpectedResult)\n";
+    @memcpy(mid[failure_detail_limit .. failure_detail_limit + fail_line.len], fail_line);
+    var failed: ?[]const u8 = null;
+    try recordCommandFailure(allocator, &failed, "lib", "", &mid);
+    defer allocator.free(failed.?);
+    try std.testing.expect(std.mem.startsWith(u8, failed.?, "lib exited unsuccessfully: ...7/9 x.test.flaky...FAIL"));
 }
 
 test "the coverage failure reason names each failed gate" {
