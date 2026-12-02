@@ -162,7 +162,9 @@ Optional backends are configured with paths when needed:
 <summary>Command line reference</summary>
 
 The shim accepts zigars server arguments and forwards them to the downloaded
-binary. It adds `--transport stdio` unless you pass `--transport` yourself.
+binary. It adds `--transport stdio` unless you pass `--transport` yourself
+(`--transport http` or `--transport=http`). Every argument below that takes a
+value also accepts `--flag=value`, for example `--workspace=/absolute/path`.
 
 ```sh
 bunx --bun @zigars/mcp@0.2.0 \

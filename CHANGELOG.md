@@ -356,6 +356,54 @@ verified on Zig 0.16.0 and is a candidate for a 0.2.1 patch release.
   any command ran. Command titles and executables are now stored in the
   observability state.
 
+### Startup flags, ZLS waits, suggested commands, and build events
+
+- Every server flag that takes a value also accepts `--flag=value`
+  (`--workspace=/path`, `--profile=full`, `--backend-path=zvm=/opt/zvm`), so
+  MCP Registry clients that render `server.json` named arguments in that
+  form start zigars instead of exiting with `UnknownArgument`. Only the first
+  `=` splits, and `--flag=` fails like `--flag ""`. Flags without a value
+  (`--inherit-env`, `--allow-broad-workspace`, `--http-no-auth`) reject
+  `=value` with the new `UnexpectedFlagValue` error and a hint; `zigars cli`
+  does the same for `--json=...` and `--inherit-env=...`. The npm shim
+  recognizes both spellings when deciding whether to add
+  `--transport stdio`.
+- `resources/read`, `tasks/*`, and read-only tool calls no longer wait for a
+  ZLS-bound `tools/call` over stdio: the ZLS client sends each request and
+  waits for its answer inside the call's blocking section, so the dispatcher
+  releases its runtime lock while ZLS works, as it already did for
+  subprocesses. Session start and restart, document sync, and result shaping
+  stay under the lock; a manifest invariant keeps every tool that can sync or
+  query ZLS cancellable, so no two of them overlap.
+- Suggested commands quote workspace paths and names. `zig test`,
+  `zig ast-check`, and `zig fmt --check` suggestions, `zig build <step>`
+  commands (including `zig_target_matrix_plan` targets), `--test-filter` values,
+  rerun and next commands built from an executed argv, profiler capture
+  commands, and flash commands write each caller- or checkout-derived word as
+  one POSIX shell word through `src/domain/shell_words.zig`; words that need
+  no quoting are unchanged. A path starting with `-` gets a `./` prefix, and a
+  build step whose name starts with `-` gets no command (its `command` is
+  `null`, or it is left out of command lists) because `zig build` would read
+  it as an option. `next_zigars_command` for `zig_flamegraph` JSON-escapes its
+  paths.
+- `zig_build_events` with `command: "build"` and step names in `args` builds a
+  Zig 0.17+ project over the build server protocol (`zig build --listen=-`):
+  `parsing_basis: "build_protocol"`, one `build_step` event per finished step,
+  compile errors decoded from error bundles (path, line, column, source line,
+  notes, reference trace), `diagnostics_text`, and a `build_protocol` object
+  with the steps, their generated files, and the configuration path. A
+  `build.zig` that does not compile is answered from the configuration
+  failure. Over stdio, a call with a `progressToken` gets one
+  `notifications/progress` per finished step with `total` set to the step
+  closure. Zig 0.16, unknown versions, other flags in `args`, unknown steps,
+  another handshake version, a changed configuration, a build runner that
+  stops early, and a step that fails without an error bundle (a failing test)
+  keep stderr parsing, and
+  `build_protocol.status`/`reason_code` say why. `zig_test_events` is
+  unchanged. New pieces: the pure decoder `src/domain/zig/build_protocol.zig`
+  (pinned by byte captures of Zig 0.17.1 sessions) and the
+  `InteractiveProcess` port with `src/infra/process/interactive.zig`.
+
 ### Code structure
 
 - Every non-test Zig source above about 1,800 lines is split into focused

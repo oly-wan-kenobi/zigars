@@ -8,8 +8,12 @@
 //! 50 ms); the reporter passes one on at most every `default_interval_ms`, with
 //! the elapsed time of the call as a strictly increasing `progress` value (no
 //! `total`: the end is unknown) and the command, its elapsed time, and its
-//! stdout/stderr line counts as `message`. Reports stop when the call returns,
-//! so no notification follows the response.
+//! stdout/stderr line counts as `message`. A build that reports its steps (the
+//! Zig build server protocol, see `cancellation.StepProgress`) gets one
+//! notification per finished step, unthrottled: `progress` counts finished
+//! steps and `total` the steps the build will finish, both on top of the
+//! progress already sent, and `message` names the step and its status. Reports
+//! stop when the call returns, so no notification follows the response.
 const std = @import("std");
 const cancellation = @import("cancellation");
 
@@ -33,6 +37,8 @@ pub fn tokenFromParams(params: ?std.json.Value) ?std.json.Value {
 /// One progress notification to send.
 pub const Notification = struct {
     progress: f64,
+    /// Known only for step progress.
+    total: ?f64 = null,
     message: []const u8,
 };
 
@@ -45,11 +51,15 @@ pub const Reporter = struct {
     last_emit_ms: ?u64 = null,
     last_progress: f64 = 0,
     sent: u64 = 0,
+    /// Progress already sent when the first step report arrived; step counts
+    /// are added to it so `progress` keeps increasing.
+    step_base: ?f64 = null,
 
     /// Returns the notification to send for `sample` at `now_ms`, or null when
     /// the previous one (or the call start) is less than `interval_ms` ago.
-    /// `message` is written into `buffer`.
+    /// Step samples are never throttled. `message` is written into `buffer`.
     pub fn next(self: *Reporter, now_ms: u64, sample: cancellation.ProgressSample, buffer: []u8) ?Notification {
+        if (sample.step) |step| return self.nextStep(now_ms, step, buffer);
         const reference = self.last_emit_ms orelse self.started_ms;
         if (now_ms -| reference < self.interval_ms) return null;
         // Call time in seconds, to a tenth; nudged up when two reports land in
@@ -61,7 +71,27 @@ pub const Reporter = struct {
         self.sent += 1;
         return .{ .progress = progress, .message = formatMessage(buffer, sample) };
     }
+
+    /// One notification per finished step, counted on top of `step_base`.
+    fn nextStep(self: *Reporter, now_ms: u64, step: cancellation.StepProgress, buffer: []u8) Notification {
+        const base = self.step_base orelse self.last_progress;
+        self.step_base = base;
+        var progress = base + @as(f64, @floatFromInt(step.completed));
+        if (self.sent > 0 and progress <= self.last_progress) progress = self.last_progress + 0.1;
+        const total = @max(progress, base + @as(f64, @floatFromInt(step.total)));
+        self.last_progress = progress;
+        self.last_emit_ms = now_ms;
+        self.sent += 1;
+        return .{ .progress = progress, .total = total, .message = formatStepMessage(buffer, step) };
+    }
 };
+
+/// "step 'install': success (3/12)", the name and status bounded.
+pub fn formatStepMessage(buffer: []u8, step: cancellation.StepProgress) []const u8 {
+    var writer = std.Io.Writer.fixed(buffer);
+    writer.print("step '{s}': {s} ({d}/{d})", .{ step.name[0..@min(step.name.len, 64)], step.status[0..@min(step.status.len, 16)], step.completed, step.total }) catch {};
+    return writer.buffered();
+}
 
 /// "zig build: 4.2s, stdout 3 lines, stderr 40 lines" (phase from argv).
 pub fn formatMessage(buffer: []u8, sample: cancellation.ProgressSample) []const u8 {
@@ -138,4 +168,25 @@ test "progress messages name the command and bound long arguments" {
     const long: [200]u8 = @splat('x');
     const bounded = formatMessage(&buffer, .{ .argv = &.{ &long, &long }, .elapsed_ms = 0 });
     try std.testing.expect(bounded.len < 120);
+}
+
+test "step samples report every finished step with a total above the time progress" {
+    var reporter: Reporter = .{ .token = .{ .string = "t" }, .started_ms = 0 };
+    var buffer: [160]u8 = undefined;
+    // Time-based progress first (configuration probes before the session).
+    const command: cancellation.ProgressSample = .{ .argv = &.{ "zig", "build" }, .elapsed_ms = 2_500 };
+    const time = reporter.next(2_500, command, &buffer).?;
+    try std.testing.expectEqual(@as(f64, 2.5), time.progress);
+    try std.testing.expect(time.total == null);
+    // Steps are never throttled, count from the time progress, and carry a total.
+    const first = reporter.next(2_501, .{ .argv = &.{}, .elapsed_ms = 0, .step = .{ .completed = 1, .total = 5, .name = "compile exe demo", .status = "success" } }, &buffer).?;
+    try std.testing.expectEqual(@as(f64, 3.5), first.progress);
+    try std.testing.expectEqual(@as(f64, 7.5), first.total.?);
+    try std.testing.expectEqualStrings("step 'compile exe demo': success (1/5)", first.message);
+    const last = reporter.next(2_502, .{ .argv = &.{}, .elapsed_ms = 0, .step = .{ .completed = 5, .total = 5, .name = "install", .status = "failure" } }, &buffer).?;
+    try std.testing.expectEqual(@as(f64, 7.5), last.progress);
+    try std.testing.expectEqual(@as(f64, 7.5), last.total.?);
+    // A later time sample still increases.
+    const after = reporter.next(10_000, command, &buffer).?;
+    try std.testing.expect(after.progress > last.progress);
 }

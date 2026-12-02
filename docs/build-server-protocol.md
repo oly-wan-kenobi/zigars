@@ -1,18 +1,21 @@
 # Zig Build Server Protocol (`zig build --listen=-`)
 
-This note evaluates the Zig 0.17 build server protocol as an event source for
-`zig_build_events`, `zig_test_events`, and MCP progress notifications. zigars
-does not use the protocol yet. The findings below come from Zig 0.17.1
-(`lib/compiler/Maker.zig`, `lib/std/zig/Server.zig`, `lib/std/zig/Client.zig`)
-and from driving a real `zig build --listen=-` session on a `zig init`
-project, a project with a failing test, a project with a compile error, and a
-project whose `build.zig` does not compile.
+This note describes the Zig 0.17 build server protocol and how zigars uses it
+as an event source for `zig_build_events` and MCP progress notifications. The
+findings come from Zig 0.17.1 (`lib/compiler/Maker.zig`,
+`lib/std/zig/Server.zig`, `lib/std/zig/Client.zig`) and from driving real
+`zig build --listen=-` sessions on a `zig init` project, a project with a
+failing test, a project with a compile error, and a project whose `build.zig`
+does not compile.
 
-Decision: keep the stderr parsers for now. The protocol gives structured
-per-step events and compile errors, but Zig 0.17.1 does not send test failure
-details or run-step stderr, and zigars would need a bidirectional process port
-that it does not have. Read [Recommended Implementation](#recommended-implementation)
-before picking this up again.
+Decision: implemented for builds, not for tests. `zig_build_events` with
+`command=build` and step names in `args` builds a Zig 0.17+ project over the
+protocol (see [Implementation](#implementation)): per-step events, compile
+errors decoded from error bundles, and one `notifications/progress` per
+finished step. The stderr parsers stay: they answer Zig 0.16 projects, every
+other `zig_build_events` command, `zig_test_events` (Zig 0.17.1 does not send
+test failure details or run-step stderr), and every case the protocol cannot
+fully answer ([Fallbacks](#fallbacks)).
 
 ## Related: `--print-configuration`
 
@@ -127,65 +130,102 @@ Observed behavior in the other scenarios:
   `-D` arguments change. A client can use that to confirm that indices read
   from `--print-configuration` belong to the configuration the server loaded.
 
-## What zigars Would Gain
+## Implementation
 
-- Step events without stderr parsing: every step in the closure with its name,
-  owner, and final status, including `skipped` and `skipped_oom`.
-- Compile errors as `std.zig.ErrorBundle` instead of regex-parsed stderr, with
-  notes and reference traces intact.
-- Generated file paths per step (installed binaries, emitted docs).
-- Progress: the configuration gives the closure of the requested steps, so
-  each `bsp_step_completed` can drive an MCP `notifications/progress` message
-  with `progress` = completed steps, `total` = closure size, and the step name
-  as `message`. The MCP server already has `Server.sendProgress`.
-- A future watch mode (`BuildSteps.flags.watch`) for a persistent rebuild
-  session.
+`zig_build_events` with `command=build` uses the protocol when `args` names at
+least one step, holds nothing but step names and `-D` options, and the
+project's `zig version` (the cached toolchain probe) is 0.17 or newer:
 
-## Risks And Gaps
+1. `zig build --print-configuration [-D...]` (ZON, parsed by
+   `src/domain/zig/build_configuration.zig`) turns the step names into
+   top-level step indices and gives the closure of the requested steps, which
+   sizes progress. `zig build --print-configuration-path [-D...]` gives the
+   configuration the session must load.
+2. `zig build --listen=- [-D...]` starts the session through the
+   `InteractiveProcess` port (`src/app/ports.zig`), implemented in
+   `src/infra/process/interactive.zig` with the command runner's process-tree
+   termination, one deadline for the whole session (`timeout_ms`), the
+   request's cancellation token, the managed child environment, bounded stdout
+   (64 MiB) and stderr (64 KiB kept, the rest drained), and every blocking call
+   inside the token's `beginBlocking`/`endBlocking`, so the stdio dispatcher
+   serves `resources/read` and `tasks/*` while the build runs.
+3. zigars checks the handshake version, compares `bsp_configuration` with the
+   configuration path, sends `bsp_build_steps`, reads `bsp_step_started` and
+   `bsp_step_completed` until `bsp_build_completed`, sends `exit`, and waits
+   for the build runner to exit. Each completed step reports a
+   `cancellation.StepProgress` through the session, which the stdio worker
+   turns into `notifications/progress` with `progress` = finished steps and
+   `total` = closure size (offset by any time-based progress sent earlier in
+   the call, so `progress` keeps increasing), and the step name and status as
+   `message`.
+4. Frames and error bundles are decoded by `src/domain/zig/build_protocol.zig`,
+   a pure, bounds-checked decoder that never trusts a length or an index from
+   the subprocess and does not use zigars' own `std.zig` types. Diagnostics
+   come out in the `compiler_output.CompilerLine` shape (severity, path, line,
+   column, message, raw) plus the source line, notes, reference trace, and
+   repeat count. `src/domain/zig/fixtures/build_protocol_*` holds byte
+   captures of real Zig 0.17.1 sessions that pin the decoder and the use case;
+   the only edit is a same-length placeholder for the absolute Zig install
+   directory inside one reference trace.
 
-- Missing failure detail (Zig 0.17.1): run-step error messages, stderr, peak
-  RSS, and duration are not sent. Switching `zig_test_events` to the protocol
-  would drop test names, assertion messages, and stack traces that the stderr
-  parser reports today. This is the main blocker.
-- Step selection by index: the client must read the configuration first. The
-  binary configuration format is tied to the exact Zig release that wrote it,
-  so zigars must not load it with its own `std`; it should use the ZON from
-  `--print-configuration` and the path equality check above.
-- Exit status 0 on failed steps: success must be derived from statuses.
-- Process model: the session is interactive (the client writes
-  `bsp_build_steps` only after reading `bsp_configuration`, then `exit` after
-  `bsp_build_completed`). The `CommandRunner` port runs a command to
-  completion with captured output. A protocol client needs a new port with
-  stdin writes, incremental framed reads, and the same deadline, cancellation,
-  output caps, and process-group kill as `CommandRunner`.
-- Progress plumbing: tool handlers receive `(allocator, context, args)` and no
-  progress sink. The request's `_meta.progressToken` would need to reach the
-  use case through a new port.
-- Stability: the protocol is new in Zig 0.17, its messages carry TODOs, and
-  `build_system_version` may change. A client must check the handshake version
-  and fall back to the stderr path on any mismatch or unknown tag.
-- Policy: forwarded `args` must keep rejecting `--listen` (see
-  `src/domain/zig/build_flags.zig`); only zigars itself may start a protocol
-  session, with a fixed argv.
-- Project code: the session runs `build.zig` and then the requested steps, so
-  it carries the same `executes_project_code` risk as `zig_build`.
+`--listen=-` is added by zigars only, after the caller's `args` passed the
+build-flag policy (`src/domain/zig/build_flags.zig` still rejects `--listen`
+in `args`). Step names never reach the command line: they travel as indices
+over the protocol.
 
-## Recommended Implementation
+The result keeps the `zig_build_events` shape (`kind`, `ok`, `argv`, `events`,
+`compiler`, `tests`, `timings`, `summary`, `confidence`, `limitations`; the
+`compiler` object is built from the decoded diagnostics, and `tests` and
+`timings` stay empty) with `parsing_basis:
+"build_protocol"`, one `build_step` event per finished step and one
+`compiler_error` event per diagnostic, `diagnostics_text` (the diagnostics in
+the compiler's text layout), and a `build_protocol` object: `status` (`used`,
+`fallback`, `not_attempted`, `error`), `reason_code` and `reason`,
+`zig_version`, `requested_steps`, `handshake_version`, `configuration_path`,
+`configuration_failed` with `configuration_diagnostics`, `step_total`,
+`steps_completed`, `build_completed`, `session_exit_code`, `session_stderr`,
+and `steps` (index, name, tag, status, start and completion order,
+`diagnostics`, `compile_log`, `generated_files` with their path prefix).
+`ok` is true only when every requested step succeeded. A `build.zig` that does
+not compile is answered from `bsp_configuration_failed` with its diagnostics.
 
-When Zig sends run-step error messages and stderr in `bsp_step_completed`, or
-for build events only:
+### Fallbacks
 
-1. `src/domain/zig/build_protocol.zig`: a pure frame encoder and decoder for
-   the messages above, plus an `ErrorBundle` decoder that yields the
-   diagnostics shape `compiler_output.zig` already produces. Test it with byte
-   fixtures captured from Zig 0.17.1.
-2. An interactive process port in `src/app/ports.zig` with an infra
-   implementation in `src/infra/process/` that reuses the process-group,
-   deadline, and cancellation code.
-3. In `zig_build_events` (`command=build` with a step name): resolve the step
-   index with `build_configuration.parse`, confirm the configuration path,
-   run the session, and return step events plus compile diagnostics. Keep the
-   stderr path as the fallback for Zig 0.16, unknown handshake versions, and
-   run steps that fail without an error bundle.
-4. A progress-sink port fed from `_meta.progressToken`, used by the session to
-   emit `notifications/progress` per completed step.
+The stderr path (`zig build <args>`) runs instead, and the result carries
+`build_protocol` with `status` and `reason_code`, when:
+
+- `not_attempted`: the project Zig is 0.16 or older
+  (`zig_without_build_protocol`) or unknown (`zig_version_unknown`), `args`
+  holds another flag such as `--summary` (`unsupported_args`), no step is named
+  (`no_step`), or the runtime has no session port (`no_session_port`);
+- `fallback`: a step name is not a top-level step (`unknown_step`), the
+  configuration cannot be read (`configuration_unreadable`,
+  `configuration_unavailable`, `configuration_path_unavailable`), the session
+  cannot start (`session_unavailable`), the handshake announces another
+  version (`handshake_version`), the session loaded another configuration
+  (`configuration_changed`), a message is unknown or malformed
+  (`unexpected_message`, `malformed_message`), the build runner closed its
+  output before the build completed, for example on a `-D` option it rejects
+  (`session_ended`), or a step failed without an error bundle while everything
+  it depends on succeeded (`step_failed_without_error_bundle`: a failing test
+  or a run step's exit code, which Zig 0.17.1 does not describe). The
+  completed session's step events stay in `build_protocol.steps`.
+
+A session that times out, is cancelled, or exceeds an output limit is not
+re-run: the result is an error (`ok: false`, `error_kind`) with
+`build_protocol.status: "error"`.
+
+### Remaining Gaps
+
+- Tests: `zig_test_events`, `command=build-test`, and the default step keep
+  stderr parsing; Zig 0.17.1 sends no test names, assertion messages, stack
+  traces, or run-step stderr, so a failing run step is re-run with stderr
+  parsing, which repeats the run (compiles are cached).
+- Zig 0.17.1 sends no step durations or peak memory (`result_duration_ns`,
+  `result_peak_rss` are TODOs in `BuildStepCompleted`).
+- Watch mode (`BuildSteps.flags.watch`) is not used.
+- Each protocol run starts three processes (two configuration reads and the
+  session); the configuration reads hit Zig's cache after the first run.
+- Progress reaches stdio clients only: HTTP tool calls have no progress hook.
+- The live evidence is from Linux; the Windows process-tree path is shared
+  with the command runner but this session flow was not run there.

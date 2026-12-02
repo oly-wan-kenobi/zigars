@@ -118,7 +118,10 @@ pub const Gateway = struct {
     }
 
     /// Forwards a raw JSON-RPC request to ZLS and returns the raw response payload.
-    /// Increments the request counter when one is configured. Supports cancellation.
+    /// Increments the request counter when one is configured. Supports cancellation;
+    /// with a token, the write and the wait run in the token's blocking section
+    /// (see LspClient.sendRequestCancellable), so the stdio dispatcher serves
+    /// runtime-state requests while ZLS works.
     fn request(ptr: *anyopaque, allocator: std.mem.Allocator, request_value: ports.ZlsRequest) ports.PortError!ports.ZlsResponse {
         // Keep this logic centralized so callers observe one consistent behavior path.
         const self: *Self = @ptrCast(@alignCast(ptr));

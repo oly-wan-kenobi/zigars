@@ -393,3 +393,29 @@ test "client and backend selectors share one value set" {
         }
     }
 }
+
+test "ZLS tools that sync or query the session never overlap one another" {
+    // The stdio dispatcher releases its runtime lock while a ZLS request waits
+    // (src/infra/zls/client.zig), so resources/read, tasks/*, and read-only
+    // side-worker calls can run meanwhile. That is safe only while every tool
+    // that syncs documents, sends a ZLS request, or may restart ZLS is
+    // cancellable (executes_backend): the dispatcher runs at most one such
+    // call, never on a side worker. The ZLS-group tools a side worker may run
+    // read only the diagnostics cache (under its own lock) or the request's
+    // status snapshot; a new one must be checked the same way.
+    const side_worker_zls_tools = [_][]const u8{ "zig_document_close", "zig_document_status", "zig_diagnostics_workspace" };
+    for (manifest.entries) |entry| {
+        errdefer std.debug.print("{s} breaks the ZLS concurrency invariant\n", .{entry.name});
+        switch (entry.plan) {
+            .zls_request => try std.testing.expect(entry.risk.executes_backend),
+            else => {},
+        }
+        if (entry.group != .zls) continue;
+        const cancellable = entry.risk.executes_backend or entry.risk.executes_project_code or entry.risk.executes_user_command;
+        if (cancellable or !manifest.readOnlyHintFor(entry.meta)) continue;
+        try std.testing.expect(entry.plan == .pure_analysis);
+        for (side_worker_zls_tools) |name| {
+            if (std.mem.eql(u8, name, entry.name)) break;
+        } else return error.UnreviewedSideWorkerZlsTool;
+    }
+}

@@ -1,5 +1,6 @@
 //! Project-level static-analysis value builders for dependencies, build health, and metadata.
 const std = @import("std");
+const shell_words = @import("../../../domain/shell_words.zig");
 
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
@@ -135,11 +136,14 @@ pub fn buildZigSummaryValue(allocator: std.mem.Allocator, bytes: []const u8) !st
         if (std.mem.indexOf(u8, trimmed, ".step(") != null) {
             try steps.append(try buildStepValue(allocator, line_no, trimmed));
             if (buildNameFromCall(trimmed)) |step_name| {
-                var cmd = std.json.ObjectMap.empty;
-                try cmd.put(allocator, "kind", .{ .string = "step" });
-                try cmd.put(allocator, "name", try ownedString(allocator, step_name));
-                try cmd.put(allocator, "command", .{ .string = try std.fmt.allocPrint(allocator, "zig build {s}", .{step_name}) });
-                try commands.append(.{ .object = cmd });
+                // A step name that starts with `-` cannot be run from the command line.
+                if (try shell_words.zigBuildStepCommand(allocator, step_name, &.{})) |command| {
+                    var cmd = std.json.ObjectMap.empty;
+                    try cmd.put(allocator, "kind", .{ .string = "step" });
+                    try cmd.put(allocator, "name", try ownedString(allocator, step_name));
+                    try cmd.put(allocator, "command", .{ .string = command });
+                    try commands.append(.{ .object = cmd });
+                }
             }
         }
         if (current_kind != null and std.mem.eql(u8, current_kind.?, "artifact") and std.mem.startsWith(u8, trimmed, ".name")) {
@@ -218,7 +222,8 @@ pub fn buildStepValue(allocator: std.mem.Allocator, line_no: usize, text_value: 
     var obj = std.json.ObjectMap.empty;
     if (buildNameFromCall(text_value)) |name| try obj.put(allocator, "name", try ownedString(allocator, name)) else try obj.put(allocator, "name", .null);
     try obj.put(allocator, "line", .{ .integer = @intCast(line_no) });
-    try obj.put(allocator, "command", if (buildNameFromCall(text_value)) |name| .{ .string = try std.fmt.allocPrint(allocator, "zig build {s}", .{name}) } else .null);
+    const command = if (buildNameFromCall(text_value)) |name| try shell_words.zigBuildStepCommand(allocator, name, &.{}) else null;
+    try obj.put(allocator, "command", if (command) |value| .{ .string = value } else .null);
     try obj.put(allocator, "text", try ownedString(allocator, text_value));
     return .{ .object = obj };
 }
@@ -452,8 +457,8 @@ pub fn fileOwnerValue(allocator: std.mem.Allocator, graph: std.json.Value, rel: 
     }
 
     var commands = std.json.Array.init(allocator);
-    try commands.append(.{ .string = try std.fmt.allocPrint(allocator, "zig ast-check {s}", .{rel}) });
-    try commands.append(.{ .string = try std.fmt.allocPrint(allocator, "zig test {s}", .{rel}) });
+    try commands.append(.{ .string = try shell_words.pathCommand(allocator, "zig ast-check", rel) });
+    try commands.append(.{ .string = try shell_words.pathCommand(allocator, "zig test", rel) });
     try commands.append(try ownedString(allocator, "zig build test"));
 
     var obj = std.json.ObjectMap.empty;
@@ -522,7 +527,7 @@ pub fn importResolveValue(allocator: std.mem.Allocator, context: app_context.Sta
             try obj.put(allocator, "kind", .{ .string = "workspace_file" });
             try obj.put(allocator, "resolved", .{ .bool = true });
             try obj.put(allocator, "path", try ownedString(allocator, candidate));
-            try obj.put(allocator, "next_action", .{ .string = try std.fmt.allocPrint(allocator, "Run zig ast-check {s}", .{candidate}) });
+            try obj.put(allocator, "next_action", .{ .string = try shell_words.pathCommand(allocator, "Run zig ast-check", candidate) });
             return .{ .object = obj };
         }
     }
@@ -790,12 +795,12 @@ pub fn testMapValue(allocator: std.mem.Allocator, context: app_context.StaticAna
             try item.put(allocator, "name", if (testNameFromLine(trimmed)) |name| try ownedString(allocator, name) else .null);
             try item.put(allocator, "declaration", try ownedString(allocator, trimmed));
             try item.put(allocator, "likely_symbols", try likelySymbolsFromTestNameValue(allocator, testNameFromLine(trimmed) orelse trimmed));
-            try item.put(allocator, "command", .{ .string = try std.fmt.allocPrint(allocator, "zig test {s}", .{file.path}) });
+            try item.put(allocator, "command", .{ .string = try shell_words.pathCommand(allocator, "zig test", file.path) });
             try tests.append(.{ .object = item });
         }
         if (file_test_count > 0) {
             try files.append(try ownedString(allocator, file.path));
-            try appendUniqueCommand(allocator, &commands, try std.fmt.allocPrint(allocator, "zig test {s}", .{file.path}));
+            try appendUniqueCommand(allocator, &commands, try shell_words.pathCommand(allocator, "zig test", file.path));
         }
     }
     try appendUniqueCommand(allocator, &commands, "zig build test");
@@ -925,9 +930,9 @@ pub fn changedFilesPlanValue(allocator: std.mem.Allocator, context: app_context.
         try files.append(.{ .object = item });
         if (std.mem.endsWith(u8, path, ".zig") and workspacePathExists(allocator, context, path)) {
             saw_zig = true;
-            try appendUniqueCommand(allocator, &commands, try std.fmt.allocPrint(allocator, "zig fmt --check {s}", .{path}));
-            try appendUniqueCommand(allocator, &commands, try std.fmt.allocPrint(allocator, "zig ast-check {s}", .{path}));
-            try appendUniqueCommand(allocator, &commands, try std.fmt.allocPrint(allocator, "zig test {s}", .{path}));
+            try appendUniqueCommand(allocator, &commands, try shell_words.pathCommand(allocator, "zig fmt --check", path));
+            try appendUniqueCommand(allocator, &commands, try shell_words.pathCommand(allocator, "zig ast-check", path));
+            try appendUniqueCommand(allocator, &commands, try shell_words.pathCommand(allocator, "zig test", path));
         }
         if ((std.mem.eql(u8, path, "build.zig") or std.mem.eql(u8, path, "build.zig.zon")) and workspacePathExists(allocator, context, path)) saw_build = true;
     }
@@ -960,10 +965,15 @@ pub fn targetMatrixPlanValue(allocator: std.mem.Allocator, targets_text: []const
         var commands = std.json.Array.init(allocator);
         var steps = std.mem.tokenizeAny(u8, steps_text, ", \t\r\n");
         while (steps.next()) |step| {
-            if (std.mem.eql(u8, target, "native"))
-                try commands.append(.{ .string = try std.fmt.allocPrint(allocator, "zig build {s}", .{step}) })
-            else
-                try commands.append(.{ .string = try std.fmt.allocPrint(allocator, "zig build {s} -Dtarget={s}", .{ step, target }) });
+            // A step name that starts with `-` would be read as a `zig build` option.
+            const target_flag = if (std.mem.eql(u8, target, "native")) null else try std.fmt.allocPrint(allocator, "-Dtarget={s}", .{target});
+            defer if (target_flag) |flag| allocator.free(flag);
+            var extra_buf: [1][]const u8 = undefined;
+            const extra: []const []const u8 = if (target_flag) |flag| extra: {
+                extra_buf[0] = flag;
+                break :extra extra_buf[0..1];
+            } else &.{};
+            if (try shell_words.zigBuildStepCommand(allocator, step, extra)) |command| try commands.append(.{ .string = command });
         }
         var item = std.json.ObjectMap.empty;
         try item.put(allocator, "target", try ownedString(allocator, target));
@@ -1177,7 +1187,7 @@ pub fn testSelectValue(allocator: std.mem.Allocator, context: app_context.Static
     var reasons = std.json.Array.init(allocator);
     for (files.items) |file| {
         if (std.mem.endsWith(u8, file, ".zig") and workspacePathExists(allocator, context, file)) {
-            try appendUniqueCommand(allocator, &commands, try std.fmt.allocPrint(allocator, "zig test {s}", .{file}));
+            try appendUniqueCommand(allocator, &commands, try shell_words.pathCommand(allocator, "zig test", file));
             try reasons.append(.{ .string = try std.fmt.allocPrint(allocator, "{s}: touched Zig file", .{file}) });
         }
     }
@@ -1200,7 +1210,12 @@ pub fn testSelectValue(allocator: std.mem.Allocator, context: app_context.Static
             };
             for (symbols.items) |symbol| {
                 if (std.mem.indexOf(u8, name, symbol) != null or std.mem.indexOf(u8, test_file, symbol) != null) {
-                    try appendUniqueCommand(allocator, &commands, try std.fmt.allocPrint(allocator, "zig test {s} --test-filter {s}", .{ test_file, symbol }));
+                    var line: shell_words.CommandLine = try .init(allocator, "zig test");
+                    errdefer line.deinit();
+                    try line.path(test_file);
+                    try line.raw("--test-filter");
+                    try line.word(symbol);
+                    try appendUniqueCommand(allocator, &commands, try line.toOwnedSlice());
                     try reasons.append(.{ .string = try std.fmt.allocPrint(allocator, "{s}: matched test name/file", .{symbol}) });
                 }
             }

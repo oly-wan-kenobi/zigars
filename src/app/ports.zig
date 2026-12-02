@@ -284,6 +284,101 @@ pub const CommandRunner = struct {
     }
 };
 
+/// Request for an interactive subprocess session: the caller writes the
+/// child's stdin and reads its stdout while it runs (the Zig build server
+/// protocol). stderr is drained in the background and kept up to
+/// `max_stderr_bytes`. Slices are borrowed for the `start` call.
+pub const InteractiveRequest = struct {
+    argv: []const []const u8,
+    cwd: ?[]const u8 = null,
+    /// Deadline for the whole session, from spawn to exit.
+    timeout_ms: ?u64 = null,
+    /// Most stdout bytes the session reads in total.
+    max_stdout_bytes: ?usize = null,
+    max_stderr_bytes: ?usize = null,
+    provenance: []const u8 = "",
+    env: EnvPolicy = .managed,
+};
+
+/// Finished build step reported for MCP progress (see cancellation.StepProgress).
+pub const StepProgress = cancellation.StepProgress;
+
+/// How an interactive session ended. `stderr` is owned when `owns_stderr`.
+pub const InteractiveResult = struct {
+    term: CommandTerm = .unknown,
+    stderr: []const u8 = "",
+    stderr_truncated: bool = false,
+    duration_ms: u64 = 0,
+    owns_stderr: bool = false,
+
+    /// Frees stderr when the port transferred ownership.
+    pub fn deinit(self: InteractiveResult, allocator: Allocator) void {
+        if (self.owns_stderr) allocator.free(self.stderr);
+    }
+};
+
+/// A running interactive subprocess. Every call enforces the session
+/// deadline and the request's cancellation token, and the whole process tree
+/// is terminated on timeout, cancellation, or `deinit`. Call `deinit` exactly
+/// once, after `finish` or instead of it.
+pub const InteractiveSession = struct {
+    ptr: *anyopaque,
+    vtable: *const VTable,
+
+    /// Adapter callbacks implementing one session.
+    pub const VTable = struct {
+        write: *const fn (*anyopaque, []const u8) PortError!void,
+        read_exact: *const fn (*anyopaque, []u8) PortError!void,
+        report_progress: *const fn (*anyopaque, StepProgress) void,
+        finish: *const fn (*anyopaque, Allocator) PortError!InteractiveResult,
+        deinit: *const fn (*anyopaque) void,
+    };
+
+    /// Writes `bytes` to the child's stdin.
+    pub fn write(self: InteractiveSession, bytes: []const u8) PortError!void {
+        return self.vtable.write(self.ptr, bytes);
+    }
+
+    /// Fills `buffer` from the child's stdout. error.EndOfStream: stdout closed
+    /// first; error.Timeout: the session deadline passed; error.Cancelled: the
+    /// request was cancelled; error.StreamTooLong: past `max_stdout_bytes`.
+    pub fn readExact(self: InteractiveSession, buffer: []u8) PortError!void {
+        return self.vtable.read_exact(self.ptr, buffer);
+    }
+
+    /// Passes a finished step to the request's progress reporting.
+    pub fn reportProgress(self: InteractiveSession, step: StepProgress) void {
+        self.vtable.report_progress(self.ptr, step);
+    }
+
+    /// Closes stdin, discards remaining stdout, and waits for the child to
+    /// exit within the deadline. Returns the exit status and captured stderr.
+    pub fn finish(self: InteractiveSession, allocator: Allocator) PortError!InteractiveResult {
+        return self.vtable.finish(self.ptr, allocator);
+    }
+
+    /// Terminates the process tree if it still runs and frees the session.
+    pub fn deinit(self: InteractiveSession) void {
+        self.vtable.deinit(self.ptr);
+    }
+};
+
+/// Vtable-backed starter for interactive subprocess sessions.
+pub const InteractiveProcess = struct {
+    ptr: *anyopaque,
+    vtable: *const VTable,
+
+    /// Adapter callbacks implementing session start.
+    pub const VTable = struct {
+        start: *const fn (*anyopaque, Allocator, InteractiveRequest) PortError!InteractiveSession,
+    };
+
+    /// Spawns `request.argv` with piped stdin and stdout.
+    pub fn start(self: InteractiveProcess, allocator: Allocator, request: InteractiveRequest) PortError!InteractiveSession {
+        return self.vtable.start(self.ptr, allocator, request);
+    }
+};
+
 /// Workspace read request for paths resolved by the adapter.
 pub const WorkspaceReadRequest = struct {
     path: []const u8,

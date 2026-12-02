@@ -3,6 +3,7 @@
 //! Public result structures own their retained slices; callers must release
 //! them with the matching `deinit` method.
 const std = @import("std");
+const shell_words = @import("../shell_words.zig");
 
 /// Parse completeness state for a source summary.
 pub const ParseStatus = enum {
@@ -482,7 +483,7 @@ fn astTestRun(allocator: std.mem.Allocator, file: []const u8, tree: std.zig.Ast,
     errdefer if (name) |owned| allocator.free(owned);
     const declaration = try allocator.dupe(u8, compactNodeSource(tree.getNodeSource(node)));
     errdefer allocator.free(declaration);
-    const command = try std.fmt.allocPrint(allocator, "zig test {s}", .{file});
+    const command = try shell_words.pathCommand(allocator, "zig test", file);
     return .{
         .file = file_owned,
         .line = lineForNode(tree, node),

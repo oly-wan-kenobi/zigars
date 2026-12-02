@@ -5,7 +5,8 @@
 //! tool, drops a queued call, and is classified completed_late afterwards; EOF
 //! during a running tool shuts down cleanly; a worker-side client round trip gets
 //! its response routed; runtime-state requests wait for the runtime lock but are
-//! served while the tool is in a blocking section; and the serial fallback keeps
+//! served while the tool is in a blocking section, including a real LspClient request
+//! waiting on a scripted ZLS; and the serial fallback keeps
 //! request order.
 
 const std = @import("std");
@@ -13,6 +14,10 @@ const mcp = @import("mcp");
 
 const server_mod = @import("../../../../../adapters/mcp/server.zig");
 const observability_mod = @import("../../../../../infra/observability/state.zig");
+const logging = @import("../../../../../infra/observability/logging.zig");
+const LspClient = @import("../../../../../infra/zls/client.zig").LspClient;
+const LspTransport = @import("../../../../../infra/zls/transport.zig").LspTransport;
+const zls_support = @import("../../../../../infra/zls/client_test_support.zig");
 
 const Server = server_mod.Server;
 const ToolResult = mcp.tools.ToolResult;
@@ -122,6 +127,8 @@ fn sleepMs(io: std.Io, ms: i64) void {
 const Fixture = struct {
     transport: *ChannelTransport,
     observability: ?*observability_mod.State = null,
+    zls_client: ?*LspClient = null,
+    slow_zls: ?*SlowZls = null,
 };
 
 fn fixtureFrom(user_data: ?*anyopaque) *Fixture {
@@ -683,4 +690,104 @@ test "only one worker at a time holds the client round-trip slot" {
     dispatch.disarmWaiter(&server, &first);
     try std.testing.expect(dispatch.armWaiter(&server, &second));
     dispatch.disarmWaiter(&server, &second);
+}
+
+/// Scripted ZLS for the ZLS-wait test. It answers the first request only once
+/// the dispatcher has answered both parked runtime requests (`resources/read`
+/// id 3 and `tasks/list` id 4), so they can only be served while the tool waits
+/// on ZLS. A regression that kept the runtime lock through the wait would make
+/// it give up after `wait_budget_ms` and answer anyway; the tool reports which.
+const SlowZls = struct {
+    io: std.Io,
+    transport: *ChannelTransport,
+    read_end: std.Io.File,
+    write_end: std.Io.File,
+    runtime_requests_first: std.atomic.Value(bool) = .init(false),
+
+    fn run(self: *SlowZls) void {
+        defer self.read_end.close(self.io);
+        defer self.write_end.close(self.io);
+        var reader = LspTransport.Reader.init(self.read_end, self.io);
+        var first = true;
+        while (true) {
+            const message = (reader.readMessage(std.heap.smp_allocator) catch return) orelse return;
+            defer std.heap.smp_allocator.free(message);
+            const parsed = std.json.parseFromSlice(std.json.Value, std.heap.smp_allocator, message, .{}) catch return;
+            defer parsed.deinit();
+            const id = switch (parsed.value.object.get("id") orelse continue) {
+                .integer => |value| value,
+                else => continue,
+            };
+            if (first) {
+                first = false;
+                const served = self.transport.waitSent("\"id\":3") and self.transport.waitSent("\"id\":4");
+                self.runtime_requests_first.store(served, .release);
+            }
+            var buffer: [128]u8 = undefined;
+            const body = std.fmt.bufPrint(&buffer, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":null}}", .{id}) catch return;
+            LspTransport.writeMessage(self.write_end, self.io, body) catch return;
+        }
+    }
+};
+
+/// Sends one ZLS request through a real LspClient with the call's token, the
+/// way the ZLS gateway does, after telling the client the handler holds the
+/// runtime lock.
+fn zlsWaitTool(user_data: ?*anyopaque, server: *Server, io: std.Io, allocator: std.mem.Allocator, _: ?std.json.Value) ToolError!ToolResult {
+    const fixture = fixtureFrom(user_data);
+    const client = fixture.zls_client.?;
+    const zls = fixture.slow_zls.?;
+    server.sendLogMessage(io, allocator, .info, "tool-holds-runtime-lock") catch return error.OutOfMemory;
+    const token = server.currentCancellationToken() orelse return textResult("no-token");
+    const response = client.sendRequestCancellable(allocator, "textDocument/hover", .{}, token) catch return textResult("zls-request-failed");
+    allocator.free(response);
+    if (zls.runtime_requests_first.load(.acquire)) return textResult("runtime-requests-served-while-zls-worked");
+    return textResult("runtime-requests-waited-for-zls");
+}
+
+test "resources/read and tasks/list are served while a tool waits on ZLS" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var transport = initTransport(&.{
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zls_wait","arguments":{}}}
+        },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"zigars://test/resource"}}
+        , .after_sent = "tool-holds-runtime-lock" },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":4,"method":"tasks/list","params":{}}
+        },
+    }, "\"id\":2");
+    defer transport.deinit();
+
+    var zls_threaded: std.Io.Threaded = .init(std.heap.smp_allocator, .{});
+    defer zls_threaded.deinit();
+    const zls_io = zls_threaded.io();
+    const to_server = try zls_support.testPipe();
+    const from_server = try zls_support.testPipe();
+    var slow: SlowZls = .{ .io = zls_io, .transport = &transport, .read_end = to_server.read_end, .write_end = from_server.write_end };
+    const zls_thread = try std.Thread.spawn(.{}, SlowZls.run, .{&slow});
+    var client = LspClient.initWithTimeout(std.testing.allocator, zls_io, @intCast(wait_budget_ms * 2));
+    client.setLogger(logging.Logger.disabled());
+    defer {
+        client.deinit();
+        zls_thread.join();
+    }
+    try client.connect(to_server.write_end, from_server.read_end, null);
+
+    var fixture: Fixture = .{ .transport = &transport, .zls_client = &client, .slow_zls = &slow };
+    var server = Server.init(std.testing.allocator, .{ .name = "dispatch", .version = "1" });
+    defer server.deinit();
+    server.state = .ready;
+    try server.addResource(.{ .uri = "zigars://test/resource", .name = "test resource", .handler = staticResource });
+    try addTool(&server, "zls_wait", true, &fixture, zlsWaitTool);
+
+    try server.runWithTransport(std.testing.io, std.testing.allocator, transport.transport());
+
+    try std.testing.expect(!transport.hold_timed_out);
+    try expectSentContains(&transport, "runtime-requests-served-while-zls-worked");
+    try expectSentContains(&transport, "resource-body");
+    // Both runtime requests were answered before the tool call.
+    try std.testing.expect(transport.sentIndex("\"id\":3").? < transport.sentIndex("\"id\":2").?);
+    try std.testing.expect(transport.sentIndex("\"id\":4").? < transport.sentIndex("\"id\":2").?);
 }

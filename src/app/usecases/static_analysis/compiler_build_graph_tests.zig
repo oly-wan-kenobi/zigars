@@ -369,9 +369,12 @@ test "source argument and step commands are parsed and quoted safely" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
-    try std.testing.expectEqualStrings("zig build test", try compiler_build_graph.stepCommand(allocator, "test"));
-    try std.testing.expectEqualStrings("zig build run-e2e:fast", try compiler_build_graph.stepCommand(allocator, "run-e2e:fast"));
-    try std.testing.expectEqualStrings("zig build 'my step'", try compiler_build_graph.stepCommand(allocator, "my step"));
-    try std.testing.expectEqualStrings("zig build '$(x)'\\''y'", try compiler_build_graph.stepCommand(allocator, "$(x)'y"));
-    try std.testing.expectEqualStrings("zig build ''", try compiler_build_graph.stepCommand(allocator, ""));
+    try std.testing.expectEqualStrings("zig build test", (try compiler_build_graph.stepCommand(allocator, "test")).?);
+    try std.testing.expectEqualStrings("zig build run-e2e:fast", (try compiler_build_graph.stepCommand(allocator, "run-e2e:fast")).?);
+    try std.testing.expectEqualStrings("zig build 'my step'", (try compiler_build_graph.stepCommand(allocator, "my step")).?);
+    try std.testing.expectEqualStrings("zig build '$(x)'\\''y'", (try compiler_build_graph.stepCommand(allocator, "$(x)'y")).?);
+    // The build runner reads a leading `-` as an option, so no command names
+    // such a step (or an empty one).
+    try std.testing.expect(try compiler_build_graph.stepCommand(allocator, "--prefix=/") == null);
+    try std.testing.expect(try compiler_build_graph.stepCommand(allocator, "") == null);
 }

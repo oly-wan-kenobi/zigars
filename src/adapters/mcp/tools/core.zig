@@ -5,6 +5,7 @@
 //! Command output is captured under a byte limit and surfaced with truncation
 //! flags rather than rejected, so a result stays inspectable even when large.
 const std = @import("std");
+const shell_words = @import("../../../domain/shell_words.zig");
 const command_timeouts = @import("../../../domain/command_timeouts.zig");
 const mcp = @import("mcp");
 
@@ -562,9 +563,9 @@ fn compilerNextCommand(allocator: std.mem.Allocator, primary: CompilerLine, argv
     const path = primary.path orelse return .{ .string = try commandString(allocator, argv) };
     if (path.len > 0 and std.mem.endsWith(u8, path, ".zig")) {
         if (argvContains(argv, "test")) {
-            return .{ .string = try std.fmt.allocPrint(allocator, "{s} test {s}", .{ zig, path }) };
+            return .{ .string = try shell_words.toolPathCommand(allocator, zig, "test", path) };
         }
-        return .{ .string = try std.fmt.allocPrint(allocator, "{s} ast-check {s}", .{ zig, path }) };
+        return .{ .string = try shell_words.toolPathCommand(allocator, zig, "ast-check", path) };
     }
     return .{ .string = try commandString(allocator, argv) };
 }
@@ -743,15 +744,7 @@ fn ownedString(allocator: std.mem.Allocator, value: []const u8) !std.json.Value 
 
 /// Joins command argv into a display string for structured command output.
 fn commandString(allocator: std.mem.Allocator, argv: []const []const u8) ![]u8 {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    if (argv.len == 0) return allocator.dupe(u8, "");
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    for (argv, 0..) |arg, index| {
-        if (index > 0) try out.append(allocator, ' ');
-        try out.appendSlice(allocator, arg);
-    }
-    return out.toOwnedSlice(allocator);
+    return shell_words.joinArgv(allocator, argv);
 }
 
 /// Returns true when argv contains an exact `needle` token (e.g. "test").

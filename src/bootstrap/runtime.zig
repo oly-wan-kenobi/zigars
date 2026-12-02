@@ -384,6 +384,7 @@ fn cliConfigExitCode(err: anyerror) cli_adapter.ExitCode {
     return switch (err) {
         error.MissingValue,
         error.UnknownArgument,
+        error.UnexpectedFlagValue,
         error.InvalidPort,
         error.InvalidTimeout,
         error.InvalidTransport,

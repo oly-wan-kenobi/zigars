@@ -433,7 +433,7 @@ fn topLevelStepsValue(arena: Allocator, config: Configuration) Allocator.Error!s
         const step = config.step(top.step);
         try obj.put(arena, "description", optionalString(if (step) |s| s.description else null));
         try obj.put(arena, "default", .{ .bool = config.default_step != null and config.default_step.? == top.step });
-        try obj.put(arena, "command", .{ .string = try stepCommand(arena, top.name) });
+        try obj.put(arena, "command", optionalString(try stepCommand(arena, top.name)));
         var deps = std.json.Array.init(arena);
         const dep_indices: []const u32 = if (step) |s| s.deps else &.{};
         for (dep_indices) |dep| {
@@ -457,7 +457,7 @@ fn commandsValue(arena: Allocator, config: Configuration) Allocator.Error!std.js
         var cmd = std.json.ObjectMap.empty;
         try cmd.put(arena, "kind", .{ .string = "step" });
         try cmd.put(arena, "name", .{ .string = top.name });
-        try cmd.put(arena, "command", .{ .string = try stepCommand(arena, top.name) });
+        try cmd.put(arena, "command", optionalString(try stepCommand(arena, top.name)));
         const description = if (config.step(top.step)) |s| s.description else null;
         try cmd.put(arena, "description", optionalString(description));
         try array.append(.{ .object = cmd });
@@ -541,12 +541,11 @@ fn putOwner(arena: Allocator, obj: *std.json.ObjectMap, owner: build_configurati
     });
 }
 
-/// `zig build <step>`, single-quoting names a shell would split or expand.
-pub fn stepCommand(arena: Allocator, name: []const u8) Allocator.Error![]const u8 {
-    var command: std.ArrayList(u8) = .empty;
-    try command.appendSlice(arena, "zig build ");
-    try shell_words.appendQuoted(arena, &command, name);
-    return command.items;
+/// `zig build <step>`, single-quoting names a shell would split or expand, or
+/// null for a step the command line cannot name (it starts with `-`, so the
+/// build runner would read it as an option; see shell_words.isBuildStepName).
+pub fn stepCommand(arena: Allocator, name: []const u8) Allocator.Error!?[]const u8 {
+    return shell_words.zigBuildStepCommand(arena, name, &.{});
 }
 
 fn configHasOption(config: Configuration, name: []const u8) bool {

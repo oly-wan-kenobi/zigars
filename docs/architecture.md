@@ -375,8 +375,9 @@ handlers share the ZLS session and the runtime job/event rings, which are not
 designed for two such calls at once. Read-only calls may overlap the main
 worker because every tool handler, theirs included, runs under the runtime lock
 described below, so handler code never runs on two threads at once; the
-overlap is only with the main worker's blocking sections (a subprocess wait or
-a client round trip), which touch nothing but the main call's locals. The
+overlap is only with the main worker's blocking sections (a subprocess wait, a
+ZLS request wait, or a client round trip), which touch nothing but the main
+call's locals and state with its own lock. The
 per-call runtime fields (`protocol_client`, `active_cancellation`) are written
 by each call's handler wrapper and read only while that handler builds its
 ports, all within one hold of the lock, so a side call cannot leak its token
@@ -390,12 +391,34 @@ The runtime lock (`dispatch.State.runtime_mutex`) makes the remaining overlap
 safe. Tool handlers run under it, as do the `resources/read` and `tasks/*`
 handlers and client-roots syncs. A tool releases it around blocking waits that
 touch only its own locals: the command runner brackets each subprocess run with
-`cancellation.Token.beginBlocking`/`endBlocking`, and a worker-side client round
-trip releases it while waiting for the response. That is why `resources/read`
-and `tasks/*` are served while a `zig build` runs, but wait for a CPU-bound or
-ZLS-bound tool handler to finish. While a worker exists the dispatcher only
-`tryLock`s the runtime lock, so it keeps routing cancellations while the worker
-holds it.
+`cancellation.Token.beginBlocking`/`endBlocking`, the ZLS client brackets the
+write and the wait of each request it sends with the call's token
+(`LspClient.sendRequestCancellable`, used by the ZLS gateway), a build server
+protocol session (`zig build --listen=-`, `src/infra/process/interactive.zig`)
+brackets each write, read, and final wait, and a worker-side client round
+trip releases it while waiting for the response. That is why
+`resources/read`, `tasks/*`, and read-only calls are served while a `zig
+build` runs or ZLS computes a hover, but wait for a CPU-bound handler and
+for the parts of a ZLS call that run under the lock: session start or restart
+(`initialize` included), document sync (`didOpen`/`didChange`), and shaping the
+result. While a worker exists the dispatcher only `tryLock`s the runtime lock,
+so it keeps routing cancellations while the worker holds it.
+
+The ZLS wait is safe to run unlocked because of how ZLS state is shared. Inside
+the section the request touches only its own pending slot, the clock, the
+token, and the client's write path (`write_mutex`); it records `last_error`,
+sends `$/cancelRequest`, and removes the pending slot only after `endBlocking`.
+The client's reader thread already runs unlocked and guards what it shares
+(the pending map, `last_error`, the diagnostics cache) with the client's own
+mutexes. Everything that starts, restarts, or tears down the session, or
+changes document state, runs inside a ZLS tool call that holds the runtime
+lock. Those calls are cancellable (manifest risk `executes_backend`), so at
+most one runs at a time and never on a side worker; what can run during the
+wait reads only the per-request snapshot of the session (`status`,
+`initialize_response`, the `running` flag) or the diagnostics cache under its
+lock (`zig_diagnostics_workspace`). `src/manifest/invariants_tests.zig` pins
+both rules, and a dispatcher test answers a parked `resources/read` and
+`tasks/list` while a real `LspClient` request waits on a scripted ZLS.
 
 Progress rides on the same token. When the call carries
 `params._meta.progressToken`, the worker installs a progress hook on its
@@ -404,7 +427,9 @@ reports a `cancellation.ProgressSample` (argv, elapsed time, stdout/stderr line
 and byte counts) on every poll of its subprocess, about every 50 ms, and the
 hook turns at most one sample per 2 seconds into `notifications/progress`,
 written by the worker thread through the send mutex while the runtime lock is
-released. The hook only runs inside the handler, so no progress follows the
+released. A build server protocol session reports one sample per
+finished build step (`cancellation.StepProgress`); those pass unthrottled, with
+the finished-step count as `progress` and the step closure as `total`. The hook only runs inside the handler, so no progress follows the
 reply.
 
 Other shared state has its own narrow guard: every transport write goes through

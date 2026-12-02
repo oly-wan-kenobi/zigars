@@ -1,7 +1,8 @@
 //! Pins project_values behavior: build.zig/build.zig.zon summaries, target/option/owner
 //! and import resolution, test mapping and failure triage, and OOM cleanup of partial
 //! objects. Also guards that public-API-diff baselines resolve through the workspace
-//! sandbox (and reject escaping paths / ref-smuggling) before any `git show`.
+//! sandbox (and reject escaping paths / ref-smuggling) before any `git show`, and
+//! that suggested commands quote checkout paths, step names, and filters.
 const std = @import("std");
 
 const app_context = @import("../../context.zig");
@@ -751,4 +752,53 @@ fn expectBuildGraphReads(store_fake: *workspace_store_fake.FakeWorkspaceStore, b
 fn hasString(items: []const std.json.Value, expected: []const u8) bool {
     for (items) |item| if (item == .string and std.mem.eql(u8, item.string, expected)) return true;
     return false;
+}
+
+test "suggested commands quote hostile workspace paths, step names, and filters" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    // A checkout file name with a space, a single quote, and a command substitution.
+    const hostile = "src/my dir/it's $(id).zig";
+    const hostile_word = "'src/my dir/it'\\''s $(id).zig'";
+
+    var store_fake = workspace_store_fake.FakeWorkspaceStore.init(std.testing.allocator);
+    defer store_fake.deinit();
+    var scanner_fake = workspace_scanner_fake.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner_fake.deinit();
+    const context = testContext(&store_fake, &scanner_fake);
+
+    try scanner_fake.expectScan(.{ .max_files = null, .provenance = "static_analysis.test_map" }, &.{ hostile, "src/plain.zig" });
+    try store_fake.expectRead(.{ .path = hostile, .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" }, "test \"it's $(id)\" {}\n");
+    try store_fake.expectRead(.{ .path = "src/plain.zig", .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" }, "test \"plain\" {}\n");
+    const map = try project_values.testMapValue(allocator, context, 10);
+    const tests = map.object.get("tests").?.array.items;
+    try std.testing.expectEqualStrings("zig test " ++ hostile_word, tests[0].object.get("command").?.string);
+    // A plain path stays byte-identical.
+    try std.testing.expectEqualStrings("zig test src/plain.zig", tests[1].object.get("command").?.string);
+
+    try scanner_fake.expectScan(.{ .max_files = null, .provenance = "static_analysis.test_map" }, &.{hostile});
+    try store_fake.expectRead(.{ .path = hostile, .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" }, "test \"it's $(id)\" {}\n");
+    const selected = try project_values.testSelectValue(allocator, context, null, "it's", 10);
+    try std.testing.expectEqualStrings("zig test " ++ hostile_word ++ " --test-filter 'it'\\''s'", selected.object.get("commands").?.array.items[0].string);
+
+    const step = try project_values.buildStepValue(allocator, 3, "const run = b.step(\"run it's $(id)\", \"Run\");");
+    try std.testing.expectEqualStrings("zig build 'run it'\\''s $(id)'", step.object.get("command").?.string);
+    // A step name the build runner would read as an option gets no command.
+    const option_like = try project_values.buildStepValue(allocator, 4, "const evil = b.step(\"--prefix=/\", \"Evil\");");
+    try std.testing.expect(option_like.object.get("command").? == .null);
+
+    const matrix = try project_values.targetMatrixPlanValue(allocator, "native aarch64-linux$(id)", "install -Dx");
+    const rows = matrix.object.get("matrix").?.array.items;
+    try std.testing.expectEqual(@as(usize, 1), rows[0].object.get("commands").?.array.items.len);
+    try std.testing.expectEqualStrings("zig build install", rows[0].object.get("commands").?.array.items[0].string);
+    try std.testing.expectEqualStrings("zig build install '-Dtarget=aarch64-linux$(id)'", rows[1].object.get("commands").?.array.items[0].string);
+
+    const next = try project_values.compilerNextCommand(allocator, .{ .severity = "error", .path = hostile, .line = 1, .column = 1, .message = "m", .raw = "r" }, &.{ "/opt/my zig/zig", "test", "x.zig" });
+    try std.testing.expectEqualStrings("'/opt/my zig/zig' test " ++ hostile_word, next.string);
+    const rerun = try project_values.compilerNextCommand(allocator, .{ .severity = "error", .message = "m", .raw = "r" }, &.{ "zig", "build", "test", "-Dtest-filter=a b" });
+    try std.testing.expectEqualStrings("zig build test '-Dtest-filter=a b'", rerun.string);
+
+    try scanner_fake.verify();
+    try store_fake.verify();
 }

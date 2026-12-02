@@ -4,6 +4,7 @@
 //! history parsing and failure grouping, and the cleanup and
 //! hashing helpers they use. Leaf layer: it never calls the entrypoints.
 const std = @import("std");
+const shell_words = @import("../../../../domain/shell_words.zig");
 
 const app_context = @import("../../../context.zig");
 const ports = @import("../../../ports.zig");
@@ -561,14 +562,10 @@ fn writeCommandTerm(allocator: std.mem.Allocator, out: *std.ArrayList(u8), term:
 
 /// Writes command string fields to the provided JSON stream and propagates writer failures.
 fn writeCommandString(allocator: std.mem.Allocator, out: *std.ArrayList(u8), argv: []const []const u8) !void {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var command = std.ArrayList(u8).empty;
-    defer command.deinit(allocator);
-    for (argv, 0..) |arg, index| {
-        if (index > 0) try command.append(allocator, ' ');
-        try command.appendSlice(allocator, arg);
-    }
-    try serializeJsonString(allocator, out, command.items);
+    // Each argument is one shell word, so the rerun command pastes as the same argv.
+    const command = try shell_words.joinArgv(allocator, argv);
+    defer allocator.free(command);
+    try serializeJsonString(allocator, out, command);
 }
 
 /// Appends a `"key":[...]` string-array member to the manual JSON builder `out`;

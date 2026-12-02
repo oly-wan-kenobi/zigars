@@ -800,7 +800,7 @@ fn WorkerEntry(comptime ServerPtr: type) type {
             const reporter = if (worker.progress) |*value| value else return;
             var buffer: [192]u8 = undefined;
             const note = reporter.next(nowMs(worker.io), sample, &buffer) orelse return;
-            serverOf(worker).sendProgress(worker.io, worker.allocator, reporter.token, note.progress, null, note.message) catch {};
+            serverOf(worker).sendProgress(worker.io, worker.allocator, reporter.token, note.progress, note.total, note.message) catch {};
         }
     };
 }

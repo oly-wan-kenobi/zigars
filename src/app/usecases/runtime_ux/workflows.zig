@@ -1,6 +1,7 @@
 //! Runtime UX workflows for process-local jobs, events, resource queries, and
 //! subscription state surfaced through MCP-facing tool handlers.
 const std = @import("std");
+const shell_words = @import("../../../domain/shell_words.zig");
 
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
@@ -1106,7 +1107,7 @@ fn stringArrayValue(allocator: std.mem.Allocator, values: []const []const u8) !s
 
 /// Formats argv entries into display command text.
 fn commandString(allocator: std.mem.Allocator, argv: []const []const u8) ![]const u8 {
-    return std.mem.join(allocator, " ", argv);
+    return shell_words.joinArgv(allocator, argv);
 }
 
 /// Implements cursor string workflow logic using caller-owned inputs.

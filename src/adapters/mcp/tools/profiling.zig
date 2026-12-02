@@ -6,6 +6,7 @@
 //! output is byte-bounded and surfaced with truncation flags, and missing
 //! optional backends produce explicit backend errors rather than silent skips.
 const std = @import("std");
+const shell_words = @import("../../../domain/shell_words.zig");
 const command_timeouts = @import("../../../domain/command_timeouts.zig");
 const builtin = @import("builtin");
 const mcp = @import("mcp");
@@ -803,7 +804,7 @@ fn argvValue(allocator: std.mem.Allocator, argv: []const []const u8) !std.json.V
 
 /// Joins command argv into display text for profiling results.
 fn commandText(allocator: std.mem.Allocator, argv: []const []const u8) ![]const u8 {
-    return std.mem.join(allocator, " ", argv);
+    return shell_words.joinArgv(allocator, argv);
 }
 
 /// Tokenizes a shell-style command string into an owned argv slice, honoring
