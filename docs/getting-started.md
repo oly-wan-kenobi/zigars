@@ -41,9 +41,9 @@ file.
 zigars_workspace_info
 ```
 
-Proves which workspace, cache directory, Zig path, optional backend paths, and
-transport settings this server process is using. Use this first when paths look
-wrong.
+Proves which workspace, cache directory, Zig and ZLS paths, optional backend
+paths, and timeouts this server process is using. Use this first when paths
+look wrong. The transport is reported by `zigars_doctor`, the next call.
 
 ```text
 zigars_doctor {"probe_backends":false}

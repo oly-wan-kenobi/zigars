@@ -31,18 +31,18 @@ should read [QUICKSTART.md](../QUICKSTART.md) first; the full
 - [architecture.md](architecture.md) — layer boundaries and handler contracts
 - [agent-workflows.md](agent-workflows.md) — agent workflow tool design
 - [testing.md](testing.md) — test suites, fuzzing, coverage
-- [perf.md](perf.md) — performance and benchmarking
+- [perf.md](perf.md) — runtime observability and audit logging (audit JSONL, cancellation, latency metrics)
 - [ci-artifacts.md](ci-artifacts.md) — CI ingestion tooling
-- [build-server-protocol.md](build-server-protocol.md) — Zig 0.17 `zig build --listen=-` protocol evaluation
+- [build-server-protocol.md](build-server-protocol.md) — Zig 0.17 `zig build --listen=-` protocol, implemented for `zig_build_events`
 - [dogfooding.md](dogfooding.md) — developing zigars with zigars
 
 ## For release managers
 
 - [release.md](release.md) — release checklist and gates
-- [release-evidence.md](release-evidence.md) — assembling the evidence package
+- [release-evidence.md](release-evidence.md) — dated local release-hardening evidence notes for maintainer handoff
 - [distribution.md](distribution.md) — npm shim, MCPB, GitHub release channels
 
 ## For security auditors
 
 - [security-model.md](security-model.md) — workspace sandbox and path policy
-- [security-audit.md](security-audit.md) — vulnerability handling
+- [security-audit.md](security-audit.md) — security readiness checklist for release reviews (report vulnerabilities through [SECURITY.md](../SECURITY.md))
