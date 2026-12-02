@@ -169,15 +169,27 @@ fn removeIfOurs() void {
 }
 
 /// Reads up to `buffer.len` bytes of the armed file with raw POSIX calls.
+/// It calls `std.posix.system` directly rather than the `std.posix`
+/// wrappers, whose unexpected-errno path can print a stack trace, which is
+/// not async-signal-safe; any error here just keeps the file.
 fn readPosix(buffer: []u8) ?usize {
     if (comptime is_windows) unreachable;
-    const fd = std.posix.openatZ(std.posix.AT.FDCWD, armedPath(), .{ .ACCMODE = .RDONLY, .CLOEXEC = true, .NOFOLLOW = true }, 0) catch return null;
-    defer _ = std.posix.system.close(fd);
+    const system = std.posix.system;
+    const flags: std.posix.O = .{ .ACCMODE = .RDONLY, .CLOEXEC = true, .NOFOLLOW = true };
+    const opened = system.openat(std.posix.AT.FDCWD, armedPath(), flags, @as(std.posix.mode_t, 0));
+    if (std.posix.errno(opened) != .SUCCESS) return null;
+    const fd: std.posix.fd_t = @intCast(opened);
+    defer _ = system.close(fd);
     var total: usize = 0;
     while (total < buffer.len) {
-        const n = std.posix.read(fd, buffer[total..]) catch return null;
+        const n = system.read(fd, buffer[total..].ptr, buffer.len - total);
+        switch (std.posix.errno(n)) {
+            .SUCCESS => {},
+            .INTR => continue,
+            else => return null,
+        }
         if (n == 0) break;
-        total += n;
+        total += @intCast(n);
     }
     return total;
 }
