@@ -220,7 +220,25 @@ pub fn run(allocator: Allocator, io: Io, self_path: []const u8, args: []const []
     const message = try std.fmt.allocPrint(allocator, "test and coverage summary written to {s}\n", .{summary_path});
     defer allocator.free(message);
     try stdoutWrite(io, message);
-    if (!ok) return error.CoverageFailed;
+    if (!ok) {
+        // CI logs show stderr but not the summary file; say why here too.
+        const reason = try coverageFailureReason(allocator, kcov_error, suite_tests_ok, total_tests_ok, total_tests, options.min_tests);
+        defer allocator.free(reason);
+        Io.File.stderr().writeStreamingAll(io, reason) catch {};
+        return error.CoverageFailed;
+    }
+}
+
+/// One stderr line per reason the coverage gate failed.
+fn coverageFailureReason(allocator: Allocator, kcov_error: ?[]const u8, suite_tests_ok: bool, total_tests_ok: bool, total_tests: i64, min_tests: i64) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    const w = &out.writer;
+    if (!suite_tests_ok) try w.writeAll("coverage failed: a test binary failed or reported fewer tests than its floor (see coverage/summary.json)\n");
+    if (!total_tests_ok) try w.print("coverage failed: {d} tests in total, below the floor of {d}\n", .{ total_tests, min_tests });
+    if (kcov_error) |text| try w.print("coverage failed: {s}\n", .{text});
+    if (out.written().len == 0) try w.writeAll("coverage failed (see coverage/summary.json)\n");
+    return out.toOwnedSlice();
 }
 
 /// Executes one installed test binary and converts its process result into
@@ -497,8 +515,17 @@ fn recordCommandFailure(allocator: Allocator, error_message: *?[]const u8, phase
         error_message.* = try std.fmt.allocPrint(allocator, "{s} exited unsuccessfully without output", .{phase});
         return;
     }
-    const limit = @min(detail.len, 2048);
-    error_message.* = try std.fmt.allocPrint(allocator, "{s} exited unsuccessfully: {s}", .{ phase, detail[0..limit] });
+    error_message.* = try std.fmt.allocPrint(allocator, "{s} exited unsuccessfully: {s}{s}", .{ phase, if (detail.len > failure_detail_limit) "..." else "", failureDetail(detail) });
+}
+
+/// Most bytes of a failed command's output kept in the summary.
+const failure_detail_limit: usize = 4096;
+
+/// The last `failure_detail_limit` bytes of `detail`: a test runner reports
+/// its failures and the stack trace after the progress lines, so the end of
+/// the output is the part that names what failed.
+fn failureDetail(detail: []const u8) []const u8 {
+    return detail[detail.len - @min(detail.len, failure_detail_limit) ..];
 }
 
 /// Applies the coverage gates: total, src, and tools line-coverage floors.
@@ -580,6 +607,33 @@ test "parseTestCount counts passed tests when the runner reports skips" {
     try std.testing.expectEqual(@as(?i64, null), parseTestCount("3 passed; 1 skipped\n"));
     try std.testing.expectEqual(@as(?i64, null), parseTestCount("3 passed; 1 skipped; 0 failed.; extra\n"));
     try std.testing.expectEqual(@as(?i64, null), parseTestCount(" passed; 1 skipped; 0 failed.\n"));
+}
+
+test "a failed command keeps the end of its output" {
+    const allocator = std.testing.allocator;
+    var short: ?[]const u8 = null;
+    try recordCommandFailure(allocator, &short, "lib", "", "1/2 a...OK\n2/2 b...FAIL\n");
+    defer allocator.free(short.?);
+    try std.testing.expectEqualStrings("lib exited unsuccessfully: 1/2 a...OK\n2/2 b...FAIL", short.?);
+
+    var progress: [failure_detail_limit * 2]u8 = @splat('.');
+    const tail = "error: 'x.test.flaky' failed";
+    @memcpy(progress[progress.len - tail.len ..], tail);
+    var long: ?[]const u8 = null;
+    try recordCommandFailure(allocator, &long, "lib", "", &progress);
+    defer allocator.free(long.?);
+    try std.testing.expect(std.mem.endsWith(u8, long.?, tail));
+    try std.testing.expect(std.mem.startsWith(u8, long.?, "lib exited unsuccessfully: ..."));
+    try std.testing.expect(long.?.len < failure_detail_limit + 64);
+}
+
+test "the coverage failure reason names each failed gate" {
+    const allocator = std.testing.allocator;
+    const reason = try coverageFailureReason(allocator, "kcov exited unsuccessfully", false, false, 10, 500);
+    defer allocator.free(reason);
+    try std.testing.expect(std.mem.indexOf(u8, reason, "a test binary failed") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reason, "10 tests in total, below the floor of 500") != null);
+    try std.testing.expect(std.mem.indexOf(u8, reason, "kcov exited unsuccessfully") != null);
 }
 
 test "coverage floors require measured kcov data when configured" {
