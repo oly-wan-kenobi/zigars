@@ -52,7 +52,7 @@ export function checksumForArchive(entries: Map<string, string>, archiveName: st
   return checksum;
 }
 
-export function sha256(buffer: crypto.BinaryLike): string {
+export function sha256(buffer: string | NodeJS.ArrayBufferView): string {
   return crypto.createHash("sha256").update(buffer).digest("hex");
 }
 
@@ -67,7 +67,7 @@ export function sha256Equals(actual: string, expected: string): boolean {
   return actualBytes.length === expectedBytes.length && crypto.timingSafeEqual(actualBytes, expectedBytes);
 }
 
-export function verifySha256(buffer: crypto.BinaryLike, expected: string, archiveName: string): string {
+export function verifySha256(buffer: string | NodeJS.ArrayBufferView, expected: string, archiveName: string): string {
   const actual = sha256(buffer);
   const expectedNormalized = expected.toLowerCase();
   if (!sha256Equals(actual, expected)) {
