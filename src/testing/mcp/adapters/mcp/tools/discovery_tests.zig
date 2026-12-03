@@ -13,10 +13,11 @@ test "discovery adapter wrappers expose text and structured status results" {
     defer arena.deinit();
     const allocator = arena.allocator();
 
-    var catalog = fake_tool_catalog.FakeToolCatalog.init("{\"name\":\"zigars\",\"tools\":[\"zigars_capabilities\"],\"registry_tool_arguments\":{\"zig_build\":{}},\"registry_tool_planning\":{}}");
+    var catalog = fake_tool_catalog.FakeToolCatalog.init("{\"name\":\"zigars\",\"manifest_tool_count\":262,\"tools\":[\"zigars_capabilities\"],\"registry_tool_arguments\":{\"zig_build\":{}},\"registry_tool_planning\":{}}");
     const context: app_context.Context = .{
         .workspace = .{ .root = "/workspace", .cache_root = "/workspace/.zigars-cache", .transport = "stdio", .host = "127.0.0.1", .port = 8088 },
         .zls_state = .{ .status = "connected", .running = true },
+        .tool_surface = .{ .profile = "core", .registered_tool_count = 75 },
         .ports = .{ .tool_catalog = catalog.port() },
     };
 
@@ -30,6 +31,11 @@ test "discovery adapter wrappers expose text and structured status results" {
     try std.testing.expectEqualStrings("zigars_capabilities", index.get("tools").?.array.items[0].string);
     try std.testing.expect(index.get("registry_tool_arguments") == null);
     try std.testing.expect(index.get("registry_tool_planning") == null);
+    // registered_tool_count counts the active profile's tools, not the
+    // manifest total, which stays under manifest_tool_count.
+    try std.testing.expectEqualStrings("core", index.get("active_profile").?.string);
+    try std.testing.expectEqual(@as(i64, 75), index.get("registered_tool_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 262), index.get("manifest_tool_count").?.integer);
     try std.testing.expectEqual(@as(usize, 1), catalog.calls);
 
     var arguments_args = std.json.ObjectMap.empty;
@@ -41,6 +47,8 @@ test "discovery adapter wrappers expose text and structured status results" {
     try std.testing.expect(arguments_view.get("registry_tool_arguments").?.object.get("zig_build") != null);
     try std.testing.expect(arguments_view.get("registry_tool_planning") == null);
     try std.testing.expect(arguments_view.get("tools") == null);
+    try std.testing.expectEqual(@as(i64, 75), arguments_view.get("registered_tool_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 262), arguments_view.get("manifest_tool_count").?.integer);
 
     var full_args = std.json.ObjectMap.empty;
     try full_args.put(allocator, "view", .{ .string = "full" });

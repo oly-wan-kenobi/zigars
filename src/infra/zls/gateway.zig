@@ -57,6 +57,7 @@ pub const Gateway = struct {
                 .sync = sync,
                 .request = request,
                 .diagnostics = diagnostics,
+                .published_diagnostics = publishedDiagnostics,
             },
         };
     }
@@ -115,6 +116,34 @@ pub const Gateway = struct {
             .basis = if (request_value.content != null) "sync_text" else "ensure_open",
             .owns_uri = true,
         };
+    }
+
+    /// Syncs a file like `sync`, then returns the `textDocument/publishDiagnostics`
+    /// notification ZLS pushes for it. If the sync sent ZLS a new version of the
+    /// document (a didOpen or didChange), only a notification that arrives after
+    /// the sync counts; if the document was already open and unchanged, the cached
+    /// one does. Either way it waits up to the request timeout for one to arrive.
+    /// For ZLS builds that publish diagnostics instead of answering pull requests.
+    fn publishedDiagnostics(ptr: *anyopaque, allocator: std.mem.Allocator, request_value: ports.ZlsSyncRequest) ports.PortError!ports.ZlsResponse {
+        const self: *Self = @ptrCast(@alignCast(ptr));
+        if (self.isCancelled()) return error.Cancelled;
+        zls_session.ensureReady(self.state, self.slots, self.config) catch |err| return mapZlsError(err);
+        const client = self.state.client orelse return error.Unavailable;
+        const doc_state = self.state.documents orelse return error.Unavailable;
+        const resolved = self.workspace.resolve(request_value.file) catch |err| return mapZlsError(err);
+        defer self.allocator.free(resolved);
+        const uri = doc_state.uriForPath(self.allocator, resolved) catch |err| return mapZlsError(err);
+        defer self.allocator.free(uri);
+        const version_before = doc_state.versionForUri(uri);
+        const sequence_before = client.diagnosticsSequence();
+        const synced = if (request_value.content) |content|
+            doc_state.syncText(client, resolved, content, self.allocator) catch |err| return mapZlsError(err)
+        else
+            doc_state.ensureOpen(client, resolved, self.allocator) catch |err| return mapZlsError(err);
+        self.allocator.free(synced);
+        const sent_new_version = version_before == null or doc_state.versionForUri(uri) != version_before;
+        const payload = client.waitForDiagnostics(allocator, uri, if (sent_new_version) sequence_before else null, self.cancellation_token) catch |err| return mapZlsError(err);
+        return .{ .method = "textDocument/publishDiagnostics", .payload = payload, .owns_payload = true };
     }
 
     /// Forwards a raw JSON-RPC request to ZLS and returns the raw response payload.

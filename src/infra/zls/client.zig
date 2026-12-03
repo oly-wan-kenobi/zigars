@@ -417,6 +417,37 @@ pub const LspClient = struct {
         return self.diagnostics.get(allocator, uri);
     }
 
+    /// Sequence of the newest cached publishDiagnostics notification; one
+    /// that arrives later has a higher sequence (see `waitForDiagnostics`).
+    pub fn diagnosticsSequence(self: *LspClient) u64 {
+        return self.diagnostics.latestSequence();
+    }
+
+    /// Waits up to the request timeout for ZLS to publish diagnostics for
+    /// `uri` after `after_sequence` (any cached notification when null) and
+    /// returns an allocator-owned copy of that notification. Like a request,
+    /// the wait runs in the token's blocking section and ends on cancellation
+    /// or when the reader stops. error.RequestTimeout when nothing arrives.
+    pub fn waitForDiagnostics(self: *LspClient, allocator: std.mem.Allocator, uri: []const u8, after_sequence: ?u64, token: ?cancellation.Token) ![]const u8 {
+        if (token) |value| value.beginBlocking();
+        defer if (token) |value| value.endBlocking();
+        const started_ns = std.Io.Clock.now(.awake, self.io).nanoseconds;
+        while (true) {
+            if (try self.diagnostics.getAfter(allocator, uri, after_sequence)) |payload| return payload;
+            if (!self.running.load(.acquire)) return error.NotConnected;
+            if (token) |value| {
+                if (value.isCancelled()) return error.Cancelled;
+            }
+            const now_ns = std.Io.Clock.now(.awake, self.io).nanoseconds;
+            const elapsed_ms: i64 = @intCast(@divTrunc(@max(0, now_ns - started_ns), std.time.ns_per_ms));
+            if (elapsed_ms >= self.request_timeout_ms) {
+                self.rememberLastError("DiagnosticsTimeout");
+                return error.RequestTimeout;
+            }
+            try self.io.sleep(std.Io.Duration.fromMilliseconds(@min(self.request_timeout_ms - elapsed_ms, 20)), .awake);
+        }
+    }
+
     /// Returns all retained diagnostics payloads sorted by insertion sequence.
     /// The slice and each element are allocator-owned; the caller frees both.
     pub fn diagnosticsSnapshot(self: *LspClient, allocator: std.mem.Allocator) ![]const []const u8 {

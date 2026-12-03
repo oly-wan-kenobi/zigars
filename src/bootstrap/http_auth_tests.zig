@@ -4,6 +4,7 @@
 const std = @import("std");
 const config_mod = @import("config.zig");
 const subject = @import("http_auth.zig");
+const token_cleanup = @import("../infra/http/token_cleanup.zig");
 
 const Io = std.Io;
 
@@ -59,6 +60,8 @@ test "a generated token is published after bind, never echoed, and removed at sh
 
     try auth.publish(&diagnostics.writer);
     try std.testing.expect(auth.pending == null);
+    // Ctrl-C and SIGTERM now remove the published file too.
+    try std.testing.expect(auth.cleanup_armed and token_cleanup.isArmed());
     const contents = try tmp.dir.readFileAlloc(io, ".zigars-cache/http-8124.token", allocator, .limited(256));
     defer allocator.free(contents);
     try std.testing.expectEqual(@as(usize, 65), contents.len);
@@ -76,6 +79,7 @@ test "a generated token is published after bind, never echoed, and removed at sh
     auth_live = false;
     auth.deinit();
     try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().statFile(io, expected_path, .{}));
+    try std.testing.expect(!token_cleanup.isArmed());
 }
 
 test "shutdown keeps a token file that another server replaced" {
@@ -138,6 +142,8 @@ test "--http-token-file supplies the token and must hold a usable one" {
     try std.testing.expect(std.mem.indexOf(u8, diagnostics.written(), "--http-token-file " ++ "") != null);
     try std.testing.expect(std.mem.indexOf(u8, diagnostics.written(), token) == null);
     try std.testing.expect(!auth.published);
+    // The operator's token file is never armed for signal-time removal.
+    try std.testing.expect(!auth.cleanup_armed and !token_cleanup.isArmed());
 
     const bad_cases = [_]struct { name: []const u8, data: []const u8 }{
         .{ .name = "short.token", .data = "short\n" },

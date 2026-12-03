@@ -6,11 +6,14 @@ Before publishing, run the same gate CI uses and the release-asset gate:
 zig build release-check
 zig build dist release-asset-smoke
 npm --prefix packages/@zigars/mcp ci --ignore-scripts
-npm --prefix packages/@zigars/mcp test
+npm --prefix packages/@zigars/mcp run test:node
 (cd packages/@zigars/mcp && npm pack --dry-run)
 npm --prefix packages/@zigars/mcpb ci --ignore-scripts
 npm --prefix packages/@zigars/mcpb run pack
 ```
+
+`npm test` in `packages/@zigars/mcp` runs the Bun suite (`test:bun`) and needs
+Bun on `PATH`; the release workflow runs `test:node`, and CI runs both.
 
 For a public release candidate, also run the manual `Release Readiness`
 workflow. That workflow creates one evidence package containing the local
@@ -24,10 +27,11 @@ setup, the evidence package also includes `backend-provisioning/real_backend_pin
 and `backend-provisioning/checksums.sha256`.
 
 The gate includes formatting, generated docs/JSON drift checks, `zig build
-test`, ReleaseSafe compilation, release-binary coverage, HTTP and stdio MCP
-fixture coverage, backend conformance contract smoke, backend scenario manifest
-drift, artifact hygiene, architecture guard, hex architecture inventory, and
-public MCP contracts.
+test`, ReleaseSafe compilation, the HTTP smoke and stdio fixtures against the
+ReleaseSafe binary, kcov coverage (unit binaries plus the HTTP/stdio fixtures
+against the Debug binary), backend conformance contract smoke, backend scenario
+manifest drift, artifact hygiene, architecture guard, hex architecture
+inventory, and public MCP contracts.
 
 It also checks [trust.md](trust.md) and [maturity.md](maturity.md) so release
 readiness cannot drift away from the documented product boundaries. The gate
@@ -63,7 +67,8 @@ The default GitHub Actions PR/main workflow then runs
 checksums, and native archive runtime behavior are verified before a tag workflow
 can publish anything. The HTTP JSON-RPC smoke test covers `initialize`,
 `tools/list`, `zigars_capabilities`, and `zigars_doctor` using
-`tests/fixtures/http-smoke.expect.json`, including parser/preview coverage for
+`tests/fixtures/http-smoke.expect.json`, the bearer-token gate and Streamable
+HTTP transport matrix, a streamed `tools/call`, and parser/preview coverage for
 coverage maps, benchmark comparison, Samply profile import/summary, Tracy
 planning/probe/capture preview, and performance evidence bundles. The stdio
 fixture covers newline JSON transport, formatting preview/apply, zwanzig SARIF
@@ -78,9 +83,9 @@ diff-folded flamegraph flow with fake backend executables.
 | Gate | Command or owner | Purpose |
 |---|---|---|
 | Format and drift | `zig build fmt-check`, `zig build docs-check`, `zig build json-check` | Check Zig formatting, generated `docs/tool-index.generated.md`, and JSON fixture/catalog syntax. |
-| Unit binaries | `zig build test` | Run library, executable, tools, and fuzz test binaries. |
+| Unit binaries | `zig build test` | Run the library, executable, tools, fuzz, and cancellation test binaries. |
 | ReleaseSafe | `zig build release-safe` | Compile the release binary with ReleaseSafe optimization. |
-| Coverage and fixtures | `zig build coverage` and the release coverage command in `release-check` | Enforce kcov floors and run HTTP/stdio fixture coverage against the built binary. |
+| Coverage and fixtures | `zig build coverage` and the release coverage command in `release-check` | Enforce kcov floors, with the HTTP/stdio fixtures run under kcov against the Debug binary; `release-check` also runs those fixtures against the ReleaseSafe binary without kcov. |
 | Backend contracts | `zig build backend-contract-scenarios`, `zig build backend-conformance-contract` | Detect scenario manifest drift and smoke-test fake backend conformance report shape. |
 | Architecture | `zig build architecture-guard`, `zig build hex-architecture-inventory` | Enforce target-layer import/effect rules and root/retired-surface inventory. |
 | Public contracts | `zig build public-contracts` | Check no-patch MCP behavior, advertised capabilities, public schema/result/error shape, resource/prompt fixtures, and report contracts. |
@@ -133,9 +138,11 @@ the generated summary is non-release evidence and must not be used as final
 release-note validation until rerun from a clean tree.
 
 CI also uploads a `zigars-coverage` artifact. The artifact includes
-`coverage/summary.json` with the installed library, executable, and tooling test
-binary results, per-suite floors, measured kcov coverage, configured coverage
-floors, and floor pass/fail fields.
+`coverage/summary.json` with the installed library, executable, tooling, and fuzz
+test binary results, per-suite floors, measured kcov coverage, configured coverage
+floors, and floor pass/fail fields. It also includes the per-binary kcov reports
+under `coverage/kcov/`, plus a `<binary>.failure.log` with the full output of
+any test binary that failed under kcov.
 
 `release-check` includes `zig build artifact-hygiene`, which fails if known
 generated directories such as `.zig-cache/`, `zig-out/`, `zig-pkg/`, `dist/`, or
@@ -162,11 +169,14 @@ live in `tools/release/release_rules.zig`, and its checker lives in
 - ignored-error hygiene for LSP, smoke, fixture, fake-backend, release-check,
   and CLI helper paths;
 - workflow permission minima, including read-only contents for CI/conformance
-  workflows and write/id-token/attestation permissions for release publishing,
+  workflows, `permissions: {}` defaults with job-level `security-events: write`
+  for CodeQL and Scorecard (plus Scorecard's `id-token: write` and published
+  results), and write/id-token/attestation permissions for release publishing,
   plus the release workflow's job split, `release` environment, unpersisted
   checkout credentials, and lockfile installs without lifecycle scripts;
 - action pinning: every `uses:` in `.github/workflows/` names a full
-  40-character commit SHA (or a local `./` action);
+  40-character commit SHA, a local `./` action, or a `docker://` image pinned
+  by `@sha256:` digest;
 - structured tool, resource, and CLI error contract scans;
 - static-analysis capability tier and source-read-only/apply-gated write
   checks;
@@ -195,7 +205,7 @@ final `.mcpb` files that will be published.
 
 ## Publishing
 
-1. Publish from a standalone repository rooted at this directory.
+1. Work from a clean checkout of the zigars repository at the commit to tag.
 2. Confirm `zig build version` matches the intended release version.
 3. Run `zig build release-check`.
 4. Run `zig build dist release-asset-smoke`.
@@ -203,8 +213,8 @@ final `.mcpb` files that will be published.
 
 ```sh
 npm --prefix packages/@zigars/mcp ci --ignore-scripts
-npm --prefix packages/@zigars/mcp test
 npm --prefix packages/@zigars/mcp run test:node
+bun run --cwd packages/@zigars/mcp test:bun   # needs Bun
 git diff --exit-code -- packages/@zigars/mcp/dist
 (cd packages/@zigars/mcp && npm pack --dry-run)
 npm --prefix packages/@zigars/skills ci --ignore-scripts
@@ -241,9 +251,9 @@ provide CPU architecture selectors.
    `source_tree_clean: true`, matching subreport commits, backend pin evidence
    when used, and a passed scenario matrix for every claimed backend. If only
    ZLS is being refreshed, cite the `ZLS Conformance` workflow run for the
-   tagged commit (it runs on every push and can be dispatched manually): its
-   `current` lane covers Zig 0.17.1 with ZLS 0.17.0 and its `support-window`
-   lane covers a Zig 0.16.0 project with ZLS 0.16.1.
+   tagged commit (it runs on pushes to `main` and on pull requests, and can be
+   dispatched manually): its `current` lane covers Zig 0.17.1 with ZLS 0.17.0
+   and its `support-window` lane covers a Zig 0.16.0 project with ZLS 0.16.1.
 8. Smoke-test MCPB installation in Claude Desktop on macOS, Windows, and Linux
    where those platforms will be claimed. If a platform cannot be tested before
    publication, state that explicitly in the release notes.
@@ -282,28 +292,30 @@ The tag workflow (`.github/workflows/release.yml`) runs four jobs:
 
 1. `build` (token: `contents: read`, checkout credentials not persisted)
    generates an SPDX SBOM of the tagged source tree with `anchore/sbom-action`,
-   verifies the tag against `zig build version`, every npm package manifest,
-   and `server.json`, reruns `zig build release-check`, runs
-   `zig build dist release-asset-smoke`, builds the MCPB bundles, runs the npm
-   package tests from lockfiles with `npm ci --ignore-scripts`, checks that
-   `packages/@zigars/mcp/dist` matches its TypeScript source, packs both npm
-   tarballs, and uploads everything as workflow artifacts.
+   verifies the tag against `zig build version`, the `@zigars/mcp`,
+   `@zigars/skills`, and `@zigars/mcpb` package manifests, and `server.json`
+   (its `version` and its npm package `version`), reruns
+   `zig build release-check`, runs `zig build dist release-asset-smoke`,
+   builds the MCPB bundles, runs the npm package tests from lockfiles with
+   `npm ci --ignore-scripts`, checks that `packages/@zigars/mcp/dist` matches
+   its TypeScript source, packs both npm tarballs, and uploads everything as
+   workflow artifacts.
 2. `attest` (`id-token: write`, `attestations: write`) downloads the release
    assets and creates one build-provenance attestation covering every archive,
    every `.mcpb` bundle, `zigars-checksums.txt`,
    `zigars-mcpb-checksums.txt`, and `zigars-sbom.spdx.json`. It runs no
-   repository code. User-owned private repositories cannot persist GitHub
-   attestations, so the job is skipped there and the release notes must not
-   claim provenance attestations.
+   repository code. The job runs only for a public repository; on a private
+   one it is skipped and the release notes must not claim provenance
+   attestations.
 3. `release` (environment `release`, `contents: write`) uploads the archives,
-   bundles, checksum files, and SBOM to the GitHub release, then verifies that
-   the published release serves every archive the npm launcher resolves with a
-   matching checksum.
+   bundles, checksum files, and SBOM to the GitHub release, then, for a public
+   repository only, verifies that the published release serves every archive
+   the npm launcher resolves with a matching checksum.
 4. `publish-npm` (environment `release`, `id-token: write`) publishes the
    exact `@zigars/mcp` and `@zigars/skills` tarballs the build job tested, in
    that order, with `npm publish --provenance --access public`, after the
    GitHub release exists, so release assets exist before any npm version
-   becomes installable.
+   becomes installable. It is skipped for a private repository.
 
 GitHub Actions are pinned to full commit SHAs with the version in a trailing
 `# vX.Y.Z` comment on the same line, and `zig build artifact-hygiene` rejects an
@@ -326,16 +338,17 @@ provisions only the repo-pinned, checksum-verified ZLS releases, which is why
 it can also run on `push` and `pull_request` under the same `contents: read`
 token.
 
-A workflow-published version is public only after the tag workflow finishes and
-the GitHub release contains all expected archives, `zigars-checksums.txt`, and
-provenance attestations. Do not advertise archive installation for a version
-until that verification is complete.
+A workflow-published version is public only after the tag workflow finishes,
+the GitHub release contains all expected archives and `zigars-checksums.txt`,
+and `gh attestation verify` finds the build-provenance attestations in GitHub's
+attestation store (they are not release assets). Do not advertise archive
+installation for a version until that verification is complete.
 
 If GitHub Actions are unavailable and a manual release is unavoidable, the
 release notes must say so explicitly. Include the exact source commit, the local
 gates that passed, and the fact that the checksum file is the verification
 record for that release. Do not claim GitHub provenance attestations for a
-manual release unless they are actually attached to the release.
+manual release unless `gh attestation verify` finds them for its files.
 
 ```sh
 version="$(zig build version)"
@@ -391,9 +404,6 @@ these files.
 
 ## Repository Hygiene
 
-- zigars should be published from a standalone repository rooted at this
-  directory.
-- Avoid committing parent-workspace changes or generated cache output.
-- Before tagging, run `git status --short` from the standalone zigars repository
-  root and confirm only intentional source, docs, and workflow changes are
-  present.
+- Avoid committing generated cache output.
+- Before tagging, run `git status --short` from the repository root and confirm
+  only intentional source, docs, and workflow changes are present.

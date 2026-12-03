@@ -12,7 +12,8 @@ trust boundary, see [trust.md](trust.md).
 - Command-backed: zigars invoked an explicit argv vector, usually a `zig`
   command, without a shell and returned captured command metadata. This proves
   what the command reported for that workspace, toolchain, arguments, timeout,
-  and process environment. It does not prove behavior outside that command's
+  and child environment (an allowlist of the server's environment unless
+  zigars runs with `--inherit-env`). It does not prove behavior outside that command's
   scope, and commands can still run project code or build scripts. On Zig
   0.17+, `zig_build_graph`, `zig_build_targets`, and `zig_build_options` are
   command-backed by `zig build --print-configuration` and report
@@ -23,7 +24,10 @@ trust boundary, see [trust.md](trust.md).
 - LSP/ZLS-backed: the configured ZLS session provided the result for that call.
   This proves the result came from ZLS with the observed document/session state.
   It does not prove compiler semantic completeness, and unsupported or missing
-  ZLS capabilities are reported as structured degraded states.
+  ZLS capabilities are reported as structured degraded states. A ZLS tool that
+  answered through its fallback (`degraded: true`) is not LSP-backed. Its
+  `fallback.engine` names the tier that answered: `ast` (parser-backed),
+  `heuristic`, or `ast_check` (command-backed `zig ast-check`).
 - Parser-backed: zigars parsed Zig source with `std.zig.Ast`. This proves the
   result is based on Zig syntax accepted by that parser path. It is not type
   checking, comptime execution, build graph evaluation, or whole-program

@@ -23,7 +23,8 @@ pub fn testPipe() !TestPipe {
 
 /// Scripted ZLS double: handles initialize (id=1), a generic request (id=2),
 /// a null-result request (id=3), and exits on the `exit` notification.
-/// Publishes one fake diagnostic notification immediately after the initialize response.
+/// Publishes one fake diagnostic notification immediately after the initialize
+/// response, and one for each didOpen or didChange it receives.
 pub const FakeZls = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -64,6 +65,8 @@ pub const FakeZls = struct {
                 self.writeResponse(2, "{\"contents\":{\"kind\":\"markdown\",\"value\":\"fake hover\"}}") catch return;
             } else if (id != null and id.? == 3) {
                 self.writeResponse(3, "null") catch return;
+            } else if (std.mem.eql(u8, method, "textDocument/didOpen") or std.mem.eql(u8, method, "textDocument/didChange")) {
+                self.publishFor(obj) catch return;
             } else if (std.mem.eql(u8, method, "exit")) {
                 return;
             }
@@ -78,6 +81,20 @@ pub const FakeZls = struct {
         try aw.writer.print(
             \\{{"jsonrpc":"2.0","id":{d},"result":{s}}}
         , .{ id, result_json });
+        const body = try aw.toOwnedSlice();
+        defer self.allocator.free(body);
+        try self.writeRaw(body);
+    }
+
+    /// Publishes, as ZLS does after each sync, one diagnostic for the synced
+    /// document whose message names its version ("fake warning v<version>").
+    fn publishFor(self: *FakeZls, obj: std.json.ObjectMap) !void {
+        const doc = obj.get("params").?.object.get("textDocument").?.object;
+        var aw: std.Io.Writer.Allocating = .init(self.allocator);
+        defer aw.deinit();
+        try aw.writer.print(
+            \\{{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{{"uri":"{s}","diagnostics":[{{"severity":2,"message":"fake warning v{d}"}}]}}}}
+        , .{ doc.get("uri").?.string, doc.get("version").?.integer });
         const body = try aw.toOwnedSlice();
         defer self.allocator.free(body);
         try self.writeRaw(body);

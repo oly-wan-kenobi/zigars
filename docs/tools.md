@@ -1,7 +1,8 @@
 # Zigars Tools
 
 `zigars_capabilities` exposes the tool catalog in views: `index` (default:
-groups, common intents, keywords, safety notes, and the tool count),
+groups, common intents, keywords, safety notes, the `active_profile` with its
+`registered_tool_count`, and the `manifest_tool_count` of every tool),
 `arguments` (per-tool argument schemas and risk), `planning` (per-tool
 planning contracts), `contracts` (static-analysis evidence contracts), and
 `full` (all of them plus backend setup). Tool grouping, discovery keywords,
@@ -28,7 +29,9 @@ The `--profile` startup flag decides which tools are registered: `core`
 registered list never changes while the server runs, so `initialize`
 advertises `tools.listChanged: false`. The catalog views above, and the
 generated [tool index](tool-index.generated.md), cover every tool in every
-profile and name the profile of each group.
+profile. A catalog-view group carries only its name, tool ids, and keywords;
+the generated tool index names the profile of each group, and
+`zigars_tool_search` reports the profile of each tool.
 
 Two discovery tools are registered in every profile:
 
@@ -41,8 +44,10 @@ Two discovery tools are registered in every profile:
 - `zigars_tool_call` takes `name` and an `arguments` object and runs that tool
   through its own argument validation, timeout defaults, and error envelopes,
   returning its result unchanged. It only runs tools whose `readOnlyHint` is
-  true, that is, tools that write nothing, leave ZLS state alone, and run no
-  project code, user command, or backend. Any other tool is refused before it
+  true and that run no project code, user command, or backend, that is, tools
+  that write nothing, leave ZLS state alone, and spawn nothing. ZLS read tools
+  such as `zig_hover` are `readOnlyHint: true` but query the ZLS backend, so
+  they are refused too. Any other tool is refused before it
   runs with `code: "tool_requires_profile"` (or `tool_requires_direct_call` when
   this server already registers it), `required_profile`, `restart_argument`
   such as `--profile full`, and the `blocking_capabilities` that ruled it out.
@@ -68,7 +73,11 @@ Public feature claims use this vocabulary:
   project's build.zig with default options; results say so in
   `compiler_probe` and fall back to the heuristic scan otherwise.
 - LSP-backed: ZLS provided the result for that call; unsupported capabilities
-  and missing sessions are structured results.
+  and missing sessions are structured results. When ZLS cannot answer,
+  `zig_document_symbols`, `zig_workspace_symbols`, and `zig_diagnostics` fall
+  back to the parser, a heuristic scan, or `zig ast-check`, and mark the result
+  `degraded: true` (see
+  [troubleshooting.md](troubleshooting.md#zls-tools-are-unavailable)).
 - Parser-backed: zigars parsed Zig source with `std.zig.Ast`; this is syntactic,
   not compiler semantic analysis.
 - Source-scan-backed: zigars scanned local files and reports source paths,
@@ -381,10 +390,13 @@ retained jobs are started explicitly with `zigars_job_start`.
 
 `zigars_resource_query` reads registered runtime resources and dynamic file
 resources. The server exposes `zigars://trust/manifest` for the connection-time
-trust manifest, plus `zigars://jobs`, `zigars://run/events`, and
-`zigars://workspace/roots`, and the dynamic templates
-`zigars://file/{+path}/symbols`, `zigars://file/{+path}/diagnostics`, and
-`zigars://file/{+path}/imports`. The templates use RFC 6570 reserved expansion,
+trust manifest, plus `zigars://workspace`, `zigars://zls/status`,
+`zigars://tools/capabilities`, `zigars://tools/schema`,
+`zigars://workspace/import-graph`, `zigars://metrics`, `zigars://jobs`,
+`zigars://run/events`, and `zigars://workspace/roots`, and the dynamic
+templates `zigars://artifacts/{sha}` (a registered workspace artifact by
+SHA-256), `zigars://file/{+path}/symbols`, `zigars://file/{+path}/diagnostics`,
+and `zigars://file/{+path}/imports`. The file templates use RFC 6570 reserved expansion,
 so `src/main.zig` expands to `zigars://file/src/main.zig/imports`; the
 percent-encoded form a simple `{path}` expansion produces
 (`zigars://file/src%2Fmain.zig/imports`) is accepted too. The path segment is
@@ -437,13 +449,14 @@ their default timeout. Tools that do not run a command and calls without a
 token get no progress; over HTTP, progress needs a client that accepts
 `text/event-stream`, because a single JSON body carries only the response.
 
-While such a call runs, a call to a read-only tool (annotation
-`readOnlyHint: true`: no writes, no commands, no ZLS) is answered right away
-instead of waiting behind it, and `ping`, list, read, and cancel requests are
-answered too; over stdio this holds as long as no other call is already
-queued, and up to two run at once. Other tool calls still wait their turn, in
-arrival order, on both transports. See
-[architecture.md](architecture.md#request-concurrency).
+While such a call runs, a call to a read-only tool that runs no command or
+backend (annotation `readOnlyHint: true`, and no writes, no commands, no ZLS)
+is answered right away instead of waiting behind it, and `ping`, list, read,
+and cancel requests are answered too; over stdio this holds as long as no
+other call is already queued, and up to two run at once. Other tool calls
+still wait their turn, in arrival order, on both transports, including ZLS
+read tools such as `zig_hover`: they carry `readOnlyHint: true` but talk to
+ZLS. See [architecture.md](architecture.md#request-concurrency).
 
 `zigars_roots_sync`, `zigars_workspace_map`, and
 `zigars_workspace_select` expose client root guidance while file tools continue
@@ -473,9 +486,10 @@ of an `input_required` result that the client answers by retrying with
 [agent-clients.md](agent-clients.md)); accepted responses still must pass the existing
 `apply=true`, workspace, generated/vendor, and stale-preimage checks. Declined,
 cancelled, malformed, or timed-out elicitation responses block the write.
-Clients without elicitation support, and 2025-era HTTP sessions (the HTTP
-transport cannot carry server-to-client requests), continue to use the
-existing apply-gated path. zigars never sends `sampling/createMessage` or `roots/list`: both are
+A 2025-era HTTP session gets the `elicitation/create` request only when the
+call is answered with an SSE stream (the client accepts `text/event-stream`);
+a single JSON body cannot carry it, so that call keeps the apply-gated path,
+as do clients without elicitation support. zigars never sends `sampling/createMessage` or `roots/list`: both are
 deprecated in MCP 2026-07-28, `zigars_failure_fusion` returns deterministic
 failure evidence only, and the workspace comes from `--workspace` and tool
 arguments (`zigars_roots_sync` takes roots as its `roots` argument).
@@ -518,8 +532,10 @@ previews or appends structured decision records only with `apply=true`;
 `include_builtins: false`, exposes built-in zigars policies such as
 generated-path and apply-gate rules.
 
-`zigars_next_action` routes a goal, error, or diff to zigars tools:
-`mode: "route"` (default) returns the next tool steps, `mode: "match"` ranks
+`zigars_next_action` routes a `goal` (task, error, or diff text; there is no
+separate `error` argument) to zigars tools:
+`mode: "route"` (default) returns the next tool steps and also reads
+`changed_files` and `last_error`, `mode: "match"` ranks
 registered tools using manifest descriptions, keywords, risk, and confidence
 metadata, and `mode: "sequence"` returns an ordered tool sequence with
 execution-risk markers and a stop condition. All modes are read-only routing
@@ -820,11 +836,11 @@ directory is known. `index_metadata` records the in-memory index strategy,
 source roots, per-call creation status, scanned/skipped counts where applicable,
 and curated fallback status. Stdlib and installed language-reference hits also
 include result-level `source_path` for the exact local file behind the match.
-Text docs tools are human-readable projections of the same contract, and the
-`_json` companions
-(`zig_builtin_doc`, `zig_std_search`, `zig_std_item`,
-`zig_lang_ref_search`) are the preferred interface for agents that need
-stable result metadata.
+Text output of the docs tools is a human-readable projection of the same
+contract. `output_format: "json"` on `zig_builtin_list`, `zig_builtin_doc`,
+`zig_std_search`, `zig_std_item`, and `zig_lang_ref_search` is the preferred
+interface for agents that need stable result metadata; the `_json` companion
+tools were retired.
 
 High-signal discovery keywords include:
 
@@ -835,7 +851,7 @@ High-signal discovery keywords include:
   `tool sequence`, `failure fusion`, `impact analysis`
 - `fmt`, `formatter`, `formatting`, `zig fmt`
 - `toolchain`, `version manager`, `mise`, `asdf`, `zvm`, `zigup`
-- `doctor`, `health`, `workspace`, `PermissionDenied`
+- `doctor`, `health`, `workspace`, `permission denied`
 - `compile error index`, `changed files`, `dependency inspector`
 - `build options`, `target matrix`, `test failure triage`, `symbol cache`
 - `semantic index`, `semantic query`, `references`, `callers`, `code index`,
@@ -843,8 +859,8 @@ High-signal discovery keywords include:
 - `ci ingest`, `ci repro`, `failure map`, `release plan`, `semver`,
   `release notes`, `api baseline`, `api docs diff`
 - `docs query`, `autodoc`, `doc examples`, `snippet check`, `readme commands`
-- `dependency update`, `fetch check`, `lock audit`, `sbom`, `osv`, `zat`,
-  `security report`, `license`, `dependency provenance`
+- `dependency update`, `dependency fetch`, `lock audit`, `sbom`, `osv`, `zat`,
+  `security report`, `license`, `provenance`
 - `patch session`, `transactional edit`, `rollback`, `preimage`,
   `generated route`, `vendor`, `refactor`, `move declaration`,
   `extract declaration`, `update imports`, `organize imports`
@@ -853,7 +869,7 @@ High-signal discovery keywords include:
   `suppressions`, `trend`, `sarif`
 - `zflame`, `profile`, `profile plan`, `external capture`, `flamegraph`
 - `coverage`, `coverage baseline`, `coverage budget`, `benchmark`,
-  `benchmark baseline`, `performance budget`, `profile regression`, `samply`,
+  `bench baseline`, `performance budget`, `profile regression`, `samply`,
   `tracy`, `profile artifact`, `performance evidence`
 - `debug`, `lldb`, `core dump`, `sanitizer`, `panic`, `crash repro`,
   `heaptrack`, `valgrind`, `callgrind`, `fuzz`, `afl`, `libfuzzer`, `corpus`
@@ -871,6 +887,10 @@ Source-mutating tools are preview-first and require `apply=true` to write:
 - `zig_update_imports`
 - `zig_organize_imports`
 - `zig_zlint_fix`
+- `zig_deps_add`
+- `zig_deps_remove`
+- `zig_deps_upgrade`
+- `zig_zon_dep_sync`
 - `zigars_project_profile`
 
 `zig_rename` and `zig_code_action_preview` return ZLS workspace edits as

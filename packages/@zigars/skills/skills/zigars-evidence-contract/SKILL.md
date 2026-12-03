@@ -10,6 +10,14 @@ description: Use when auditing final claims from zigars MCP results, especially 
 Use this skill to decide what an agent is allowed to claim after using zigars.
 The skill is about evidence interpretation, not running every possible check.
 
+Some tools this skill names are registered only when zigars runs with
+`--profile standard` (`zigars_risk_audit`, `zigars_trust_report`) or
+`--profile full` (`zigars_artifact_index`, `zigars_artifact_read`,
+`zigars_output_budget_plan`, `zigars_result_shape`). If they are missing from
+the client's tool list, run them through `zigars_tool_call` (find names with
+`zigars_tool_search`); `zigars_trust_report` is the one it refuses, so ask for
+zigars to be restarted with `--profile standard` before relying on it.
+
 ## Workflow
 
 1. Identify the claim being made: done, safe, validated, release-ready,

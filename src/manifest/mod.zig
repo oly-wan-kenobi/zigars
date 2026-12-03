@@ -104,6 +104,16 @@ pub fn idInProfile(id: ToolId, profile: ToolProfile) bool {
     return profiles.groupInProfile(groupFor(id), profile);
 }
 
+/// Returns how many tools `profile` registers in tools/list, the meta-tools
+/// included; `full` registers every manifest entry.
+pub fn registeredToolCount(profile: ToolProfile) usize {
+    var count: usize = 0;
+    for (entries) |entry| {
+        if (idInProfile(entry.id, profile)) count += 1;
+    }
+    return count;
+}
+
 /// Returns the smallest profile that registers a tool id. Profiles nest, so
 /// every larger profile registers it too.
 pub fn minimalProfileFor(id: ToolId) ToolProfile {

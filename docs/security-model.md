@@ -19,12 +19,14 @@ The primary boundary is the configured workspace:
   parent are realpathed. Symlinks are supported only when the real target stays
   inside the workspace; symlink escapes are rejected even when the final output
   directory does not exist yet.
-- Reads, existence checks, directory scans, and deletes then open the
+- Reads, existence checks, directory scans, deletes, and writes then open the
   canonical path through its parent directory handle: the final component is
   opened without following symlinks, and on Linux and macOS the parent
   handle's own path is checked against the workspace. A file or directory
   swapped for an outside-pointing symlink after the check is refused, not
-  followed. The artifact registry reads artifacts the same way.
+  followed. Writes create a temporary file in that parent and rename it into
+  place, so a final-component symlink is replaced, never written through. The
+  artifact registry reads artifacts the same way.
 - On Windows, paths below the workspace may not contain `:` (NTFS alternate
   data streams) or reserved device names (`CON`, `PRN`, `AUX`, `NUL`,
   `COM1`-`COM9`, `LPT1`-`LPT9`, with or without an extension); such paths
@@ -45,11 +47,13 @@ The primary boundary is the configured workspace:
   reports, generated configs, SBOMs, and every other artifact writer, with or
   without `apply=true`.
 - `zig_flamegraph`, `zig_flamegraph_diff`, and `zig_analysis_graphs` write
-  without `apply=true` only under `.zigars-cache/` or `zig-out/`, and only with
-  the expected extension (`.svg`, and `.folded` for the diff intermediate).
-  Any other location returns `artifact_output_requires_apply` before a backend
-  runs. Tools that write to a caller-chosen `output` path carry
-  `overwrites_files` risk metadata and advertise `destructiveHint=true`.
+  without `apply=true` only under `.zigars-cache/` or `zig-out/`. The flamegraph
+  tools also need the expected extension (`.svg`, and `.folded` for the diff
+  intermediate); `zig_analysis_graphs` writes into an output directory, so only
+  its location is checked. Any other output returns
+  `artifact_output_requires_apply` before a backend runs. Tools that write to a
+  caller-chosen `output` path carry `overwrites_files` risk metadata and
+  advertise `destructiveHint=true`.
 - stdout is reserved for MCP JSON-RPC; logs go to stderr.
 - Audit JSONL is off by default. When enabled with `--audit-log`, metadata mode
   records payload hashes and sizes, redacted mode masks secret-like JSON fields,
@@ -143,7 +147,10 @@ The primary boundary is the configured workspace:
   preview-only `zig_rename`, `zig_code_actions`, and `zig_code_action_preview`)
   are the exception: they query the long-lived ZLS session zigars manages, and
   their document sync only refreshes that session's memory, so they are
-  advertised as read-only and non-destructive.
+  advertised as read-only and non-destructive. When ZLS cannot answer,
+  `zig_diagnostics` instead runs `zig ast-check` on the saved file. That uses
+  the Zig binary configured at startup with a fixed argv and a
+  sandbox-resolved path, and it runs no project code and writes nothing.
 - `openWorldHint` comes from the `open_world` risk flag, which every tool that
   runs project code or a caller command must set (the build script or command
   can reach the network), and which `zig_zon_dep_sync` sets for its
@@ -228,10 +235,11 @@ using zigars in sensitive workspaces; a tool call cannot substitute another
 executable. ZLint automatic fixes are delegated to the
 configured binary and still require zigars' `apply=true` source-write gate.
 
-HTTP transport is local-only by default. `--transport http` must bind a loopback
-host such as `127.0.0.1`, `localhost`, or `::1`; non-loopback hosts are rejected
-rather than exposed as a remote endpoint. Its supported use is local
-integration; stdio is the default transport for agent clients.
+HTTP transport is always local-only. `--transport http` must bind a loopback
+host such as `127.0.0.1`, `localhost`, or `::1`; a non-loopback host stops the
+server at startup (`UnsafeHttpHost`), and no flag exposes it as a remote
+endpoint. Its supported use is local integration; stdio is the default
+transport for agent clients.
 
 Every HTTP request must carry the server's per-launch bearer token, so other
 local processes and other users on the machine cannot drive tools (including
@@ -246,9 +254,13 @@ local processes and other users on the machine cannot drive tools (including
   directory's access control list. A server that cannot bind its port never
   touches another server's token file.
 - stderr names the token file; the token itself is never printed and never
-  reaches stdout. A clean shutdown removes the file, but only while it still
-  holds that run's token. A killed server leaves the file behind; the next
-  start on that port replaces it.
+  reaches stdout. A `shutdown` request, Ctrl-C (SIGINT), or SIGTERM removes
+  the file (on Windows, Ctrl-C, Ctrl-Break, or closing the console), but only
+  while it still holds that run's token; the signal handler then lets the
+  signal end the process as before, and a signal the server was started
+  ignoring stays ignored. A killed or crashed server leaves the file behind;
+  the next start on that port replaces it. A `--http-token-file` is never
+  removed.
 - Clients send `Authorization: Bearer <token>` on every request, including
   DELETE and requests inside an open session. A request without it, with
   another scheme, with a wrong token, or with two `Authorization` headers gets
@@ -315,7 +327,7 @@ cleanup of owned tool, resource, and prompt results.
 
 | Boundary | Guarantee | Remaining responsibility |
 | --- | --- | --- |
-| Workspace paths | Canonical path checks reject symlink escapes and writes outside `--workspace`; reads, scans, and deletes open through the checked parent without following a swapped final symlink. | Choose the intended workspace and inspect generated artifacts before trusting them. |
+| Workspace paths | Canonical path checks reject symlink escapes and writes outside `--workspace`; reads, scans, deletes, and writes open through the checked parent without following a swapped final symlink. | Choose the intended workspace and inspect generated artifacts before trusting them. |
 | Source writes | Mutating tools are preview-first and require `apply=true`; patch sessions also check preimage hashes. | Agents and users decide whether a preview is correct before applying it, and rerun previews after unrelated edits. |
 | Generated/vendor paths | Policy tools classify generated, cache, artifact, and vendored paths and route them to source or regeneration steps. Artifact writers never write Zig, ZON, or C-family source or `.git/`. | Maintainers still own generator behavior, dependency policy, and review of regenerated diffs. An artifact written with `apply=true` may still replace an existing non-source file at the chosen path. |
 | Command execution | Commands use argv vectors without shell expansion, bounded output/timeouts, and an allowlisted environment; timeouts, cancellation, and output limits terminate the whole process tree. Forwarded zig `args` cannot redirect output, caches, toolchain, build/test logic, or system roots outside the workspace. | `zig build`, profilers, and user-provided commands still execute local project code. |

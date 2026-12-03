@@ -132,6 +132,20 @@ pub const Stream = struct {
         self.wake();
     }
 
+    /// Queues the stream's response even after `close`, unless it already
+    /// has one or is dead. Only the connection thread calls it, just before
+    /// its last flush, for a response that serving stopping would otherwise
+    /// leave undelivered (a listen stream's graceful closure, or a call
+    /// refused at shutdown).
+    pub fn enqueueFinal(self: *Stream, json: []const u8) void {
+        if (self.dead.load(.acquire)) return;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.answered) return;
+        appendEvent(&self.pending, self.allocator, json) catch return;
+        self.answered = true;
+    }
+
     /// Ends the stream once what is queued has been written.
     pub fn close(self: *Stream) void {
         {

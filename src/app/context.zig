@@ -40,6 +40,16 @@ pub const HttpAuthView = struct {
     token_file: ?[]const u8 = null,
 };
 
+/// The tool surface this server registered, projected from `--profile`.
+pub const ToolSurfaceView = struct {
+    /// Active `--profile` name; "unknown" when bootstrap projected none
+    /// (unit-test contexts).
+    profile: []const u8 = "unknown",
+    /// Tools the profile registered in tools/list, meta-tools included; null
+    /// when bootstrap projected none.
+    registered_tool_count: ?usize = null,
+};
+
 /// Borrowed command paths used by app use cases when constructing backend argv.
 pub const ToolPaths = struct {
     zig: []const u8 = "zig",
@@ -556,6 +566,7 @@ pub const Context = struct {
     process_env: ProcessEnvView = .{},
     platform: PlatformView = .{},
     zls_state: ZlsState = .{},
+    tool_surface: ToolSurfaceView = .{},
     ports: PortSet = .{},
     counters: CounterHandles = .{},
     caches: CacheState = .{},

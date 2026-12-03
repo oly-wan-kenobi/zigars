@@ -3,10 +3,11 @@
 zigars starts and serves core Zig tools with only a `zig` executable. ZLS,
 ZLint, zwanzig, zflame, and diff-folded are optional local executables with
 server configuration paths. Samply, Tracy, LLDB, heaptrack, Valgrind, AFL++,
-LLVM binary tools, QEMU, and flash tools are optional executables configured per
-tool call. Tools that need one of them return structured `backend_error` or
-`tool_error` payloads when the binary is missing or the platform is unsupported,
-not a generic MCP failure.
+LLVM binary tools, QEMU, and flash tools are optional executables that tools run
+per call; they are configured at startup with `--backend-path <name>=<path>` or
+found on the server's `PATH`. Tools that need one of them return structured
+`backend_error` or `tool_error` payloads when the binary is missing or the
+platform is unsupported, not a generic MCP failure.
 
 ## Compatibility Rules
 
@@ -74,8 +75,8 @@ There are two supported ways to provide optional backend paths:
   `.zigars-cache/real-backends/bin`. The pins live in
   `tools/release/real_backend_pins.json` and are intended for citable zigars release
   evidence; the default `CI` workflow does not use them, while the `ZLS
-  Conformance` workflow uses the pinned ZLS releases on every push and pull
-  request.
+  Conformance` workflow uses the pinned ZLS releases on pushes to `main`, on
+  pull requests, and on manual dispatch.
 
 The repo-pinned setup downloads ZLS `0.17.0` (tag `0.17.0`, commit
 `542462c4ddf045493fa9ca028ee6bc3f38b2754a`) and ZLS `0.16.1` (tag `0.16.1`,
@@ -119,8 +120,10 @@ setup.
 
 Samply, Tracy, LLDB, heaptrack, Valgrind, AFL++, LLVM binary tools, QEMU, and
 flash tools are not provisioned by the repo-pinned backend setup. Keep those
-binaries in your project environment and pass the per-call path argument when
-the default command name is not appropriate.
+binaries in your project environment, either on the server's `PATH` or named at
+startup with `--backend-path <name>=<path>` when the default command name is not
+appropriate. A per-call path argument such as `lldb_path` is accepted only when
+it equals that configured path; see [Per-call backends](#per-call-backends).
 
 The preferred public-release path is the manual `Release Readiness` workflow.
 It runs the normal release gate, release-asset smoke, real backend conformance,
@@ -137,10 +140,12 @@ locally:
 bash .github/scripts/backend-conformance.sh
 ```
 
-The script builds `zig-out/bin/zigars` when needed, starts zigars over stdio with
-real ZLS, ZLint, zwanzig, zflame, and diff-folded paths, runs `zigars_doctor`
-with backend probes, exercises `zig_document_symbols`, `zig_zlint_rules`,
-`zig_zlint_fix` preview, `zig_zwanzig_rules`, `zig_flamegraph`, and
+The script builds `zig-out/bin/zigars` when needed, starts zigars over stdio
+with `--profile full` and real ZLS, ZLint, zwanzig, zflame, and diff-folded
+paths, runs `zigars_doctor` with backend probes, exercises
+`zig_document_symbols`, `zig_zlint` (JSON and SARIF), `zig_zlint_rules`,
+`zig_zlint_fix` preview, `zig_zwanzig` (JSON and SARIF), `zig_zwanzig_rules`,
+`zig_analysis_graphs` (CFG mode), `zig_flamegraph`, and
 `zig_flamegraph_diff`, and verifies the generated SVG artifacts. Configure
 non-default paths with `ZIGARS_ZLS_PATH`,
 `ZIGARS_ZLINT_PATH`, `ZIGARS_ZWANZIG_PATH`, `ZIGARS_ZFLAME_PATH`, and
@@ -178,8 +183,12 @@ ZIGARS_ZLS_PATH=.zigars-cache/real-backends/bin/zls-0.16.1 \
 
 zigars ships a structured backend setup catalog in the server binary. Call
 `zigars_backend_catalog` from an MCP client before configuring optional tools. It
-returns every backend's path flag, default command, current configured path,
-probe argv, compatibility rule, related zigars tools, and install strategy.
+covers the six backends with their own server path flag (Zig, ZLS, ZLint,
+zwanzig, zflame, and diff-folded) and returns each one's path flag, default
+command, current configured path, probe argv, compatibility rule, related zigars
+tools, and install strategy. The per-call backends configured with
+`--backend-path` are not in the catalog; see
+[Per-call backends](#per-call-backends).
 
 The same catalog is embedded in `zigars_capabilities` (`view: "full"`) under
 `backend_setup`, so release
@@ -361,9 +370,12 @@ When ZLS is unavailable, command-backed tools such as `zig_build`, `zig_test`,
 `zig_check`, `zig_format`, docs search, and static-analysis summaries still work.
 ZLS-backed tools return structured backend/session errors with the configured
 path, current session status, restart attempts, last failure when available, and
-a resolution. Tools with static or command-backed fallbacks, including
-`zig_document_symbols`, diagnostics summaries, and workspace symbols, return
-degraded advisory output when the ZLS session is unavailable.
+a resolution. Three tools fall back instead of returning that error when ZLS
+cannot answer. `zig_document_symbols` answers from the `std.zig.Ast` parser,
+`zig_workspace_symbols` from a heuristic workspace scan, and `zig_diagnostics`
+runs `zig ast-check` on the saved file. Their results carry `degraded: true` and
+a `fallback` object; see
+[troubleshooting.md](troubleshooting.md#zls-tools-are-unavailable) for the fields and cases.
 
 `zls_unsupported_capability` is reserved for an initialized ZLS session whose
 advertised capabilities omit the requested LSP method. Treat it as a ZLS

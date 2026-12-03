@@ -142,7 +142,7 @@ pub fn zigarsToolIndexCheck(a: *App, allocator: std.mem.Allocator, args: ?std.js
     defer if (item_owned) item.deinit(allocator);
     try item.put(allocator, "path", .{ .string = path });
     try item.put(allocator, "ok", .{ .bool = ok });
-    try item.put(allocator, "registered_tool_count", .{ .integer = @intCast(a.context.tool_manifest.count()) });
+    try item.put(allocator, "manifest_tool_count", .{ .integer = @intCast(a.context.tool_manifest.count()) });
     try item.put(allocator, "missing_tool_count", .{ .integer = @intCast(missing.items.len) });
     try item.put(allocator, "missing_tools", .{ .array = missing });
     missing_owned = false;
@@ -548,7 +548,7 @@ test "release claim and tool index checks cover invalid modes read failures and 
     try std.testing.expect(!index.value.object.get("ok").?.bool);
     try std.testing.expectEqualStrings("deep", index.value.object.get("mode").?.string);
     const check = index.value.object.get("checks").?.array.items[0].object;
-    try std.testing.expectEqual(@as(i64, 2), check.get("registered_tool_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 2), check.get("manifest_tool_count").?.integer);
     try std.testing.expectEqual(@as(i64, 1), check.get("missing_tool_count").?.integer);
 
     try expectDriftReadError(&harness.workspace, "docs/tool-index.generated.md", error.PathOutsideWorkspace);

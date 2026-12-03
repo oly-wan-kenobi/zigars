@@ -15,6 +15,10 @@ const CoverageStats = cobertura.CoverageStats;
 const KcovInput = coverage_summary.KcovInput;
 const TestResult = coverage_summary.TestResult;
 const renderCoverageSummary = coverage_summary.renderCoverageSummary;
+const coverage_failure = @import("coverage_failure.zig");
+const recordCommandFailure = coverage_failure.recordCommandFailure;
+const saveFailureOutput = coverage_failure.saveFailureOutput;
+const coverageFailureReason = coverage_failure.coverageFailureReason;
 
 const percent_scale: u32 = 100;
 
@@ -220,7 +224,13 @@ pub fn run(allocator: Allocator, io: Io, self_path: []const u8, args: []const []
     const message = try std.fmt.allocPrint(allocator, "test and coverage summary written to {s}\n", .{summary_path});
     defer allocator.free(message);
     try stdoutWrite(io, message);
-    if (!ok) return error.CoverageFailed;
+    if (!ok) {
+        // CI logs show stderr but not the summary file; say why here too.
+        const reason = try coverageFailureReason(allocator, kcov_error, suite_tests_ok, total_tests_ok, total_tests, options.min_tests);
+        defer allocator.free(reason);
+        Io.File.stderr().writeStreamingAll(io, reason) catch {};
+        return error.CoverageFailed;
+    }
 }
 
 /// Executes one installed test binary and converts its process result into
@@ -368,6 +378,7 @@ fn runKcov(
         defer allocator.free(result.stdout);
         defer allocator.free(result.stderr);
         if (!termOk(result.term)) {
+            saveFailureOutput(allocator, io, out_dir, command.name, result.stdout, result.stderr);
             try recordCommandFailure(allocator, error_message, command.name, result.stdout, result.stderr);
             return error.KcovFailed;
         }
@@ -487,20 +498,6 @@ fn readCoberturaXml(allocator: Allocator, io: Io, report_dir: []const u8) ![]u8 
 
 /// Captures the first failing command's compact diagnostic for the JSON
 /// summary without overwriting an earlier failure.
-fn recordCommandFailure(allocator: Allocator, error_message: *?[]const u8, phase: []const u8, stdout: []const u8, stderr: []const u8) !void {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    if (error_message.* != null) return;
-    const stderr_text = std.mem.trim(u8, stderr, " \t\r\n");
-    const stdout_text = std.mem.trim(u8, stdout, " \t\r\n");
-    const detail = if (stderr_text.len > 0) stderr_text else stdout_text;
-    if (detail.len == 0) {
-        error_message.* = try std.fmt.allocPrint(allocator, "{s} exited unsuccessfully without output", .{phase});
-        return;
-    }
-    const limit = @min(detail.len, 2048);
-    error_message.* = try std.fmt.allocPrint(allocator, "{s} exited unsuccessfully: {s}", .{ phase, detail[0..limit] });
-}
-
 /// Applies the coverage gates: total, src, and tools line-coverage floors.
 /// Uncovered-line and missing-file counts stay in the summary as diagnostics
 /// but do not gate: kcov cannot observe comptime-only Zig files (manifest
@@ -604,4 +601,8 @@ test "coverage floors require measured kcov data when configured" {
         .tools_total_lines = 5,
         .missing_files = @constCast(&[_][]const u8{"src/missing.zig"}),
     }, .{}));
+}
+
+test {
+    _ = coverage_failure;
 }

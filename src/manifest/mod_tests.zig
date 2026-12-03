@@ -249,3 +249,14 @@ test "manifest lookup returns null for unknown tools" {
     try std.testing.expect(find("missing_tool") == null);
     try std.testing.expect(findEntry("missing_tool") == null);
 }
+
+test "registered tool counts follow the nested profiles" {
+    const registeredToolCount = subject.registeredToolCount;
+    const core = registeredToolCount(.core);
+    const standard = registeredToolCount(.standard);
+    // `full` registers every entry; each smaller profile registers a subset
+    // that still includes both meta-tools.
+    try std.testing.expectEqual(entries.len, registeredToolCount(.full));
+    try std.testing.expect(core < standard and standard < entries.len);
+    try std.testing.expect(subject.idInProfile(.zigars_tool_search, .core) and subject.idInProfile(.zigars_tool_call, .core));
+}

@@ -47,11 +47,27 @@ pub fn run(client: anytype, workspace: []const u8) !void {
     try client.expectZlsUnavailable("zig_references", "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0}");
     try client.expectZlsUnavailable("zig_completion", "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0}");
     try client.expectZlsUnavailable("zig_signature_help", "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0}");
-    try client.expectZlsUnavailable("zig_workspace_symbols", "{\"query\":\"main\"}");
+    // Without ZLS the symbol tools answer from the parser, marked degraded.
+    inline for (.{ .{ "zig_document_symbols", "{\"file\":\"src/main.zig\"}" }, .{ "zig_workspace_symbols", "{\"query\":\"main\"}" } }) |call| {
+        const symbols = try client.callTool(call[0], call[1]);
+        defer client.allocator.free(symbols);
+        try client.expectPathString(symbols, "kind", call[0]);
+        try client.expectPathJson(symbols, "degraded", .{ .bool = true });
+        try client.expectPathString(symbols, "fallback.reason", "zls_unavailable");
+    }
     try client.expectZlsUnavailable("zig_code_actions", "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0}");
     try client.expectZlsUnavailable("zig_code_action_preview", "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0}");
     try client.expectZlsUnavailable("zig_rename", "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0,\"new_name\":\"renamed\"}");
-    try client.expectZlsUnavailable("zig_diagnostics", "{\"file\":\"src/main.zig\"}");
+    // Without ZLS, zig_diagnostics runs `zig ast-check` on the saved file,
+    // marked degraded. Inline content gets no fallback: ast-check cannot see it.
+    const diagnostics = try client.callTool("zig_diagnostics", "{\"file\":\"src/main.zig\"}");
+    defer client.allocator.free(diagnostics);
+    try client.expectPathString(diagnostics, "kind", "zig_diagnostics");
+    try client.expectPathJson(diagnostics, "ok", .{ .bool = true });
+    try client.expectPathJson(diagnostics, "degraded", .{ .bool = true });
+    try client.expectPathString(diagnostics, "fallback.reason", "zls_unavailable");
+    try client.expectPathString(diagnostics, "fallback.source_tool", "zig_check");
+    try client.expectZlsUnavailable("zig_diagnostics", "{\"file\":\"src/main.zig\",\"content\":\"pub fn main() void {}\\n\"}");
     const diagnostics_workspace = try client.callTool("zig_diagnostics_workspace", "{}");
     defer client.allocator.free(diagnostics_workspace);
     try client.expectPathString(diagnostics_workspace, "kind", "zig_diagnostics_workspace");

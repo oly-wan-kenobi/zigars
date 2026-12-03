@@ -49,10 +49,14 @@ does not list, find it with `zigars_tool_search` and run it with
 `--profile` that `zigars_tool_search` reports (`standard` for static analysis,
 lint, API, CI-report, and trust tools; `full` for toolchain, dependency,
 release, profiling, performance, and runtime-diagnostics tools). Skills that
-lean on those groups (`zigars-dependency-steward`,
+lean on those groups (`zigars-dependency-steward`, `zigars-zon-hash-sync`,
+`zigars-toolchain-pin-and-doctor`, `zigars-ffi-abi-guardian`,
 `zigars-performance-regression-investigator`, `zigars-runtime-crash-forensics`,
 `zigars-memory-fuzz-forensics`, `zigars-release-claim-auditor`,
 `zigars-cross-target-artifact-auditor`) work best with `--profile full`.
+`zigars-safe-refactor`, `zigars-ci-forensics`, and `zigars-comptime-diagnose`
+lean on static-analysis, trust, API, and CI-report tools and need at least
+`--profile standard`.
 
 ## Shipped skills
 

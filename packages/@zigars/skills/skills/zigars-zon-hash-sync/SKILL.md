@@ -12,6 +12,11 @@ preview-first edit. The skill restricts itself to repairing hash entries and
 routes provenance, license, and security audits to the broader dependency
 steward.
 
+`zig_zon_dep_sync` is registered only when zigars runs with `--profile full`.
+It writes `build.zig.zon` and, when applied, runs `zig fetch`, so
+`zigars_tool_call` cannot run it: if it is missing from the client's tool
+list, ask for zigars to be restarted with `--profile full`.
+
 ## Workflow
 
 1. Identify the dependency from the failing build text or current manifest:

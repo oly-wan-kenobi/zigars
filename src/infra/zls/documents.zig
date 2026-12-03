@@ -284,6 +284,14 @@ pub const DocumentState = struct {
         return try ret_allocator.dupe(u8, file_uri);
     }
 
+    /// The URI `ensureOpen` and `syncText` use for `file_path` (resolved
+    /// against the workspace when relative). Returns allocator-owned bytes.
+    pub fn uriForPath(self: *DocumentState, ret_allocator: std.mem.Allocator, file_path: []const u8) ![]const u8 {
+        const abs_path = try uri_util.resolvePath(self.allocator, self.workspace_path, file_path);
+        defer self.allocator.free(abs_path);
+        return uri_util.pathToUri(ret_allocator, abs_path);
+    }
+
     /// Returns the tracked LSP document version for an open URI.
     pub fn versionForUri(self: *DocumentState, file_uri: []const u8) ?i64 {
         self.mutex.lock();

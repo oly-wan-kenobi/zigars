@@ -880,6 +880,7 @@ pub const ZlsGateway = struct {
         sync: *const fn (*anyopaque, Allocator, ZlsSyncRequest) PortError!ZlsSyncResult,
         request: *const fn (*anyopaque, Allocator, ZlsRequest) PortError!ZlsResponse,
         diagnostics: *const fn (*anyopaque, Allocator) PortError!ZlsDiagnosticsSnapshot,
+        published_diagnostics: *const fn (*anyopaque, Allocator, ZlsSyncRequest) PortError!ZlsResponse,
     };
 
     /// Checks whether a named ZLS capability is available.
@@ -900,6 +901,13 @@ pub const ZlsGateway = struct {
     /// Returns cached raw workspace diagnostics without issuing a new ZLS request.
     pub fn diagnostics(self: ZlsGateway, allocator: Allocator) PortError!ZlsDiagnosticsSnapshot {
         return self.vtable.diagnostics(self.ptr, allocator);
+    }
+
+    /// Syncs one document, then returns the raw `textDocument/publishDiagnostics`
+    /// notification ZLS pushes for it (method `textDocument/publishDiagnostics`):
+    /// for a ZLS that does not answer pull diagnostics requests.
+    pub fn publishedDiagnostics(self: ZlsGateway, allocator: Allocator, sync_request: ZlsSyncRequest) PortError!ZlsResponse {
+        return self.vtable.published_diagnostics(self.ptr, allocator, sync_request);
     }
 };
 

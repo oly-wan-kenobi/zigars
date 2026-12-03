@@ -162,3 +162,76 @@ test "gateway syncs documents and forwards raw ZLS requests" {
     try std.testing.expect(std.mem.indexOf(u8, response.payload, "fake hover") != null);
     try std.testing.expectEqual(@as(usize, 1), counter);
 }
+
+test "gateway returns the diagnostics ZLS publishes for a synced document" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+
+    const lsp_client_mod = @import("client.zig");
+    const documents_mod = @import("documents.zig");
+    const support = @import("client_test_support.zig");
+    const allocator = std.testing.allocator;
+    var client_threaded: std.Io.Threaded = .init(std.heap.smp_allocator, .{});
+    defer client_threaded.deinit();
+    var fake_threaded: std.Io.Threaded = .init(std.heap.smp_allocator, .{});
+    defer fake_threaded.deinit();
+    const client_io = client_threaded.io();
+    const fake_io = fake_threaded.io();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(client_io, "root/src");
+    try tmp.dir.writeFile(client_io, .{ .sub_path = "root/src/disk.zig", .data = "const disk = true;\n" });
+    const root = try tmpRoot(allocator, client_io, tmp.sub_path[0..]);
+    defer allocator.free(root);
+
+    const to_server = try support.testPipe();
+    const from_server = try support.testPipe();
+    var fake = support.FakeZls{
+        .allocator = std.heap.smp_allocator,
+        .io = fake_io,
+        .read_end = to_server.read_end,
+        .write_end = from_server.write_end,
+    };
+    const fake_thread = try std.Thread.spawn(.{}, support.FakeZls.run, .{&fake});
+
+    // A short request timeout keeps the no-publication case below quick; the
+    // fake publishes within milliseconds of each sync.
+    var client = lsp_client_mod.LspClient.initWithTimeout(allocator, client_io, 2_000);
+    defer client.deinit();
+    try client.connect(to_server.write_end, from_server.read_end, null);
+    defer {
+        client.shutdown() catch {};
+        fake_thread.join();
+    }
+
+    const init_response = try client.initialize(allocator, "file:///workspace");
+    defer allocator.free(init_response);
+    var docs = documents_mod.DocumentState.initWithIo(allocator, root, client_io);
+    defer docs.deinit();
+    var workspace = Workspace{ .allocator = allocator, .io = client_io, .root = root, .cache_root = root };
+    var state = zls_session.State{ .client = &client, .documents = &docs, .initialize_response = init_response };
+    var gateway = Gateway.init(.{ .allocator = allocator, .workspace = &workspace, .state = &state, .config = testConfig() });
+
+    // Opening the document sends didOpen (version 1): the answer is the
+    // notification published after it.
+    const opened = try gateway.port().publishedDiagnostics(allocator, .{ .file = "src/disk.zig" });
+    defer opened.deinit(allocator);
+    try std.testing.expectEqualStrings("textDocument/publishDiagnostics", opened.method);
+    try std.testing.expect(std.mem.indexOf(u8, opened.payload, "fake warning v1") != null);
+
+    // Already open and unchanged: nothing is sent, and the cached notification is the answer.
+    const cached = try gateway.port().publishedDiagnostics(allocator, .{ .file = "src/disk.zig" });
+    defer cached.deinit(allocator);
+    try std.testing.expect(std.mem.indexOf(u8, cached.payload, "fake warning v1") != null);
+
+    // New content sends didChange (version 2); only the newer notification counts.
+    const changed = try gateway.port().publishedDiagnostics(allocator, .{ .file = "src/disk.zig", .content = "const disk = false;\n" });
+    defer changed.deinit(allocator);
+    try std.testing.expect(std.mem.indexOf(u8, changed.payload, "fake warning v2") != null);
+
+    // Paths still resolve through the workspace sandbox.
+    try std.testing.expectError(error.PathOutsideWorkspace, gateway.port().publishedDiagnostics(allocator, .{ .file = "../escape.zig" }));
+
+    // A document ZLS never published for times out.
+    try std.testing.expectError(error.RequestTimeout, client.waitForDiagnostics(allocator, "file:///nowhere.zig", null, null));
+}
