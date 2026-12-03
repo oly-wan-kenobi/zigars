@@ -256,6 +256,39 @@ pub fn codeActionSelection(allocator: std.mem.Allocator, context: app_context.Zl
     }
 }
 
+/// LSP method of a pull diagnostics request, and of the notification a ZLS
+/// that does not answer pull requests publishes instead.
+pub const pull_diagnostics_method = "textDocument/diagnostic";
+pub const pushed_diagnostics_method = "textDocument/publishDiagnostics";
+
+/// Carries a single-file diagnostics request across use case and port boundaries.
+pub const DiagnosticsRequest = struct {
+    file: ?[]const u8 = null,
+    content: ?[]const u8 = null,
+};
+
+/// Diagnostics for one file. A ZLS that advertises `diagnosticProvider`
+/// answers a pull `textDocument/diagnostic` request (as `fileOnly`). ZLS 0.16
+/// and 0.17 do not (they answer that request with null) and publish
+/// diagnostics for open documents instead, so then the answer is the
+/// `textDocument/publishDiagnostics` notification ZLS pushes for this file
+/// after the sync. The response's method says which one it is.
+pub fn diagnostics(allocator: std.mem.Allocator, context: app_context.ZlsContext, request: DiagnosticsRequest) !PositionOutcome {
+    const gateway = context.zls_gateway;
+    const capability_result = gateway.capability(.{ .capability = "diagnosticProvider" }) catch |err| return .{ .err = switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => .{ .unavailable = "diagnosticProvider" },
+    } };
+    if (capability_result.supported) return fileOnly(allocator, context, .{ .method = pull_diagnostics_method, .file = request.file, .content = request.content });
+    const file = request.file orelse return .{ .err = .missing_file };
+    const response = gateway.publishedDiagnostics(allocator, .{
+        .file = file,
+        .content = request.content,
+        .provenance = provenance,
+    }) catch |err| return .{ .err = .{ .request_failed = .{ .err = err, .file = file } } };
+    return .{ .ok = .{ .method = pushed_diagnostics_method, .payload = response.payload, .owns_payload = response.owns_payload } };
+}
+
 /// Runs a whole-file LSP request (e.g. documentSymbol, formatting) whose payload
 /// is just the textDocument URI: capability-gate, sync, then request. Same
 /// outcome and ownership contract as `position`.

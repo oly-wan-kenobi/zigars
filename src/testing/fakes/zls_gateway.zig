@@ -16,13 +16,16 @@ pub const FakeZlsGateway = struct {
     expected_capabilities: std.ArrayList(ExpectedCapability) = .empty,
     expected_syncs: std.ArrayList(ExpectedSync) = .empty,
     expected_requests: std.ArrayList(ExpectedRequest) = .empty,
+    expected_published: std.ArrayList(ExpectedPublished) = .empty,
     diagnostics_messages: std.ArrayList([]const u8) = .empty,
     capability_records: std.ArrayList(ports.ZlsCapabilityRequest) = .empty,
     sync_records: std.ArrayList(ports.ZlsSyncRequest) = .empty,
     request_records: std.ArrayList(ports.ZlsRequest) = .empty,
+    published_records: std.ArrayList(ports.ZlsSyncRequest) = .empty,
     next_capability: usize = 0,
     next_sync: usize = 0,
     next_request: usize = 0,
+    next_published: usize = 0,
     diagnostics_call_count: usize = 0,
 
     const Self = @This();
@@ -90,6 +93,27 @@ pub const FakeZlsGateway = struct {
         err: ports.PortError,
     };
 
+    /// Expected published-diagnostics call (a sync request) and notification/error.
+    const ExpectedPublished = struct {
+        request: ports.ZlsSyncRequest,
+        outcome: PublishedOutcome,
+
+        /// Frees the cloned sync request and the expected notification payload.
+        fn deinit(self: ExpectedPublished, allocator: Allocator) void {
+            freeSyncRequest(allocator, self.request);
+            switch (self.outcome) {
+                .payload => |payload| allocator.free(payload),
+                .err => {},
+            }
+        }
+    };
+
+    /// Published-diagnostics expectation outcome: the raw notification JSON or an error.
+    const PublishedOutcome = union(enum) {
+        payload: []const u8,
+        err: ports.PortError,
+    };
+
     /// Creates an empty fake that owns expectations with `allocator`.
     pub fn init(allocator: Allocator) Self {
         return .{ .allocator = allocator };
@@ -107,6 +131,9 @@ pub const FakeZlsGateway = struct {
         for (self.expected_requests.items) |expected| expected.deinit(self.allocator);
         self.expected_requests.deinit(self.allocator);
 
+        for (self.expected_published.items) |expected| expected.deinit(self.allocator);
+        self.expected_published.deinit(self.allocator);
+
         for (self.diagnostics_messages.items) |message| self.allocator.free(message);
         self.diagnostics_messages.deinit(self.allocator);
 
@@ -118,6 +145,9 @@ pub const FakeZlsGateway = struct {
 
         for (self.request_records.items) |record| freeRequest(self.allocator, record);
         self.request_records.deinit(self.allocator);
+
+        for (self.published_records.items) |record| freeSyncRequest(self.allocator, record);
+        self.published_records.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -131,6 +161,7 @@ pub const FakeZlsGateway = struct {
                 .sync = sync,
                 .request = request,
                 .diagnostics = diagnostics,
+                .published_diagnostics = publishedDiagnostics,
             },
         };
     }
@@ -225,6 +256,34 @@ pub const FakeZlsGateway = struct {
         request_owned = false;
     }
 
+    /// Records an expected published-diagnostics call answered with the raw
+    /// `textDocument/publishDiagnostics` notification `payload`.
+    pub fn expectPublishedDiagnostics(self: *Self, request_value: ports.ZlsSyncRequest, payload: []const u8) !void {
+        try self.appendPublished(request_value, .{ .payload = payload });
+    }
+
+    /// Records an expected published-diagnostics call that fails with `err`.
+    pub fn expectPublishedDiagnosticsError(self: *Self, request_value: ports.ZlsSyncRequest, err: ports.PortError) !void {
+        try self.appendPublished(request_value, .{ .err = err });
+    }
+
+    /// Clones and queues one published-diagnostics expectation.
+    fn appendPublished(self: *Self, request_value: ports.ZlsSyncRequest, outcome: PublishedOutcome) !void {
+        const owned_request = try cloneSyncRequest(self.allocator, request_value);
+        var request_owned = true;
+        defer if (request_owned) freeSyncRequest(self.allocator, owned_request);
+        const owned_outcome: PublishedOutcome = switch (outcome) {
+            .payload => |payload| .{ .payload = try common.dupString(self.allocator, payload) },
+            .err => |err| .{ .err = err },
+        };
+        errdefer switch (owned_outcome) {
+            .payload => |payload| self.allocator.free(payload),
+            .err => {},
+        };
+        try self.expected_published.append(self.allocator, .{ .request = owned_request, .outcome = owned_outcome });
+        request_owned = false;
+    }
+
     /// Replaces cached diagnostics messages returned by the diagnostics snapshot port.
     pub fn setDiagnosticsMessages(self: *Self, messages: []const []const u8) !void {
         // Keep this logic centralized so callers observe one consistent behavior path.
@@ -262,6 +321,7 @@ pub const FakeZlsGateway = struct {
         if (self.next_capability != self.expected_capabilities.items.len) return error.MissingExpectedCall;
         if (self.next_sync != self.expected_syncs.items.len) return error.MissingExpectedCall;
         if (self.next_request != self.expected_requests.items.len) return error.MissingExpectedCall;
+        if (self.next_published != self.expected_published.items.len) return error.MissingExpectedCall;
     }
 
     /// Reports whether the fake ZLS gateway supports a capability.
@@ -327,6 +387,29 @@ pub const FakeZlsGateway = struct {
                     .payload = payload,
                     .owns_payload = true,
                 };
+            },
+            .err => |err| err,
+        };
+    }
+
+    /// Returns the next expected published-diagnostics notification, owned by the caller.
+    fn publishedDiagnostics(ptr: *anyopaque, allocator: Allocator, request_value: ports.ZlsSyncRequest) ports.PortError!ports.ZlsResponse {
+        const self: *Self = @ptrCast(@alignCast(ptr));
+        const owned_call = try cloneSyncRequest(self.allocator, request_value);
+        var record_owned = true;
+        defer if (record_owned) freeSyncRequest(self.allocator, owned_call);
+        try self.published_records.append(self.allocator, owned_call);
+        record_owned = false;
+
+        if (self.next_published >= self.expected_published.items.len) return error.UnexpectedCall;
+        const expected = self.expected_published.items[self.next_published];
+        if (!syncRequestsEqual(expected.request, request_value)) return error.StaleArguments;
+        self.next_published += 1;
+        return switch (expected.outcome) {
+            .payload => |payload| .{
+                .method = "textDocument/publishDiagnostics",
+                .payload = try common.dupString(allocator, payload),
+                .owns_payload = true,
             },
             .err => |err| err,
         };

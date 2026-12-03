@@ -142,3 +142,36 @@ test "diagnostics snapshot is ordered by update sequence" {
 test "diagnostics snapshot cleans cloned values on allocation failure" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, snapshotDiagnosticsWithAllocator, .{});
 }
+
+test "getAfter returns a payload only when it was stored after the given sequence" {
+    const allocator = std.testing.allocator;
+    const old =
+        \\{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/a.zig","diagnostics":[{"message":"old"}]}}
+    ;
+    const new =
+        \\{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/a.zig","diagnostics":[]}}
+    ;
+    var cache = DiagnosticsCache.init(allocator, testIo(), DiagnosticsCache.default_max_bytes);
+    defer cache.deinit();
+    try std.testing.expectEqual(@as(u64, 0), cache.latestSequence());
+    try std.testing.expect((try cache.getAfter(allocator, "file:///tmp/a.zig", null)) == null);
+
+    const parsed_old = try parseObject(allocator, old);
+    defer parsed_old.deinit();
+    try cache.storeNotification(parsed_old.value.object, old);
+    const before_new = cache.latestSequence();
+    // Nothing newer than the current sequence yet; any age still finds it.
+    try std.testing.expect((try cache.getAfter(allocator, "file:///tmp/a.zig", before_new)) == null);
+    const any_age = (try cache.getAfter(allocator, "file:///tmp/a.zig", null)).?;
+    defer allocator.free(any_age);
+    try std.testing.expectEqualStrings(old, any_age);
+
+    const parsed_new = try parseObject(allocator, new);
+    defer parsed_new.deinit();
+    try cache.storeNotification(parsed_new.value.object, new);
+    const fresh = (try cache.getAfter(allocator, "file:///tmp/a.zig", before_new)).?;
+    defer allocator.free(fresh);
+    try std.testing.expectEqualStrings(new, fresh);
+    try std.testing.expect(cache.latestSequence() > before_new);
+    try std.testing.expect((try cache.getAfter(allocator, "file:///tmp/b.zig", null)) == null);
+}

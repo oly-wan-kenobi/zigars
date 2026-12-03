@@ -417,7 +417,8 @@ for response_id, name, marker in [
         status = "unsupported"
     # Some scenarios are not pure ZLS-method calls and so do not echo an LSP
     # method marker: id 6 (zig_diagnostics) answers via textDocument/diagnostic
-    # with real ZLS present or the ast-check fallback without it, id 7
+    # or, when ZLS does not answer pull requests, the publishDiagnostics it
+    # pushes (checked below), id 7
     # (zig_diagnostics_workspace) reads the cached publishDiagnostics, and
     # ids 8/9 (zig_format preview/apply) are zig-fmt-backed apply-gated
     # mutations, not textDocument/formatting. payload() still fails
@@ -425,6 +426,13 @@ for response_id, name, marker in [
     # source-content check below, so a genuine failure is not masked.
     elif marker not in text and response_id not in (3, 6, 7, 8, 9):
         fail(f"{name} did not include expected marker {marker!r}")
+    # zig_diagnostics must return a report from ZLS itself. ZLS 0.16 and 0.17
+    # answer the pull request with null, which zigars used to pass on as
+    # `result: null`; it now returns the diagnostics ZLS pushes for the file.
+    if response_id == 6:
+        report = body.get("result") if isinstance(body, dict) else None
+        if not isinstance(report, dict) or not isinstance(report.get("items"), list) or body.get("degraded"):
+            fail(f"zig_diagnostics returned no ZLS diagnostics report: {text[:512]}")
     scenario_results.append({
         "name": name,
         "backend": "zls",

@@ -123,10 +123,28 @@ pub const DiagnosticsCache = struct {
 
     /// Returns an allocator-owned copy of the stored payload for `uri`, or null if absent.
     pub fn get(self: *DiagnosticsCache, allocator: std.mem.Allocator, uri: []const u8) !?[]const u8 {
+        return self.getAfter(allocator, uri, null);
+    }
+
+    /// Sequence number of the newest stored notification (0 before the first).
+    /// A notification stored later has a higher sequence.
+    pub fn latestSequence(self: *DiagnosticsCache) u64 {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        return self.sequence;
+    }
+
+    /// Returns an allocator-owned copy of the payload for `uri` when it was
+    /// stored after `after_sequence` (see `latestSequence`), or the stored
+    /// payload whatever its age when `after_sequence` is null; else null.
+    pub fn getAfter(self: *DiagnosticsCache, allocator: std.mem.Allocator, uri: []const u8, after_sequence: ?u64) !?[]const u8 {
         self.mutex.lock();
         defer self.mutex.unlock();
 
         const stored = self.entries.get(uri) orelse return null;
+        if (after_sequence) |after| {
+            if (stored.sequence <= after) return null;
+        }
         return try allocator.dupe(u8, stored.value);
     }
 

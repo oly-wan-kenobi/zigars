@@ -138,6 +138,18 @@ zigars, and several security defaults, so read the upgrade notes first.
   `degraded: true` and a `fallback` object. `ok` stays the check's verdict.
   A call with inline `content` gets no fallback, since ast-check would check
   the saved file instead.
+- **`zig_diagnostics` returns ZLS diagnostics with a live ZLS.** It sent a
+  pull `textDocument/diagnostic` request, which ZLS 0.16 and 0.17 do not
+  support (they do not advertise `diagnosticProvider`) and answer with null,
+  so a live ZLS returned `result: null` even for a file with syntax errors.
+  Without `diagnosticProvider`, it now syncs the file and returns the
+  `textDocument/publishDiagnostics` notification ZLS pushes for it, as
+  `result: {kind: "full", items}` with `delivery: "push"`. That is the
+  notification sent after the sync when the file was opened or its content
+  changed, else the cached one for the open file. Inline `content` works
+  this way too. If no notification arrives within the ZLS timeout, it falls
+  back to `zig ast-check` as above. The real-ZLS conformance check now fails
+  on a diagnostics answer without `result.items`.
 - **HTTP client configs connect.** `zigars_client_config_generate` with
   `transport: "http"` emitted a stdio launch command (Codex TOML) or mixed
   `command`/`args` with `url` (JSON kinds). HTTP configs now describe only

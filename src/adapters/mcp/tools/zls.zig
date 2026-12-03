@@ -245,26 +245,70 @@ pub fn zigRename(allocator: std.mem.Allocator, context: app_context.Context, arg
     };
 }
 
-/// Returns diagnostics from ZLS. When ZLS cannot answer (the same cases as
-/// `zig_document_symbols`), it runs `zig ast-check` on the saved file instead,
-/// marked `degraded: true` with a `fallback` object (see zls_fallback.zig).
-/// Inline `content` gets no fallback, because ast-check would check the saved
-/// file rather than the text sent. Argument and sandbox errors, and a valid
-/// ZLS answer, are returned as-is.
+/// Returns diagnostics from ZLS: the answer to a pull `textDocument/diagnostic`
+/// request when ZLS advertises `diagnosticProvider`, else (ZLS 0.16 and 0.17)
+/// the `textDocument/publishDiagnostics` notification ZLS pushes for the file
+/// after the sync, as `result.items` with `delivery: "push"`. When ZLS cannot
+/// answer (the same cases as `zig_document_symbols`), it runs `zig ast-check`
+/// on the saved file instead, marked `degraded: true` with a `fallback` object
+/// (see zls_fallback.zig). Inline `content` gets no fallback, because
+/// ast-check would check the saved file rather than the text sent. Argument
+/// and sandbox errors, and a valid ZLS answer, are returned as-is.
 pub fn zigDiagnostics(allocator: std.mem.Allocator, context: app_context.Context, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
     const tool_name = "zig_diagnostics";
-    const method = "textDocument/diagnostic";
+    const method = code_intel.pull_diagnostics_method;
     const file = argString(args, "file") orelse return mcp_errors.missingArgument(allocator, tool_name, "file", "string");
     const content = argString(args, "content");
     const zls_ctx = context.zls() catch |err| return contextError(allocator, tool_name, "zls_context", err);
-    var outcome = code_intel.fileOnly(allocator, zls_ctx, .{ .method = method, .file = file, .content = content }) catch return error.OutOfMemory;
+    var outcome = code_intel.diagnostics(allocator, zls_ctx, .{ .file = file, .content = content }) catch return error.OutOfMemory;
     defer outcome.deinit(allocator);
-    const reason = switch (outcome) {
-        .ok => |response| if (content == null and try lspAnswerFailed(allocator, response.payload)) "zls_error_response" else return lspStructuredTool(allocator, response.method, response.payload),
+    const reason: []const u8 = switch (outcome) {
+        .ok => |response| reason: {
+            if (std.mem.eql(u8, response.method, code_intel.pushed_diagnostics_method)) {
+                if (try pushedDiagnosticsResult(allocator, response.payload)) |result| return result;
+                if (content != null) return invalidZlsResponse(allocator, tool_name, response.method, "publishDiagnostics notification without a diagnostics array");
+                break :reason "zls_invalid_response";
+            }
+            if (content == null and try lspAnswerFailed(allocator, response.payload)) break :reason "zls_error_response";
+            return lspStructuredTool(allocator, response.method, response.payload);
+        },
         .err => |failure| (if (content == null) fallbackReason(failure, context.zls_state.running) else null) orelse return zlsFailureResult(allocator, context, tool_name, method, file, failure),
     };
     const core_ctx = context.coreCommands() catch |err| return contextError(allocator, tool_name, "core_context", err);
     return zls_fallback.diagnostics(allocator, core_ctx, args, .{ .tool = tool_name, .method = method, .reason = reason });
+}
+
+/// Shapes a pushed `textDocument/publishDiagnostics` notification like a pull
+/// answer: `result` is `{kind: "full", items}` with the pushed diagnostics, and
+/// `delivery: "push"` says where they came from. Null when the notification
+/// has no `params.diagnostics` array.
+fn pushedDiagnosticsResult(allocator: std.mem.Allocator, payload: []const u8) mcp.tools.ToolError!?mcp.tools.ToolResult {
+    var parsed = std.json.parseFromSlice(std.json.Value, allocator, payload, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    defer parsed.deinit();
+    const params = switch (parsed.value) {
+        .object => |object| object.get("params") orelse return null,
+        else => return null,
+    };
+    const items = switch (params) {
+        .object => |object| object.get("diagnostics") orelse return null,
+        else => return null,
+    };
+    if (items != .array) return null;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    var report: std.json.ObjectMap = .empty;
+    try report.put(scratch, "kind", .{ .string = "full" });
+    try report.put(scratch, "items", items);
+    var obj: std.json.ObjectMap = .empty;
+    try obj.put(scratch, "method", .{ .string = code_intel.pushed_diagnostics_method });
+    try obj.put(scratch, "ok", .{ .bool = true });
+    try obj.put(scratch, "delivery", .{ .string = "push" });
+    try obj.put(scratch, "result", .{ .object = report });
+    return try mcp_result.structured(allocator, .{ .object = obj });
 }
 
 /// Handles MCP `zig_diagnostics_workspace` requests by delegating to app logic and shaping owned results/errors.
@@ -916,38 +960,148 @@ test "zig_workspace_symbols falls back to the heuristic workspace scan when ZLS 
     try scanner.verify();
 }
 
-test "zig_diagnostics falls back to zig ast-check when ZLS cannot answer" {
-    const fakes = @import("../../../testing/fakes/root.zig");
-    const core_usecase = @import("../../../app/usecases/core/zig_commands.zig");
-    const allocator = std.testing.allocator;
-    var gateway = fakes.FakeZlsGateway.init(allocator);
-    defer gateway.deinit();
-    var store = fakes.FakeWorkspaceStore.init(allocator);
-    defer store.deinit();
-    var scanner = fakes.FakeWorkspaceScanner.init(allocator);
-    defer scanner.deinit();
-    var commands = fakes.FakeCommandRunner.init(allocator);
-    defer commands.deinit();
-    var context = zlsFallbackTestContext(gateway.port(), store.port(), scanner.port());
-    context.ports.command_runner = commands.port();
-    const sync: ports.ZlsSyncRequest = .{ .file = "src/main.zig", .content = null, .provenance = code_intel.provenance };
-    const ast_check: ports.CommandRequest = .{
-        .argv = &.{ "zig", "ast-check", "/repo/src/main.zig" },
-        .cwd = "/repo",
-        .timeout_ms = 1000,
-        .max_stdout_bytes = core_usecase.command_output_limit,
-        .max_stderr_bytes = core_usecase.command_output_limit,
-        .provenance = "zig ast-check",
+/// Fake ports for the zig_diagnostics tests: a ZLS gateway, workspace store and
+/// scanner (bound through zlsFallbackTestContext), and a command runner for the
+/// ast-check fallback. Generic over the fakes module, which only test blocks import.
+fn DiagnosticsFixture(comptime fakes: type) type {
+    return struct {
+        gateway: fakes.FakeZlsGateway,
+        store: fakes.FakeWorkspaceStore,
+        scanner: fakes.FakeWorkspaceScanner,
+        commands: fakes.FakeCommandRunner,
+
+        const Self = @This();
+        const sync: ports.ZlsSyncRequest = .{ .file = "src/main.zig", .content = null, .provenance = code_intel.provenance };
+        const pull: ports.ZlsRequest = .{
+            .method = "textDocument/diagnostic",
+            .uri = "file:///repo/src/main.zig",
+            .payload = "{\"textDocument\":{\"uri\":\"file:///repo/src/main.zig\"}}",
+        };
+        const check_resolve: ports.WorkspaceResolveRequest = .{ .path = "src/main.zig", .provenance = "zig_check source file" };
+        const ast_check: ports.CommandRequest = .{
+            .argv = &.{ "zig", "ast-check", "/repo/src/main.zig" },
+            .cwd = "/repo",
+            .timeout_ms = 1000,
+            .max_stdout_bytes = @import("../../../app/usecases/core/zig_commands.zig").command_output_limit,
+            .max_stderr_bytes = @import("../../../app/usecases/core/zig_commands.zig").command_output_limit,
+            .provenance = "zig ast-check",
+        };
+
+        fn init(self: *Self, allocator: std.mem.Allocator) void {
+            self.* = .{
+                .gateway = fakes.FakeZlsGateway.init(allocator),
+                .store = fakes.FakeWorkspaceStore.init(allocator),
+                .scanner = fakes.FakeWorkspaceScanner.init(allocator),
+                .commands = fakes.FakeCommandRunner.init(allocator),
+            };
+        }
+
+        fn deinit(self: *Self) void {
+            self.commands.deinit();
+            self.scanner.deinit();
+            self.store.deinit();
+            self.gateway.deinit();
+        }
+
+        fn context(self: *Self) app_context.Context {
+            var ctx = zlsFallbackTestContext(self.gateway.port(), self.store.port(), self.scanner.port());
+            ctx.ports.command_runner = self.commands.port();
+            return ctx;
+        }
+
+        /// Queues the ast-check fallback run with `result`.
+        fn expectAstCheck(self: *Self, result: ports.CommandResult) !void {
+            try self.store.expectResolve(check_resolve, "/repo/src/main.zig");
+            try self.commands.expectRun(ast_check, result);
+        }
+
+        fn verify(self: *Self) !void {
+            try self.gateway.verify();
+            try self.store.verify();
+            try self.commands.verify();
+        }
     };
-    const check_resolve: ports.WorkspaceResolveRequest = .{ .path = "src/main.zig", .provenance = "zig_check source file" };
+}
+
+test "zig_diagnostics answers from ZLS pull diagnostics or from the diagnostics ZLS pushes" {
+    const allocator = std.testing.allocator;
+    const Fixture = DiagnosticsFixture(@import("../../../testing/fakes/root.zig"));
+    var fixture: Fixture = undefined;
+    fixture.init(allocator);
+    defer fixture.deinit();
+    const context = fixture.context();
+    const file_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"file\":\"src/main.zig\"}", .{});
+    defer file_args.deinit();
+
+    // A ZLS that advertises diagnosticProvider answers the pull request; a
+    // valid answer is returned as-is and nothing is spawned.
+    try expectCapability(&fixture.gateway, "diagnosticProvider", true);
+    try fixture.gateway.expectSync(Fixture.sync, .{ .uri = "file:///repo/src/main.zig", .basis = "workspace" });
+    try fixture.gateway.expectRequest(Fixture.pull, .{ .method = "textDocument/diagnostic", .payload = "{\"result\":{\"kind\":\"full\",\"items\":[]}}" });
+    const pulled = try zigDiagnostics(allocator, context, file_args.value);
+    defer mcp_result.deinitToolResult(allocator, pulled);
+    const pulled_obj = pulled.structuredContent.?.object;
+    try std.testing.expectEqualStrings("textDocument/diagnostic", pulled_obj.get("method").?.string);
+    try std.testing.expect(pulled_obj.get("ok").?.bool);
+    try std.testing.expect(pulled_obj.get("degraded") == null);
+    try std.testing.expect(pulled_obj.get("delivery") == null);
+
+    // Without diagnosticProvider (ZLS 0.16/0.17), the pushed notification is
+    // the answer, shaped like a pull report.
+    try expectCapability(&fixture.gateway, "diagnosticProvider", false);
+    try fixture.gateway.expectPublishedDiagnostics(Fixture.sync,
+        \\{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///repo/src/main.zig","diagnostics":[{"severity":1,"message":"expected ';' after statement"}]}}
+    );
+    const pushed = try zigDiagnostics(allocator, context, file_args.value);
+    defer mcp_result.deinitToolResult(allocator, pushed);
+    try std.testing.expect(!pushed.is_error);
+    const pushed_obj = pushed.structuredContent.?.object;
+    try std.testing.expectEqualStrings("textDocument/publishDiagnostics", pushed_obj.get("method").?.string);
+    try std.testing.expectEqualStrings("push", pushed_obj.get("delivery").?.string);
+    try std.testing.expect(pushed_obj.get("ok").?.bool);
+    try std.testing.expect(pushed_obj.get("degraded") == null);
+    const report = pushed_obj.get("result").?.object;
+    try std.testing.expectEqualStrings("full", report.get("kind").?.string);
+    const items = report.get("items").?.array.items;
+    try std.testing.expectEqual(@as(usize, 1), items.len);
+    try std.testing.expectEqualStrings("expected ';' after statement", items[0].object.get("message").?.string);
+
+    // Inline content is synced and its pushed diagnostics are the answer.
+    try expectCapability(&fixture.gateway, "diagnosticProvider", false);
+    try fixture.gateway.expectPublishedDiagnostics(.{ .file = "src/main.zig", .content = "pub fn unsaved() void {}\n", .provenance = code_intel.provenance },
+        \\{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///repo/src/main.zig","diagnostics":[]}}
+    );
+    const content_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"file\":\"src/main.zig\",\"content\":\"pub fn unsaved() void {}\\n\"}", .{});
+    defer content_args.deinit();
+    const unsaved = try zigDiagnostics(allocator, context, content_args.value);
+    defer mcp_result.deinitToolResult(allocator, unsaved);
+    try std.testing.expectEqual(@as(usize, 0), unsaved.structuredContent.?.object.get("result").?.object.get("items").?.array.items.len);
+
+    // A pushed notification without a diagnostics array is not an answer.
+    try expectCapability(&fixture.gateway, "diagnosticProvider", false);
+    try fixture.gateway.expectPublishedDiagnostics(Fixture.sync, "{\"method\":\"textDocument/publishDiagnostics\",\"params\":{}}");
+    try fixture.expectAstCheck(.{});
+    const malformed = try zigDiagnostics(allocator, context, file_args.value);
+    defer mcp_result.deinitToolResult(allocator, malformed);
+    try std.testing.expectEqualStrings("zls_invalid_response", malformed.structuredContent.?.object.get("fallback").?.object.get("reason").?.string);
+
+    try fixture.verify();
+}
+
+test "zig_diagnostics falls back to zig ast-check when ZLS cannot answer" {
+    const allocator = std.testing.allocator;
+    const Fixture = DiagnosticsFixture(@import("../../../testing/fakes/root.zig"));
+    var fixture: Fixture = undefined;
+    fixture.init(allocator);
+    defer fixture.deinit();
+    const context = fixture.context();
     const file_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"file\":\"src/main.zig\"}", .{});
     defer file_args.deinit();
 
     // ZLS unavailable: ast-check runs on the saved file, and its errors are
     // the answer. `ok` is the check's verdict, not the fallback's.
-    try gateway.expectSyncError(sync, error.Unavailable);
-    try store.expectResolve(check_resolve, "/repo/src/main.zig");
-    try commands.expectRun(ast_check, .{ .exit_code = 1, .stderr = "src/main.zig:1:5: error: expected ';' after declaration\n" });
+    try fixture.gateway.expectCapabilityError(.{ .capability = "diagnosticProvider" }, error.Unavailable);
+    try fixture.expectAstCheck(.{ .exit_code = 1, .stderr = "src/main.zig:1:5: error: expected ';' after declaration\n" });
     const unavailable = try zigDiagnostics(allocator, context, file_args.value);
     defer mcp_result.deinitToolResult(allocator, unavailable);
     try std.testing.expect(!unavailable.is_error);
@@ -963,49 +1117,41 @@ test "zig_diagnostics falls back to zig ast-check when ZLS cannot answer" {
     try std.testing.expectEqualStrings("ast_check", fallback.get("engine").?.string);
     try std.testing.expectEqual(@as(i64, 1), obj.get("diagnostics").?.object.get("error_count").?.integer);
 
-    // A session that was down when the call began fails the sync with its
-    // restart error (a missing ZLS binary is FileNotFound): still
-    // zls_unavailable. The same error from a running session is a failed request.
+    // A session that was down when the call began fails with its restart
+    // error (a missing ZLS binary is FileNotFound): still zls_unavailable. The
+    // same error from a running session is a failed request.
     inline for (.{ .{ false, "zls_unavailable" }, .{ true, "zls_request_failed" } }) |case| {
         var session_context = context;
         session_context.zls_state.running = case[0];
-        try gateway.expectSyncError(sync, error.FileNotFound);
-        try store.expectResolve(check_resolve, "/repo/src/main.zig");
-        try commands.expectRun(ast_check, .{});
+        try expectCapability(&fixture.gateway, "diagnosticProvider", false);
+        try fixture.gateway.expectPublishedDiagnosticsError(Fixture.sync, error.FileNotFound);
+        try fixture.expectAstCheck(.{});
         const restart_failed = try zigDiagnostics(allocator, session_context, file_args.value);
         defer mcp_result.deinitToolResult(allocator, restart_failed);
         try std.testing.expectEqualStrings(case[1], restart_failed.structuredContent.?.object.get("fallback").?.object.get("reason").?.string);
     }
 
-    // An LSP error answer also falls back; a clean check reports ok.
-    try gateway.expectSync(sync, .{ .uri = "file:///repo/src/main.zig", .basis = "workspace" });
-    try gateway.expectRequest(.{
-        .method = "textDocument/diagnostic",
-        .uri = "file:///repo/src/main.zig",
-        .payload = "{\"textDocument\":{\"uri\":\"file:///repo/src/main.zig\"}}",
-    }, .{ .method = "textDocument/diagnostic", .payload = "{\"error\":{\"code\":-32601,\"message\":\"unsupported\"}}" });
-    try store.expectResolve(check_resolve, "/repo/src/main.zig");
-    try commands.expectRun(ast_check, .{});
+    // ZLS publishing nothing in time also falls back.
+    try expectCapability(&fixture.gateway, "diagnosticProvider", false);
+    try fixture.gateway.expectPublishedDiagnosticsError(Fixture.sync, error.RequestTimeout);
+    try fixture.expectAstCheck(.{});
+    const silent = try zigDiagnostics(allocator, context, file_args.value);
+    defer mcp_result.deinitToolResult(allocator, silent);
+    try std.testing.expect(silent.structuredContent.?.object.get("degraded").?.bool);
+
+    // An LSP error answer to a pull request falls back; a clean check reports ok.
+    try expectCapability(&fixture.gateway, "diagnosticProvider", true);
+    try fixture.gateway.expectSync(Fixture.sync, .{ .uri = "file:///repo/src/main.zig", .basis = "workspace" });
+    try fixture.gateway.expectRequest(Fixture.pull, .{ .method = "textDocument/diagnostic", .payload = "{\"error\":{\"code\":-32601,\"message\":\"unsupported\"}}" });
+    try fixture.expectAstCheck(.{});
     const errored = try zigDiagnostics(allocator, context, file_args.value);
     defer mcp_result.deinitToolResult(allocator, errored);
     const errored_obj = errored.structuredContent.?.object;
     try std.testing.expect(errored_obj.get("ok").?.bool);
     try std.testing.expectEqualStrings("zls_error_response", errored_obj.get("fallback").?.object.get("reason").?.string);
 
-    // A valid ZLS answer is returned as-is, and nothing is spawned.
-    try gateway.expectSync(sync, .{ .uri = "file:///repo/src/main.zig", .basis = "workspace" });
-    try gateway.expectRequest(.{
-        .method = "textDocument/diagnostic",
-        .uri = "file:///repo/src/main.zig",
-        .payload = "{\"textDocument\":{\"uri\":\"file:///repo/src/main.zig\"}}",
-    }, .{ .method = "textDocument/diagnostic", .payload = "{\"result\":{\"kind\":\"full\",\"items\":[]}}" });
-    const live = try zigDiagnostics(allocator, context, file_args.value);
-    defer mcp_result.deinitToolResult(allocator, live);
-    try std.testing.expect(live.structuredContent.?.object.get("ok").?.bool);
-    try std.testing.expect(live.structuredContent.?.object.get("degraded") == null);
-
     // Inline content gets no fallback: ast-check would check the saved file.
-    try gateway.expectSyncError(.{ .file = "src/main.zig", .content = "pub fn unsaved() void {}\n", .provenance = code_intel.provenance }, error.Unavailable);
+    try fixture.gateway.expectCapabilityError(.{ .capability = "diagnosticProvider" }, error.Unavailable);
     const content_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"file\":\"src/main.zig\",\"content\":\"pub fn unsaved() void {}\\n\"}", .{});
     defer content_args.deinit();
     const unsaved = try zigDiagnostics(allocator, context, content_args.value);
@@ -1014,7 +1160,8 @@ test "zig_diagnostics falls back to zig ast-check when ZLS cannot answer" {
     try std.testing.expect(unsaved.structuredContent.?.object.get("degraded") == null);
 
     // A path outside the workspace is the caller's error, not a ZLS failure.
-    try gateway.expectSyncError(.{ .file = "../escape.zig", .content = null, .provenance = code_intel.provenance }, error.PathOutsideWorkspace);
+    try expectCapability(&fixture.gateway, "diagnosticProvider", false);
+    try fixture.gateway.expectPublishedDiagnosticsError(.{ .file = "../escape.zig", .content = null, .provenance = code_intel.provenance }, error.PathOutsideWorkspace);
     const escape_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"file\":\"../escape.zig\"}", .{});
     defer escape_args.deinit();
     const escaped = try zigDiagnostics(allocator, context, escape_args.value);
@@ -1023,15 +1170,13 @@ test "zig_diagnostics falls back to zig ast-check when ZLS cannot answer" {
     try std.testing.expect(escaped.structuredContent.?.object.get("degraded") == null);
 
     // When zig itself cannot run, the plain zig_check command error is returned.
-    try gateway.expectSyncError(sync, error.Unavailable);
-    try store.expectResolve(check_resolve, "/repo/src/main.zig");
-    try commands.expectRunError(ast_check, error.FileNotFound);
+    try fixture.gateway.expectCapabilityError(.{ .capability = "diagnosticProvider" }, error.Unavailable);
+    try fixture.store.expectResolve(Fixture.check_resolve, "/repo/src/main.zig");
+    try fixture.commands.expectRunError(Fixture.ast_check, error.FileNotFound);
     const no_zig = try zigDiagnostics(allocator, context, file_args.value);
     defer mcp_result.deinitToolResult(allocator, no_zig);
     try std.testing.expectEqualStrings("command_error", no_zig.structuredContent.?.object.get("kind").?.string);
     try std.testing.expect(no_zig.structuredContent.?.object.get("degraded") == null);
 
-    try gateway.verify();
-    try store.verify();
-    try commands.verify();
+    try fixture.verify();
 }

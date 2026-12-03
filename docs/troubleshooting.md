@@ -82,6 +82,17 @@ advertise the capability, fails the request, or answers with an LSP error:
   type checking. A call with inline `content` gets no fallback, because
   ast-check would check the saved file instead of that text.
 
+With ZLS running, `zig_diagnostics` returns ZLS's own diagnostics. A ZLS that
+advertises `diagnosticProvider` answers a pull `textDocument/diagnostic`
+request. ZLS 0.16 and 0.17 do not advertise it, so zigars syncs the file and
+returns the `textDocument/publishDiagnostics` notification ZLS pushes for it.
+That result has `method: "textDocument/publishDiagnostics"`,
+`delivery: "push"`, and `result: {kind: "full", items}`, the same report shape
+as a pull answer. It is the notification sent after the sync when the file was
+opened or its content changed, else the cached one for the open file. It falls
+back to `zig ast-check` only when no notification arrives within the ZLS
+timeout (`--zls-timeout-ms`), with `reason: "zls_request_failed"`.
+
 Such a result has `degraded: true` and a `fallback` object with `backend`,
 the LSP `method`, `reason` (`zls_unavailable`, `zls_unsupported_capability`,
 `zls_request_failed`, `zls_invalid_response`, or `zls_error_response`),
