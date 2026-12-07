@@ -38,7 +38,7 @@
   },
   "devDependencies": {
     "@anthropic-ai/mcpb": "2.1.2",
-    "@types/node": "^26.6.7",
+    "@types/node": "^26.6.11",
     "typescript": "^7.0.2"
   }
 }
