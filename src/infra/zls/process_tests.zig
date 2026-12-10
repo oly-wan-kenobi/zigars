@@ -68,6 +68,34 @@ test "ZlsProcess restart records failed spawn attempts" {
     try std.testing.expectEqual(@as(u32, 1), proc.restart_count);
 }
 
+test "ZlsProcess failed spawns do not leak pipe descriptors" {
+    // Regression: with ZLS not installed every start attempt left the three
+    // parent pipe ends open (and the forked child as a zombie), because std's
+    // spawn does not clean up after a failed exec. The spawn now goes through
+    // process_tree.spawnChild, whose own test covers the zombie side.
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const linux = std.os.linux;
+    const openFds = struct {
+        fn count() usize {
+            var open: usize = 0;
+            var fd: i32 = 0;
+            while (fd < 4096) : (fd += 1) {
+                if (linux.errno(linux.fcntl(fd, linux.F.GETFD, 0)) != .BADF) open += 1;
+            }
+            return open;
+        }
+    }.count;
+
+    var proc = ZlsProcess.init(std.testing.allocator, std.testing.io, ".", "/nonexistent-zls-binary");
+    defer proc.deinit();
+    // The first attempt lets std open what it keeps for the process lifetime.
+    try std.testing.expectError(error.FileNotFound, proc.spawn());
+    const before = openFds();
+    for (0..10) |_| try std.testing.expectError(error.FileNotFound, proc.spawn());
+    try std.testing.expectEqual(before, openFds());
+    try std.testing.expect(!proc.isAlive());
+}
+
 test "ZlsProcess restart succeeds for a spawnable process" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
 

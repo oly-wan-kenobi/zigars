@@ -30,6 +30,7 @@ const commandResultValue = support.commandResultValue;
 const freeStringList = support.freeStringList;
 const missingArgumentResult = support.missingArgumentResult;
 const runCommand = support.runCommand;
+const runUserCommand = support.runUserCommand;
 const serializeAlloc = support.serializeAlloc;
 const splitToolArgs = support.splitToolArgs;
 const splitToolArgsErrorResult = support.splitToolArgsErrorResult;
@@ -121,7 +122,7 @@ pub fn zigCoverageRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Val
         try obj.put(scratch, "skipped_validation", try stringArrayValue(scratch, &.{"coverage command execution skipped by preview"}));
         return structured(allocator, .{ .object = obj });
     }
-    const result = runCommand(allocator, a, argv, timeout_ms) catch |err| {
+    const result = runUserCommand(allocator, a, argv, timeout_ms) catch |err| {
         const value = commandErrorValue(scratch, "coverage command", argv, a.workspace.root, timeout_ms, err) catch return error.OutOfMemory;
         return structured(allocator, value);
     };
@@ -282,7 +283,7 @@ pub fn zigBenchRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value)
         try obj.put(scratch, "preimage_identity", preimageIdentityForPath(a, scratch, output) catch .null);
         return structured(allocator, .{ .object = obj });
     }
-    const result = runCommand(allocator, a, argv, timeout_ms) catch |err| {
+    const result = runUserCommand(allocator, a, argv, timeout_ms) catch |err| {
         const value = commandErrorValue(scratch, "benchmark command", argv, a.workspace.root, timeout_ms, err) catch return error.OutOfMemory;
         return structured(allocator, value);
     };
@@ -515,7 +516,7 @@ pub fn zigSamplyRecord(a: *App, allocator: std.mem.Allocator, args: ?std.json.Va
     const probe = checkBackend(a, scratch, "samply", &.{ samply_path, "--help" }, @min(toolTimeout(a, args), 5000));
     if (!probe.ok) return backendUnavailableResult(allocator, "samply", "record", samply_path, probe.status, "Install samply separately and put it on PATH, or restart zigars with --backend-path samply=<path>; zigars never installs it.");
     ensureParentDir(a, output_abs) catch |err| return workspacePathErrorResult(a, allocator, "zig_samply_record", output, err);
-    const run = runCommand(allocator, a, argv, toolTimeout(a, args)) catch |err| return backendErrorResult(allocator, "samply", "record", err, "Run the shown samply argv directly to inspect profiler-specific failures.");
+    const run = runUserCommand(allocator, a, argv, toolTimeout(a, args)) catch |err| return backendErrorResult(allocator, "samply", "record", err, "Run the shown samply argv directly to inspect profiler-specific failures.");
     defer run.deinit(allocator);
     if (!run.succeeded()) return commandResultFailure(allocator, scratch, a, "zig_samply_record", argv, toolTimeout(a, args), run);
     return registerExistingArtifactResult(a, allocator, scratch, "zig_samply_record", output, "samply_profile", argv, "samply", "captured Samply profile", true);
@@ -872,6 +873,13 @@ test "performance command workflows execute and register coverage and benchmark 
     const bench_result = try zigBenchRun(&app, allocator, bench_args.value);
     try std.testing.expect(!bench_result.is_error);
     try std.testing.expectEqual(@as(i64, 2), bench_result.value.object.get("benchmark_count").?.integer);
+
+    // The coverage and benchmark commands are caller-chosen argv, so they
+    // run with the allowlisted environment even under --inherit-env
+    // (docs/security-model.md), like zig_profile_run.
+    const command_calls = commands.calls();
+    try std.testing.expect(command_calls.len >= 2);
+    for (command_calls[command_calls.len - 2 ..]) |call| try std.testing.expectEqual(ports.EnvPolicy.untrusted, call.env);
 
     try commands.verify();
     try workspace.verify();

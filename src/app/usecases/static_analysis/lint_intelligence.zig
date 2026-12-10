@@ -156,6 +156,208 @@ pub const LintProfile = struct {
     require_backend: bool,
 };
 
+/// A caller-supplied backend argument that zigars will not forward to ZLint or
+/// zwanzig. There is no shell here, so tokens cannot inject commands, but they
+/// can inject backend *flags*: `--fix` rewrites source files from a tool that
+/// has no apply gate, `@file` pulls in arguments nobody checked, and a path
+/// operand makes the backend read (or, for graph dumps, write) outside the
+/// workspace.
+pub const ArgRejection = struct {
+    /// Tool argument that carried the token: `args`, `rules`, `rules_do`, or
+    /// `rules_skip`.
+    field: []const u8,
+    /// The offending token or value. Borrows the request.
+    arg: []const u8,
+    reason: Reason,
+
+    /// Why the token was refused; drives the error text adapters report.
+    pub const Reason = enum {
+        response_file,
+        source_mutating_flag,
+        wrapper_owned_flag,
+        outside_path,
+        rule_list,
+
+        /// Stable snake_case code for structured results.
+        pub fn code(self: Reason) []const u8 {
+            return @tagName(self);
+        }
+
+        /// Short description of the accepted shape, for the `expected` field
+        /// of an invalid-argument error.
+        pub fn expected(self: Reason) []const u8 {
+            return switch (self) {
+                .response_file => "backend arguments spelled out in full (no @file response files)",
+                .source_mutating_flag => "backend arguments that do not modify source files (no --fix, --fix-dangerously, or similar)",
+                .wrapper_owned_flag => "backend arguments other than the ones zigars sets itself (output format, config, rule selection, stdin, and output or dump locations)",
+                .outside_path => "workspace-relative path operands without '..' components",
+                .rule_list => "comma-separated rule names (letters, digits, '_', '-', '.', ':')",
+            };
+        }
+
+        /// Actionable next step for the caller.
+        pub fn resolution(self: Reason) []const u8 {
+            return switch (self) {
+                .response_file => "Pass the arguments themselves; a token starting with '@' would make the backend read more arguments from a file zigars never checked.",
+                .source_mutating_flag => "Drop the flag. Source-mutating lint fixes run only through zig_zlint_fix with apply=true (and dangerous=true for --fix-dangerously), which previews the exact command first.",
+                .wrapper_owned_flag => "Drop the flag and use the tool's own arguments instead: format, config, rules/rules_do/rules_skip, path, and (for zig_analysis_graphs) mode and output.",
+                .outside_path => "Pass paths relative to the workspace root, without '..' components or symlinks that leave the workspace.",
+                .rule_list => "Pass rule names separated by commas, for example unused-decls,no-catch-return; flags and paths are not rule names.",
+            };
+        }
+    };
+};
+
+/// One rule-selection argument and its value, for `checkBackendArgs`.
+pub const RuleList = struct {
+    field: []const u8,
+    value: ?[]const u8,
+};
+
+/// Flags (by name, the part before any `=`) that make a lint backend rewrite
+/// source files. Anything starting with `--fix` or `-fix` is refused as well.
+const source_mutating_flags = [_][]const u8{
+    "--write",
+    "--apply",
+    "--in-place",
+    "--inplace",
+    "--autofix",
+    "--auto-fix",
+};
+
+/// Flags zigars passes itself, or whose effect belongs to a dedicated tool
+/// argument: a second `--format` breaks result parsing, `--config` would skip
+/// the sandbox check of the `config` argument, and output or dump locations
+/// are only reachable through zig_analysis_graphs' gated `output`. Anything
+/// starting with `--dump` is refused as well.
+const wrapper_owned_flags = [_][]const u8{
+    "--format",
+    "-f",
+    "--config",
+    "--rules",
+    "--do",
+    "--skip",
+    "--stdin",
+    "-S",
+    "--output",
+    "-o",
+    "--out",
+    "--out-dir",
+    "--outfile",
+};
+
+/// Checks the free-form `args` tokens for a lint backend without touching the
+/// filesystem. Returns the first token that may not be forwarded, or null.
+pub fn checkExtraArgs(extra: []const []const u8) ?ArgRejection {
+    for (extra) |arg| {
+        if (arg.len == 0) continue;
+        if (arg[0] == '@') return .{ .field = "args", .arg = arg, .reason = .response_file };
+        if (arg[0] != '-') {
+            if (pathEscapesWorkspace(arg)) return .{ .field = "args", .arg = arg, .reason = .outside_path };
+            continue;
+        }
+        const eq = std.mem.indexOfScalar(u8, arg, '=');
+        const name = if (eq) |index| arg[0..index] else arg;
+        if (std.mem.startsWith(u8, name, "--fix") or std.mem.startsWith(u8, name, "-fix")) {
+            return .{ .field = "args", .arg = arg, .reason = .source_mutating_flag };
+        }
+        for (source_mutating_flags) |flag| {
+            if (std.mem.eql(u8, name, flag)) return .{ .field = "args", .arg = arg, .reason = .source_mutating_flag };
+        }
+        if (std.mem.startsWith(u8, name, "--dump")) return .{ .field = "args", .arg = arg, .reason = .wrapper_owned_flag };
+        for (wrapper_owned_flags) |flag| {
+            if (std.mem.eql(u8, name, flag)) return .{ .field = "args", .arg = arg, .reason = .wrapper_owned_flag };
+        }
+        if (eq) |index| {
+            const value = arg[index + 1 ..];
+            if (value.len > 0 and value[0] == '@') return .{ .field = "args", .arg = arg, .reason = .response_file };
+            if (pathEscapesWorkspace(value)) return .{ .field = "args", .arg = arg, .reason = .outside_path };
+        }
+    }
+    return null;
+}
+
+/// Checks one rule-selection value. A backend may treat its rule flag as a
+/// switch (ZLint's `--rules` lists the catalog), in which case the value lands
+/// in argv as a bare operand; so it has to look like rule names, not like a
+/// flag or a path.
+pub fn checkRuleList(field: []const u8, value: []const u8) ?ArgRejection {
+    const rejection: ArgRejection = .{ .field = field, .arg = value, .reason = .rule_list };
+    if (value.len == 0) return null;
+    if (!std.ascii.isAlphanumeric(value[0]) and value[0] != '_') return rejection;
+    for (value) |byte| {
+        if (std.ascii.isAlphanumeric(byte)) continue;
+        switch (byte) {
+            '_', '-', '.', ',', ':' => {},
+            else => return rejection,
+        }
+    }
+    return null;
+}
+
+/// Full argument policy for one backend invocation: the rule lists, the
+/// lexical `args` check, and a workspace-store resolution of every operand so
+/// a symlink inside the workspace cannot lead the backend out of it. Returns
+/// the first rejection, or null when every token may be forwarded.
+pub fn checkBackendArgs(
+    allocator: std.mem.Allocator,
+    context: app_context.StaticAnalysisContext,
+    rule_lists: []const RuleList,
+    extra: []const []const u8,
+) error{OutOfMemory}!?ArgRejection {
+    for (rule_lists) |list| {
+        const value = list.value orelse continue;
+        if (checkRuleList(list.field, value)) |rejection| return rejection;
+    }
+    if (checkExtraArgs(extra)) |rejection| return rejection;
+    for (extra) |arg| {
+        if (arg.len == 0) continue;
+        const operand = if (arg[0] != '-')
+            arg
+        else if (std.mem.indexOfScalar(u8, arg, '=')) |index|
+            arg[index + 1 ..]
+        else
+            continue;
+        if (operand.len == 0) continue;
+        // Only an escape is a rejection; a value that is not a path at all
+        // (a number, a rule name) resolves to a harmless workspace path, and
+        // other resolver failures are left for the backend to report.
+        const resolved = context.workspace_store.resolve(allocator, .{ .path = operand, .provenance = "static_analysis.lint_extra_arg" }) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.PathOutsideWorkspace => return .{ .field = "args", .arg = arg, .reason = .outside_path },
+            else => continue,
+        };
+        resolved.deinit(allocator);
+    }
+    return null;
+}
+
+/// True for an absolute path (POSIX or Windows spelling), a `~` home
+/// reference, or any path with a `..` component.
+fn pathEscapesWorkspace(path: []const u8) bool {
+    if (path.len == 0) return false;
+    if (path[0] == '~') return true;
+    if (std.fs.path.isAbsolutePosix(path) or std.fs.path.isAbsoluteWindows(path)) return true;
+    var components = std.mem.tokenizeAny(u8, path, "/\\");
+    while (components.next()) |component| {
+        if (std.mem.eql(u8, component, "..")) return true;
+    }
+    return false;
+}
+
+/// Use-case guard behind `checkBackendArgs`. Adapters run the check first so
+/// they can name the offending token in an argument error; any other caller
+/// that reaches a backend run with a refused token gets InvalidRequest, and
+/// nothing is executed.
+fn requireForwardableArgs(
+    allocator: std.mem.Allocator,
+    context: app_context.StaticAnalysisContext,
+    rule_lists: []const RuleList,
+    extra: []const []const u8,
+) LintError!void {
+    if (try checkBackendArgs(allocator, context, rule_lists, extra)) |_| return error.InvalidRequest;
+}
+
 /// Constructs zlint argv data from caller-owned inputs, propagating allocation failures.
 pub fn buildZlintArgv(allocator: std.mem.Allocator, spec: ZlintCommand) ![]const []const u8 {
     // Construct this value in a single path so required fields cannot drift.
@@ -206,13 +408,18 @@ pub fn buildZwanzigGraphArgv(allocator: std.mem.Allocator, spec: ZwanzigGraphCom
 }
 
 /// Runs ZLint diagnostics over a sandbox-resolved path and returns normalized
-/// findings (or SARIF when `request.sarif`). Backend launch failures, non-zero
-/// exits/timeouts, and unparseable output each map to a structured error value
-/// rather than an error return; only MissingCommandRunner and OOM propagate.
+/// findings (or SARIF when `request.sarif`). A non-zero exit that still printed
+/// findings is a findings result carrying `backend_exit_code`, because linters
+/// signal "found something" through their exit status. Backend launch failures,
+/// failed runs without findings, timeouts, output past the capture limit, and
+/// unparseable output each map to a structured error value rather than an error
+/// return; MissingCommandRunner, a refused `rules`/`extra` token
+/// (InvalidRequest), sandbox failures, and OOM propagate.
 /// Returns an allocator-owned result object.
 pub fn runZlintDiagnostics(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, request: ZlintDiagnosticsRequest) LintError!std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const command_runner = try requireCommandRunner(context);
+    try requireForwardableArgs(allocator, context, &.{.{ .field = "rules", .value = request.rules }}, request.extra);
     const resolved_config = if (request.config) |path| try context.workspace_store.resolve(allocator, .{ .path = path, .provenance = "static_analysis.zlint_config" }) else null;
     defer if (resolved_config) |resolved| resolved.deinit(allocator);
     const resolved_path = try context.workspace_store.resolve(allocator, .{ .path = request.path, .provenance = "static_analysis.zlint_path" });
@@ -234,10 +441,47 @@ pub fn runZlintDiagnostics(allocator: std.mem.Allocator, context: app_context.St
         .provenance = "static_analysis.zlint",
     }) catch |err| return backendErrorValue(allocator, "zlint", "diagnostics", err, "confirm --zlint-path points to an executable ZLint binary or omit ZLint-backed tools");
     defer result.deinit(allocator);
-    if (result.effectiveTerm().failed() or result.timed_out) return backendCommandFailedValue(allocator, request.tool_name, "diagnostics", result.stdout, result.stderr);
-    const findings = normalizeFindingsText(allocator, result.stdout, .zlint) catch return malformedBackendOutputValue(allocator, request.tool_name, result.stdout, result.stderr);
-    if (request.sarif) return sarifResultValue(allocator, request.tool_name, findings.array);
-    return lintFindingsResultValue(allocator, request.tool_name, "zlint", findings.array);
+    // A capture cut off at the limit is not parseable JSON and a timed-out run
+    // is not a complete one; both are failures whatever the exit status says.
+    if (result.timed_out or result.stdout_truncated) return backendCommandFailedValue(allocator, request.tool_name, "diagnostics", result);
+    const term = result.effectiveTerm();
+    const findings = if (term.failed())
+        // stdout is parsed before the exit status is believed: a linter that
+        // reports error-level findings usually exits non-zero as well, and
+        // that is the case callers most need the findings for.
+        (try findingsFromFailedExit(allocator, term, result.stdout, .zlint)) orelse
+            return backendCommandFailedValue(allocator, request.tool_name, "diagnostics", result)
+    else
+        (normalizeFindingsText(allocator, result.stdout, .zlint) catch return malformedBackendOutputValue(allocator, request.tool_name, result.stdout, result.stderr)).array;
+    var value = if (request.sarif)
+        try sarifResultValue(allocator, request.tool_name, findings)
+    else
+        try lintFindingsResultValue(allocator, request.tool_name, "zlint", findings);
+    if (term.failed()) try putBackendExitCode(allocator, &value, term);
+    return value;
+}
+
+/// Findings a backend printed before exiting with a non-zero status. Null when
+/// the process did not exit on its own (signal, stop) or stdout holds no
+/// findings; the run is then a backend failure.
+fn findingsFromFailedExit(allocator: std.mem.Allocator, term: ports.CommandTerm, stdout: []const u8, source: FindingSource) error{OutOfMemory}!?std.json.Array {
+    if (term != .exited) return null;
+    const value = normalizeFindingsText(allocator, stdout, source) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    if (value.array.items.len == 0) return null;
+    return value.array;
+}
+
+/// Records the backend's exit status on a result object that is reported as a
+/// success although the backend exited non-zero.
+fn putBackendExitCode(allocator: std.mem.Allocator, value: *std.json.Value, term: ports.CommandTerm) !void {
+    const code = term.exitCode() orelse return;
+    switch (value.*) {
+        .object => |*obj| try obj.put(allocator, "backend_exit_code", .{ .integer = code }),
+        else => {},
+    }
 }
 
 /// Fetches the ZLint rule catalog, but first probes `--help` because not every
@@ -255,7 +499,7 @@ pub fn runZlintRules(allocator: std.mem.Allocator, context: app_context.StaticAn
         .provenance = "static_analysis.zlint_rules_help",
     }) catch |err| return backendErrorValue(allocator, "zlint", "rules", err, "confirm --zlint-path points to an executable ZLint binary");
     defer help.deinit(allocator);
-    if (help.effectiveTerm().failed() or help.timed_out) return backendCommandFailedValue(allocator, "zig_zlint_rules", "help", help.stdout, help.stderr);
+    if (help.effectiveTerm().failed() or help.timed_out) return backendCommandFailedValue(allocator, "zig_zlint_rules", "help", help);
     if (!zlintHelpSupportsRules(help.stdout)) return zlintRulesUnavailableValue(allocator, help.stdout);
 
     const argv = [_][]const u8{ context.tool_paths.zlint, "--rules", "--format", "json" };
@@ -266,7 +510,7 @@ pub fn runZlintRules(allocator: std.mem.Allocator, context: app_context.StaticAn
         .provenance = "static_analysis.zlint_rules",
     }) catch |err| return backendErrorValue(allocator, "zlint", "rules", err, "confirm --zlint-path points to an executable ZLint binary that supports --rules --format json");
     defer result.deinit(allocator);
-    if (result.effectiveTerm().failed() or result.timed_out) return backendCommandFailedValue(allocator, "zig_zlint_rules", "rules", result.stdout, result.stderr);
+    if (result.effectiveTerm().failed() or result.timed_out or result.stdout_truncated) return backendCommandFailedValue(allocator, "zig_zlint_rules", "rules", result);
     const rules = normalizeRulesText(allocator, result.stdout) catch return malformedBackendOutputValue(allocator, "zig_zlint_rules", result.stdout, result.stderr);
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "kind", .{ .string = "zig_zlint_rules" });
@@ -280,9 +524,15 @@ pub fn runZlintRules(allocator: std.mem.Allocator, context: app_context.StaticAn
 /// Applies ZLint fixes. Source-mutating: with `apply` false it returns a preview
 /// of the exact argv and never invokes the backend; with `apply` true it runs
 /// ZLint (which edits workspace files) and reports post-fix findings. `dangerous`
-/// selects --fix-dangerously over --fix. Returns an allocator-owned result object.
+/// selects --fix-dangerously over --fix; a fix flag smuggled in through `extra`
+/// is refused (InvalidRequest) in both modes. Once the backend has been started
+/// the source may have changed whatever happens next, so every applied-mode
+/// result says so: unparseable output is `findings_parse_failed` (not "nothing
+/// left"), and a failed run carries `source_may_be_modified`.
+/// Returns an allocator-owned result object.
 pub fn runZlintFix(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, request: ZlintFixRequest) LintError!std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
+    try requireForwardableArgs(allocator, context, &.{.{ .field = "rules", .value = request.rules }}, request.extra);
     const resolved_config = if (request.config) |path| try context.workspace_store.resolve(allocator, .{ .path = path, .provenance = "static_analysis.zlint_fix_config" }) else null;
     defer if (resolved_config) |resolved| resolved.deinit(allocator);
     const resolved_path = try context.workspace_store.resolve(allocator, .{ .path = request.path, .provenance = "static_analysis.zlint_fix_path" });
@@ -305,17 +555,43 @@ pub fn runZlintFix(allocator: std.mem.Allocator, context: app_context.StaticAnal
         .provenance = "static_analysis.zlint_fix",
     }) catch |err| return backendErrorValue(allocator, "zlint", "fix", err, "confirm --zlint-path points to an executable ZLint binary that supports --fix");
     defer result.deinit(allocator);
-    if (result.effectiveTerm().failed() or result.timed_out) return backendCommandFailedValue(allocator, "zig_zlint_fix", "fix", result.stdout, result.stderr);
-    const findings = normalizeFindingsText(allocator, result.stdout, .zlint) catch std.json.Value{ .array = std.json.Array.init(allocator) };
-    return zlintFixAppliedValue(allocator, argv, request.dangerous, result.stdout, result.stderr, findings.array);
+    const term = result.effectiveTerm();
+    if (result.timed_out or term.failed()) {
+        // Same rule as diagnostics: findings left over after the fix pass are
+        // a result even when ZLint exits non-zero because of them.
+        if (!result.timed_out and !result.stdout_truncated) {
+            if (try findingsFromFailedExit(allocator, term, result.stdout, .zlint)) |findings| {
+                var value = try zlintFixAppliedValue(allocator, argv, request.dangerous, result, findings);
+                try putBackendExitCode(allocator, &value, term);
+                return value;
+            }
+        }
+        return zlintFixFailedValue(allocator, argv, request.dangerous, result);
+    }
+    // Output that is cut off or not findings JSON leaves the remaining
+    // findings unknown; it must not be reported as an empty list.
+    const findings: ?std.json.Array = if (result.stdout_truncated)
+        null
+    else if (normalizeFindingsText(allocator, result.stdout, .zlint)) |value|
+        value.array
+    else |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => null,
+    };
+    return zlintFixAppliedValue(allocator, argv, request.dangerous, result, findings);
 }
 
 /// Runs the optional zwanzig linter over a sandbox-resolved path and returns the
 /// captured command result tagged with backend metadata. Backend failures map to
-/// structured command-error values. Returns an allocator-owned result object.
+/// structured command-error values; a refused rule list or `extra` token is
+/// InvalidRequest. Returns an allocator-owned result object.
 pub fn runZwanzigLint(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, request: ZwanzigLintRequest) LintError!std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const command_runner = try requireCommandRunner(context);
+    try requireForwardableArgs(allocator, context, &.{
+        .{ .field = "rules_do", .value = request.rules_do },
+        .{ .field = "rules_skip", .value = request.rules_skip },
+    }, request.extra);
     const resolved_config = if (request.config) |path| try context.workspace_store.resolve(allocator, .{ .path = path, .provenance = "static_analysis.zwanzig_config" }) else null;
     defer if (resolved_config) |resolved| resolved.deinit(allocator);
     const resolved_path = try context.workspace_store.resolve(allocator, .{ .path = request.path, .provenance = "static_analysis.zwanzig_path" });
@@ -383,6 +659,9 @@ fn zwanzigResultWithMetadata(allocator: std.mem.Allocator, value: std.json.Value
 pub fn runZwanzigGraph(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, request: ZwanzigGraphRequest) LintError!GraphOutcome {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const command_runner = try requireCommandRunner(context);
+    // Checked before the output directory is created: a second `--dump-*`
+    // flag in `extra` would write graphs somewhere `output` never vetted.
+    try requireForwardableArgs(allocator, context, &.{}, request.extra);
     const resolved_path = try context.workspace_store.resolve(allocator, .{ .path = request.path, .provenance = "static_analysis.zwanzig_graph_path" });
     defer resolved_path.deinit(allocator);
     const resolved_output = try context.workspace_store.resolve(allocator, .{ .path = request.output, .for_output = true, .provenance = "static_analysis.zwanzig_graph_output" });
@@ -439,19 +718,50 @@ pub fn zlintHelpSupportsRules(help: []const u8) bool {
     return std.mem.indexOf(u8, help, "--rules") != null;
 }
 
-/// Serializes backend command failed fields into an allocator-owned JSON value; allocation failures propagate.
-fn backendCommandFailedValue(allocator: std.mem.Allocator, tool_name: []const u8, operation: []const u8, stdout: []const u8, stderr: []const u8) !std.json.Value {
+/// Most bytes of one backend stream echoed back in a failure result. A capture
+/// can reach `command_output_limit` (1 MiB) per stream, and a result that
+/// repeats all of it helps nobody: the head is enough to see what went wrong.
+pub const failure_preview_bytes: usize = 16 * 1024;
+
+/// Puts the head of a captured stream on `obj` as `<name>`, with
+/// `<name>_bytes` (captured length), `<name>_preview_truncated` (the head is
+/// shorter than the capture) and `<name>_truncated` (the capture itself
+/// stopped at zigars' output limit). Invalid UTF-8, including a sequence cut
+/// by the preview boundary, becomes U+FFFD so the value stays valid JSON text.
+fn putStreamPreview(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, comptime name: []const u8, bytes: []const u8, capture_truncated: bool) !void {
+    const head = bytes[0..@min(bytes.len, failure_preview_bytes)];
+    try obj.put(allocator, name, .{ .string = (try safeTextAlloc(allocator, head)).text });
+    try obj.put(allocator, name ++ "_bytes", .{ .integer = @intCast(bytes.len) });
+    try obj.put(allocator, name ++ "_preview_truncated", .{ .bool = head.len < bytes.len });
+    try obj.put(allocator, name ++ "_truncated", .{ .bool = capture_truncated });
+}
+
+/// Result for a ZLint run that failed: a non-zero exit or signal without
+/// usable findings, a timeout, or output past the capture limit
+/// (`error_kind: "output_limit"`). Streams are bounded previews; allocation
+/// failures propagate.
+fn backendCommandFailedValue(allocator: std.mem.Allocator, tool_name: []const u8, operation: []const u8, result: ports.CommandResult) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
+    const output_limit_exceeded = result.stdout_truncated or result.stderr_truncated;
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "kind", .{ .string = tool_name });
     try obj.put(allocator, "ok", .{ .bool = false });
     try obj.put(allocator, "backend", .{ .string = "zlint" });
     try obj.put(allocator, "optional_backend", .{ .bool = true });
     try obj.put(allocator, "operation", try ownedString(allocator, operation));
-    try obj.put(allocator, "error_kind", .{ .string = "command_failed" });
-    try obj.put(allocator, "stdout", try ownedString(allocator, stdout));
-    try obj.put(allocator, "stderr", try ownedString(allocator, stderr));
-    try obj.put(allocator, "resolution", .{ .string = "Inspect ZLint stdout/stderr and confirm the selected path, config, and rules are supported by the configured binary." });
+    try obj.put(allocator, "error_kind", .{ .string = if (output_limit_exceeded) "output_limit" else "command_failed" });
+    try obj.put(allocator, "term", try commandTermValue(allocator, result.effectiveTerm()));
+    try obj.put(allocator, "timed_out", .{ .bool = result.timed_out });
+    try putStreamPreview(allocator, &obj, "stdout", result.stdout, result.stdout_truncated);
+    try putStreamPreview(allocator, &obj, "stderr", result.stderr, result.stderr_truncated);
+    try obj.put(allocator, "output_limit_exceeded", .{ .bool = output_limit_exceeded });
+    if (output_limit_exceeded) {
+        try obj.put(allocator, "output_limit_bytes", .{ .integer = @intCast(command_output_limit) });
+        try obj.put(allocator, "output_limit_mode", .{ .string = command_output_limit_mode });
+        try obj.put(allocator, "resolution", .{ .string = "ZLint wrote more than zigars captures per stream (output_limit_bytes), so its JSON was cut off and cannot be read as findings. Lint a narrower path or select fewer rules." });
+    } else {
+        try obj.put(allocator, "resolution", .{ .string = "Inspect ZLint stdout/stderr and confirm the selected path, config, and rules are supported by the configured binary." });
+    }
     return .{ .object = obj };
 }
 
@@ -529,8 +839,12 @@ fn zlintFixPreviewValue(allocator: std.mem.Allocator, argv: []const []const u8, 
     return .{ .object = obj };
 }
 
-/// Serializes zlint fix applied fields into an allocator-owned JSON value; allocation failures propagate.
-fn zlintFixAppliedValue(allocator: std.mem.Allocator, argv: []const []const u8, dangerous: bool, stdout: []const u8, stderr: []const u8, findings: std.json.Array) !std.json.Value {
+/// Result for a ZLint fix run that completed. `findings` is what ZLint still
+/// reports after fixing, or null when its output could not be read as findings
+/// (not JSON, or cut off at the capture limit): the result then says
+/// `findings_parse_failed` and carries no `summary`, because "unknown" must not
+/// read as "zero findings left". Allocation failures propagate.
+fn zlintFixAppliedValue(allocator: std.mem.Allocator, argv: []const []const u8, dangerous: bool, result: ports.CommandResult, findings: ?std.json.Array) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "kind", .{ .string = "zig_zlint_fix" });
@@ -541,11 +855,34 @@ fn zlintFixAppliedValue(allocator: std.mem.Allocator, argv: []const []const u8, 
     try obj.put(allocator, "applied", .{ .bool = true });
     try obj.put(allocator, "dangerous", .{ .bool = dangerous });
     try obj.put(allocator, "argv", try argvValue(allocator, argv));
-    try obj.put(allocator, "stdout_preview", try ownedString(allocator, stdout[0..@min(stdout.len, 4096)]));
-    try obj.put(allocator, "stderr_preview", try ownedString(allocator, stderr[0..@min(stderr.len, 4096)]));
-    try obj.put(allocator, "findings_after_fix", .{ .array = findings });
-    try obj.put(allocator, "summary", try summaryValue(allocator, findings));
+    try obj.put(allocator, "stdout_preview", try ownedString(allocator, result.stdout[0..@min(result.stdout.len, 4096)]));
+    try obj.put(allocator, "stderr_preview", try ownedString(allocator, result.stderr[0..@min(result.stderr.len, 4096)]));
+    try obj.put(allocator, "findings_parse_failed", .{ .bool = findings == null });
+    if (findings) |remaining| {
+        try obj.put(allocator, "findings_after_fix", .{ .array = remaining });
+        try obj.put(allocator, "summary", try summaryValue(allocator, remaining));
+    } else {
+        try obj.put(allocator, "findings_after_fix", .null);
+        try obj.put(allocator, "source_may_be_modified", .{ .bool = true });
+        try obj.put(allocator, "output_limit_exceeded", .{ .bool = result.stdout_truncated });
+        try obj.put(allocator, "resolution", .{ .string = "ZLint ran with its fix flag, but its output could not be read as findings, so what remains is unknown (not zero). Review the edits (for example git diff) and run zig_zlint on the same path to see the remaining findings." });
+    }
     return .{ .object = obj };
+}
+
+/// Result for a ZLint fix run that failed or timed out after it was started.
+/// The command-failure fields are the same as for diagnostics; on top of them
+/// the result states that the backend was launched in fix mode, so files under
+/// the selected path may already have been rewritten.
+fn zlintFixFailedValue(allocator: std.mem.Allocator, argv: []const []const u8, dangerous: bool, result: ports.CommandResult) !std.json.Value {
+    var value = try backendCommandFailedValue(allocator, "zig_zlint_fix", "fix", result);
+    const obj = &value.object;
+    try obj.put(allocator, "apply", .{ .bool = true });
+    try obj.put(allocator, "source_may_be_modified", .{ .bool = true });
+    try obj.put(allocator, "dangerous", .{ .bool = dangerous });
+    try obj.put(allocator, "argv", try argvValue(allocator, argv));
+    try obj.put(allocator, "resolution", .{ .string = "ZLint was started with its fix flag and then failed, so it may already have rewritten files under the selected path. Review the working tree (for example git diff) before retrying, then inspect stdout/stderr for the failure." });
+    return value;
 }
 
 /// Parses backend JSON (accepting top-level array, or a `findings`/`diagnostics`/

@@ -13,7 +13,23 @@ The primary boundary is the configured workspace:
   workspace would expose SSH keys, credentials, shell history, and dotfiles.
   `--allow-broad-workspace` turns the home-directory refusal into a stderr
   warning; filesystem roots are refused even then. The check runs in server
-  mode; the read-only `zigars cli` reports are not gated.
+  mode; the read-only `zigars cli` reports are not gated. When `HOME` is
+  unset, empty, relative, or names a directory that does not exist (some GUI
+  launchers and service managers start processes that way), the home
+  directory is taken from the current user's `/etc/passwd` entry instead; if
+  that gives nothing either, the server says on stderr that the
+  home-directory check was skipped.
+- The workspace must be an existing directory. A regular file or a missing
+  path stops the server (and `zigars cli`) with a one-line message and exit
+  code 3.
+- Executable paths given at startup (`--zig-path`, `--zls-path`,
+  `--zlint-path`, `--zwanzig-path`, `--zflame-path`, `--diff-folded-path`,
+  `--backend-path`, `--extra-zig-path`) that are relative and contain a
+  directory part, such as `./tools/zig`, are resolved once against the
+  directory zigars was started in. Commands run with the workspace as their
+  working directory, so resolving such a path there would let a file inside
+  the workspace stand in for the configured tool. Bare names such as `zig`
+  are looked up on the startup `PATH` as before.
 - User-provided paths must resolve under `--workspace`.
 - Existing input paths, existing output paths, and the nearest existing output
   parent are realpathed. Symlinks are supported only when the real target stays
@@ -68,7 +84,9 @@ The primary boundary is the configured workspace:
 - Audit JSONL is off by default. When enabled with `--audit-log`, metadata mode
   records payload hashes and sizes, redacted mode masks secret-like JSON fields,
   and full mode records raw MCP payloads only with explicit
-  `--audit-log-mode full` plus a stderr privacy warning. The audit path is
+  `--audit-log-mode full` plus a stderr privacy warning. `--audit-log-mode`
+  without `--audit-log` stops the server at startup, so a mode that would
+  record nothing is not accepted silently. The audit path is
   resolved like any artifact output: it may not be protected source or lie
   under `.git/`, and a symlink that is dangling or leaves the workspace is
   refused. The server does not start unless the resolved path is a regular
@@ -96,7 +114,10 @@ The primary boundary is the configured workspace:
   `zigars_job_start`. A rejected token returns an
   `argument_error` on the `args` field that names the token (`actual`), the
   denied flag, the policy reason, and the zig parse mode, and nothing runs.
-  `zig_tool_plan` reports the same verdict under `args_policy`. Rejected, in every operand form (`--flag value`,
+  `zig_tool_plan` reports the same verdict under `args_policy`. A token that
+  starts with `@` is refused in every position and for every command, because
+  `zig` and clang read it as a response file and expand more arguments from it
+  after the check has run. Rejected, in every operand form (`--flag value`,
   `--flag=value`, glued):
   - install output: `--prefix`, `-p`, `--prefix-lib-dir`, `--prefix-exe-dir`,
     `--prefix-include-dir`;
@@ -105,6 +126,7 @@ The primary boundary is the configured workspace:
   - caches and toolchain: `--cache-dir`, `--global-cache-dir`,
     `--zig-lib-dir`, `--zig-lib` (Zig 0.17);
   - replaced build or test logic: `--build-file`, `--build-runner`, `--fork`,
+    `--pkg-dir` (Zig 0.17: the directory dependencies are read from),
     `--listen` (the compiler server, and the Zig 0.17 `zig build --listen=-`
     build server), and for direct compiler commands `--test-runner`,
     `--test-cmd`, `--test-cmd-bin`, and `-M` module roots;
@@ -119,14 +141,36 @@ The primary boundary is the configured workspace:
     keeps forwarded arguments from opening a listener that the loopback-only
     HTTP transport policy would refuse.
 
-  `zig build` stops checking at a standalone `--`, because the build runner
-  hands everything after it to run steps. Direct compiler commands
-  (`zig test <file>`, `zig ast-check`, `zig fmt --check`, `zig translate-c`)
-  also reject path operands that are absolute or contain `..`, including the
-  operands of `-I`, `-isystem`, `-L`, `-l`, `-rpath`, `-T`, `--embed-dir`, and
-  similar flags; workspace-relative operands such as `-I include` still pass.
-  Options such as `-D...`, `-O`, `-target`, `--summary`, and step names are
-  forwarded unchanged.
+  For `zig build` the list above is only the part with a specific reason: the
+  build runner has a small, closed option set, so the policy is an allow-list.
+  A token that starts with `-` passes only if it is a `-D<name>[=value]`
+  project option, `-j<N>`, or one of the build options that cannot name a
+  path or replace what runs (`--summary`, `--release`, `--verbose`, `--color`,
+  `--error-style`, `--seed`, `--fuzz=<limit>`, `--maxrss`, `--test-timeout`,
+  `--fetch`, `--watch`, `-fsys=<name>`, `-freference-trace`, `-fincremental`,
+  the `-fqemu`/`-fwine`-style runner switches, the `--verbose-*` and
+  `--debug-*` diagnostics, and the like). Anything else is refused as
+  `unsupported_build_flag`, so a path-taking option added by a later Zig
+  release is denied until it has been reviewed. Step names and option values
+  pass through, and checking stops at a standalone `--`, because the build
+  runner hands everything after it to run steps.
+
+  Direct compiler commands (`zig test <file>`, `zig ast-check`,
+  `zig fmt --check`, `zig translate-c`) accept far more flags, so they keep
+  the deny-list and also reject path operands that are absolute or contain
+  `..`, including the operands of `-I`, `-isystem`, `-L`, `-l`, `-rpath`,
+  `-T`, `--embed-dir`, and similar flags; workspace-relative operands such as
+  `-I include` still pass, and options such as `-O`, `-target`, and `-D...`
+  are forwarded unchanged. Tokens between `-cflags` and its closing `--` go
+  to clang verbatim, so each one must be on a vetted list of clang flags that
+  cannot name a file: `-D`/`-U` macros, `-W` warnings, `-O` levels, `-std=`,
+  `-g` debug-info switches, `-m` machine options, and a fixed set of `-f`
+  switches (for example `-fno-sanitize=undefined`, `-fPIC`,
+  `-fvisibility=hidden`), plus `-I`, `-isystem`, `-iquote`, `-idirafter`,
+  `-include`, and `-imacros` with a workspace-relative operand. Everything
+  else there is refused as `cflags_passthrough`, including `-o`, `-MF`,
+  `-Xclang`, `-fplugin=`, `--sysroot`, and `@file`. `-rcflags` (the resource
+  compiler's passthrough) is refused outright.
 - File operands that zigars passes to `zig` are always the resolved absolute
   workspace path, never the caller's raw string, so a `file` such as
   `-femit-bin=/x` cannot be parsed as a flag. `zig_zon_dep_sync` accepts only
@@ -220,8 +264,13 @@ The primary boundary is the configured workspace:
   cloud credentials, SSH agent sockets, and proxy settings, is dropped. The
   operator opt-in `--inherit-env` restores full inheritance for
   zigars-managed commands, for example when `zig fetch` needs `HTTPS_PROXY` or
-  a version manager needs its own variables. Agent-chosen commands
-  (`zig_profile_run`) always use the allowlist, even under `--inherit-env`. The
+  a version manager needs its own variables. Agent-chosen commands always use
+  the allowlist, even under `--inherit-env`: the free-form `command` of
+  `zig_profile_run`, `zig_bench_run`, `zig_coverage_run`, `zig_libfuzzer_run`,
+  and `zig_samply_record`, and a caller-named workspace binary executed under a
+  debugger, emulator, or memory tool (`zig_lldb_backtrace`, `zig_core_inspect`,
+  `zig_valgrind_memcheck`, `zig_callgrind_report`, `zig_heaptrack_run`,
+  `zig_afl_run`, `zig_qemu_test`). The
   trust manifest reports the active policy under `child_environment`. When an
   MCP request carries a valid W3C `traceparent` in `params._meta`, the commands
   its tool call spawns get that trace instead of an inherited one:
@@ -253,7 +302,9 @@ configured binary and still require zigars' `apply=true` source-write gate.
 HTTP transport is always local-only. `--transport http` must bind a loopback
 host such as `127.0.0.1`, `localhost`, or `::1`; a non-loopback host stops the
 server at startup (`UnsafeHttpHost`), and no flag exposes it as a remote
-endpoint. Its supported use is local integration; stdio is the default
+endpoint. The host is normalized once at startup, lower-cased and without
+URL brackets, so `LOCALHOST` and `[::1]` bind the same way as `localhost` and
+`::1`. Its supported use is local integration; stdio is the default
 transport for agent clients.
 
 Every HTTP request must carry the server's per-launch bearer token, so other

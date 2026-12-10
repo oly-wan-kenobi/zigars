@@ -2,6 +2,7 @@
 //! The process owns its stdin/stdout/stderr pipes until `detachPipes` transfers
 //! them to an LspClient. After detach, `deinit`/`kill` no longer close those handles.
 const std = @import("std");
+const process_tree = @import("../process/process_tree.zig");
 
 /// Manages ZLS child process lifecycle: spawn, health check, restart.
 pub const ZlsProcess = struct {
@@ -34,7 +35,10 @@ pub const ZlsProcess = struct {
             self.kill();
         }
 
-        var child = try std.process.spawn(self.io, .{
+        // Not `std.process.spawn`: when the ZLS executable is missing (the
+        // default when ZLS is not installed) std leaves the forked child as a
+        // zombie and the parent pipe ends open on every start attempt.
+        var child = try process_tree.spawnChild(self.io, .{
             .argv = &.{self.zls_path},
             .cwd = .{ .path = self.workspace_path },
             .environ_map = self.environ_map,

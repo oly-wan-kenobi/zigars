@@ -37,6 +37,7 @@ const lineNumberLocal = support.lineNumberLocal;
 const missingArgumentResult = support.missingArgumentResult;
 const recordWrittenArtifact = support.recordWrittenArtifact;
 const runCommand = support.runCommand;
+const runUserCommand = support.runUserCommand;
 const serializeAlloc = support.serializeAlloc;
 const structured = support.structured;
 const toolTimeout = support.toolTimeout;
@@ -108,7 +109,7 @@ pub fn lldbCapture(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value,
     if (!argBool(args, "apply", false)) return previewResult(a, allocator, scratch, tool_name, "lldb", lldb_path, argv, basis, argString(args, "target"), null);
     const probe = checkBackend(a, scratch, "lldb", &.{ lldb_path, "--version" }, @min(toolTimeout(a, args), 5000));
     if (!probe.ok) return backendUnavailableResult(allocator, "lldb", "debug_capture", lldb_path, probe.status, "Install LLDB separately and put it on PATH, or restart zigars with --backend-path lldb=<path>; zigars never installs debugger tools.");
-    const result = runCommand(allocator, a, argv, toolTimeout(a, args)) catch |err| return backendErrorResult(allocator, "lldb", "debug_capture", err, "Run the shown LLDB argv directly to inspect debugger-specific failures.");
+    const result = runUserCommand(allocator, a, argv, toolTimeout(a, args)) catch |err| return backendErrorResult(allocator, "lldb", "debug_capture", err, "Run the shown LLDB argv directly to inspect debugger-specific failures.");
     defer result.deinit(allocator);
     var obj = try baseValue(scratch, a, tool_name, "LLDB debugger capture", "medium", &.{
         "Debugger output is runtime evidence and must be fused with source, build mode, and repro data before root-cause claims.",
@@ -135,7 +136,7 @@ pub fn applyGatedBackendCommand(a: *App, result_allocator: std.mem.Allocator, sc
     if (!argBool(args, "apply", false)) return previewResult(a, result_allocator, scratch, spec.tool_name, spec.backend_name, spec.configured_path, spec.argv, spec.basis, if (spec.target.len > 0) spec.target else argString(args, "target"), spec.output);
     const probe = checkBackend(a, scratch, spec.backend_name, spec.probe_argv, @min(toolTimeout(a, args), 5000));
     if (!probe.ok) return backendUnavailableResult(result_allocator, spec.backend_name, spec.operation, spec.configured_path, probe.status, "Install the optional backend outside zigars and put it on PATH, or restart zigars with --backend-path <name>=<path>; zigars never installs external tools.");
-    const run = runCommand(result_allocator, a, spec.argv, toolTimeout(a, args)) catch |err| return backendErrorResult(result_allocator, spec.backend_name, spec.operation, err, "Run the shown backend argv directly to inspect backend-specific failures.");
+    const run = runUserCommand(result_allocator, a, spec.argv, toolTimeout(a, args)) catch |err| return backendErrorResult(result_allocator, spec.backend_name, spec.operation, err, "Run the shown backend argv directly to inspect backend-specific failures.");
     defer run.deinit(result_allocator);
     var obj = try baseValue(scratch, a, spec.tool_name, spec.basis, "medium", &.{
         "Runtime diagnostic evidence is backend-bound and does not prove correctness.",
@@ -162,7 +163,7 @@ pub fn applyGatedBackendCommand(a: *App, result_allocator: std.mem.Allocator, sc
 pub fn applyGatedUserCommand(a: *App, result_allocator: std.mem.Allocator, scratch: std.mem.Allocator, args: ?std.json.Value, tool_name: []const u8, argv: []const []const u8, output: []const u8, artifact_kind: []const u8, notes: []const u8) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
     if (!argBool(args, "apply", false)) return previewResult(a, result_allocator, scratch, tool_name, "project_command", "", argv, "Project command preview", argString(args, "target"), output);
-    const run = runCommand(result_allocator, a, argv, toolTimeout(a, args)) catch |err| {
+    const run = runUserCommand(result_allocator, a, argv, toolTimeout(a, args)) catch |err| {
         const value = commandErrorValue(scratch, "project diagnostic command", argv, a.workspace.root, toolTimeout(a, args), err) catch return error.OutOfMemory;
         return structured(result_allocator, value);
     };

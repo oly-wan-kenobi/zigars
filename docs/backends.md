@@ -420,9 +420,48 @@ zlint --rules --format json
 
 If the configured binary does not expose a rule-catalog flag, `zig_zlint_rules`
 returns an empty rule list with capability metadata rather than failing the MCP
-call. If diagnostics or fix output use an incompatible JSON dialect, zigars
+call. If diagnostics output uses an incompatible JSON dialect, zigars
 returns a structured backend-output error with stdout/stderr previews instead
-of treating the tool call as a generic MCP failure. Use `zig_lint_compare` to
+of treating the tool call as a generic MCP failure.
+
+Exit status and output handling:
+
+- A non-zero exit whose stdout still parses to at least one finding is a
+  findings result (`ok: true`) with the status in `backend_exit_code`, because
+  linters exit non-zero when they report errors. A non-zero exit with no
+  findings, a signal, or a timeout is `error_kind: "command_failed"`.
+- Failure results carry `term`, `timed_out`, and the first 16 KiB of each
+  stream in `stdout`/`stderr`, with `stdout_bytes`, `stdout_preview_truncated`,
+  and `stdout_truncated` (and the `stderr_*` twins). Output past the 1 MiB
+  per-stream capture limit cannot be parsed and is reported as
+  `error_kind: "output_limit"` with `output_limit_bytes`.
+- `zig_zlint_fix` with `apply=true` always says what it knows about the
+  source. When the run completes but its output is not findings JSON, the
+  result has `findings_parse_failed: true`, `findings_after_fix: null`,
+  `source_may_be_modified: true`, and no `summary`; it is never reported as
+  zero remaining findings. When the run fails or times out after it was
+  started, the `command_failed` result carries `apply: true`,
+  `source_may_be_modified: true`, and the argv that ran.
+
+Extra `args` for `zig_zlint`, `zig_zlint_fix`, `zig_zwanzig`, and
+`zig_analysis_graphs` are appended after the path and are checked first; a
+refused token returns an `argument_error` naming the field, the token, and a
+`policy_reason`, and nothing runs:
+
+- `source_mutating_flag`: `--fix`, `--fix-dangerously`, any other `--fix*`
+  spelling, `--write`, `--apply`, `--in-place`, and `--autofix`. Fixes run only
+  through `zig_zlint_fix` with `apply=true`, which picks the fix flag from
+  `dangerous`.
+- `response_file`: a token or inline value that starts with `@`.
+- `wrapper_owned_flag`: flags zigars sets itself or exposes as a checked
+  argument (`--format`, `--config`, `--rules`, `--do`, `--skip`, `--stdin`,
+  `--output`/`-o`, and every `--dump-*` graph flag).
+- `outside_path`: an operand or inline value that is absolute, starts with
+  `~`, contains `..`, or resolves outside the workspace through a symlink.
+- `rule_list`: a `rules`, `rules_do`, or `rules_skip` value that is not a
+  comma-separated list of rule names (letters, digits, `_`, `-`, `.`, `:`).
+
+Use `zig_lint_compare` to
 compare normalized ZLint findings with normalized zwanzig findings, and use
 `zig_lint_gate`, `zig_lint_baseline`, `zig_lint_suppressions`, and
 `zig_lint_trend` for policy and adoption workflows over normalized findings.

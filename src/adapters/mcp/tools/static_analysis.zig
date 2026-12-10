@@ -70,6 +70,7 @@ const zlintDiagnosticsResult = sa_results.zlintDiagnosticsResult;
 const zwanzigLintResult = sa_results.zwanzigLintResult;
 const semanticToolError = sa_results.semanticToolError;
 const lintToolError = sa_results.lintToolError;
+const lintBackendArgsError = sa_results.lintBackendArgsError;
 const splitToolArgsError = sa_results.splitToolArgsError;
 const lintErrorCode = sa_results.lintErrorCode;
 const lintErrorCategory = sa_results.lintErrorCategory;
@@ -615,10 +616,12 @@ pub fn zigZlintFix(
     const extra = splitArgs(scratch, raw_extra_args) catch |err| return splitToolArgsError(allocator, "zig_zlint_fix", "args", raw_extra_args, err);
     const path = argString(args, "path") orelse ".";
     const config = argString(args, "config");
+    const rules = argString(args, "rules");
+    if (try lintBackendArgsError(allocator, scratch, context, "zig_zlint_fix", &.{.{ .field = "rules", .value = rules }}, extra)) |rejected| return rejected;
     const value = lint_intelligence.runZlintFix(scratch, context, .{
         .path = path,
         .config = config,
-        .rules = argString(args, "rules"),
+        .rules = rules,
         .extra = extra,
         .dangerous = argBool(args, "dangerous", false),
         .apply = argBool(args, "apply", false),
@@ -794,6 +797,7 @@ pub fn zigAnalysisGraphs(
     defer arena.deinit();
     const scratch = arena.allocator();
     const extra = splitArgs(scratch, raw_extra_args) catch |err| return splitToolArgsError(allocator, "zig_analysis_graphs", "args", raw_extra_args, err);
+    if (try lintBackendArgsError(allocator, scratch, context, "zig_analysis_graphs", &.{}, extra)) |rejected| return rejected;
     const outcome = lint_intelligence.runZwanzigGraph(scratch, context, .{
         .mode = mode,
         .path = path,
@@ -1381,6 +1385,70 @@ test "static lint adapters exercise argument parsing metadata and backend errors
     defer mcp_result.deinitToolResult(allocator, split_error);
     try std.testing.expect(split_error.is_error);
 
+    try commands.verify();
+    try store.verify();
+    try scanner.verify();
+}
+
+test "lint adapters refuse fix flags, response files, and outside paths in forwarded arguments" {
+    const backing_allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(backing_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var commands = command_runner_fake.FakeCommandRunner.init(backing_allocator);
+    defer commands.deinit();
+    var store = workspace_store_fake.FakeWorkspaceStore.init(backing_allocator);
+    defer store.deinit();
+    var scanner = workspace_scanner_fake.FakeWorkspaceScanner.init(backing_allocator);
+    defer scanner.deinit();
+    var cache = static_cache_fake.FakeStaticCache.init(backing_allocator);
+    defer cache.deinit();
+    const context = testStaticAdapterContext(&commands, &store, &scanner, &cache);
+
+    const Tool = enum { zlint, zwanzig, zlint_fix, graphs };
+    const cases = [_]struct { tool: Tool, args: []const u8, field: []const u8, actual: []const u8, reason: []const u8 }{
+        // zig_zlint and zig_zwanzig are read-only tools without an apply gate:
+        // a fix flag in args must never reach the backend.
+        .{ .tool = .zlint, .args = "{\"path\":\"src\",\"args\":\"--fix\"}", .field = "args", .actual = "--fix", .reason = "source_mutating_flag" },
+        .{ .tool = .zlint, .args = "{\"path\":\"src\",\"args\":\"--verbose --fix-dangerously\"}", .field = "args", .actual = "--fix-dangerously", .reason = "source_mutating_flag" },
+        .{ .tool = .zwanzig, .args = "{\"path\":\"src\",\"args\":\"--fix\"}", .field = "args", .actual = "--fix", .reason = "source_mutating_flag" },
+        .{ .tool = .zlint, .args = "{\"path\":\"src\",\"rules\":\"--fix\"}", .field = "rules", .actual = "--fix", .reason = "rule_list" },
+        .{ .tool = .zwanzig, .args = "{\"path\":\"src\",\"rules_do\":\"/etc/passwd\"}", .field = "rules_do", .actual = "/etc/passwd", .reason = "rule_list" },
+        .{ .tool = .zwanzig, .args = "{\"path\":\"src\",\"rules_skip\":\"--fix\"}", .field = "rules_skip", .actual = "--fix", .reason = "rule_list" },
+        .{ .tool = .zwanzig, .args = "{\"path\":\"src\",\"args\":\"@/tmp/zwanzig.args\"}", .field = "args", .actual = "@/tmp/zwanzig.args", .reason = "response_file" },
+        .{ .tool = .zlint, .args = "{\"path\":\"src\",\"args\":\"/etc/passwd\"}", .field = "args", .actual = "/etc/passwd", .reason = "outside_path" },
+        .{ .tool = .zlint, .args = "{\"path\":\"src\",\"args\":\"--config /etc/zlint.json\"}", .field = "args", .actual = "--config", .reason = "wrapper_owned_flag" },
+        // The fix tool chooses --fix or --fix-dangerously from `dangerous`; args
+        // cannot change what the preview showed.
+        .{ .tool = .zlint_fix, .args = "{\"path\":\"src\",\"apply\":true,\"args\":\"--fix-dangerously\"}", .field = "args", .actual = "--fix-dangerously", .reason = "source_mutating_flag" },
+        .{ .tool = .zlint_fix, .args = "{\"path\":\"src\",\"args\":\"../outside\"}", .field = "args", .actual = "../outside", .reason = "outside_path" },
+        // A second dump flag would write graphs where `output` never checked.
+        .{ .tool = .graphs, .args = "{\"mode\":\"cfg\",\"path\":\"src/main.zig\",\"output\":\".zigars-cache/graphs\",\"args\":\"--dump-cfg /tmp/out\"}", .field = "args", .actual = "--dump-cfg", .reason = "wrapper_owned_flag" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("case: {s} {s}\n", .{ @tagName(case.tool), case.args });
+        const args = try testArgs(arena.allocator(), case.args);
+        const rejected = switch (case.tool) {
+            .zlint => try zigZlint(allocator, context, args),
+            .zwanzig => try zigZwanzig(allocator, context, args),
+            .zlint_fix => try zigZlintFix(allocator, context, args),
+            .graphs => try zigAnalysisGraphs(allocator, context, args),
+        };
+        defer mcp_result.deinitToolResult(allocator, rejected);
+        try std.testing.expect(rejected.is_error);
+        const obj = rejected.structuredContent.?.object;
+        try std.testing.expectEqualStrings("argument_error", obj.get("kind").?.string);
+        try std.testing.expectEqualStrings("invalid_argument", obj.get("code").?.string);
+        try std.testing.expectEqualStrings(case.field, obj.get("field").?.string);
+        try std.testing.expectEqualStrings(case.actual, obj.get("actual").?.string);
+        try std.testing.expectEqualStrings(case.reason, obj.get("policy_reason").?.string);
+    }
+
+    // Nothing ran and nothing was resolved or created for any refused call.
+    try std.testing.expectEqual(@as(usize, 0), commands.calls().len);
+    try std.testing.expectEqual(@as(usize, 0), store.resolveCalls().len);
+    try std.testing.expectEqual(@as(usize, 0), store.ensureDirCalls().len);
     try commands.verify();
     try store.verify();
     try scanner.verify();

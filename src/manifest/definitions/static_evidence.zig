@@ -72,18 +72,23 @@ pub const zig_scip_export = tool(.{ .description = "Export the semantic index as
 
 /// Output-format selector for `zig_zlint` (JSON findings or SARIF 2.1.0).
 const zlint_format_hint = types.fieldHint("format", .{ .description = "Output format: \"json\" (default) returns normalized findings; \"sarif\" converts them into SARIF 2.1.0 JSON.", .default_string = "json", .enum_values = &.{ "json", "sarif" } });
+/// `rules` hint shared by the ZLint tools: rule names only, so the value cannot
+/// be read as a flag or a path.
+const zlint_rules_hint = types.fieldHint("rules", .{ .description = "ZLint rule selection passed as --rules: comma-separated rule names (letters, digits, '_', '-', '.', ':')." });
 /// Run optional ZLint and return normalized diagnostics, or SARIF 2.1.0 with format=sarif.
 pub const zig_zlint = tool(.{ .description = "Run optional ZLint and return normalized diagnostics with rule, severity, location, and source evidence. format=sarif converts them into SARIF 2.1.0 JSON.", .input_schema = schemaWithHints(&.{ .{ "path", "string", false }, .{ "format", "string", false }, .{ "config", "string", false }, .{ "rules", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
     zlint_format_hint,
     types.fieldHint("config", .{ .description = "ZLint configuration file passed as --config." }),
-    types.fieldHint("rules", .{ .description = "ZLint rule selection passed as --rules." }),
+    zlint_rules_hint,
+    types.fieldHint("args", .{ .description = "Extra ZLint arguments appended after the path, split on whitespace without a shell. Refused: --fix, --fix-dangerously, and other source-mutating flags (use zig_zlint_fix with apply=true), @file response files, flags zigars sets itself (--format, --config, --rules, --stdin, output flags), and paths outside the workspace." }),
 }), .read_only = true, .group = .static_analysis, .risk = .{ .executes_backend = true }, .plan = .{ .dynamic_command = lint_plan }, .static_analysis_tier = .zlint_backed });
 /// Run optional ZLint rule discovery and return normalized rule metadata with configuration hints.
 pub const zig_zlint_rules = tool(.{ .description = "Run optional ZLint rule discovery and return normalized rule metadata with configuration hints.", .input_schema = schema(&.{.{ "timeout_ms", "integer", false }}), .read_only = true, .group = .static_analysis, .risk = .{ .executes_backend = true }, .plan = .{ .dynamic_command = lint_plan }, .static_analysis_tier = .zlint_backed });
 /// Preview or apply ZLint automatic fixes under an explicit apply gate.
 pub const zig_zlint_fix = tool(.{ .description = "Preview or apply ZLint automatic fixes under an explicit apply gate.", .input_schema = types.schemaWithHints(&.{ .{ "path", "string", false }, .{ "config", "string", false }, .{ "rules", "string", false }, .{ "args", "string", false }, .{ "dangerous", "boolean", false }, .{ "apply", "boolean", false }, .{ "timeout_ms", "integer", false } }, &.{
     types.fieldHint("config", .{ .description = "ZLint configuration file passed as --config." }),
-    types.fieldHint("rules", .{ .description = "ZLint rule selection passed as --rules." }),
+    zlint_rules_hint,
+    types.fieldHint("args", .{ .description = "Extra ZLint arguments appended after the path, split on whitespace without a shell. The fix flag comes from `dangerous` only: --fix* and other source-mutating flags are refused here, as are @file response files, flags zigars sets itself (--format, --config, --rules, --stdin, output flags), and paths outside the workspace." }),
     types.fieldHint("dangerous", .{ .description = "Apply ZLint's dangerous fixes too (--fix-dangerously instead of --fix).", .default_bool = false }),
 }), .read_only = false, .group = .static_analysis, .risk = .{ .writes_source = true, .writes_require_apply = true, .preview_by_default = true, .executes_backend = true }, .idempotent = true, .plan = .{ .apply_gated_mutation = "Preview-first ZLint source mutation; runs --fix or --fix-dangerously only when apply=true and the path resolves inside the workspace." }, .static_analysis_tier = .zlint_backed });
 /// Compare normalized ZLint and zwanzig findings into consensus, disagreement, and backend-only buckets.

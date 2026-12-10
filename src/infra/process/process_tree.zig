@@ -42,7 +42,7 @@ pub const ProcessTree = struct {
             // pgid 0 makes the child the leader of a new group whose id is its pid.
             spawn_options.pgid = 0;
         }
-        var child = try std.process.spawn(io, spawn_options);
+        var child = try spawnChild(io, spawn_options);
         if (is_windows) {
             const job = Job.attach(&child) catch |err| {
                 child.kill(io);
@@ -94,6 +94,44 @@ pub const ProcessTree = struct {
         }
     }
 
+    /// True once the direct child has exited but has not been reaped yet.
+    /// Never blocks and never reaps: the child stays a zombie, so its exit
+    /// status is still there for `wait` and its pid still names this command's
+    /// process group for `killGroup`.
+    ///
+    /// Implemented with `waitid(WNOWAIT)` on Linux only. Other systems report
+    /// false, which keeps their previous behaviour (the caller waits for the
+    /// output pipes to close or for the timeout).
+    pub fn exitedUnreaped(self: *const ProcessTree) bool {
+        if (native_os != .linux) return false;
+        const linux = std.os.linux;
+        const pid = self.child.id orelse return false;
+        var info: linux.siginfo_t = undefined;
+        // With WNOHANG the kernel leaves the struct alone while the child
+        // still runs, so a zeroed si_signo means "not exited yet".
+        @memset(std.mem.asBytes(&info), 0);
+        while (true) {
+            const rc = linux.waitid(.PID, pid, &info, linux.W.EXITED | linux.W.NOHANG | linux.W.NOWAIT, null);
+            switch (linux.errno(rc)) {
+                .SUCCESS => return std.mem.readInt(u32, std.mem.asBytes(&info)[0..4], builtin.cpu.arch.endian()) != 0,
+                .INTR => continue,
+                else => return false,
+            }
+        }
+    }
+
+    /// Sends SIGKILL to every process still in the command's process group.
+    /// Meant for a command whose direct child has exited (`exitedUnreaped`)
+    /// while a descendant keeps its output pipes open: call this before
+    /// reaping, while the child's pid still names the group, then `wait` for
+    /// the child's real exit status. A no-op on Windows (closing the job in
+    /// `wait` ends the descendants there) and once the child has been reaped.
+    pub fn killGroup(self: *ProcessTree) void {
+        if (is_windows or native_os == .wasi) return;
+        const pid = self.child.id orelse return;
+        signalGroup(pid, .KILL);
+    }
+
     /// Stops the whole process tree and reaps the direct child. Idempotent and
     /// uncancelable; afterwards the child's pipes are closed.
     pub fn terminate(self: *ProcessTree, io: std.Io) void {
@@ -110,6 +148,142 @@ pub const ProcessTree = struct {
         terminatePosix(io, &self.child);
     }
 };
+
+/// Spawns a child without leaking anything when the spawn fails.
+///
+/// Zig 0.17.1's fork-based `std.process.spawn` (`processSpawnPosix` in
+/// `std/Io/Threaded.zig`) reports an exec failure in the child (missing or
+/// non-executable program, unusable cwd) by returning the error straight away.
+/// It neither closes the parent ends of the stdio pipes it created nor reaps
+/// the forked child, so every failed spawn used to cost a long-lived server
+/// one zombie and one descriptor per piped stream. On Linux this function
+/// therefore:
+///
+/// - creates the stdio pipes itself and hands std the child ends as plain
+///   files, so both ends are closed here on every failure path, and
+/// - runs the spawn on a short-lived helper thread that, when the spawn fails,
+///   reaps the child it forked. `__WNOTHREAD` restricts that wait to children
+///   of the helper thread, so it cannot take the exit status of any other
+///   command the server is running.
+///
+/// Other systems use `std.process.spawn` unchanged: Darwin spawns with
+/// `posix_spawn` and Windows with `CreateProcess`, neither of which forks
+/// before the failure is known.
+pub fn spawnChild(io: std.Io, options: std.process.SpawnOptions) std.process.SpawnError!std.process.Child {
+    if (native_os != .linux or builtin.single_threaded) return std.process.spawn(io, options);
+
+    var pipes: StdioPipes = .{};
+    errdefer pipes.closeAll();
+    var owned = options;
+    if (options.stdin == .pipe) {
+        pipes.stdin = try makePipe();
+        owned.stdin = .{ .file = pipeFile(pipes.stdin.?[0]) };
+    }
+    if (options.stdout == .pipe) {
+        pipes.stdout = try makePipe();
+        owned.stdout = .{ .file = pipeFile(pipes.stdout.?[1]) };
+    }
+    if (options.stderr == .pipe) {
+        pipes.stderr = try makePipe();
+        owned.stderr = .{ .file = pipeFile(pipes.stderr.?[1]) };
+    }
+
+    var child = try spawnReapingFailedFork(io, owned);
+    // The child holds its own copies now; keep only the parent ends.
+    if (pipes.stdin) |pipe| {
+        closeFd(pipe[0]);
+        child.stdin = pipeFile(pipe[1]);
+    }
+    if (pipes.stdout) |pipe| {
+        closeFd(pipe[1]);
+        child.stdout = pipeFile(pipe[0]);
+    }
+    if (pipes.stderr) |pipe| {
+        closeFd(pipe[1]);
+        child.stderr = pipeFile(pipe[0]);
+    }
+    return child;
+}
+
+/// The stdio pipes `spawnChild` owns while a spawn is in flight, as
+/// `{ read end, write end }` pairs.
+const StdioPipes = struct {
+    stdin: ?[2]std.posix.fd_t = null,
+    stdout: ?[2]std.posix.fd_t = null,
+    stderr: ?[2]std.posix.fd_t = null,
+
+    fn closeAll(self: StdioPipes) void {
+        for ([_]?[2]std.posix.fd_t{ self.stdin, self.stdout, self.stderr }) |maybe_pipe| {
+            const pipe = maybe_pipe orelse continue;
+            closeFd(pipe[0]);
+            closeFd(pipe[1]);
+        }
+    }
+};
+
+/// Creates a close-on-exec pipe, as std does for `.pipe` stdio: the child
+/// keeps its end only through the dup2 onto fd 0/1/2, and no other command
+/// spawned concurrently inherits either end.
+fn makePipe() std.process.SpawnError![2]std.posix.fd_t {
+    const linux = std.os.linux;
+    var fds: [2]std.posix.fd_t = undefined;
+    return switch (linux.errno(linux.pipe2(&fds, .{ .CLOEXEC = true }))) {
+        .SUCCESS => fds,
+        .MFILE => error.ProcessFdQuotaExceeded,
+        .NFILE => error.SystemFdQuotaExceeded,
+        else => error.SystemResources,
+    };
+}
+
+fn pipeFile(fd: std.posix.fd_t) std.Io.File {
+    return .{ .handle = fd, .flags = .{ .nonblocking = false } };
+}
+
+fn closeFd(fd: std.posix.fd_t) void {
+    _ = std.os.linux.close(fd);
+}
+
+/// One spawn handed to the helper thread.
+const SpawnJob = struct {
+    io: std.Io,
+    options: std.process.SpawnOptions,
+    result: std.process.SpawnError!std.process.Child = error.Unexpected,
+
+    fn run(job: *SpawnJob) void {
+        job.result = std.process.spawn(job.io, job.options);
+        if (job.result) |_| {} else |_| reapOwnChildren();
+    }
+};
+
+/// Runs `std.process.spawn` on a helper thread so a failed spawn can reap the
+/// child it forked (see `spawnChild`). A successfully spawned child is
+/// unaffected by the helper exiting: Linux re-parents it within the thread
+/// group, and the caller waits for it by pid as usual. When no thread can be
+/// started the spawn runs on the calling thread, without the reaping.
+fn spawnReapingFailedFork(io: std.Io, options: std.process.SpawnOptions) std.process.SpawnError!std.process.Child {
+    var job: SpawnJob = .{ .io = io, .options = options };
+    const thread = std.Thread.spawn(.{}, SpawnJob.run, .{&job}) catch return std.process.spawn(io, options);
+    thread.join();
+    return job.result;
+}
+
+/// Linux `__WNOTHREAD`: wait only for children of the calling thread.
+const wait_no_thread: u32 = 0x20000000;
+
+/// Reaps every child forked by the calling thread. Only called on the spawn
+/// helper thread after a failed spawn, where that is at most the one child
+/// whose exec failed; it has already reported its error and is exiting, so
+/// the wait is short. ECHILD means the failure happened before the fork.
+fn reapOwnChildren() void {
+    const linux = std.os.linux;
+    var status: i32 = undefined;
+    while (true) {
+        switch (linux.errno(linux.waitpid(-1, &status, wait_no_thread))) {
+            .SUCCESS, .INTR => continue,
+            else => return,
+        }
+    }
+}
 
 /// SIGTERM the group, give the leader `termination_grace_ms` to exit, SIGKILL
 /// the group, then reap the leader. The group is always signalled before the

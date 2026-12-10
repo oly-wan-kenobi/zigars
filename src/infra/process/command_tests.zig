@@ -462,3 +462,148 @@ test "a token with a progress hook sees growing line counts while the command ru
     try std.testing.expectEqual(@as(u64, 1), recorder.max_stderr_lines);
     try std.testing.expect(recorder.max_elapsed_ms >= 200);
 }
+
+/// Number of open descriptors in this process (Linux), probed with fcntl so
+/// that counting opens nothing itself.
+fn openFdCount() usize {
+    const linux = std.os.linux;
+    var count: usize = 0;
+    var fd: i32 = 0;
+    while (fd < 4096) : (fd += 1) {
+        if (linux.errno(linux.fcntl(fd, linux.F.GETFD, 0)) != .BADF) count += 1;
+    }
+    return count;
+}
+
+/// Number of exited children of this process that nobody has reaped (Linux),
+/// read from /proc so that counting reaps nothing. Tests compare two counts
+/// instead of expecting zero: the test binary runs many suites in one
+/// process, and a zombie another suite left behind is not this one's.
+fn zombieChildCount() !usize {
+    const io = std.testing.io;
+    const self_pid = std.os.linux.getpid();
+    var proc_dir = try std.Io.Dir.openDirAbsolute(io, "/proc", .{ .iterate = true });
+    defer proc_dir.close(io);
+    var count: usize = 0;
+    var entries = proc_dir.iterate();
+    while (try entries.next(io)) |entry| {
+        _ = std.fmt.parseInt(u32, entry.name, 10) catch continue;
+        var path_buffer: [32]u8 = undefined;
+        const stat_path = std.fmt.bufPrint(&path_buffer, "{s}/stat", .{entry.name}) catch continue;
+        var stat_buffer: [1024]u8 = undefined;
+        // A process can exit between the listing and the read.
+        const stat = proc_dir.readFile(io, stat_path, &stat_buffer) catch continue;
+        // "pid (comm) state ppid ..."; comm may contain spaces and ')'.
+        const comm_end = std.mem.lastIndexOfScalar(u8, stat, ')') orelse continue;
+        var fields = std.mem.tokenizeScalar(u8, stat[comm_end + 1 ..], ' ');
+        const state = fields.next() orelse continue;
+        const parent = std.fmt.parseInt(i32, fields.next() orelse continue, 10) catch continue;
+        if (parent == self_pid and std.mem.eql(u8, state, "Z")) count += 1;
+    }
+    return count;
+}
+
+test "failed spawns leave no descriptors and no zombies behind" {
+    // Regression: std's fork-based spawn returns the child's exec error
+    // without closing the parent's pipe ends or reaping the forked child, so
+    // every failed spawn cost the server one zombie and two descriptors.
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+
+    const missing_exe = [_][]const u8{"/nonexistent/zigars-missing-tool"};
+    const missing_on_path = [_][]const u8{"zigars-missing-tool-on-path"};
+    const sh_true = [_][]const u8{ "/bin/sh", "-c", "true" };
+    const Attempt = struct { cwd: []const u8, argv: []const []const u8 };
+    const attempts = [_]Attempt{
+        .{ .cwd = ".", .argv = &missing_exe },
+        .{ .cwd = ".", .argv = &missing_on_path },
+        // The chdir happens in the forked child too.
+        .{ .cwd = ".zig-cache/tmp/zigars-missing-cwd", .argv = &sh_true },
+    };
+
+    // Warm up once so descriptors std opens lazily and keeps (its /dev/null
+    // handle) are part of the baseline.
+    for (attempts) |attempt| {
+        if (run(std.testing.allocator, std.testing.io, attempt.cwd, attempt.argv, 5_000)) |unexpected| {
+            var result = unexpected;
+            result.deinit(std.testing.allocator);
+            return error.TestUnexpectedSuccess;
+        } else |_| {}
+    }
+    const zombies_before = try zombieChildCount();
+    const fds_before = openFdCount();
+
+    for (0..25) |_| {
+        for (attempts) |attempt| {
+            if (run(std.testing.allocator, std.testing.io, attempt.cwd, attempt.argv, 5_000)) |unexpected| {
+                var result = unexpected;
+                result.deinit(std.testing.allocator);
+                return error.TestUnexpectedSuccess;
+            } else |_| {}
+        }
+    }
+
+    try std.testing.expectEqual(fds_before, openFdCount());
+    try std.testing.expectEqual(zombies_before, try zombieChildCount());
+
+    // A spawn that succeeds right afterwards works and is reaped as usual.
+    var fine = try run(std.testing.allocator, std.testing.io, ".", &.{ "/bin/sh", "-c", "printf fine" }, 5_000);
+    defer fine.deinit(std.testing.allocator);
+    try std.testing.expect(fine.succeeded());
+    try std.testing.expectEqualStrings("fine", fine.stdout);
+    try std.testing.expectEqual(fds_before, openFdCount());
+    try std.testing.expectEqual(zombies_before, try zombieChildCount());
+}
+
+test "a finished command is not held open by a descendant that keeps its pipes" {
+    // Regression: the shell exits at once, but the background sleep inherited
+    // stdout and stderr, so the pipes never reached EOF. The run used to end
+    // as a Timeout after the full deadline with the output discarded.
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+
+    const name = "command-orphaned-pipes";
+    const fixture = try TreeFixture.init(name);
+    defer fixture.deinit();
+    const script = "sleep 30 & echo $! > " ++ comptime TreeFixture.pidPath(name) ++ "; echo parent-done; echo warned >&2; exit 7";
+    const zombies_before = try zombieChildCount();
+    const started_ns = std.Io.Clock.now(.awake, std.testing.io).nanoseconds;
+    var result = try runWithOutputLimit(
+        std.testing.allocator,
+        std.testing.io,
+        ".",
+        &.{ "/bin/sh", "-c", script },
+        20_000,
+        1024,
+        1024,
+    );
+    defer result.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 7 }, result.term);
+    try std.testing.expectEqualStrings("parent-done\n", result.stdout);
+    try std.testing.expectEqualStrings("warned\n", result.stderr);
+    try std.testing.expect(!result.stdout_truncated);
+    try std.testing.expect(elapsedMsSince(started_ns) < 5_000);
+    // The descendant that held the pipes is gone with the command.
+    try expectProcessGone(try fixture.grandchildPid());
+    // The shell was reaped, not left as a zombie once its status was read.
+    try std.testing.expectEqual(zombies_before, try zombieChildCount());
+}
+
+test "a busy descendant does not cut off a command that is still running" {
+    // The pipes stay open and busy the whole time, but the direct child has
+    // not exited, so the run must wait for it and keep all of its output.
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+
+    var result = try runWithOutputLimit(
+        std.testing.allocator,
+        std.testing.io,
+        ".",
+        &.{ "/bin/sh", "-c", "(sleep 0.2; echo late) & sleep 0.6; echo done; wait; exit 5" },
+        20_000,
+        1024,
+        1024,
+    );
+    defer result.deinit(std.testing.allocator);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 5 }, result.term);
+    try std.testing.expectEqualStrings("late\ndone\n", result.stdout);
+    try std.testing.expect(result.duration_ms >= 500);
+}

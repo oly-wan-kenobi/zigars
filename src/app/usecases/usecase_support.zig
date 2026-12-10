@@ -245,8 +245,26 @@ pub const command = struct {
     }
 };
 
-/// Runs a command through the injected command port with shared output limits.
+/// Runs a zigars-managed command (a fixed toolchain or backend argv) through
+/// the injected command port with shared output limits. Its child environment
+/// follows the managed policy: the allowlist, or the server's full environment
+/// under `--inherit-env`.
 pub fn runCommand(allocator: std.mem.Allocator, app: anytype, argv: []const []const u8, timeout_ms: i64) !CommandRunResult {
+    return runCommandWithEnv(allocator, app, argv, timeout_ms, .managed);
+}
+
+/// Runs a command whose program the caller chose: a free-form `command` argv
+/// (zig_bench_run, zig_coverage_run, zig_libfuzzer_run, zig_samply_record) or
+/// a caller-named workspace binary executed under a debugger, emulator, or
+/// memory tool. Such a command always gets the allowlisted environment, even
+/// under `--inherit-env`, exactly as zig_profile_run does, so server secrets
+/// never reach a program the agent picked.
+pub fn runUserCommand(allocator: std.mem.Allocator, app: anytype, argv: []const []const u8, timeout_ms: i64) !CommandRunResult {
+    return runCommandWithEnv(allocator, app, argv, timeout_ms, .untrusted);
+}
+
+/// Shared body of `runCommand` and `runUserCommand`.
+fn runCommandWithEnv(allocator: std.mem.Allocator, app: anytype, argv: []const []const u8, timeout_ms: i64, env: ports.EnvPolicy) !CommandRunResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const result = try app.context.command_runner.run(allocator, .{
         .argv = argv,
@@ -254,6 +272,7 @@ pub fn runCommand(allocator: std.mem.Allocator, app: anytype, argv: []const []co
         .timeout_ms = @intCast(@max(1, timeout_ms)),
         .max_stdout_bytes = command_output_limit,
         .max_stderr_bytes = command_output_limit,
+        .env = env,
         .provenance = "arch110-workflow-command",
     });
     return .{
@@ -1462,6 +1481,30 @@ test "workflow support command and changed path helpers use command runner port"
 
     var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 1 });
     try std.testing.expectError(error.OutOfMemory, runCommand(failing.allocator(), app, &.{ "git", "status", "--porcelain" }, 5000));
+
+    // Managed commands follow --inherit-env; caller-chosen commands never do.
+    const EnvProbe = struct {
+        seen: ?ports.EnvPolicy = null,
+
+        fn record(ptr: *anyopaque, _: std.mem.Allocator, request: ports.CommandRequest) ports.PortError!ports.CommandResult {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.seen = request.env;
+            return .{};
+        }
+
+        const vtable = ports.CommandRunner.VTable{ .run = record };
+    };
+    var probe: EnvProbe = .{};
+    const probe_app = .{
+        .context = .{ .command_runner = ports.CommandRunner{ .ptr = &probe, .vtable = &EnvProbe.vtable } },
+        .workspace = .{ .root = "/workspace" },
+    };
+    const managed_run = try runCommand(std.testing.allocator, probe_app, &.{ "zig", "version" }, 5000);
+    defer managed_run.deinit(std.testing.allocator);
+    try std.testing.expectEqual(ports.EnvPolicy.managed, probe.seen.?);
+    const user_run = try runUserCommand(std.testing.allocator, probe_app, &.{ "./bench", "--once" }, 5000);
+    defer user_run.deinit(std.testing.allocator);
+    try std.testing.expectEqual(ports.EnvPolicy.untrusted, probe.seen.?);
 
     var changed = try changedPathList(std.testing.allocator, app, null, 5000);
     defer {

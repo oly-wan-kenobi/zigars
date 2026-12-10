@@ -305,10 +305,21 @@ pub fn build(allocator: std.mem.Allocator, context: app_context.CoreCommandConte
 
 /// Runs `zig test <file>` when a file is provided (resolved through the
 /// workspace store first), or `zig build test` for the whole project suite.
-/// An optional filter maps to `--test-filter`. Caller owns the result.
+/// An optional filter maps to `--test-filter`, which only `zig test <file>`
+/// understands: `zig build test` has no generic filter option, so a filter
+/// without a file is an argument error instead of a silently unfiltered run.
+/// Caller owns the result.
 pub fn testCommand(allocator: std.mem.Allocator, context: app_context.CoreCommandContext, request: TestRequest) !CommandOutcome {
     // `zig test <file>` parses compiler flags; `zig build test` parses build-runner flags.
     if (rejectExtraArgs(if (request.file != null) .compiler else .build, request.extra_args)) |failure| return .{ .err = failure };
+    if (request.file == null) {
+        if (request.filter) |filter| return .{ .err = .{ .argument = app_errors.invalidArgument(
+            "filter",
+            "filter together with file (zig build test has no generic test filter)",
+            filter,
+            "Pass file as well so zigars runs `zig test <file> --test-filter <filter>`, or omit filter and forward the project's own build option in args (for example -Dtest-filter=<text>) when build.zig defines one.",
+        ) } };
+    }
     var builder = ArgvBuilder.init(allocator);
     defer builder.deinit();
     try builder.append(context.tool_paths.zig);

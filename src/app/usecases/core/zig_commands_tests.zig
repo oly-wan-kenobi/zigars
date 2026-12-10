@@ -538,6 +538,31 @@ test "explain command use case owns focused command mode construction" {
     try workspace.verify();
 }
 
+test "test use case rejects a filter without a file instead of dropping it" {
+    // `zig build test` has no generic filter option, so the filter used to be
+    // dropped and the whole suite ran while the caller believed it was
+    // filtered. No command may run; the fake runner has no expectations.
+    const allocator = std.testing.allocator;
+    var commands = fake_command.FakeCommandRunner.init(allocator);
+    defer commands.deinit();
+    var workspace = fake_workspace.FakeWorkspaceStore.init(allocator);
+    defer workspace.deinit();
+
+    var outcome = try zig_commands.testCommand(allocator, context(commands.port(), workspace.port()), .{
+        .filter = "parser",
+        .extra_args = &.{ "--summary", "all" },
+    });
+    defer outcome.deinit(allocator);
+
+    try std.testing.expectEqual(.err, std.meta.activeTag(outcome));
+    try std.testing.expectEqual(.argument, std.meta.activeTag(outcome.err));
+    try std.testing.expectEqualStrings("filter", outcome.err.argument.field.?);
+    try std.testing.expectEqualStrings("parser", outcome.err.argument.actual.?);
+    try std.testing.expect(std.mem.indexOf(u8, outcome.err.argument.resolution, "file") != null);
+    try commands.verify();
+    try workspace.verify();
+}
+
 test "explain command rejects unsupported command mode without running" {
     const allocator = std.testing.allocator;
     var commands = fake_command.FakeCommandRunner.init(allocator);

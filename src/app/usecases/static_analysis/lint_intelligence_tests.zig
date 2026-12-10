@@ -3,6 +3,8 @@
 //! backend runs stay apply-gated and go through the workspace and command ports.
 const std = @import("std");
 
+const app_context = @import("../../context.zig");
+const ports = @import("../../ports.zig");
 const lint_intelligence = @import("lint_intelligence.zig");
 const fakes = @import("../../../testing/fakes/root.zig");
 
@@ -353,6 +355,434 @@ test "zlint fix apply executes backend and returns post-fix findings summary" {
     try std.testing.expect(!value.object.get("dangerous").?.bool);
     try std.testing.expectEqual(@as(usize, 0), value.object.get("findings_after_fix").?.array.items.len);
     try std.testing.expectEqual(@as(i64, 0), value.object.get("summary").?.object.get("error_count").?.integer);
+    try store_fake.verify();
+    try command_fake.verify();
+}
+
+test "lint backend argument policy refuses fix flags, response files, owned flags, and outside paths" {
+    const Reason = lint_intelligence.ArgRejection.Reason;
+    const refused = [_]struct { arg: []const u8, reason: Reason }{
+        // Source mutation is reachable only through zig_zlint_fix apply=true.
+        .{ .arg = "--fix", .reason = .source_mutating_flag },
+        .{ .arg = "--fix-dangerously", .reason = .source_mutating_flag },
+        .{ .arg = "--fix=all", .reason = .source_mutating_flag },
+        .{ .arg = "-fix", .reason = .source_mutating_flag },
+        .{ .arg = "--write", .reason = .source_mutating_flag },
+        .{ .arg = "--in-place", .reason = .source_mutating_flag },
+        // Response files carry arguments nobody checked.
+        .{ .arg = "@/tmp/args.txt", .reason = .response_file },
+        .{ .arg = "@args", .reason = .response_file },
+        .{ .arg = "--exclude=@list", .reason = .response_file },
+        // Flags zigars sets itself, or that belong to a gated argument.
+        .{ .arg = "--format", .reason = .wrapper_owned_flag },
+        .{ .arg = "--format=sarif", .reason = .wrapper_owned_flag },
+        .{ .arg = "--config", .reason = .wrapper_owned_flag },
+        .{ .arg = "--config=/etc/zlint.json", .reason = .wrapper_owned_flag },
+        .{ .arg = "--rules", .reason = .wrapper_owned_flag },
+        .{ .arg = "--stdin", .reason = .wrapper_owned_flag },
+        .{ .arg = "--dump-cfg", .reason = .wrapper_owned_flag },
+        .{ .arg = "--dump-path-trace=/tmp/out", .reason = .wrapper_owned_flag },
+        .{ .arg = "--output", .reason = .wrapper_owned_flag },
+        .{ .arg = "-o", .reason = .wrapper_owned_flag },
+        // Path operands that leave the workspace.
+        .{ .arg = "/etc/passwd", .reason = .outside_path },
+        .{ .arg = "../sibling/src", .reason = .outside_path },
+        .{ .arg = "src/../../outside.zig", .reason = .outside_path },
+        .{ .arg = "~/secrets.zig", .reason = .outside_path },
+        .{ .arg = "C:\\Windows\\win.ini", .reason = .outside_path },
+        .{ .arg = "--print-ast=/etc/passwd", .reason = .outside_path },
+        .{ .arg = "--ignore=../other", .reason = .outside_path },
+    };
+    for (refused) |case| {
+        errdefer std.debug.print("argument: {s}\n", .{case.arg});
+        const rejection = lint_intelligence.checkExtraArgs(&.{ "--verbose", case.arg }) orelse return error.TestExpectedRejection;
+        try std.testing.expectEqual(case.reason, rejection.reason);
+        try std.testing.expectEqualStrings("args", rejection.field);
+        try std.testing.expectEqualStrings(case.arg, rejection.arg);
+        try std.testing.expect(rejection.reason.expected().len > 0);
+        try std.testing.expect(rejection.reason.resolution().len > 0);
+    }
+
+    // Ordinary backend switches and workspace-relative operands pass.
+    try std.testing.expectEqual(@as(?lint_intelligence.ArgRejection, null), lint_intelligence.checkExtraArgs(&.{
+        "--verbose",   "--deny-warnings", "--no-color",  "--max-warnings=10", "--threads", "4",
+        "--print-ast", "src/main.zig",    "src/lib.zig", "--ignore=vendor",   "-V",        "",
+        "--explain",   "--json-lines",    "--trace",     "--extra",
+    }));
+
+    // A rule list is rule names, never a flag or a path.
+    for ([_][]const u8{ "--fix", "-x", "/etc/passwd", "../rules", "style;rm", "a b", "@rules", "style/extra" }) |value| {
+        errdefer std.debug.print("rule list: {s}\n", .{value});
+        const rejection = lint_intelligence.checkRuleList("rules", value) orelse return error.TestExpectedRejection;
+        try std.testing.expectEqual(Reason.rule_list, rejection.reason);
+        try std.testing.expectEqualStrings("rules", rejection.field);
+    }
+    for ([_][]const u8{ "", "style", "no-empty-catch,unused-decls", "ZW001,ZW002", "safety.null_deref", "suspicious:all", "_internal" }) |value| {
+        errdefer std.debug.print("rule list: {s}\n", .{value});
+        try std.testing.expectEqual(@as(?lint_intelligence.ArgRejection, null), lint_intelligence.checkRuleList("rules", value));
+    }
+}
+
+test "lint backends refuse injected fix flags and outside paths before running anything" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var command_fake = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer command_fake.deinit();
+    var store_fake = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer store_fake.deinit();
+    var scanner_fake = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner_fake.deinit();
+    const context: app_context.StaticAnalysisContext = .{
+        .workspace = .{ .root = "/workspace" },
+        .tool_paths = .{ .zlint = "zlint-bin", .zwanzig = "zwanzig-bin" },
+        .command_runner = command_fake.port(),
+        .workspace_store = store_fake.port(),
+        .workspace_scanner = scanner_fake.port(),
+    };
+
+    // zig_zlint and zig_zwanzig have no apply gate, so a fix flag in args must
+    // not reach the backend. No command and no resolve is expected below: the
+    // fakes fail the test if the use case gets that far.
+    try std.testing.expectError(error.InvalidRequest, lint_intelligence.runZlintDiagnostics(allocator, context, .{
+        .tool_name = "zig_zlint",
+        .path = "src",
+        .extra = &.{"--fix"},
+    }));
+    try std.testing.expectError(error.InvalidRequest, lint_intelligence.runZlintDiagnostics(allocator, context, .{
+        .tool_name = "zig_zlint",
+        .path = "src",
+        .rules = "--fix-dangerously",
+    }));
+    try std.testing.expectError(error.InvalidRequest, lint_intelligence.runZwanzigLint(allocator, context, .{
+        .tool_name = "zig_zwanzig",
+        .format = .json,
+        .path = "src",
+        .extra = &.{ "--trace", "--fix-dangerously" },
+    }));
+    try std.testing.expectError(error.InvalidRequest, lint_intelligence.runZwanzigLint(allocator, context, .{
+        .tool_name = "zig_zwanzig",
+        .format = .json,
+        .path = "src",
+        .rules_skip = "/etc/passwd",
+    }));
+    try std.testing.expectError(error.InvalidRequest, lint_intelligence.runZwanzigLint(allocator, context, .{
+        .tool_name = "zig_zwanzig",
+        .format = .json,
+        .path = "src",
+        .extra = &.{"@/tmp/zwanzig.args"},
+    }));
+    // The fix tool picks its own fix flag from `dangerous`; args cannot
+    // upgrade a previewed --fix to --fix-dangerously.
+    try std.testing.expectError(error.InvalidRequest, lint_intelligence.runZlintFix(allocator, context, .{
+        .path = "src",
+        .extra = &.{"--fix-dangerously"},
+        .apply = false,
+    }));
+    try std.testing.expectError(error.InvalidRequest, lint_intelligence.runZlintFix(allocator, context, .{
+        .path = "src",
+        .extra = &.{"/etc/hosts"},
+        .apply = true,
+    }));
+    // A second dump flag would write graphs to a directory `output` never vetted.
+    try std.testing.expectError(error.InvalidRequest, lint_intelligence.runZwanzigGraph(allocator, context, .{
+        .mode = .cfg,
+        .path = "src/main.zig",
+        .output = ".zigars-cache/graphs",
+        .extra = &.{ "--dump-exploded-graph", "/tmp/out" },
+    }));
+    try std.testing.expectEqual(@as(usize, 0), command_fake.calls().len);
+    try std.testing.expectEqual(@as(usize, 0), store_fake.resolveCalls().len);
+
+    // An operand that looks workspace-relative but resolves outside (a symlink
+    // inside the workspace) is caught by the workspace store, both for a bare
+    // operand and for an inline flag value.
+    try store_fake.expectResolveError(.{ .path = "vendor/link/secret.zig", .provenance = "static_analysis.lint_extra_arg" }, error.PathOutsideWorkspace);
+    const bare = (try lint_intelligence.checkBackendArgs(allocator, context, &.{}, &.{ "--verbose", "vendor/link/secret.zig" })) orelse return error.TestExpectedRejection;
+    try std.testing.expectEqual(lint_intelligence.ArgRejection.Reason.outside_path, bare.reason);
+    try std.testing.expectEqualStrings("vendor/link/secret.zig", bare.arg);
+
+    try store_fake.expectResolveError(.{ .path = "vendor/link", .provenance = "static_analysis.lint_extra_arg" }, error.PathOutsideWorkspace);
+    const inline_value = (try lint_intelligence.checkBackendArgs(allocator, context, &.{}, &.{"--print-ast=vendor/link"})) orelse return error.TestExpectedRejection;
+    try std.testing.expectEqual(lint_intelligence.ArgRejection.Reason.outside_path, inline_value.reason);
+    try std.testing.expectEqualStrings("--print-ast=vendor/link", inline_value.arg);
+
+    // Operands that resolve inside the workspace, and values that are not
+    // paths at all (the store reports them missing), are forwarded.
+    try store_fake.expectResolve(.{ .path = "src/extra.zig", .provenance = "static_analysis.lint_extra_arg" }, "/workspace/src/extra.zig");
+    try store_fake.expectResolveError(.{ .path = "4", .provenance = "static_analysis.lint_extra_arg" }, error.FileNotFound);
+    try std.testing.expectEqual(@as(?lint_intelligence.ArgRejection, null), try lint_intelligence.checkBackendArgs(
+        allocator,
+        context,
+        &.{.{ .field = "rules", .value = "style" }},
+        &.{ "src/extra.zig", "--threads", "4" },
+    ));
+
+    try store_fake.verify();
+    try command_fake.verify();
+}
+
+test "zlint diagnostics returns findings when the backend exits non-zero because of them" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var command_fake = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer command_fake.deinit();
+    var store_fake = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer store_fake.deinit();
+    var scanner_fake = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner_fake.deinit();
+    const context: app_context.StaticAnalysisContext = .{
+        .workspace = .{ .root = "/workspace" },
+        .tool_paths = .{ .zlint = "zlint-bin" },
+        .command_runner = command_fake.port(),
+        .workspace_store = store_fake.port(),
+        .workspace_scanner = scanner_fake.port(),
+    };
+    const findings_json =
+        \\{"findings":[{"rule":"no-empty-catch","severity":"error","path":"src/main.zig","line":5,"column":9,"message":"empty catch"}]}
+    ;
+
+    // Exit 1 with findings on stdout is the linter saying "I found errors".
+    try store_fake.expectResolve(.{ .path = "src", .provenance = "static_analysis.zlint_path" }, "/workspace/src");
+    try command_fake.expectRun(.{
+        .argv = &.{ "zlint-bin", "--format", "json", "/workspace/src" },
+        .cwd = "/workspace",
+        .timeout_ms = null,
+        .provenance = "static_analysis.zlint",
+    }, .{ .stdout = findings_json, .stderr = "1 error\n", .exit_code = 1, .term = .{ .exited = 1 } });
+    const json = try lint_intelligence.runZlintDiagnostics(allocator, context, .{ .tool_name = "zig_zlint", .path = "src" });
+    try std.testing.expect(json.object.get("ok").?.bool);
+    try std.testing.expect(json.object.get("error_kind") == null);
+    try std.testing.expectEqual(@as(usize, 1), json.object.get("findings").?.array.items.len);
+    try std.testing.expectEqual(@as(i64, 1), json.object.get("summary").?.object.get("error_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 1), json.object.get("backend_exit_code").?.integer);
+
+    try store_fake.expectResolve(.{ .path = "src", .provenance = "static_analysis.zlint_path" }, "/workspace/src");
+    try command_fake.expectRun(.{
+        .argv = &.{ "zlint-bin", "--format", "json", "/workspace/src" },
+        .cwd = "/workspace",
+        .timeout_ms = null,
+        .provenance = "static_analysis.zlint",
+    }, .{ .stdout = findings_json, .exit_code = 1, .term = .{ .exited = 1 } });
+    const sarif = try lint_intelligence.runZlintDiagnostics(allocator, context, .{ .tool_name = "zig_zlint", .path = "src", .sarif = true });
+    try std.testing.expect(sarif.object.get("sarif") != null);
+    try std.testing.expectEqual(@as(i64, 1), sarif.object.get("backend_exit_code").?.integer);
+
+    // A non-zero exit with nothing to report, with output that is not
+    // findings, or by signal is still a backend failure.
+    const failures = [_]struct { stdout: []const u8, term: ports.CommandTerm }{
+        .{ .stdout = "{\"findings\":[]}", .term = .{ .exited = 2 } },
+        .{ .stdout = "error: unknown rule", .term = .{ .exited = 2 } },
+        .{ .stdout = findings_json, .term = .signal },
+    };
+    for (failures) |failure| {
+        try store_fake.expectResolve(.{ .path = "src", .provenance = "static_analysis.zlint_path" }, "/workspace/src");
+        try command_fake.expectRun(.{
+            .argv = &.{ "zlint-bin", "--format", "json", "/workspace/src" },
+            .cwd = "/workspace",
+            .timeout_ms = null,
+            .provenance = "static_analysis.zlint",
+        }, .{ .stdout = failure.stdout, .term = failure.term });
+        const failed = try lint_intelligence.runZlintDiagnostics(allocator, context, .{ .tool_name = "zig_zlint", .path = "src" });
+        try std.testing.expect(!failed.object.get("ok").?.bool);
+        try std.testing.expectEqualStrings("command_failed", failed.object.get("error_kind").?.string);
+        try std.testing.expect(failed.object.get("findings") == null);
+        try std.testing.expectEqualStrings(failure.term.name(), failed.object.get("term").?.object.get("kind").?.string);
+    }
+
+    try store_fake.verify();
+    try command_fake.verify();
+}
+
+test "zlint diagnostics reports output past the capture limit with a bounded preview" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var command_fake = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer command_fake.deinit();
+    var store_fake = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer store_fake.deinit();
+    var scanner_fake = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner_fake.deinit();
+    const context: app_context.StaticAnalysisContext = .{
+        .workspace = .{ .root = "/workspace" },
+        .tool_paths = .{ .zlint = "zlint-bin" },
+        .command_runner = command_fake.port(),
+        .workspace_store = store_fake.port(),
+        .workspace_scanner = scanner_fake.port(),
+    };
+
+    // A capture that stopped at the limit: a megabyte of findings JSON with
+    // no closing bracket, ending in the middle of a multi-byte character.
+    const captured = try allocator.alloc(u8, lint_intelligence.command_output_limit);
+    @memset(captured, 'x');
+    @memcpy(captured[0..13], "{\"findings\":[");
+    captured[lint_intelligence.failure_preview_bytes - 1] = 0xC3;
+
+    try store_fake.expectResolve(.{ .path = "src", .provenance = "static_analysis.zlint_path" }, "/workspace/src");
+    try command_fake.expectRun(.{
+        .argv = &.{ "zlint-bin", "--format", "json", "/workspace/src" },
+        .cwd = "/workspace",
+        .timeout_ms = null,
+        .provenance = "static_analysis.zlint",
+    }, .{ .stdout = captured, .stderr = "warning: many findings\n", .stdout_truncated = true });
+    const value = try lint_intelligence.runZlintDiagnostics(allocator, context, .{ .tool_name = "zig_zlint", .path = "src" });
+
+    try std.testing.expect(!value.object.get("ok").?.bool);
+    try std.testing.expectEqualStrings("output_limit", value.object.get("error_kind").?.string);
+    try std.testing.expect(value.object.get("output_limit_exceeded").?.bool);
+    try std.testing.expectEqual(@as(i64, @intCast(lint_intelligence.command_output_limit)), value.object.get("output_limit_bytes").?.integer);
+    try std.testing.expect(value.object.get("stdout_truncated").?.bool);
+    try std.testing.expect(value.object.get("stdout_preview_truncated").?.bool);
+    try std.testing.expectEqual(@as(i64, @intCast(captured.len)), value.object.get("stdout_bytes").?.integer);
+    const preview = value.object.get("stdout").?.string;
+    // The preview is a small head of the capture and stays valid UTF-8 even
+    // though the cut landed inside a character.
+    try std.testing.expect(preview.len <= lint_intelligence.failure_preview_bytes + 4);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(preview));
+    try std.testing.expect(std.mem.startsWith(u8, preview, "{\"findings\":["));
+    try std.testing.expect(!value.object.get("stderr_truncated").?.bool);
+    try std.testing.expect(!value.object.get("stderr_preview_truncated").?.bool);
+    try std.testing.expectEqualStrings("warning: many findings\n", value.object.get("stderr").?.string);
+
+    // An ordinary failure keeps its kind, and its streams are bounded too.
+    const noisy = try allocator.alloc(u8, lint_intelligence.failure_preview_bytes * 3);
+    @memset(noisy, 'e');
+    try store_fake.expectResolve(.{ .path = "src", .provenance = "static_analysis.zlint_path" }, "/workspace/src");
+    try command_fake.expectRun(.{
+        .argv = &.{ "zlint-bin", "--format", "json", "/workspace/src" },
+        .cwd = "/workspace",
+        .timeout_ms = null,
+        .provenance = "static_analysis.zlint",
+    }, .{ .stderr = noisy, .exit_code = 3, .term = .{ .exited = 3 } });
+    const failed = try lint_intelligence.runZlintDiagnostics(allocator, context, .{ .tool_name = "zig_zlint", .path = "src" });
+    try std.testing.expectEqualStrings("command_failed", failed.object.get("error_kind").?.string);
+    try std.testing.expect(!failed.object.get("output_limit_exceeded").?.bool);
+    try std.testing.expectEqual(lint_intelligence.failure_preview_bytes, failed.object.get("stderr").?.string.len);
+    try std.testing.expect(failed.object.get("stderr_preview_truncated").?.bool);
+    try std.testing.expectEqual(@as(i64, @intCast(noisy.len)), failed.object.get("stderr_bytes").?.integer);
+
+    try store_fake.verify();
+    try command_fake.verify();
+}
+
+test "zlint fix does not report unreadable output as zero remaining findings" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var command_fake = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer command_fake.deinit();
+    var store_fake = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer store_fake.deinit();
+    var scanner_fake = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner_fake.deinit();
+    const context: app_context.StaticAnalysisContext = .{
+        .workspace = .{ .root = "/workspace" },
+        .tool_paths = .{ .zlint = "zlint-bin" },
+        .command_runner = command_fake.port(),
+        .workspace_store = store_fake.port(),
+        .workspace_scanner = scanner_fake.port(),
+    };
+    const fix_request: ports.CommandRequest = .{
+        .argv = &.{ "zlint-bin", "--format", "json", "--fix", "/workspace/src/main.zig" },
+        .cwd = "/workspace",
+        .timeout_ms = null,
+        .provenance = "static_analysis.zlint_fix",
+    };
+
+    // The backend edited the file and printed prose instead of JSON.
+    try store_fake.expectResolve(.{ .path = "src/main.zig", .provenance = "static_analysis.zlint_fix_path" }, "/workspace/src/main.zig");
+    try command_fake.expectRun(fix_request, .{ .stdout = "Fixed 1 file.\n" });
+    const prose = try lint_intelligence.runZlintFix(allocator, context, .{ .path = "src/main.zig", .apply = true });
+    try std.testing.expect(prose.object.get("applied").?.bool);
+    try std.testing.expect(prose.object.get("findings_parse_failed").?.bool);
+    try std.testing.expect(prose.object.get("findings_after_fix").? == .null);
+    try std.testing.expect(prose.object.get("summary") == null);
+    try std.testing.expect(prose.object.get("source_may_be_modified").?.bool);
+    try std.testing.expect(std.mem.indexOf(u8, prose.object.get("resolution").?.string, "zig_zlint") != null);
+    try std.testing.expectEqualStrings("Fixed 1 file.\n", prose.object.get("stdout_preview").?.string);
+
+    // Findings JSON cut off at the capture limit is just as unreadable.
+    try store_fake.expectResolve(.{ .path = "src/main.zig", .provenance = "static_analysis.zlint_fix_path" }, "/workspace/src/main.zig");
+    try command_fake.expectRun(fix_request, .{ .stdout = "[]", .stdout_truncated = true });
+    const cut = try lint_intelligence.runZlintFix(allocator, context, .{ .path = "src/main.zig", .apply = true });
+    try std.testing.expect(cut.object.get("findings_parse_failed").?.bool);
+    try std.testing.expect(cut.object.get("output_limit_exceeded").?.bool);
+    try std.testing.expect(cut.object.get("summary") == null);
+
+    // Readable output still gives the remaining findings and a summary.
+    try store_fake.expectResolve(.{ .path = "src/main.zig", .provenance = "static_analysis.zlint_fix_path" }, "/workspace/src/main.zig");
+    try command_fake.expectRun(fix_request, .{ .stdout = "{\"findings\":[]}" });
+    const clean = try lint_intelligence.runZlintFix(allocator, context, .{ .path = "src/main.zig", .apply = true });
+    try std.testing.expect(!clean.object.get("findings_parse_failed").?.bool);
+    try std.testing.expectEqual(@as(usize, 0), clean.object.get("findings_after_fix").?.array.items.len);
+    try std.testing.expectEqual(@as(i64, 0), clean.object.get("summary").?.object.get("finding_count").?.integer);
+    try std.testing.expect(clean.object.get("source_may_be_modified") == null);
+
+    try store_fake.verify();
+    try command_fake.verify();
+}
+
+test "zlint fix that fails after launch says the source may have been modified" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var command_fake = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer command_fake.deinit();
+    var store_fake = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer store_fake.deinit();
+    var scanner_fake = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner_fake.deinit();
+    const context: app_context.StaticAnalysisContext = .{
+        .workspace = .{ .root = "/workspace" },
+        .tool_paths = .{ .zlint = "zlint-bin" },
+        .command_runner = command_fake.port(),
+        .workspace_store = store_fake.port(),
+        .workspace_scanner = scanner_fake.port(),
+    };
+    const fix_request: ports.CommandRequest = .{
+        .argv = &.{ "zlint-bin", "--format", "json", "--fix-dangerously", "/workspace/src/main.zig" },
+        .cwd = "/workspace",
+        .timeout_ms = null,
+        .provenance = "static_analysis.zlint_fix",
+    };
+
+    // Edited the file, then exited 2 without findings.
+    try store_fake.expectResolve(.{ .path = "src/main.zig", .provenance = "static_analysis.zlint_fix_path" }, "/workspace/src/main.zig");
+    try command_fake.expectRun(fix_request, .{ .stderr = "panic: after write\n", .exit_code = 2, .term = .{ .exited = 2 } });
+    const failed = try lint_intelligence.runZlintFix(allocator, context, .{ .path = "src/main.zig", .apply = true, .dangerous = true });
+    try std.testing.expect(!failed.object.get("ok").?.bool);
+    try std.testing.expectEqualStrings("command_failed", failed.object.get("error_kind").?.string);
+    try std.testing.expect(failed.object.get("apply").?.bool);
+    try std.testing.expect(failed.object.get("source_may_be_modified").?.bool);
+    try std.testing.expect(failed.object.get("dangerous").?.bool);
+    try std.testing.expectEqualStrings("--fix-dangerously", failed.object.get("argv").?.array.items[3].string);
+    try std.testing.expect(std.mem.indexOf(u8, failed.object.get("resolution").?.string, "git diff") != null);
+    try std.testing.expectEqual(@as(i64, 2), failed.object.get("term").?.object.get("code").?.integer);
+
+    // A timeout leaves the same doubt.
+    try store_fake.expectResolve(.{ .path = "src/main.zig", .provenance = "static_analysis.zlint_fix_path" }, "/workspace/src/main.zig");
+    try command_fake.expectRun(fix_request, .{ .stdout = "[]", .timed_out = true });
+    const timed_out = try lint_intelligence.runZlintFix(allocator, context, .{ .path = "src/main.zig", .apply = true, .dangerous = true });
+    try std.testing.expect(!timed_out.object.get("ok").?.bool);
+    try std.testing.expect(timed_out.object.get("timed_out").?.bool);
+    try std.testing.expect(timed_out.object.get("source_may_be_modified").?.bool);
+
+    // Exit 1 with the findings that remain is an applied fix, not a failure.
+    try store_fake.expectResolve(.{ .path = "src/main.zig", .provenance = "static_analysis.zlint_fix_path" }, "/workspace/src/main.zig");
+    try command_fake.expectRun(fix_request, .{
+        .stdout = "[{\"rule\":\"unused-decls\",\"severity\":\"error\",\"path\":\"src/main.zig\",\"line\":3,\"message\":\"unused\"}]",
+        .exit_code = 1,
+        .term = .{ .exited = 1 },
+    });
+    const remaining = try lint_intelligence.runZlintFix(allocator, context, .{ .path = "src/main.zig", .apply = true, .dangerous = true });
+    try std.testing.expect(remaining.object.get("ok").?.bool);
+    try std.testing.expect(remaining.object.get("applied").?.bool);
+    try std.testing.expect(!remaining.object.get("findings_parse_failed").?.bool);
+    try std.testing.expectEqual(@as(usize, 1), remaining.object.get("findings_after_fix").?.array.items.len);
+    try std.testing.expectEqual(@as(i64, 1), remaining.object.get("backend_exit_code").?.integer);
+
     try store_fake.verify();
     try command_fake.verify();
 }

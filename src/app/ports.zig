@@ -151,8 +151,10 @@ pub const EnvPolicy = enum {
     /// allowlisted environment, or the full parent environment when the
     /// operator started zigars with --inherit-env.
     managed,
-    /// Agent-chosen command (zig_profile_run): always the allowlisted
-    /// environment, even under --inherit-env.
+    /// Agent-chosen command (the free-form argv of zig_profile_run,
+    /// zig_bench_run, zig_coverage_run, zig_libfuzzer_run, zig_samply_record,
+    /// or a caller-named binary run under a debugger, emulator, or memory
+    /// tool): always the allowlisted environment, even under --inherit-env.
     untrusted,
 };
 

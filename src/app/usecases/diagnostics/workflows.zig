@@ -944,6 +944,10 @@ test "diagnostics apply paths write artifacts and parse binary backend output" {
     try expectKind(fuzz_run, "zig_libfuzzer_run");
     try std.testing.expect(fuzz_run.value.object.get("applied").?.bool);
     try std.testing.expect(fuzz_run.value.object.get("preimage_identity").?.object.get("exists").?.bool);
+    // A caller-chosen command runs with the allowlisted environment even
+    // under --inherit-env (docs/security-model.md), like zig_profile_run.
+    try std.testing.expect(commands.calls().len > 0);
+    try std.testing.expectEqual(test_ports.EnvPolicy.untrusted, commands.calls()[commands.calls().len - 1].env);
     try std.testing.expectEqual(@as(usize, 1), workspace.write_records.items.len);
     try std.testing.expectEqual(@as(usize, 1), artifact_store.records.items.len);
 
