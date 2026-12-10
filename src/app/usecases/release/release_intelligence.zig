@@ -57,30 +57,36 @@ pub const ReleaseNoteSection = release_model.ReleaseNoteSection;
 pub const EvidencePack = release_model.EvidencePack;
 /// Shared evidence pointer result type used by this workflow module.
 pub const EvidencePointer = release_model.EvidencePointer;
+/// Number of evidence slots a pack's caller actually filled.
+pub const providedCount = release_model.providedCount;
 
 /// Builds a release readiness plan over the seven fixed evidence categories,
 /// pairing each caller-supplied fragment (or its absence) with the command that
-/// would verify it. Unprovided categories are reported as missing, never as
-/// passed. Returns an allocator-owned ReleasePlan the caller must deinit.
+/// would verify it. Unprovided or blank categories are reported as missing,
+/// never as passed, and gate evidence (validation, CI, docs, dependencies,
+/// security) that reports a failure is `failing`; either blocks the release.
+/// Returns an allocator-owned ReleasePlan the caller must deinit.
 pub fn plan(allocator: std.mem.Allocator, request: ReleasePlanRequest) !ReleasePlan {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return release_model.buildReleasePlan(allocator, &.{
-        .{ .name = "validation", .text = request.validation, .verify_with = "zigars_validation_run or zig build test" },
-        .{ .name = "ci", .text = request.ci, .verify_with = "zig_ci_ingest plus local repro plan" },
+        .{ .name = "validation", .text = request.validation, .verify_with = "zigars_validation_run or zig build test", .reports_outcome = true },
+        .{ .name = "ci", .text = request.ci, .verify_with = "zig_ci_ingest plus local repro plan", .reports_outcome = true },
         .{ .name = "api", .text = request.api, .verify_with = "zig_api_check" },
-        .{ .name = "docs", .text = request.docs, .verify_with = "zig build docs-check and snippet checks" },
-        .{ .name = "dependencies", .text = request.dependencies, .verify_with = "zig_dependency_fetch_check and lock audit" },
-        .{ .name = "security", .text = request.security, .verify_with = "zig_dependency_security_report" },
+        .{ .name = "docs", .text = request.docs, .verify_with = "zig build docs-check and snippet checks", .reports_outcome = true },
+        .{ .name = "dependencies", .text = request.dependencies, .verify_with = "zig_dependency_fetch_check and lock audit", .reports_outcome = true },
+        .{ .name = "security", .text = request.security, .verify_with = "zig_dependency_security_report", .reports_outcome = true },
         .{ .name = "changelog", .text = request.changelog, .verify_with = "release notes review" },
     });
 }
 
-/// Suggests a conservative semver bump from textual API-diff/changelog/notes
-/// evidence. Advisory only: it classifies supplied text and does not inspect
-/// real code or make the release decision. Borrows the request strings; the
-/// returned suggestion does not allocate.
-pub fn suggestSemver(request: SemverRequest) SemverSuggestion {
-    return release_model.suggestSemver(request.api_diff, request.changelog, request.release_notes);
+/// Suggests a conservative semver bump from API-diff/changelog/notes evidence.
+/// A JSON API diff is read by its fields; free text is matched on whole words
+/// with negations honoured. Advisory only: it classifies supplied evidence and
+/// does not inspect real code or make the release decision. Borrows the
+/// request strings; `allocator` only backs the temporary API-diff parse and the
+/// returned suggestion owns nothing.
+pub fn suggestSemver(allocator: std.mem.Allocator, request: SemverRequest) error{OutOfMemory}!SemverSuggestion {
+    return release_model.suggestSemver(allocator, request.api_diff, request.changelog, request.release_notes);
 }
 
 /// Drafts editable release notes from supplied evidence fragments, emitting one

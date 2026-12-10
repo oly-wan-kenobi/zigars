@@ -292,7 +292,10 @@ validation ran.
 Coverage tools parse LCOV and zigars JSON evidence. The read-only `zig_coverage`
 tool selects its operation with `mode`: `map` normalizes file totals and
 line-rate records, `diff` compares current and baseline evidence, and `budget`
-evaluates configured line-rate and changed-file budgets. `zig_coverage_merge`
+evaluates configured line-rate and changed-file budgets. The changed-file
+budget scores only the files passed in `changed_files`; the tool never asks git
+for them, and without `changed_files` it reports that budget as not evaluated
+(a non-zero `min_changed_line_rate_bp` without files is an argument error). `zig_coverage_merge`
 combines two maps. `zig_coverage_baseline` previews or writes a baseline artifact
 only with `apply=true`. `zig_coverage_run` runs a caller-supplied coverage command
 only with `apply=true`; preview returns argv, output path, preimage identity,
@@ -347,7 +350,10 @@ Memory and fuzzing tools never install optional backends. `zig_heaptrack_run`,
 `zig_valgrind_memcheck`, `zig_callgrind_report`, `zig_afl_run`, and
 `zig_libfuzzer_run` are preview-first and execute only with `apply=true`.
 Applied runs write normalized workspace evidence with preimage and artifact
-identity metadata. `zig_heaptrack_summary`, `zig_fuzz_plan`,
+identity metadata. When the backend writes its own output (`zig_heaptrack_run`,
+`zig_callgrind_report`, and `zig_afl_run`), zigars keeps that output untouched
+and writes its evidence beside it as `<output>.evidence.json`, reported as
+`evidence_output`. `zig_heaptrack_summary`, `zig_fuzz_plan`,
 `zig_fuzz_crash_minimize`, and `zig_fuzz_corpus_summary` parse or plan from
 supplied/workspace evidence without running external tools.
 
@@ -374,9 +380,11 @@ allow-listed Zig commands (`build`, `build-test`, `test`, `check`, and
 tails and a job id; `include_events: true` adds the first page of run events. `zigars_job_status`,
 `zigars_job_result`, `zigars_run_events`, `zigars_job_cancel`, and
 `zigars_cancel_status` read or update that retained state. Jobs and events are
-bounded, process-local, and not persisted across server restarts; cancellation
-records intent for retained jobs but cannot kill a synchronous command that has
-already completed.
+bounded, process-local, and not persisted across server restarts. Cancelling a
+running job (`zigars_job_cancel` or `tasks/cancel`) cancels the call that owns
+it, which stops its command; the job then stays `cancelled` and is never
+overwritten by a later completed or failed status. Cancelling a job that has
+already finished only records the request.
 
 MCP task support is advertised for clients that use `tasks/list`, `tasks/get`,
 `tasks/result`, and `tasks/cancel`. The task surface is backed by the same
@@ -460,7 +468,9 @@ ZLS. See [architecture.md](architecture.md#request-concurrency).
 
 `zigars_roots_sync`, `zigars_workspace_map`, and
 `zigars_workspace_select` expose client root guidance while file tools continue
-to resolve paths inside the configured zigars workspace.
+to resolve paths inside the configured zigars workspace. `zigars_roots_sync`
+takes one root per line, so paths keep their spaces; local `file://` URIs
+(empty or `localhost` host) are percent-decoded, and other URIs are rejected.
 
 `completion/complete` returns values for prompt names, resource URIs, workflow
 names, allow-listed command names, and client names. A resource-template

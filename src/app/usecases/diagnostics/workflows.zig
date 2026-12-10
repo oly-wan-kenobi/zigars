@@ -44,6 +44,13 @@ const callgrindSummary = internals.callgrindSummary;
 const crossPlan = internals.crossPlan;
 const readEvidenceInput = internals.readEvidenceInput;
 const evidenceInputError = internals.evidenceInputError;
+const readErrorResult = internals.readErrorResult;
+const artifactWriteErrorResult = internals.artifactWriteErrorResult;
+const resolveArtifactOutput = internals.resolveArtifactOutput;
+const checkEvidenceOutput = internals.checkEvidenceOutput;
+const evidencePathBeside = internals.evidencePathBeside;
+const isAddressToken = internals.isAddressToken;
+const isTclBraceQuotable = internals.isTclBraceQuotable;
 const looksInlineEvidence = internals.looksInlineEvidence;
 const frameArrayValue = internals.frameArrayValue;
 const topFrameValue = internals.topFrameValue;
@@ -254,10 +261,12 @@ pub fn zigHeaptrackRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Va
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const output_abs = a.workspace.resolveOutput(output) catch |err| return workspacePathErrorResult(a, allocator, "zig_heaptrack_run", output, err);
+    const output_abs = resolveArtifactOutput(a, output) catch |err| return workspacePathErrorResult(a, allocator, "zig_heaptrack_run", output, err);
     defer a.workspace.allocator.free(output_abs);
+    // heaptrack writes its capture at `output`; the run evidence goes beside it.
+    const evidence_output = try evidencePathBeside(scratch, output);
     const argv = try concatArgv(scratch, &.{ heaptrack_path, "-o", output_abs, "--" }, command_argv);
-    if (!argBool(args, "apply", false)) return previewResult(a, allocator, scratch, "zig_heaptrack_run", "heaptrack", heaptrack_path, argv, "heaptrack capture", argString(args, "target"), output);
+    if (!argBool(args, "apply", false)) return previewResult(a, allocator, scratch, "zig_heaptrack_run", "heaptrack", heaptrack_path, argv, "heaptrack capture", argString(args, "target"), output, evidence_output);
     if (!a.context.platform.is_linux) return unsupportedBackendResult(a, allocator, "heaptrack", "run", "heaptrack capture is supported by zigars only on Linux.");
     return applyGatedBackendCommand(a, allocator, scratch, args, .{
         .tool_name = "zig_heaptrack_run",
@@ -266,7 +275,9 @@ pub fn zigHeaptrackRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Va
         .configured_path = heaptrack_path,
         .probe_argv = &.{ heaptrack_path, "--help" },
         .argv = argv,
-        .output = output,
+        .output = evidence_output,
+        .backend_output = output,
+        .backend_output_abs = output_abs,
         .artifact_kind = "heaptrack_capture",
         .basis = "heaptrack capture",
         .notes = "heaptrack runtime evidence",
@@ -292,7 +303,9 @@ pub fn zigValgrindMemcheck(a: *App, allocator: std.mem.Allocator, args: ?std.jso
     defer arena.deinit();
     const scratch = arena.allocator();
     const argv = try concatArgv(scratch, &.{ valgrind_path, "--tool=memcheck", "--leak-check=full", "--error-exitcode=99" }, command_argv);
-    if (!argBool(args, "apply", false)) return previewResult(a, allocator, scratch, "zig_valgrind_memcheck", "valgrind", valgrind_path, argv, "Valgrind memcheck run", argString(args, "target"), output);
+    // The evidence path is checked before the preview or the run.
+    checkEvidenceOutput(a, output) catch |err| return artifactWriteErrorResult(a, allocator, "zig_valgrind_memcheck", output, err);
+    if (!argBool(args, "apply", false)) return previewResult(a, allocator, scratch, "zig_valgrind_memcheck", "valgrind", valgrind_path, argv, "Valgrind memcheck run", argString(args, "target"), output, output);
     if (!a.context.platform.is_linux) return unsupportedBackendResult(a, allocator, "valgrind", "memcheck", "Valgrind memcheck is supported by zigars only on Linux.");
     return applyGatedBackendCommand(a, allocator, scratch, args, .{
         .tool_name = "zig_valgrind_memcheck",
@@ -324,11 +337,14 @@ pub fn zigCallgrindReport(a: *App, allocator: std.mem.Allocator, args: ?std.json
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const output_abs = a.workspace.resolveOutput(output) catch |err| return workspacePathErrorResult(a, allocator, "zig_callgrind_report", output, err);
+    const output_abs = resolveArtifactOutput(a, output) catch |err| return workspacePathErrorResult(a, allocator, "zig_callgrind_report", output, err);
     defer a.workspace.allocator.free(output_abs);
+    // Valgrind writes the callgrind profile at `output`; the run evidence goes
+    // beside it, so the profile stays readable by mode=report afterwards.
+    const evidence_output = try evidencePathBeside(scratch, output);
     const out_arg = try std.fmt.allocPrint(scratch, "--callgrind-out-file={s}", .{output_abs});
     const argv = try concatArgv(scratch, &.{ valgrind_path, "--tool=callgrind", out_arg }, command_argv);
-    if (!argBool(args, "apply", false)) return previewResult(a, allocator, scratch, "zig_callgrind_report", "valgrind", valgrind_path, argv, "Valgrind callgrind run", argString(args, "target"), output);
+    if (!argBool(args, "apply", false)) return previewResult(a, allocator, scratch, "zig_callgrind_report", "valgrind", valgrind_path, argv, "Valgrind callgrind run", argString(args, "target"), output, evidence_output);
     if (!a.context.platform.is_linux) return unsupportedBackendResult(a, allocator, "valgrind", "callgrind", "Valgrind callgrind is supported by zigars only on Linux.");
     return applyGatedBackendCommand(a, allocator, scratch, args, .{
         .tool_name = "zig_callgrind_report",
@@ -337,7 +353,9 @@ pub fn zigCallgrindReport(a: *App, allocator: std.mem.Allocator, args: ?std.json
         .configured_path = valgrind_path,
         .probe_argv = &.{ valgrind_path, "--version" },
         .argv = argv,
-        .output = output,
+        .output = evidence_output,
+        .backend_output = output,
+        .backend_output_abs = output_abs,
         .artifact_kind = "callgrind_report",
         .basis = "Valgrind callgrind run",
         .notes = "Valgrind callgrind evidence",
@@ -377,12 +395,15 @@ pub fn zigAflRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const corpus_abs = a.workspace.resolve(corpus) catch |err| return workspacePathErrorResult(a, allocator, "zig_afl_run", corpus, err);
+    const corpus_abs = a.workspace.resolve(corpus) catch |err| return readErrorResult(a, allocator, "zig_afl_run", corpus, "input_read_failed", err);
     defer a.workspace.allocator.free(corpus_abs);
-    const output_abs = a.workspace.resolveOutput(output) catch |err| return workspacePathErrorResult(a, allocator, "zig_afl_run", output, err);
+    const output_abs = resolveArtifactOutput(a, output) catch |err| return workspacePathErrorResult(a, allocator, "zig_afl_run", output, err);
     defer a.workspace.allocator.free(output_abs);
+    // afl-fuzz owns `output` as its results directory; the run evidence is a
+    // file beside that directory, never a path inside or on top of it.
+    const evidence_output = try evidencePathBeside(scratch, output);
     const argv = try concatArgv(scratch, &.{ afl_path, "-i", corpus_abs, "-o", output_abs, "--" }, command_argv);
-    if (!argBool(args, "apply", false)) return previewResult(a, allocator, scratch, "zig_afl_run", "afl-fuzz", afl_path, argv, "AFL++ fuzz run", argString(args, "target"), output);
+    if (!argBool(args, "apply", false)) return previewResult(a, allocator, scratch, "zig_afl_run", "afl-fuzz", afl_path, argv, "AFL++ fuzz run", argString(args, "target"), output, evidence_output);
     if (a.context.platform.is_windows) return unsupportedBackendResult(a, allocator, "afl-fuzz", "run", "AFL++ execution is not supported by zigars on Windows.");
     return applyGatedBackendCommand(a, allocator, scratch, args, .{
         .tool_name = "zig_afl_run",
@@ -391,7 +412,9 @@ pub fn zigAflRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !
         .configured_path = afl_path,
         .probe_argv = &.{ afl_path, "-h" },
         .argv = argv,
-        .output = output,
+        .output = evidence_output,
+        .backend_output = output,
+        .backend_output_abs = output_abs,
         .artifact_kind = "afl_fuzz_run",
         .basis = "AFL++ fuzz run",
         .notes = "AFL++ fuzz evidence",
@@ -436,7 +459,7 @@ pub fn zigFuzzCorpusSummary(a: *App, allocator: std.mem.Allocator, args: ?std.js
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const value = corpusSummaryValue(scratch, a, path, @intCast(result_limits.clampLimit(argInt(args, "limit", 50)))) catch |err| return workspacePathErrorResult(a, allocator, "zig_fuzz_corpus_summary", path, err);
+    const value = corpusSummaryValue(scratch, a, path, @intCast(result_limits.clampLimit(argInt(args, "limit", 50)))) catch |err| return readErrorResult(a, allocator, "zig_fuzz_corpus_summary", path, "input_read_failed", err);
     return structured(allocator, value);
 }
 
@@ -447,7 +470,7 @@ pub fn zigBinarySize(a: *App, allocator: std.mem.Allocator, args: ?std.json.Valu
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const info = binaryInfo(a, scratch, path) catch |err| return workspacePathErrorResult(a, allocator, "zig_binary_size", path, err);
+    const info = binaryInfo(a, scratch, path) catch |err| return readErrorResult(a, allocator, "zig_binary_size", path, "input_read_failed", err);
     var obj = try baseValue(scratch, a, "zig_binary_size", "Binary artifact size", "high", &.{
         "Format sniffing is based on file magic and does not replace platform-specific binary inspection.",
     });
@@ -463,8 +486,8 @@ pub fn zigBinarySizeDiff(a: *App, allocator: std.mem.Allocator, args: ?std.json.
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const before = binaryInfo(a, scratch, before_path) catch |err| return workspacePathErrorResult(a, allocator, "zig_binary_size_diff", before_path, err);
-    const after = binaryInfo(a, scratch, after_path) catch |err| return workspacePathErrorResult(a, allocator, "zig_binary_size_diff", after_path, err);
+    const before = binaryInfo(a, scratch, before_path) catch |err| return readErrorResult(a, allocator, "zig_binary_size_diff", before_path, "input_read_failed", err);
+    const after = binaryInfo(a, scratch, after_path) catch |err| return readErrorResult(a, allocator, "zig_binary_size_diff", after_path, "input_read_failed", err);
     var obj = try baseValue(scratch, a, "zig_binary_size_diff", "Binary size comparison", "high", &.{
         "Size deltas do not explain why code size changed; inspect sections and symbols for attribution.",
     });
@@ -512,11 +535,25 @@ pub fn zigSymbolize(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const binary_abs = a.workspace.resolve(path) catch |err| return workspacePathErrorResult(a, allocator, "zig_symbolize", path, err);
-    defer a.workspace.allocator.free(binary_abs);
+    // Every token must be an address: the tokens follow the options on the
+    // llvm-symbolizer command line, where `--obj=...`, `--debuginfod`, or an
+    // `@response-file` would be read as options.
     var tokens = std.ArrayList([]const u8).empty;
     var it = std.mem.tokenizeAny(u8, addresses, ", \t\r\n");
-    while (it.next()) |addr| try tokens.append(scratch, addr);
+    while (it.next()) |addr| {
+        if (!isAddressToken(addr)) return invalidArgumentResult(
+            allocator,
+            "zig_symbolize",
+            "addresses",
+            "hexadecimal (0x...) or decimal addresses separated by spaces or commas",
+            addr,
+            "Pass only addresses, such as 0x401000 or 4198400. llvm-symbolizer options and @response-file arguments are not accepted.",
+        );
+        try tokens.append(scratch, addr);
+    }
+    if (tokens.items.len == 0) return missingArgumentResult(allocator, "zig_symbolize", "addresses", "one or more addresses");
+    const binary_abs = a.workspace.resolve(path) catch |err| return readErrorResult(a, allocator, "zig_symbolize", path, "input_read_failed", err);
+    defer a.workspace.allocator.free(binary_abs);
     const argv = try concatArgv(scratch, &.{ symbolizer, "--obj", binary_abs }, tokens.items);
     return binaryApplyGatedCommand(a, allocator, scratch, args, "zig_symbolize", "llvm-symbolizer", "symbolize", symbolizer, argv, path, "Address symbolization preview");
 }
@@ -535,7 +572,7 @@ pub fn zigQemuTest(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value)
     defer arena.deinit();
     const scratch = arena.allocator();
     const argv = try concatArgv(scratch, &.{qemu_path}, command_argv);
-    if (!argBool(args, "apply", false)) return previewResult(a, allocator, scratch, "zig_qemu_test", "qemu", qemu_path, argv, "QEMU cross-target smoke run", target, ".zigars-cache/cross-target/qemu-test.json");
+    if (!argBool(args, "apply", false)) return previewResult(a, allocator, scratch, "zig_qemu_test", "qemu", qemu_path, argv, "QEMU cross-target smoke run", target, ".zigars-cache/cross-target/qemu-test.json", null);
     if (a.context.platform.is_windows) return unsupportedBackendResult(a, allocator, "qemu", "test", "QEMU execution is not supported by zigars on Windows.");
     return applyGatedBackendCommand(a, allocator, scratch, args, .{
         .tool_name = "zig_qemu_test",
@@ -635,6 +672,20 @@ pub fn zigFlashPlan(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value
         "zigars runs only flash tools configured at server startup. Name one of the supported flash backends, or restart zigars with --backend-path <flash-tool>=<path>.",
     );
     const flash_tool = flash.path;
+    // OpenOCD reads its -c argument as Tcl. The image is brace-quoted there, so
+    // `[...]`, `$`, and `;` stay literal; what braces cannot quote is refused.
+    if (std.mem.eql(u8, flash.name, "openocd")) {
+        if (argString(args, "image")) |image| {
+            if (!isTclBraceQuotable(image)) return invalidArgumentResult(
+                allocator,
+                "zig_flash_plan",
+                "image",
+                "a firmware path without braces, backslashes, or control characters",
+                image,
+                "OpenOCD interprets the program command as Tcl, and zigars cannot quote braces, backslashes, or control characters as one literal Tcl word. Rename the image, or write the OpenOCD command by hand.",
+            );
+        }
+    }
     var obj = try baseValue(scratch, a, "zig_flash_plan", "Firmware flash plan", "medium", &.{
         "zigars never flashes hardware; returned commands are plans and optional probes only.",
     });
@@ -701,6 +752,11 @@ test "diagnostics plans cover backend probes previews and unsupported apply gate
         .provenance = "arch110-workflow-resolve-output",
     }, "/repo/out/heaptrack.gz");
     try workspace.expectResolve(.{
+        .path = ".zigars-cache/memory/valgrind-memcheck.json",
+        .for_output = true,
+        .provenance = "arch110-workflow-resolve-output",
+    }, "/repo/.zigars-cache/memory/valgrind-memcheck.json");
+    try workspace.expectResolve(.{
         .path = "corpus",
         .provenance = "arch110-workflow-resolve",
     }, "/repo/corpus");
@@ -715,7 +771,7 @@ test "diagnostics plans cover backend probes previews and unsupported apply gate
         .provenance = "arch110-workflow-resolve-output",
     }, "/repo/out/callgrind.out");
     try workspace.expectReadError(.{
-        .path = "out/callgrind.out",
+        .path = "out/callgrind.out.evidence.json",
         .max_bytes = max_evidence_bytes,
         .provenance = "arch110-workflow-read",
     }, error.FileNotFound);
@@ -771,6 +827,8 @@ test "diagnostics plans cover backend probes previews and unsupported apply gate
     const callgrind = try zigCallgrindReport(&app, result_allocator, callgrind_args.value);
     try expectKind(callgrind, "zig_callgrind_report");
     try std.testing.expect(!callgrind.value.object.get("applied").?.bool);
+    try expectStringField(callgrind, "output", "out/callgrind.out");
+    try expectStringField(callgrind, "evidence_output", "out/callgrind.out.evidence.json");
 
     try workspace.verify();
     try scanner.verify();
@@ -1187,7 +1245,10 @@ test "diagnostics evidence errors report workspace read failures from path-like 
     );
     const result = try zigPanicTraceAnalyze(&app, result_allocator, args.value);
     try std.testing.expect(result.is_error);
-    try expectKind(result, "workspace_path_error");
+    try expectKind(result, "tool_error");
+    try expectStringField(result, "code", "evidence_read_failed");
+    try expectStringField(result, "error", "FileNotFound");
+    try expectStringField(result, "path", "logs/asan.txt");
 
     try workspace.verify();
     try scanner.verify();
@@ -1305,7 +1366,21 @@ test "diagnostics private helpers cover classifier and serializer edge cases" {
     try std.testing.expect(std.mem.indexOf(u8, vendor, "<board>") != null);
     // Caller board and image names are quoted; a dashed image is not a flag.
     try std.testing.expectEqualStrings("probe-rs download --chip 'nrf $(id)' 'fw/my image'\\''s.elf'", try flashCommand(allocator, "probe-rs", "probe-rs", "nrf $(id)", "fw/my image's.elf"));
-    try std.testing.expectEqualStrings("openocd -f <interface.cfg> -f <target.cfg> -c 'program it'\\''s $(id).elf verify reset exit'", try flashCommand(allocator, "openocd", "openocd", null, "it's $(id).elf"));
+    try std.testing.expectEqualStrings("openocd -f <interface.cfg> -f <target.cfg> -c 'program {it'\\''s $(id).elf} verify reset exit'", try flashCommand(allocator, "openocd", "openocd", null, "it's $(id).elf"));
+    try std.testing.expectEqualStrings("openocd -f <interface.cfg> -f <target.cfg> -c 'program {fw[exec touch pwned].elf; shutdown} verify reset exit'", try flashCommand(allocator, "openocd", "openocd", "rp2040", "fw[exec touch pwned].elf; shutdown"));
+    try std.testing.expectEqualStrings("openocd -f <interface.cfg> -f <target.cfg> -c 'program <firmware> verify reset exit'", try flashCommand(allocator, "openocd", "openocd", null, null));
+    try std.testing.expectError(error.UnquotableTclWord, flashCommand(allocator, "openocd", "openocd", null, "fw}; shutdown; #{.elf"));
+    try std.testing.expectError(error.UnquotableTclWord, flashCommand(allocator, "openocd", "openocd", null, "fw\\\nexit.elf"));
+    try std.testing.expect(isAddressToken("0x401000"));
+    try std.testing.expect(isAddressToken("0XdeadBEEF"));
+    try std.testing.expect(isAddressToken("4198400"));
+    for ([_][]const u8{ "", "0x", "--obj=/usr/bin/ls", "@/etc/hostname", "--debuginfod", "-1", "0x10g", "12ab", "main" }) |token| {
+        try std.testing.expect(!isAddressToken(token));
+    }
+    const beside_file = try evidencePathBeside(allocator, ".zigars-cache/memory/callgrind.out");
+    try std.testing.expectEqualStrings(".zigars-cache/memory/callgrind.out.evidence.json", beside_file);
+    const beside_dir = try evidencePathBeside(allocator, ".zigars-cache/fuzz/afl/");
+    try std.testing.expectEqualStrings(".zigars-cache/fuzz/afl.evidence.json", beside_dir);
     try std.testing.expectEqualStrings("pyocd <flash args for 'my board'> ./-fw.bin", try flashCommand(allocator, "pyocd", "pyocd", "my board", "-fw.bin"));
 
     try std.testing.expectEqualStrings("macho", sniffBinaryFormat("\xcf\xfa\xed\xfepayload"));
@@ -1320,6 +1395,218 @@ test "diagnostics private helpers cover classifier and serializer edge cases" {
     try std.testing.expectEqualStrings("abcd", pre_exists.object.get("sha256").?.string);
     const identity = try identityFromText(allocator, "diagnostic text", "diag");
     try std.testing.expect(std.mem.startsWith(u8, identity.string, "diag:"));
+}
+
+test "backend runs keep the backend's own output and write evidence beside it" {
+    var result_arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer result_arena.deinit();
+    const result_allocator = result_arena.allocator();
+
+    var workspace = RecordingWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner.deinit();
+    var commands = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer commands.deinit();
+    var probe = fakes.FakeBackendProbe.init(std.testing.allocator);
+    defer probe.deinit();
+    var artifact_store = RecordingArtifactStore.init(std.testing.allocator);
+    defer artifact_store.deinit();
+
+    const Run = struct { backend: []const u8, probe_argv: []const []const u8, argv: []const []const u8 };
+    const runs = [_]Run{
+        .{ .backend = "valgrind", .probe_argv = &.{ "valgrind", "--version" }, .argv = &.{ "valgrind", "--tool=callgrind", "--callgrind-out-file=/repo/.zigars-cache/memory/callgrind.out", "./app" } },
+        .{ .backend = "heaptrack", .probe_argv = &.{ "heaptrack", "--help" }, .argv = &.{ "heaptrack", "-o", "/repo/.zigars-cache/memory/heaptrack.gz", "--", "./app" } },
+        .{ .backend = "afl-fuzz", .probe_argv = &.{ "afl-fuzz", "-h" }, .argv = &.{ "afl-fuzz", "-i", "/repo/corpus", "-o", "/repo/.zigars-cache/fuzz/afl", "--", "./app" } },
+    };
+    for (runs) |run| {
+        try probe.expectCheck(unavailableProbe(run.backend, run.probe_argv), .{ .backend = run.backend, .available = true, .version = "1", .basis = "fake" });
+        try commands.expectRun(.{
+            .argv = run.argv,
+            .cwd = "/repo",
+            .timeout_ms = 30000,
+            .max_stdout_bytes = support.command_output_limit,
+            .max_stderr_bytes = support.command_output_limit,
+            .provenance = "arch110-workflow-command",
+        }, .{ .exit_code = 0, .stdout = "", .stderr = "", .duration_ms = 1, .provenance = "fake" });
+    }
+
+    var app = diagnosticsTestApp(result_allocator, workspace.port(), scanner.port(), commands.port(), probe.port(), artifact_store.port(), .{
+        .os = "linux",
+        .arch = "x86_64",
+        .is_linux = true,
+    });
+    const args = try parseTestArgs(result_allocator,
+        \\{"apply":true,"command":"./app"}
+    );
+
+    const Case = struct { tool: *const fn (*App, std.mem.Allocator, ?std.json.Value) anyerror!Result, output: []const u8, evidence: []const u8 };
+    const cases = [_]Case{
+        .{ .tool = zigCallgrindReport, .output = ".zigars-cache/memory/callgrind.out", .evidence = ".zigars-cache/memory/callgrind.out.evidence.json" },
+        .{ .tool = zigHeaptrackRun, .output = ".zigars-cache/memory/heaptrack.gz", .evidence = ".zigars-cache/memory/heaptrack.gz.evidence.json" },
+        .{ .tool = zigAflRun, .output = ".zigars-cache/fuzz/afl", .evidence = ".zigars-cache/fuzz/afl.evidence.json" },
+    };
+    for (cases, 0..) |case, index| {
+        const result = try case.tool(&app, result_allocator, args.value);
+        try std.testing.expect(!result.is_error);
+        try std.testing.expect(result.value.object.get("applied").?.bool);
+        try expectStringField(result, "output", case.output);
+        try expectStringField(result, "evidence_output", case.evidence);
+        // zigars wrote exactly one file for this run, and it is not the
+        // backend's profile or results directory.
+        try std.testing.expectEqual(index + 1, workspace.write_records.items.len);
+        try std.testing.expectEqualStrings(case.evidence, workspace.write_records.items[index].path);
+        try std.testing.expectEqualStrings(case.evidence, artifact_store.records.items[index].path);
+    }
+    // The backends do not create the parent of their output, so zigars makes
+    // it before each run (it used to appear only with the evidence write,
+    // after the backend had already failed to write its capture).
+    const parents = [_][]const u8{ ".zigars-cache/memory", ".zigars-cache/memory", ".zigars-cache/fuzz" };
+    try std.testing.expectEqual(parents.len, workspace.ensure_dir_records.items.len);
+    for (parents, workspace.ensure_dir_records.items) |expected, actual| try std.testing.expectEqualStrings(expected, actual);
+
+    try commands.verify();
+    try probe.verify();
+    try scanner.verify();
+}
+
+test "run mode diagnostics refuse a bad evidence path before probing or running anything" {
+    var result_arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer result_arena.deinit();
+    const result_allocator = result_arena.allocator();
+
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner.deinit();
+    var commands = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer commands.deinit();
+    var probe = fakes.FakeBackendProbe.init(std.testing.allocator);
+    defer probe.deinit();
+    var app = diagnosticsTestApp(result_allocator, workspace.port(), scanner.port(), commands.port(), probe.port(), null, .{ .os = "linux", .arch = "x86_64", .is_linux = true });
+
+    // Protected source: refused by policy with apply=true, and in the preview.
+    const Case = struct { tool: *const fn (*App, std.mem.Allocator, ?std.json.Value) anyerror!Result, args: []const u8 };
+    const protected = [_]Case{
+        .{ .tool = zigValgrindMemcheck, .args = "{\"apply\":true,\"command\":\"./app\",\"output\":\"src/main.zig\"}" },
+        .{ .tool = zigValgrindMemcheck, .args = "{\"command\":\"./app\",\"output\":\"src/main.zig\"}" },
+        .{ .tool = zigLibfuzzerRun, .args = "{\"apply\":true,\"command\":\"./fuzz\",\"output\":\"src/main.zig\"}" },
+        .{ .tool = zigCallgrindReport, .args = "{\"apply\":true,\"command\":\"./app\",\"output\":\"src/main.zig\"}" },
+        .{ .tool = zigHeaptrackRun, .args = "{\"apply\":true,\"command\":\"./app\",\"output\":\"src/main.zig\"}" },
+    };
+    for (protected) |case| {
+        try workspace.expectResolve(.{ .path = "src/main.zig", .for_output = true, .provenance = "arch110-workflow-resolve-output" }, "/repo/src/main.zig");
+        const args = try parseTestArgs(result_allocator, case.args);
+        const result = try case.tool(&app, result_allocator, args.value);
+        try std.testing.expect(result.is_error);
+        try expectKind(result, "workspace_path_error");
+        try expectStringField(result, "code", "protected_source_path");
+    }
+
+    // Outside the workspace: the sandbox refusal is reported as such.
+    try workspace.expectResolveError(.{ .path = "../escape.json", .for_output = true, .provenance = "arch110-workflow-resolve-output" }, error.PathOutsideWorkspace);
+    const outside_args = try parseTestArgs(result_allocator,
+        \\{"apply":true,"command":"./fuzz","output":"../escape.json"}
+    );
+    const outside = try zigLibfuzzerRun(&app, result_allocator, outside_args.value);
+    try expectKind(outside, "workspace_path_error");
+    try expectStringField(outside, "code", "path_outside_workspace");
+
+    // The evidence path is a directory: reading it is "Unavailable", so the
+    // run is refused as a filesystem error instead of failing after the run
+    // with a workspace-boundary code.
+    try workspace.expectResolve(.{ .path = "out", .for_output = true, .provenance = "arch110-workflow-resolve-output" }, "/repo/out");
+    try workspace.expectReadError(.{ .path = "out", .max_bytes = max_evidence_bytes, .provenance = "arch110-workflow-read" }, error.Unavailable);
+    const directory_args = try parseTestArgs(result_allocator,
+        \\{"apply":true,"command":"./fuzz","output":"out"}
+    );
+    const directory = try zigLibfuzzerRun(&app, result_allocator, directory_args.value);
+    try std.testing.expect(directory.is_error);
+    try expectKind(directory, "tool_error");
+    try expectStringField(directory, "code", "artifact_write_failed");
+    try expectStringField(directory, "error", "Unavailable");
+    try expectStringField(directory, "path", "out");
+
+    // Nothing was probed or run in any of the cases above.
+    try workspace.verify();
+    try scanner.verify();
+    try commands.verify();
+    try probe.verify();
+}
+
+test "symbolize accepts only address tokens and flash plan refuses unquotable OpenOCD images" {
+    var result_arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer result_arena.deinit();
+    const result_allocator = result_arena.allocator();
+
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner.deinit();
+    var commands = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer commands.deinit();
+    var probe = fakes.FakeBackendProbe.init(std.testing.allocator);
+    defer probe.deinit();
+    var app = diagnosticsTestApp(result_allocator, workspace.port(), scanner.port(), commands.port(), probe.port(), null, .{ .os = "linux", .arch = "x86_64", .is_linux = true });
+
+    // Options and response files are refused before the binary is resolved.
+    const hostile_args = try parseTestArgs(result_allocator,
+        \\{"path":"zig-out/bin/app","addresses":"--obj=/usr/bin/ls @/etc/hostname --debuginfod 0x1000","apply":true}
+    );
+    const hostile = try zigSymbolize(&app, result_allocator, hostile_args.value);
+    try std.testing.expect(hostile.is_error);
+    try expectKind(hostile, "argument_error");
+    try expectStringField(hostile, "code", "invalid_argument");
+    try expectStringField(hostile, "field", "addresses");
+    try expectStringField(hostile, "actual", "--obj=/usr/bin/ls");
+    const blank_args = try parseTestArgs(result_allocator,
+        \\{"path":"zig-out/bin/app","addresses":" , "}
+    );
+    const blank = try zigSymbolize(&app, result_allocator, blank_args.value);
+    try std.testing.expect(blank.is_error);
+    try expectStringField(blank, "code", "missing_required_argument");
+
+    // Hex and decimal addresses reach llvm-symbolizer after its own options.
+    try workspace.expectResolve(.{ .path = "zig-out/bin/app", .provenance = "arch110-workflow-resolve" }, "/repo/zig-out/bin/app");
+    const address_args = try parseTestArgs(result_allocator,
+        \\{"path":"zig-out/bin/app","addresses":"0x1000, 4096\n0XFF"}
+    );
+    const preview = try zigSymbolize(&app, result_allocator, address_args.value);
+    try std.testing.expect(!preview.is_error);
+    const argv = preview.value.object.get("command_argv").?.array.items;
+    try std.testing.expectEqual(@as(usize, 6), argv.len);
+    try std.testing.expectEqualStrings("--obj", argv[1].string);
+    try std.testing.expectEqualStrings("/repo/zig-out/bin/app", argv[2].string);
+    try std.testing.expectEqualStrings("0x1000", argv[3].string);
+    try std.testing.expectEqualStrings("4096", argv[4].string);
+    try std.testing.expectEqualStrings("0XFF", argv[5].string);
+
+    // OpenOCD: Tcl metacharacters are brace-quoted; braces are refused.
+    const quoted_args = try parseTestArgs(result_allocator,
+        \\{"flash_tool":"openocd","image":"fw[exec touch pwned].elf; shutdown","board":"rp2040"}
+    );
+    const quoted = try zigFlashPlan(&app, result_allocator, quoted_args.value);
+    try std.testing.expect(!quoted.is_error);
+    try expectStringField(quoted, "repro_command", "openocd -f <interface.cfg> -f <target.cfg> -c 'program {fw[exec touch pwned].elf; shutdown} verify reset exit'");
+    const braces_args = try parseTestArgs(result_allocator,
+        \\{"flash_tool":"openocd","image":"fw}; shutdown; #{.elf"}
+    );
+    const braces = try zigFlashPlan(&app, result_allocator, braces_args.value);
+    try std.testing.expect(braces.is_error);
+    try expectKind(braces, "argument_error");
+    try expectStringField(braces, "field", "image");
+    // Other flash tools take the image as a shell word, where braces are fine.
+    const probe_rs_args = try parseTestArgs(result_allocator,
+        \\{"flash_tool":"probe-rs","image":"fw{1}.elf","board":"rp2040"}
+    );
+    const probe_rs = try zigFlashPlan(&app, result_allocator, probe_rs_args.value);
+    try std.testing.expect(!probe_rs.is_error);
+    try expectStringField(probe_rs, "repro_command", "probe-rs download --chip rp2040 'fw{1}.elf'");
+
+    try workspace.verify();
+    try scanner.verify();
+    try commands.verify();
+    try probe.verify();
 }
 
 /// Builds a test app fixture with the ports needed by this workflow.
@@ -1402,6 +1689,8 @@ const RecordingWorkspaceStore = struct {
     files: std.ArrayList(FileRecord) = .empty,
     scan_entries: std.ArrayList([]u8) = .empty,
     write_records: std.ArrayList(WriteRecord) = .empty,
+    /// Workspace-relative directories the use case asked to exist, in order.
+    ensure_dir_records: std.ArrayList([]u8) = .empty,
 
     const FileRecord = struct {
         path: []u8,
@@ -1432,6 +1721,8 @@ const RecordingWorkspaceStore = struct {
             self.allocator.free(record.bytes);
         }
         self.write_records.deinit(self.allocator);
+        for (self.ensure_dir_records.items) |path| self.allocator.free(path);
+        self.ensure_dir_records.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -1444,6 +1735,7 @@ const RecordingWorkspaceStore = struct {
                 .read = read,
                 .write = write,
                 .scan_directory = scanDirectory,
+                .ensure_dir = ensureDir,
             },
         };
     }
@@ -1487,6 +1779,13 @@ const RecordingWorkspaceStore = struct {
             .bytes = try self.allocator.dupe(u8, request.bytes),
         });
         return .{ .bytes_written = request.bytes.len, .replaced_existing = true };
+    }
+
+    /// Records a directory the use case asked to exist.
+    fn ensureDir(ptr: *anyopaque, request: test_ports.WorkspaceEnsureDirRequest) test_ports.PortError!test_ports.WorkspaceEnsureDirResult {
+        const self: *RecordingWorkspaceStore = @ptrCast(@alignCast(ptr));
+        try self.ensure_dir_records.append(self.allocator, try self.allocator.dupe(u8, request.path));
+        return .{};
     }
 
     /// Scans fixture workspace entries and returns matching paths.

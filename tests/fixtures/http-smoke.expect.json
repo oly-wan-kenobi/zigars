@@ -895,7 +895,9 @@
   },
   "phase6_release_evidence_pack_paths": {
     "kind": "zig_release_evidence_pack",
-    "evidence_count": 7,
+    "evidence_count": 3,
+    "evidence_slot_count": 7,
+    "status": "evidence_supplied",
     "ready_for_release_review": true
   },
   "phase6_api_baseline_init_paths": {
@@ -1189,7 +1191,8 @@
   },
   "perf_evidence_pack_paths": {
     "kind": "zig_perf_evidence_pack",
-    "evidence_count": 6,
+    "evidence_count": 2,
+    "status": "evidence_supplied",
     "applied": false
   },
   "debug_plan_paths": {
@@ -1581,6 +1584,7 @@
   "roots_sync_paths": {
     "kind": "zigars_roots_sync",
     "apply": false,
+    "preview_roots.0.path": "/tmp/zigars root/src",
     "workspace.path_safety": "all file tools resolve paths inside configured_root"
   },
   "resource_query_jobs_paths": {

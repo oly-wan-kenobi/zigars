@@ -470,3 +470,135 @@ test "runtime UX run plans pass resolved absolute files and reject unsafe zig ar
     try commands.verify();
     try workspace.verify();
 }
+
+test "runtime UX cursors at the u64 maximum page past the end instead of overflowing" {
+    var commands = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer commands.deinit();
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner.deinit();
+    var session = fakes.FakeRuntimeSession{};
+    defer session.deinit(std.testing.allocator);
+    var catalog = fakes.FakeToolCatalog.init("{}");
+    const context = testContext(&commands, &workspace, &scanner, &session, &catalog);
+
+    try commands.expectRun(.{
+        .argv = &.{ "/bin/zig", "build", "test" },
+        .cwd = "/repo",
+        .timeout_ms = 500,
+        .provenance = "zigars_job_start",
+    }, .{ .exit_code = 0, .term = .{ .exited = 0 }, .stdout = "ok\n", .stderr = "", .duration_ms = 1 });
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    _ = try workflows.runJobValue(arena.allocator(), context, .{ .tool_name = "zigars_job_start", .command = "build-test", .timeout_ms = 500 });
+
+    const max_cursor = std.math.maxInt(u64);
+    // zigars_run_events {"cursor":"18446744073709551615"} used to panic on cursor + 1.
+    const events = try workflows.runEventsValue(arena.allocator(), context, .{ .cursor = max_cursor, .limit = 200 });
+    const page = events.object.get("events").?.object;
+    try std.testing.expectEqual(@as(usize, 0), page.get("items").?.array.items.len);
+    try std.testing.expect(page.get("nextCursor") == null);
+    try std.testing.expectEqualStrings("18446744073709551615", page.get("cursor").?.string);
+
+    const events_query = try workflows.resourceQueryValue(arena.allocator(), context, .{ .uri = "zigars://run/events", .cursor = max_cursor, .limit = std.math.maxInt(usize) });
+    try std.testing.expectEqual(@as(usize, 0), events_query.object.get("resource").?.object.get("items").?.array.items.len);
+
+    const jobs_query = try workflows.resourceQueryValue(arena.allocator(), context, .{ .uri = "zigars://jobs", .cursor = max_cursor, .limit = std.math.maxInt(usize) });
+    try std.testing.expectEqual(@as(usize, 0), jobs_query.object.get("jobs").?.array.items.len);
+    try std.testing.expect(jobs_query.object.get("nextCursor") == null);
+
+    // The last valid cursor still pages normally with a saturating limit.
+    const from_start = try workflows.resourceQueryValue(arena.allocator(), context, .{ .uri = "zigars://jobs", .cursor = 0, .limit = std.math.maxInt(usize) });
+    try std.testing.expectEqual(@as(usize, 1), from_start.object.get("jobs").?.array.items.len);
+    try commands.verify();
+}
+
+test "runtime UX roots are newline separated and file URIs are percent-decoded" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const paths = try workflows.parseRootPaths(allocator, "/tmp/with space/dir\r\nfile:///tmp/a%20b\n\n  file://localhost/srv/z%C3%BCrich \n/plain");
+    try std.testing.expectEqual(@as(usize, 4), paths.len);
+    try std.testing.expectEqualStrings("/tmp/with space/dir", paths[0]);
+    try std.testing.expectEqualStrings("/tmp/a b", paths[1]);
+    try std.testing.expectEqualStrings("/srv/z\xc3\xbcrich", paths[2]);
+    try std.testing.expectEqualStrings("/plain", paths[3]);
+
+    // A literal path is not a URI: its percent signs are kept as written.
+    const literal = try workflows.parseRootPaths(allocator, "/tmp/100%done");
+    try std.testing.expectEqualStrings("/tmp/100%done", literal[0]);
+
+    try std.testing.expectError(error.InvalidArguments, workflows.parseRootPaths(allocator, "file:///tmp/bad%zz"));
+    try std.testing.expectError(error.InvalidArguments, workflows.parseRootPaths(allocator, "file:///tmp/nul%00"));
+    try std.testing.expectError(error.InvalidArguments, workflows.parseRootPaths(allocator, "file://otherhost/share"));
+    try std.testing.expectError(error.InvalidArguments, workflows.parseRootPaths(allocator, "file://no-path"));
+
+    var many = std.ArrayList(u8).empty;
+    var index: usize = 0;
+    while (index < workflows.max_roots + 4) : (index += 1) try many.print(allocator, "/root/{d}\n", .{index});
+    try std.testing.expectEqual(workflows.max_roots, (try workflows.parseRootPaths(allocator, many.items)).len);
+
+    var commands = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer commands.deinit();
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner.deinit();
+    var session = fakes.FakeRuntimeSession{};
+    defer session.deinit(std.testing.allocator);
+    var catalog = fakes.FakeToolCatalog.init("{}");
+    const context = testContext(&commands, &workspace, &scanner, &session, &catalog);
+    try expectWorkspaceMapExists(&workspace);
+
+    const preview = try workflows.rootsSyncValue(allocator, context, "/tmp/with space/dir\nfile:///tmp/a%20b", false);
+    const roots = preview.object.get("preview_roots").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), roots.len);
+    try std.testing.expectEqualStrings("/tmp/with space/dir", roots[0].object.get("path").?.string);
+    try std.testing.expectEqualStrings("dir", roots[0].object.get("name").?.string);
+    try std.testing.expectEqualStrings("/tmp/a b", roots[1].object.get("path").?.string);
+    try std.testing.expectError(error.InvalidArguments, workflows.rootsSyncValue(allocator, context, "file:///tmp/bad%2", true));
+    try workspace.verify();
+}
+
+test "runtime UX subscriptions reject empty and malformed URIs" {
+    try std.testing.expect(workflows.isSubscribableUri("zigars://jobs"));
+    try std.testing.expect(workflows.isSubscribableUri("zigars://file/src%2Fmain.zig/symbols"));
+    try std.testing.expect(workflows.isSubscribableUri("file:///repo/src/main.zig"));
+    try std.testing.expect(!workflows.isSubscribableUri(""));
+    try std.testing.expect(!workflows.isSubscribableUri("   "));
+    try std.testing.expect(!workflows.isSubscribableUri("jobs"));
+    try std.testing.expect(!workflows.isSubscribableUri("zigars://"));
+    try std.testing.expect(!workflows.isSubscribableUri("zigars:"));
+    try std.testing.expect(!workflows.isSubscribableUri("://jobs"));
+    try std.testing.expect(!workflows.isSubscribableUri("1zigars://jobs"));
+    try std.testing.expect(!workflows.isSubscribableUri("zigars://jobs and more"));
+    try std.testing.expect(!workflows.isSubscribableUri("zigars://jobs\n"));
+    // Longer than the session retains: it would be stored truncated.
+    var too_long: [workflows.max_subscription_uri_bytes + 1]u8 = @splat('a');
+    @memcpy(too_long[0.."zigars://".len], "zigars://");
+    try std.testing.expect(!workflows.isSubscribableUri(&too_long));
+    try std.testing.expect(workflows.isSubscribableUri(too_long[0..workflows.max_subscription_uri_bytes]));
+
+    var commands = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer commands.deinit();
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner.deinit();
+    var session = fakes.FakeRuntimeSession{};
+    defer session.deinit(std.testing.allocator);
+    var catalog = fakes.FakeToolCatalog.init("{}");
+    const context = testContext(&commands, &workspace, &scanner, &session, &catalog);
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.InvalidArguments, workflows.resourceSubscribeValue(arena.allocator(), context, ""));
+    try std.testing.expectError(error.InvalidArguments, workflows.resourceSubscribeValue(arena.allocator(), context, "not a uri"));
+    // Nothing was recorded for the rejected URIs.
+    try std.testing.expectEqual(@as(usize, 0), session.subscriptions.items.len);
+    _ = try workflows.resourceSubscribeValue(arena.allocator(), context, "zigars://jobs");
+    try std.testing.expectEqual(@as(usize, 1), session.subscriptions.items.len);
+}

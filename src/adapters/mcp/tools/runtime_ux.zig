@@ -2,6 +2,7 @@
 //! workspace-root selection, and client prompt guidance.
 const std = @import("std");
 const command_timeouts = @import("../../../domain/command_timeouts.zig");
+const result_limits = @import("../../../domain/result_limits.zig");
 const mcp = @import("mcp");
 
 const app_context = @import("../../../app/context.zig");
@@ -29,7 +30,7 @@ pub fn zigarsJobResult(allocator: std.mem.Allocator, context: app_context.Runtim
     const request = runtime_ux.JobResultRequest{
         .job_id = job_id,
         .cursor = parseCursor(argString(args, "cursor")),
-        .limit = clampLimit(argInt(args, "limit", 25), 1, 100),
+        .limit = result_limits.clampLimit(argInt(args, "limit", 25)),
         .mode = argString(args, "mode") orelse "standard",
     };
     return runtimeValue(allocator, context, "zigars_job_result", "read_job_result", "runtime_state", request, runtime_ux.jobResultValue);
@@ -59,7 +60,7 @@ pub fn zigarsRunEvents(allocator: std.mem.Allocator, context: app_context.Runtim
     const request = runtime_ux.EventsRequest{
         .job_id = argString(args, "job_id"),
         .cursor = parseCursor(argString(args, "cursor")),
-        .limit = clampLimit(argInt(args, "limit", 50), 1, 200),
+        .limit = result_limits.clampLimit(argInt(args, "limit", 50)),
     };
     return runtimeValue(allocator, context, "zigars_run_events", "read_run_events", "runtime_state", request, runtime_ux.runEventsValue);
 }
@@ -71,7 +72,7 @@ pub fn zigarsResourceQuery(allocator: std.mem.Allocator, context: app_context.Ru
     const request = runtime_ux.ResourceQueryRequest{
         .uri = uri,
         .cursor = parseCursor(argString(args, "cursor")),
-        .limit = clampLimit(argInt(args, "limit", 50), 1, 200),
+        .limit = result_limits.clampLimit(argInt(args, "limit", 50)),
         .mode = argString(args, "mode") orelse "standard",
     };
     var arena = std.heap.ArenaAllocator.init(allocator);
@@ -85,7 +86,10 @@ pub fn zigarsResourceSubscribe(allocator: std.mem.Allocator, context: app_contex
     const uri = argString(args, "uri") orelse return mcp_errors.missingArgument(allocator, "zigars_resource_subscribe", "uri", "zigars resource URI");
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    const value = runtime_ux.resourceSubscribeValue(arena.allocator(), context, uri) catch |err| return runtimeError(allocator, context, "zigars_resource_subscribe", "subscribe_resource", "runtime_state", uri, err);
+    const value = runtime_ux.resourceSubscribeValue(arena.allocator(), context, uri) catch |err| switch (err) {
+        error.InvalidArguments => return mcp_errors.invalidArgument(allocator, "zigars_resource_subscribe", "uri", "absolute resource URI without whitespace, such as zigars://jobs", uri, "Pass a resource URI listed by resources/list or resources/templates/list, for example zigars://jobs or zigars://run/events."),
+        else => return runtimeError(allocator, context, "zigars_resource_subscribe", "subscribe_resource", "runtime_state", uri, err),
+    };
     return mcp_result.structured(allocator, value);
 }
 
@@ -110,7 +114,10 @@ pub fn zigarsRootsSync(allocator: std.mem.Allocator, context: app_context.Runtim
     const apply = argBool(args, "apply", false);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    const value = runtime_ux.rootsSyncValue(arena.allocator(), context, roots, apply) catch |err| return runtimeError(allocator, context, "zigars_roots_sync", "sync_roots", "runtime_state", roots, err);
+    const value = runtime_ux.rootsSyncValue(arena.allocator(), context, roots, apply) catch |err| switch (err) {
+        error.InvalidArguments => return mcp_errors.invalidArgument(allocator, "zigars_roots_sync", "roots", "newline-separated root paths or file:// URIs with valid percent-encoding", roots, "Put one root per line. A file:// URI must name the local host and use valid %XX escapes; a plain path is taken literally."),
+        else => return runtimeError(allocator, context, "zigars_roots_sync", "sync_roots", "runtime_state", roots, err),
+    };
     return mcp_result.structured(allocator, value);
 }
 
@@ -277,13 +284,6 @@ fn timeoutMs(context: app_context.RuntimeUxContext, args: ?std.json.Value) i64 {
 fn parseCursor(cursor: ?[]const u8) u64 {
     const text = cursor orelse return 0;
     return std.fmt.parseUnsigned(u64, text, 10) catch 0;
-}
-
-/// Clamps pagination limits to the server-supported range.
-fn clampLimit(value: i64, min: usize, max: usize) usize {
-    if (value < @as(i64, @intCast(min))) return min;
-    if (value > @as(i64, @intCast(max))) return max;
-    return @intCast(value);
 }
 
 /// Extracts the raw (still percent-encoded) path segment from a

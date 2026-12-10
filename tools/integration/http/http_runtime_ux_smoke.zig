@@ -14,7 +14,7 @@ const valueAt = smoke.valueAt;
 /// `scenario_count` is incremented once per successful assertion group.
 pub fn run(allocator: std.mem.Allocator, io: Io, port: u16, expected: JsonValue, scenario_count: *usize) !void {
     try assertToolPaths(allocator, io, port, 70, "zigars_workspace_map", "{}", expected, "workspace_map_paths", scenario_count);
-    try assertToolPaths(allocator, io, port, 71, "zigars_roots_sync", "{\"roots\":\"file://src\\n\",\"apply\":false}", expected, "roots_sync_paths", scenario_count);
+    try assertToolPaths(allocator, io, port, 71, "zigars_roots_sync", "{\"roots\":\"file:///tmp/zigars%20root/src\\n\",\"apply\":false}", expected, "roots_sync_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 72, "zigars_resource_query", "{\"uri\":\"zigars://jobs\"}", expected, "resource_query_jobs_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 73, "zigars_prompt_pack", "{\"workflow\":\"zigars_test_workflow\"}", expected, "prompt_pack_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 74, "zigars_agent_guide", "{\"topic\":\"runtime\",\"client\":\"codex\",\"task\":\"test\"}", expected, "agent_guide_v2_paths", scenario_count);

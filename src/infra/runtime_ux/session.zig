@@ -10,12 +10,22 @@ const runtime_ux = @import("state.zig");
 /// RuntimeSession port facade over bounded in-memory runtime UX state.
 pub const Session = struct {
     state: *runtime_ux.State,
+    /// Cancellation token of the MCP call this session serves, if any. Jobs
+    /// started through the session are owned by that call, so cancelling a
+    /// running job (`tasks/cancel`) stops the call's command.
+    owner: ports.CancellationToken = .{},
 
     const Self = @This();
 
     /// Stores a borrowed pointer to runtime UX state.
     pub fn init(state: *runtime_ux.State) Self {
         return .{ .state = state };
+    }
+
+    /// Like `init`, for a session built for one MCP call: `token` is that
+    /// call's cancellation token (null outside a call).
+    pub fn initForCall(state: *runtime_ux.State, token: ?ports.CancellationToken) Self {
+        return .{ .state = state, .owner = token orelse .{} };
     }
 
     /// Exposes this session through the RuntimeSession vtable.
@@ -54,7 +64,7 @@ pub const Session = struct {
     /// Starts a runtime job and records its initial event.
     fn startJob(ptr: *anyopaque, label: []const u8, command_text: []const u8, timeout_ms: i64) ports.PortError!ports.RuntimeJobSnapshot {
         const self: *Self = @ptrCast(@alignCast(ptr));
-        return jobSnapshot(self.state.startJob(label, command_text, timeout_ms));
+        return jobSnapshot(self.state.startOwnedJob(label, command_text, timeout_ms, self.owner));
     }
 
     /// Marks a runtime job complete and records its event.

@@ -13,7 +13,7 @@ pub const coverage_mode_hint = fieldHint("mode", .{ .description = "Coverage ope
 /// Union input schema for the merged read-only `zig_coverage` tool; each mode
 /// reads only the subset it needs (map: coverage/path/content/format; diff:
 /// current/baseline; budget: coverage plus thresholds and changed_files).
-pub const coverage_modes_schema = schemaWithHints(&.{
+pub const coverage_modes_schema = types.tooling.withRequireAny(schemaWithHints(&.{
     .{ "mode", "string", false },
     .{ "coverage", "string", false },
     .{ "path", "string", false },
@@ -24,7 +24,6 @@ pub const coverage_modes_schema = schemaWithHints(&.{
     .{ "min_line_rate_bp", "integer", false },
     .{ "min_changed_line_rate_bp", "integer", false },
     .{ "changed_files", "array", false },
-    .{ "limit", "integer", false },
 }, &.{
     coverage_mode_hint,
     types.fieldHint("coverage", .{ .description = "mode=map or budget: Coverage evidence (LCOV or zigars coverage JSON): inline text or JSON, or a workspace-relative path to a file holding it." }),
@@ -32,8 +31,9 @@ pub const coverage_modes_schema = schemaWithHints(&.{
     types.fieldHint("current", .{ .description = "mode=diff: current coverage evidence (LCOV or zigars coverage JSON): inline text or JSON, or a workspace-relative path to a file holding it." }),
     types.fieldHint("baseline", .{ .description = "mode=diff: baseline coverage evidence (LCOV or zigars coverage JSON): inline text or JSON, or a workspace-relative path to a file holding it." }),
     types.fieldHint("min_line_rate_bp", .{ .description = "Minimum overall line coverage in basis points (8000 = 80%).", .default_int = 8000, .minimum = 0, .maximum = 10000 }),
-    types.fieldHint("min_changed_line_rate_bp", .{ .description = "Minimum line coverage of changed files in basis points (8000 = 80%).", .minimum = 0, .maximum = 10000 }),
-});
+    types.fieldHint("min_changed_line_rate_bp", .{ .description = "mode=budget: minimum line coverage of the files named in changed_files, in basis points (8000 = 80%); 0 (default) reports the changed-file rate without gating on it. A value above 0 requires changed_files.", .default_int = 0, .minimum = 0, .maximum = 10000 }),
+    types.fieldHint("changed_files", .{ .description = "mode=budget: workspace-relative paths of the changed files to score separately. The tool never asks git for them; when omitted the changed-file budget is not evaluated.", .items = types.tooling.string_items, .list_encoding = .separated_text }),
+}), &.{&.{ "coverage", "path", "content", "current" }});
 /// Input schema reused by coverage artifact tool definitions.
 pub const coverage_artifact_schema = types.schemaWithHints(&.{
     .{ "coverage", "string", false },
@@ -43,7 +43,6 @@ pub const coverage_artifact_schema = types.schemaWithHints(&.{
     .{ "baseline_id", "string", false },
     .{ "output", "string", false },
     .{ "apply", "boolean", false },
-    .{ "limit", "integer", false },
 }, &.{
     types.fieldHint("coverage", .{ .description = "Coverage evidence (LCOV or zigars coverage JSON): inline text or JSON, or a workspace-relative path to a file holding it." }),
     types.fieldHint("format", .{ .description = "Coverage evidence format: auto (default) detects LCOV or JSON from the content; lcov forces LCOV; zigars-json forces zigars coverage JSON.", .enum_values = &.{ "auto", "lcov", "zigars-json" }, .default_string = "auto", .accepted_aliases = &.{"json"} }),
@@ -57,37 +56,26 @@ pub const coverage_merge_schema = types.schemaWithHints(&.{
     .{ "right", "string", false },
     .{ "output", "string", false },
     .{ "apply", "boolean", false },
-    .{ "min_line_rate_bp", "integer", false },
-    .{ "min_changed_line_rate_bp", "integer", false },
-    .{ "changed_files", "array", false },
 }, &.{
     types.fieldHint("current", .{ .description = "First coverage evidence (LCOV or zigars coverage JSON): inline text or JSON, or a workspace-relative path to a file holding it. Alias of left." }),
     types.fieldHint("baseline", .{ .description = "Second coverage evidence (LCOV or zigars coverage JSON): inline text or JSON, or a workspace-relative path to a file holding it. Alias of right." }),
     types.fieldHint("left", .{ .description = "First coverage evidence (LCOV or zigars coverage JSON): inline text or JSON, or a workspace-relative path to a file holding it." }),
     types.fieldHint("right", .{ .description = "Second coverage evidence (LCOV or zigars coverage JSON): inline text or JSON, or a workspace-relative path to a file holding it." }),
-    types.fieldHint("min_line_rate_bp", .{ .description = "Minimum overall line coverage in basis points (8000 = 80%).", .default_int = 8000, .minimum = 0, .maximum = 10000 }),
-    types.fieldHint("min_changed_line_rate_bp", .{ .description = "Minimum line coverage of changed files in basis points (8000 = 80%).", .minimum = 0, .maximum = 10000 }),
 });
 /// Input schema reused by bench artifact tool definitions.
-pub const bench_artifact_schema = types.schemaWithHints(&.{
+pub const bench_artifact_schema = types.tooling.withRequireAny(types.schemaWithHints(&.{
     .{ "command", "string", false },
     .{ "results", "string", false },
     .{ "current", "string", false },
-    .{ "baseline", "string", false },
     .{ "baseline_id", "string", false },
     .{ "output", "string", false },
     .{ "apply", "boolean", false },
-    .{ "timeout_ms", "integer", false },
-    .{ "threshold_pct", "integer", false },
-    .{ "limit", "integer", false },
 }, &.{
-    types.fieldHint("command", .{ .description = "Benchmark command the results came from; recorded with the baseline." }),
+    types.fieldHint("command", .{ .description = "Benchmark command the results came from; recorded with the baseline as provenance and never run." }),
     types.fieldHint("results", .{ .description = "Benchmark results (zigars benchmark JSON or timing text): inline text or JSON, or a workspace-relative path to a file holding it." }),
-    types.fieldHint("current", .{ .description = "Alternative current benchmark results (zigars benchmark JSON or timing text): inline text or JSON, or a workspace-relative path to a file holding it." }),
-    types.fieldHint("baseline", .{ .description = "Earlier benchmark results (zigars benchmark JSON or timing text): inline text or JSON, or a workspace-relative path to a file holding it." }),
+    types.fieldHint("current", .{ .description = "Alias of results, used when results is absent: benchmark results (zigars benchmark JSON or timing text), inline or as a workspace-relative path." }),
     types.fieldHint("baseline_id", .{ .description = "Identity label stored with the baseline.", .default_string = "workspace-current" }),
-    types.fieldHint("threshold_pct", .{ .description = "Regression threshold in percent: a benchmark slower than its baseline by more than this counts as a regression.", .default_int = 5, .minimum = 0, .maximum = 1000 }),
-});
+}), &.{&.{ "results", "current" }});
 /// Input schema reused by bench run tool definitions.
 pub const bench_run_schema = types.schemaWithHints(&.{
     .{ "command", "string", true },
@@ -100,34 +88,26 @@ pub const bench_run_schema = types.schemaWithHints(&.{
 /// Input schema for benchmark comparison: reads `current`/`baseline` evidence
 /// artifacts and optional `threshold_pct` to classify regressions.
 pub const bench_compare_schema = types.schemaWithHints(&.{
-    .{ "current", "string", false },
-    .{ "baseline", "string", false },
+    .{ "current", "string", true },
+    .{ "baseline", "string", true },
     .{ "threshold_pct", "integer", false },
 }, &.{
     types.fieldHint("current", .{ .description = "Current benchmark results (zigars benchmark JSON or timing text): inline text or JSON, or a workspace-relative path to a file holding it." }),
     types.fieldHint("baseline", .{ .description = "Baseline benchmark results (zigars benchmark JSON or timing text): inline text or JSON, or a workspace-relative path to a file holding it." }),
     types.fieldHint("threshold_pct", .{ .description = "Regression threshold in percent: a benchmark slower than its baseline by more than this counts as a regression.", .default_int = 5, .minimum = 0, .maximum = 1000 }),
 });
-/// Input schema for profiler commands, profile content, and backend options.
+/// Input schema for a Tracy capture: the output artifact, the client to
+/// connect to, and the capture duration. Exactly the fields the handler reads.
 pub const profiler_schema = schemaWithHints(&.{
-    .{ "command", "string", false },
-    .{ "path", "string", false },
-    .{ "content", "string", false },
     .{ "output", "string", false },
     .{ "apply", "boolean", false },
     .{ "timeout_ms", "integer", false },
-    .{ "samply_path", "string", false },
     .{ "tracy_capture_path", "string", false },
-    .{ "probe_backend", "boolean", false },
     .{ "address", "string", false },
     .{ "port", "integer", false },
     .{ "seconds", "integer", false },
-    .{ "limit", "integer", false },
 }, &.{
-    fieldHint("samply_path", .{ .description = "Optional; must equal the server-configured samply (`--backend-path samply=<path>`, default `samply` from PATH). Omit to use it." }),
     fieldHint("tracy_capture_path", .{ .description = "Optional; must equal the server-configured tracy-capture (`--backend-path tracy-capture=<path>`, default `tracy-capture` from PATH). Omit to use it." }),
-    fieldHint("probe_backend", .{ .description = "Run a backend availability probe for this call.", .default_bool = false }),
-    types.fieldHint("command", .{ .description = "Command to profile; recorded in the capture plan." }),
     types.fieldHint("address", .{ .description = "Address of the Tracy client to capture from.", .default_string = "127.0.0.1" }),
     types.fieldHint("port", .{ .description = "Port of the Tracy client.", .default_int = 8086, .minimum = 1, .maximum = 65535 }),
     types.fieldHint("seconds", .{ .description = "Capture duration in seconds.", .default_int = 5, .minimum = 1, .maximum = 3600 }),
@@ -159,14 +139,15 @@ pub const samply_record_schema = schemaWithHints(&.{
     types.fieldHint("command", .{ .description = "Command to record under samply with apply=true, split into argv without a shell." }),
 });
 /// Input schema for reading profiler evidence from content or workspace path.
-pub const profile_input_schema = types.schemaWithHints(&.{
+pub const profile_input_schema = types.tooling.withRequireAny(types.schemaWithHints(&.{
     .{ "path", "string", false },
     .{ "content", "string", false },
     .{ "profile", "string", false },
     .{ "limit", "integer", false },
 }, &.{
     types.fieldHint("profile", .{ .description = "Samply or Firefox-profile JSON: inline text or JSON, or a workspace-relative path to a file holding it." }),
-});
+    types.fieldHint("limit", .{ .description = "Maximum number of threads to summarize.", .default_int = 20, .minimum = 1, .maximum = types.tooling.max_result_limit }),
+}), &.{&.{ "path", "content", "profile" }});
 /// Input schema for registering an existing profiler artifact.
 pub const profile_artifact_schema = schema(&.{
     .{ "path", "string", true },
@@ -185,7 +166,6 @@ pub const tracy_probe_schema = schemaWithHints(&.{
 pub const tracy_hints_schema = types.schemaWithHints(&.{
     .{ "profile", "string", false },
     .{ "bench", "string", false },
-    .{ "limit", "integer", false },
 }, &.{
     types.fieldHint("profile", .{ .description = "Profile summary text; mentioning hot functions adds a hotspot zone hint." }),
     types.fieldHint("bench", .{ .description = "Benchmark summary text; mentioning a regression adds benchmark zone hints." }),

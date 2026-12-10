@@ -23,6 +23,7 @@ const readEvidenceInput = internals.readEvidenceInput;
 const readOptionalTextArg = internals.readOptionalTextArg;
 const evidenceInputError = internals.evidenceInputError;
 const ciIngestValue = internals.ciIngestValue;
+const ciIngestError = internals.ciIngestError;
 const detectCiFormat = internals.detectCiFormat;
 const appendCiReproCommands = internals.appendCiReproCommands;
 const appendChangedFileCommands = internals.appendChangedFileCommands;
@@ -44,6 +45,9 @@ const dependencyFetchCheckValue = internals.dependencyFetchCheckValue;
 const dependencyLockAuditValue = internals.dependencyLockAuditValue;
 const dependencyImpactValue = internals.dependencyImpactValue;
 const sbomValue = internals.sbomValue;
+const packageHashVersion = internals.packageHashVersion;
+const manifestInspectionFromArgs = internals.manifestInspectionFromArgs;
+const manifestPackageIdentity = internals.manifestPackageIdentity;
 const scannerIngestTool = internals.scannerIngestTool;
 const dependencySecurityReportValue = internals.dependencySecurityReportValue;
 const dependencyProvenanceValue = internals.dependencyProvenanceValue;
@@ -73,7 +77,7 @@ pub fn zigCiIngest(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value)
     defer input.deinit(allocator);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    const value = ciIngestValue(arena.allocator(), input, support.argString(args, "format") orelse "auto", @intCast(result_limits.clampLimit(support.argInt(args, "limit", 100)))) catch return error.OutOfMemory;
+    const value = ciIngestValue(arena.allocator(), input, support.argString(args, "format") orelse "auto", @intCast(result_limits.clampLimit(support.argInt(args, "limit", 100)))) catch |err| return ciIngestError(allocator, "zig_ci_ingest", err);
     return support.structured(allocator, value);
 }
 
@@ -85,7 +89,7 @@ pub fn zigCiReproPlan(a: *App, allocator: std.mem.Allocator, args: ?std.json.Val
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const ingest = ciIngestValue(scratch, input, support.argString(args, "format") orelse "auto", @intCast(result_limits.clampLimit(support.argInt(args, "limit", 100)))) catch return error.OutOfMemory;
+    const ingest = ciIngestValue(scratch, input, support.argString(args, "format") orelse "auto", @intCast(result_limits.clampLimit(support.argInt(args, "limit", 100)))) catch |err| return ciIngestError(allocator, "zig_ci_repro_plan", err);
     const ingest_obj = objectValue(ingest) orelse std.json.ObjectMap.empty;
     var commands = std.json.Array.init(scratch);
     var steps = std.json.Array.init(scratch);
@@ -119,7 +123,7 @@ pub fn zigCiFailureMap(a: *App, allocator: std.mem.Allocator, args: ?std.json.Va
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const ingest = ciIngestValue(scratch, input, support.argString(args, "format") orelse "auto", @intCast(result_limits.clampLimit(support.argInt(args, "limit", 100)))) catch return error.OutOfMemory;
+    const ingest = ciIngestValue(scratch, input, support.argString(args, "format") orelse "auto", @intCast(result_limits.clampLimit(support.argInt(args, "limit", 100)))) catch |err| return ciIngestError(allocator, "zig_ci_failure_map", err);
     const ingest_obj = objectValue(ingest) orelse std.json.ObjectMap.empty;
     const failures = ingest_obj.get("failures") orelse .null;
     var by_file = std.json.Array.init(scratch);
@@ -164,15 +168,24 @@ pub fn zigReleasePlan(_: *App, allocator: std.mem.Allocator, args: ?std.json.Val
         "zig build release-check --summary all",
     }) |cmd| try commands.append(.{ .string = cmd });
     var obj = std.json.ObjectMap.empty;
+    var missing = std.json.Array.init(scratch);
+    var failing = std.json.Array.init(scratch);
+    for (plan.checks.items) |check| {
+        if (!check.observed) try missing.append(.{ .string = check.name });
+        if (std.mem.eql(u8, check.status, "failing")) try failing.append(.{ .string = check.name });
+    }
     try putBase(scratch, &obj, "zig_release_plan", "Observed evidence plus deterministic local release gates", "medium", &.{
-        "Unprovided evidence is reported as missing or unknown, never as passed.",
+        "Unprovided or blank evidence is reported as missing, never as passed.",
+        "Validation, CI, docs, dependency, and security evidence that reports a failure is marked failing and blocks the release.",
         "Release readiness still depends on the named verification commands and human review of release notes.",
     });
     try obj.put(scratch, "goal", if (support.argString(args, "goal")) |goal| try support.ownedString(scratch, goal) else .null);
     try obj.put(scratch, "checks", .{ .array = checks });
     try obj.put(scratch, "verification_commands", .{ .array = commands });
     try obj.put(scratch, "release_blocked", .{ .bool = plan.release_blocked });
-    try obj.put(scratch, "stop_condition", .{ .string = "Do not release until every required evidence item is present and release-check passes on the target commit." });
+    try obj.put(scratch, "missing_evidence", .{ .array = missing });
+    try obj.put(scratch, "failing_evidence", .{ .array = failing });
+    try obj.put(scratch, "stop_condition", .{ .string = "Do not release until every required evidence item is present, none reports a failure, and release-check passes on the target commit." });
     return support.structured(allocator, .{ .object = obj });
 }
 
@@ -182,7 +195,7 @@ pub fn zigSemverSuggest(_: *App, allocator: std.mem.Allocator, args: ?std.json.V
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const suggestion = release_intelligence.suggestSemver(.{
+    const suggestion = try release_intelligence.suggestSemver(scratch, .{
         .api_diff = support.argString(args, "api_diff") orelse "",
         .changelog = support.argString(args, "changelog") orelse "",
         .release_notes = support.argString(args, "release_notes") orelse "",
@@ -190,12 +203,14 @@ pub fn zigSemverSuggest(_: *App, allocator: std.mem.Allocator, args: ?std.json.V
     var reasons = std.json.Array.init(scratch);
     try reasons.append(.{ .string = suggestion.reason });
     var obj = std.json.ObjectMap.empty;
-    try putBase(scratch, &obj, "zig_semver_suggest", "Textual API/release evidence classifier", "medium", &.{
+    try putBase(scratch, &obj, "zig_semver_suggest", "API diff fields plus whole-word changelog and release-note evidence", "medium", &.{
         "Semver suggestion is conservative advice over supplied evidence, not a release decision.",
+        "A JSON api_diff is read by its breaking_change_risk, removed, changed, and added fields; free text is matched on whole words and negated statements are not counted.",
         "Generated APIs, behavior changes, and ecosystem commitments require maintainer review.",
     });
     try obj.put(scratch, "current_version", if (support.argString(args, "current_version")) |version| try support.ownedString(scratch, version) else .null);
     try obj.put(scratch, "suggested_bump", .{ .string = suggestion.bump.text() });
+    try obj.put(scratch, "api_diff_evidence", .{ .string = suggestion.api_diff.code() });
     try obj.put(scratch, "reasons", .{ .array = reasons });
     try obj.put(scratch, "verify_with", try stringArrayValue(scratch, &.{ "zig_api_check", "release notes review", "project semver policy" }));
     return support.structured(allocator, .{ .object = obj });
@@ -253,8 +268,12 @@ pub fn zigReleaseEvidencePack(_: *App, allocator: std.mem.Allocator, args: ?std.
     try putBase(scratch, &obj, "zig_release_evidence_pack", "Release evidence packaging from caller-supplied report fragments", "medium", &.{
         "Evidence pack stores pointers and supplied fragments; it does not execute release gates.",
     });
+    const provided_count = release_intelligence.providedCount(pack);
     try obj.put(scratch, "evidence", .{ .array = evidence });
-    try obj.put(scratch, "evidence_count", .{ .integer = @intCast(evidence.items.len) });
+    // Count what the caller supplied, not the slots: an empty pack is not ready.
+    try obj.put(scratch, "evidence_slot_count", .{ .integer = @intCast(evidence.items.len) });
+    try obj.put(scratch, "evidence_count", .{ .integer = @intCast(provided_count) });
+    try obj.put(scratch, "status", .{ .string = if (provided_count > 0) "evidence_supplied" else "no_evidence" });
     try obj.put(scratch, "ready_for_release_review", .{ .bool = pack.ready_for_release_review });
     try obj.put(scratch, "verification_commands", try stringArrayValue(scratch, &.{ "zig build release-check --summary all", "git diff --check" }));
     return support.structured(allocator, .{ .object = obj });
@@ -377,8 +396,8 @@ pub fn zigSbom(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Re
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const deps = dependencyInspectionFromArgs(a, scratch, args) catch |err| return dependencyToolError(allocator, "zig_sbom", "read_manifest", err);
-    const sbom = sbomValue(scratch, deps) catch return error.OutOfMemory;
+    const manifest = manifestInspectionFromArgs(a, scratch, args) catch |err| return dependencyToolError(allocator, "zig_sbom", "read_manifest", err);
+    const sbom = sbomValue(scratch, manifest.deps, manifestPackageIdentity(manifest.text)) catch return error.OutOfMemory;
     var bytes: std.ArrayList(u8) = .empty;
     try support.serializeValue(scratch, &bytes, sbom);
     const output = support.argString(args, "output") orelse default_sbom_path;
@@ -389,7 +408,7 @@ pub fn zigSbom(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Re
         writeAndRegisterArtifact(a, scratch, output, bytes.items, "zig_sbom", "cyclonedx_sbom", "dependency SBOM generated from build.zig.zon") catch |err| return support.workspacePathErrorResult(a, allocator, "zig_sbom", output, err);
     }
     var obj = std.json.ObjectMap.empty;
-    try putBase(scratch, &obj, "zig_sbom", "CycloneDX-style dependency component inventory from build.zig.zon", "medium", &.{
+    try putBase(scratch, &obj, "zig_sbom", "CycloneDX 1.5 dependency component inventory from build.zig.zon", "medium", &.{
         "SBOM contains manifest-observed dependencies only; transitive packages and resolved package metadata require `zig build --fetch` and external validation.",
     });
     try obj.put(scratch, "sbom", sbom);
@@ -627,7 +646,7 @@ test "release workflows cover dependency projections and classifiers" {
     try std.testing.expectEqual(@as(i64, 1), fetch.get("missing_hash_count").?.integer);
     const lock = (try dependencyLockAuditValue(allocator, deps_value, "")).object;
     try std.testing.expect(lock.get("issue_count").?.integer >= 2);
-    const sbom = (try sbomValue(allocator, deps_value)).object;
+    const sbom = (try sbomValue(allocator, deps_value, .{})).object;
     try std.testing.expectEqualStrings("CycloneDX", sbom.get("bomFormat").?.string);
     const security = (try dependencySecurityReportValue(allocator, deps_value, "CVE-2026-0001", "vulnerable", "GHSA-test")).object;
     try std.testing.expectEqualStrings("review_required", security.get("risk").?.string);
@@ -793,4 +812,289 @@ test "release workflows cover evidence and workspace error helpers" {
     try std.testing.expectEqualStrings("MIT License\n", license);
 
     try workspace.verify();
+}
+
+test "CI ingest counts JUnit errors and self-closing failures and checks the declared totals" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    // An <error> element is a failed test even though failures="0".
+    const errored = (try ciIngestValue(allocator, .{
+        .bytes = "<testsuite errors=\"1\" failures=\"0\"><testcase name=\"a\"><error message=\"segfault\">boom</error></testcase></testsuite>",
+        .source_kind = "inline_content",
+    }, "auto", 10)).object;
+    try std.testing.expect(!errored.get("ok").?.bool);
+    try std.testing.expectEqual(@as(i64, 1), errored.get("failure_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 1), errored.get("declared_failure_count").?.integer);
+    try std.testing.expect(!errored.get("count_mismatch").?.bool);
+    const error_record = errored.get("failures").?.array.items[0].object;
+    try std.testing.expectEqualStrings("junit_error", error_record.get("failure_kind").?.string);
+    try std.testing.expectEqualStrings("error", error_record.get("severity").?.string);
+    try std.testing.expectEqualStrings("<error message=\"segfault\">boom</error>", error_record.get("message").?.string);
+
+    // A self-closing <failure/> does not swallow the failure that follows it.
+    const two_bytes = "<testsuite failures=\"2\"><testcase name=\"a\"><failure message=\"first\"/></testcase><testcase name=\"b\"><failure message=\"second\">details</failure></testcase></testsuite>";
+    const two = (try ciIngestValue(allocator, .{ .bytes = two_bytes, .source_kind = "inline_content" }, "auto", 10)).object;
+    try std.testing.expect(!two.get("ok").?.bool);
+    try std.testing.expectEqual(@as(i64, 2), two.get("failure_count").?.integer);
+    try std.testing.expectEqualStrings("medium", two.get("parser_confidence").?.string);
+    const two_failures = two.get("failures").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), two_failures.len);
+    try std.testing.expectEqualStrings("<failure message=\"first\"/>", two_failures[0].object.get("message").?.string);
+    try std.testing.expectEqualStrings("<failure message=\"second\">details</failure>", two_failures[1].object.get("message").?.string);
+
+    // The record limit bounds the list, not the count.
+    const limited = (try ciIngestValue(allocator, .{ .bytes = two_bytes, .source_kind = "inline_content" }, "auto", 1)).object;
+    try std.testing.expectEqual(@as(usize, 1), limited.get("failures").?.array.items.len);
+    try std.testing.expectEqual(@as(i64, 2), limited.get("failure_count").?.integer);
+
+    // Declared totals that the elements do not add up to are not a pass.
+    const mismatch = (try ciIngestValue(allocator, .{
+        .bytes = "<testsuites><testsuite failures=\"2\" errors=\"1\"><testcase name=\"a\"/></testsuite></testsuites>",
+        .source_kind = "inline_content",
+    }, "auto", 10)).object;
+    try std.testing.expect(!mismatch.get("ok").?.bool);
+    try std.testing.expectEqual(@as(i64, 0), mismatch.get("failure_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 3), mismatch.get("declared_failure_count").?.integer);
+    try std.testing.expect(mismatch.get("count_mismatch").?.bool);
+    try std.testing.expectEqualStrings("low", mismatch.get("parser_confidence").?.string);
+
+    // A complete report without failures still passes, with or without totals.
+    const clean = (try ciIngestValue(allocator, .{
+        .bytes = "<?xml version=\"1.0\"?>\n<!-- run 7 -->\n<testsuite name=\"a > b\" failures=\"0\" errors=\"0\"><testcase name=\"a\"><system-out><![CDATA[<failure>]]></system-out></testcase></testsuite>\n",
+        .source_kind = "inline_content",
+    }, "auto", 10)).object;
+    try std.testing.expect(clean.get("ok").?.bool);
+    try std.testing.expectEqual(@as(i64, 0), clean.get("declared_failure_count").?.integer);
+    const undeclared = (try ciIngestValue(allocator, .{ .bytes = "<testsuite><testcase name=\"a\"/></testsuite>", .source_kind = "inline_content" }, "auto", 10)).object;
+    try std.testing.expect(undeclared.get("ok").?.bool);
+    try std.testing.expect(undeclared.get("declared_failure_count").? == .null);
+}
+
+test "CI ingest reports truncated JUnit and SARIF as a parse error instead of a pass" {
+    const fakes = @import("../../../testing/fakes/root.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const truncated_junit = [_][]const u8{
+        "<testsuite failures=\"1\"><testcase name=\"a\"><failure message=\"x\">partial",
+        "<testsuite><testcase name=\"a\">",
+        "<testsuite><testcase name=\"a\"",
+        "<testsuite><!-- cut",
+    };
+    for (truncated_junit) |bytes| {
+        try std.testing.expectError(error.TruncatedCiEvidence, ciIngestValue(allocator, .{ .bytes = bytes, .source_kind = "inline_content" }, "auto", 10));
+    }
+    try std.testing.expectError(error.InvalidCiEvidence, ciIngestValue(allocator, .{ .bytes = "no markup at all", .source_kind = "inline_content" }, "junit", 10));
+    try std.testing.expectError(error.InvalidCiEvidence, ciIngestValue(allocator, .{ .bytes = "</testsuite>", .source_kind = "inline_content" }, "junit", 10));
+    try std.testing.expectError(error.TruncatedCiEvidence, ciIngestValue(allocator, .{ .bytes = "{\"runs\":[{\"results\":[{\"level\":\"error\"", .source_kind = "inline_content" }, "sarif", 10));
+    try std.testing.expectError(error.InvalidCiEvidence, ciIngestValue(allocator, .{ .bytes = "{\"runs\":[}", .source_kind = "inline_content" }, "sarif", 10));
+    try std.testing.expectError(error.InvalidCiEvidence, ciIngestValue(allocator, .{ .bytes = "{\"version\":\"2.1.0\"}", .source_kind = "inline_content" }, "sarif", 10));
+
+    // The three CI tools surface it as a tool error, never as ok:true.
+    var command = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer command.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner.deinit();
+    var workspace = PermissiveReleaseWorkspace{ .read_bytes = "" };
+    var app = App.init(releaseWorkflowTestContext(command.port(), workspace.port(), scanner.port()), allocator);
+    const args = try std.json.parseFromSlice(std.json.Value, allocator,
+        \\{"content":"{\"runs\":[{\"results\":[{\"level\":\"error\"","format":"sarif"}
+    , .{});
+    const names = [_][]const u8{ "zig_ci_ingest", "zig_ci_repro_plan", "zig_ci_failure_map" };
+    inline for (.{ zigCiIngest, zigCiReproPlan, zigCiFailureMap }, names) |tool, name| {
+        const result = try tool(&app, allocator, args.value);
+        try std.testing.expect(result.is_error);
+        const obj = result.value.object;
+        try std.testing.expectEqualStrings("tool_error", obj.get("kind").?.string);
+        try std.testing.expect(!obj.get("ok").?.bool);
+        try std.testing.expectEqualStrings(name, obj.get("tool").?.string);
+        try std.testing.expectEqualStrings("ci_evidence_parse_failed", obj.get("code").?.string);
+        try std.testing.expectEqualStrings("TruncatedCiEvidence", obj.get("error").?.string);
+    }
+}
+
+test "API check pairs declarations by file and qualified name and reports removals" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const a_source = "pub fn init(allocator: u8) void {\n    _ = allocator;\n}\npub fn reset() void {}\n";
+    const b_source = "pub fn init() u32 {\n    return 1;\n}\npub fn reset() void {}\n";
+    var baseline = std.json.Array.init(allocator);
+    try baseline.appendSlice((try publicDeclSnapshotValue(allocator, "src/a.zig", a_source)).array.items);
+    try baseline.appendSlice((try publicDeclSnapshotValue(allocator, "src/b.zig", b_source)).array.items);
+
+    // Same-named declarations in two files are not each other's "change".
+    var unchanged = std.json.Array.init(allocator);
+    try unchanged.appendSlice((try publicDeclSnapshotValue(allocator, "src/a.zig", a_source)).array.items);
+    try unchanged.appendSlice((try publicDeclSnapshotValue(allocator, "src/b.zig", b_source)).array.items);
+    var added = std.json.Array.init(allocator);
+    var removed = std.json.Array.init(allocator);
+    var changed = std.json.Array.init(allocator);
+    try comparePublicDecls(allocator, baseline, unchanged, &added, &removed, &changed);
+    try std.testing.expectEqual(@as(usize, 0), added.items.len);
+    try std.testing.expectEqual(@as(usize, 0), removed.items.len);
+    try std.testing.expectEqual(@as(usize, 0), changed.items.len);
+
+    // Deleting src/b.zig's declarations is a removal even though src/a.zig
+    // still declares the same names.
+    var emptied = std.json.Array.init(allocator);
+    try emptied.appendSlice((try publicDeclSnapshotValue(allocator, "src/a.zig", a_source)).array.items);
+    try emptied.appendSlice((try publicDeclSnapshotValue(allocator, "src/b.zig", "// everything public was removed\n")).array.items);
+    try comparePublicDecls(allocator, baseline, emptied, &added, &removed, &changed);
+    try std.testing.expectEqual(@as(usize, 0), added.items.len);
+    try std.testing.expectEqual(@as(usize, 0), changed.items.len);
+    try std.testing.expectEqual(@as(usize, 2), removed.items.len);
+    for (removed.items) |decl| try std.testing.expectEqualStrings("src/b.zig", decl.object.get("file").?.string);
+
+    // Within one file the enclosing container is part of the key. Braces in
+    // strings, character literals, and comments do not open containers.
+    const nested_source =
+        \\pub const Config = struct {
+        \\    pub fn init() Config {
+        \\        return .{};
+        \\    }
+        \\    pub const open = "{"; // {
+        \\    pub const brace = '{';
+        \\};
+        \\pub const Server = struct {
+        \\    pub fn init(port: u16) Server {
+        \\        return .{ .port = port };
+        \\    }
+        \\    port: u16,
+        \\};
+        \\pub export fn entry() void {}
+        \\pub extern "c" fn puts(text: [*:0]const u8) c_int;
+        \\
+    ;
+    const nested = (try publicDeclSnapshotValue(allocator, "src/api.zig", nested_source)).array;
+    const expected_names = [_][]const u8{ "Config", "Config.init", "Config.open", "Config.brace", "Server", "Server.init", "entry", "puts" };
+    try std.testing.expectEqual(expected_names.len, nested.items.len);
+    for (nested.items, expected_names) |decl, expected| try std.testing.expectEqualStrings(expected, decl.object.get("qualified_name").?.string);
+    try std.testing.expectEqualStrings("init", nested.items[1].object.get("name").?.string);
+
+    const without_server_init = (try publicDeclSnapshotValue(allocator, "src/api.zig",
+        \\pub const Config = struct {
+        \\    pub fn init() Config {
+        \\        return .{};
+        \\    }
+        \\    pub const open = "{"; // {
+        \\    pub const brace = '{';
+        \\};
+        \\pub const Server = struct {
+        \\    port: u16,
+        \\};
+        \\pub export fn entry() void {}
+        \\pub extern "c" fn puts(text: [*:0]const u8) c_int;
+        \\
+    )).array;
+    var nested_added = std.json.Array.init(allocator);
+    var nested_removed = std.json.Array.init(allocator);
+    var nested_changed = std.json.Array.init(allocator);
+    try comparePublicDecls(allocator, nested, without_server_init, &nested_added, &nested_removed, &nested_changed);
+    try std.testing.expectEqual(@as(usize, 0), nested_added.items.len);
+    try std.testing.expectEqual(@as(usize, 0), nested_changed.items.len);
+    try std.testing.expectEqual(@as(usize, 1), nested_removed.items.len);
+    try std.testing.expectEqualStrings("Server.init", nested_removed.items[0].object.get("qualified_name").?.string);
+}
+
+test "SBOM is CycloneDX 1.5 with a deterministic UUID serial number and no null fields" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    // The dependency called `name` must not be mistaken for the package name.
+    const manifest =
+        \\.{
+        \\    // .name = .commented_out,
+        \\    .name = .wsr,
+        \\    .version = "0.1.0",
+        \\    .minimum_zig_version = "0.17.0",
+        \\    .dependencies = .{
+        \\        .name = .{ .path = "vendor/name" },
+        \\        .version = .{ .path = "vendor/version" },
+        \\    },
+        \\}
+        \\
+    ;
+    const package = manifestPackageIdentity(manifest);
+    try std.testing.expectEqualStrings("wsr", package.name.?);
+    try std.testing.expectEqualStrings("0.1.0", package.version.?);
+    try std.testing.expectEqualStrings("my pkg", manifestPackageIdentity(".{ .name = .@\"my pkg\" }").name.?);
+    try std.testing.expectEqualStrings("legacy", manifestPackageIdentity(".{ .name = \"legacy\", .version = \"1.2.3\" }").name.?);
+    try std.testing.expect(manifestPackageIdentity(".{ .dependencies = .{} }").name == null);
+    try std.testing.expect(manifestPackageIdentity(".{ .name = ").name == null);
+
+    const deps = (try std.json.parseFromSlice(std.json.Value, allocator,
+        \\{"dependencies":[{"name":"alpha","url":"https://example.invalid/a.tar.gz","hash":"alpha-1.0.0-AAAA","path":null},{"name":"local dep","url":null,"hash":null,"path":"vendor/local"}]}
+    , .{})).value;
+    const sbom_value = try sbomValue(allocator, deps, package);
+    const sbom = sbom_value.object;
+    try std.testing.expectEqualStrings("CycloneDX", sbom.get("bomFormat").?.string);
+    try std.testing.expectEqualStrings("1.5", sbom.get("specVersion").?.string);
+
+    // urn:uuid:xxxxxxxx-xxxx-5xxx-[89ab]xxx-xxxxxxxxxxxx, lower-case hex.
+    const serial = sbom.get("serialNumber").?.string;
+    try std.testing.expect(std.mem.startsWith(u8, serial, "urn:uuid:"));
+    const uuid = serial["urn:uuid:".len..];
+    try std.testing.expectEqual(@as(usize, 36), uuid.len);
+    for (uuid, 0..) |byte, index| {
+        if (index == 8 or index == 13 or index == 18 or index == 23) {
+            try std.testing.expectEqual(@as(u8, '-'), byte);
+        } else {
+            try std.testing.expect(std.mem.indexOfScalar(u8, "0123456789abcdef", byte) != null);
+        }
+    }
+    try std.testing.expectEqual(@as(u8, '5'), uuid[14]);
+    try std.testing.expect(std.mem.indexOfScalar(u8, "89ab", uuid[19]) != null);
+
+    // Same content, same serial number; different content, different one.
+    try std.testing.expectEqualStrings(serial, (try sbomValue(allocator, deps, package)).object.get("serialNumber").?.string);
+    const other = (try sbomValue(allocator, deps, .{ .name = "other" })).object;
+    try std.testing.expect(!std.mem.eql(u8, serial, other.get("serialNumber").?.string));
+
+    const root = sbom.get("metadata").?.object.get("component").?.object;
+    try std.testing.expectEqualStrings("wsr", root.get("name").?.string);
+    try std.testing.expectEqualStrings("0.1.0", root.get("version").?.string);
+    try std.testing.expect(other.get("metadata").?.object.get("component").?.object.get("version") == null);
+    // Without a package name there is no root component, not an empty one.
+    try std.testing.expect((try sbomValue(allocator, deps, .{})).object.get("metadata").?.object.get("component") == null);
+
+    const components = sbom.get("components").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), components.len);
+    const pinned = components[0].object;
+    // The version is the one the package hash names; the hash is a property.
+    try std.testing.expectEqualStrings("1.0.0", pinned.get("version").?.string);
+    try std.testing.expectEqualStrings("pkg:generic/zig/alpha@1.0.0", pinned.get("purl").?.string);
+    const hash_property = pinned.get("properties").?.array.items[0].object;
+    try std.testing.expectEqualStrings("zig:package_hash", hash_property.get("name").?.string);
+    try std.testing.expectEqualStrings("alpha-1.0.0-AAAA", hash_property.get("value").?.string);
+    try std.testing.expectEqualStrings("https://example.invalid/a.tar.gz", pinned.get("externalReferences").?.array.items[0].object.get("url").?.string);
+    const local = components[1].object;
+    try std.testing.expectEqualStrings("local dep", local.get("name").?.string);
+    try std.testing.expectEqualStrings("pkg:generic/zig/local%20dep", local.get("purl").?.string);
+    try std.testing.expect(local.get("version") == null);
+    try std.testing.expect(local.get("externalReferences") == null);
+    try std.testing.expect(local.get("properties") == null);
+
+    // Only `<name>-<semver>-<digest>` hashes name a version.
+    try std.testing.expectEqualStrings("0.14.0-dev.1+abc", packageHashVersion("zls-0.14.0-dev.1+abc-Bx2YQ").?);
+    try std.testing.expectEqualStrings("2.1.0", packageHashVersion("my_pkg-2.1.0-AAAAqwe").?);
+    for ([_][]const u8{ "", "1220abcdef0123456789", "alpha-AAAA", "alpha--AAAA", "alpha-1.0-AAAA", "alpha-1.0.0-" }) |hash| {
+        try std.testing.expect(packageHashVersion(hash) == null);
+    }
+    const legacy_deps = (try std.json.parseFromSlice(std.json.Value, allocator,
+        \\{"dependencies":[{"name":"old","url":"https://example.invalid/o.tar.gz","hash":"1220abcdef","path":null}]}
+    , .{})).value;
+    const legacy = (try sbomValue(allocator, legacy_deps, package)).object.get("components").?.array.items[0].object;
+    try std.testing.expect(legacy.get("version") == null);
+    try std.testing.expectEqualStrings("pkg:generic/zig/old", legacy.get("purl").?.string);
+    try std.testing.expectEqualStrings("1220abcdef", legacy.get("properties").?.array.items[0].object.get("value").?.string);
+
+    var bytes: std.ArrayList(u8) = .empty;
+    try support.serializeValue(allocator, &bytes, sbom_value);
+    try std.testing.expect(std.mem.indexOf(u8, bytes.items, "null") == null);
 }

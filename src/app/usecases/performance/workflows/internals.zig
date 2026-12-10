@@ -12,6 +12,8 @@ const support = @import("../../usecase_support.zig");
 const zig_analysis = @import("../../../../domain/zig/analysis.zig");
 const benchmark_model = @import("../../../../domain/performance/benchmark_model.zig");
 const coverage_model = @import("../../../../domain/performance/coverage_model.zig");
+const artifact_paths = @import("../../../../domain/artifact_paths.zig");
+const benchmark_usecase = @import("../benchmark.zig");
 const coverage_usecase = @import("../coverage.zig");
 
 /// Aliases the app context wrapper used by this workflow module.
@@ -84,10 +86,80 @@ pub fn readEvidenceInput(a: *App, allocator: std.mem.Allocator, args: ?std.json.
     return error.MissingArgument;
 }
 
-/// Implements evidence input error workflow logic using caller-owned inputs.
+/// Maps an evidence-read failure to a structured error: a missing argument, a
+/// sandbox refusal for the offending path, or `evidence_read_failed` when the
+/// value was taken for a workspace path that could not be read (which is also
+/// what inline text that does not look like evidence ends up as).
 pub fn evidenceInputError(a: *App, allocator: std.mem.Allocator, tool_name: []const u8, args: ?std.json.Value, field: []const u8, err: anyerror) !Result {
     if (err == error.MissingArgument) return missingArgumentResult(allocator, tool_name, field, "inline evidence content or workspace artifact path");
+    if (err == error.OutOfMemory) return error.OutOfMemory;
     const path = argString(args, field) orelse argString(args, "path") orelse field;
+    if (isUnreadableFileError(err)) return toolErrorFromError(allocator, .{
+        .tool = tool_name,
+        .operation = "read_evidence",
+        .phase = "workspace_read",
+        .code = "evidence_read_failed",
+        .category = "filesystem",
+        .resolution = "Pass inline evidence (JSON, LCOV, or timing text) or a readable workspace-relative path to a file holding it, then retry.",
+        .details = &.{.{ .key = "path", .value = .{ .string = path } }},
+    }, err);
+    return workspacePathErrorResult(a, allocator, tool_name, path, err);
+}
+
+/// True for failures of reading an in-workspace file, as opposed to the
+/// workspace boundary refusing the path.
+pub fn isUnreadableFileError(err: anyerror) bool {
+    return switch (err) {
+        error.FileNotFound, error.IsDir, error.NotDir, error.AccessDenied, error.PermissionDenied, error.FileTooBig, error.StreamTooLong, error.NameTooLong, error.BadPathName, error.Unavailable, error.ReadFailed, error.InputOutput, error.NoSpaceLeft => true,
+        else => false,
+    };
+}
+
+/// Resolves an artifact output path and applies the artifact output policy
+/// without writing anything, so a run-mode tool can refuse a bad `output`
+/// (outside the workspace, or protected source) before it executes a command
+/// or lets a backend write there. The caller frees the returned absolute path
+/// with `a.workspace.allocator`.
+pub fn resolveArtifactOutput(a: *App, path: []const u8) ![]u8 {
+    const resolved = try a.workspace.resolveOutput(path);
+    errdefer a.workspace.allocator.free(resolved);
+    if (artifact_paths.checkResolvedOutput(a.workspace.root, resolved, "", true) == .protected_source) return error.ProtectedSourcePath;
+    return resolved;
+}
+
+/// Error result for an artifact that could not be read back for registration
+/// (a backend that exited cleanly without writing its output, or a path that
+/// names a directory): sandbox refusals keep their workspace-path shape, a
+/// missing or unreadable file is reported as such instead of as a path outside
+/// the workspace.
+pub fn artifactReadErrorResult(a: *App, allocator: std.mem.Allocator, tool_name: []const u8, path: []const u8, err: anyerror) !Result {
+    if (err == error.OutOfMemory) return error.OutOfMemory;
+    if (isUnreadableFileError(err)) return toolErrorFromError(allocator, .{
+        .tool = tool_name,
+        .operation = "read_artifact",
+        .phase = "workspace_read",
+        .code = "artifact_read_failed",
+        .category = "filesystem",
+        .resolution = "Check that a readable artifact file exists at this workspace-relative path (a backend run must have written it), then retry.",
+        .details = &.{.{ .key = "path", .value = .{ .string = path } }},
+    }, err);
+    return workspacePathErrorResult(a, allocator, tool_name, path, err);
+}
+
+/// Error result for an artifact write or registration that failed: sandbox
+/// refusals keep their workspace-path shape, anything else is reported as the
+/// filesystem failure it is.
+pub fn artifactWriteErrorResult(a: *App, allocator: std.mem.Allocator, tool_name: []const u8, path: []const u8, err: anyerror) !Result {
+    if (err == error.OutOfMemory) return error.OutOfMemory;
+    if (isUnreadableFileError(err)) return toolErrorFromError(allocator, .{
+        .tool = tool_name,
+        .operation = "write_artifact",
+        .phase = "workspace_write",
+        .code = "artifact_write_failed",
+        .category = "filesystem",
+        .resolution = "Choose an output path that is a writable file location inside the workspace, then retry.",
+        .details = &.{.{ .key = "path", .value = .{ .string = path } }},
+    }, err);
     return workspacePathErrorResult(a, allocator, tool_name, path, err);
 }
 
@@ -199,19 +271,23 @@ pub fn benchSamplesValue(allocator: std.mem.Allocator, set: BenchSet) !std.json.
 }
 
 /// Serializes bench compare fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn benchCompareValue(allocator: std.mem.Allocator, a: *App, comparison: benchmark_model.BenchComparison) !std.json.Value {
+pub fn benchCompareValue(allocator: std.mem.Allocator, a: *App, outcome: benchmark_usecase.CompareOutcome) !std.json.Value {
+    const comparison = outcome.comparison;
     var obj = std.json.ObjectMap.empty;
     try putBase(allocator, &obj, a, "zig_bench_compare", "Benchmark baseline comparison", "medium", &.{
         "Benchmark comparisons are sensitive to machine load, CPU governor, thermal state, and benchmark harness variance.",
+        "Only benchmarks named in both sets with a positive baseline timing are evaluated; when none is, the status is no_comparable_benchmarks and passed is false.",
     });
+    try obj.put(allocator, "status", .{ .string = outcome.status() });
     try obj.put(allocator, "threshold_pct", .{ .integer = comparison.threshold_pct });
     try obj.put(allocator, "compared_count", .{ .integer = @intCast(comparison.compared_count) });
+    try obj.put(allocator, "evaluated_count", .{ .integer = coverageCountI64(outcome.evaluated_count) });
     try obj.put(allocator, "regressions", try benchDeltasValue(allocator, comparison.regressions.items));
     try obj.put(allocator, "regression_count", .{ .integer = @intCast(comparison.regressions.items.len) });
     try obj.put(allocator, "improvements", try benchDeltasValue(allocator, comparison.improvements.items));
     try obj.put(allocator, "improvement_count", .{ .integer = @intCast(comparison.improvements.items.len) });
     try obj.put(allocator, "worst_regression_pct", .{ .float = comparison.worst_regression_pct });
-    try obj.put(allocator, "passed", .{ .bool = comparison.passed() });
+    try obj.put(allocator, "passed", .{ .bool = outcome.passed() });
     return .{ .object = obj };
 }
 
@@ -299,8 +375,10 @@ pub fn profileSummaryValue(allocator: std.mem.Allocator, a: *App, kind: []const 
             for (threads.array.items[0..@min(limit, threads.array.items.len)]) |thread| {
                 if (thread != .object) continue;
                 if (stringField(thread.object, "name")) |name| try thread_names.append(.{ .string = try allocator.dupe(u8, name) });
-                if (thread.object.get("samples")) |samples| sample_count += profileSamplesCount(samples);
-                if (thread.object.get("frameTable")) |frames| frame_count += profileArrayLikeLength(frames);
+                // Declared lengths are caller data: three threads claiming
+                // maxInt(i64) samples must saturate, not trap the server.
+                if (thread.object.get("samples")) |samples| sample_count +|= profileSamplesCount(samples);
+                if (thread.object.get("frameTable")) |frames| frame_count +|= profileArrayLikeLength(frames);
             }
         };
     }
@@ -310,8 +388,8 @@ pub fn profileSummaryValue(allocator: std.mem.Allocator, a: *App, kind: []const 
     });
     try obj.put(allocator, "thread_names", .{ .array = thread_names });
     try obj.put(allocator, "thread_count", .{ .integer = @intCast(thread_names.items.len) });
-    try obj.put(allocator, "sample_count", .{ .integer = @intCast(sample_count) });
-    try obj.put(allocator, "frame_count", .{ .integer = @intCast(frame_count) });
+    try obj.put(allocator, "sample_count", .{ .integer = coverageCountI64(sample_count) });
+    try obj.put(allocator, "frame_count", .{ .integer = coverageCountI64(frame_count) });
     return .{ .object = obj };
 }
 
@@ -374,14 +452,14 @@ pub fn maybeWriteArtifact(a: *App, result_allocator: std.mem.Allocator, scratch:
     try obj.put(scratch, "applied", .{ .bool = apply });
     try obj.put(scratch, "requires_apply", .{ .bool = !apply });
     if (apply) {
-        writeAndRegisterArtifact(a, scratch, output, bytes, tool_name, artifact_kind, argv, "", "", "", "performance workflow artifact") catch |err| return workspacePathErrorResult(a, result_allocator, tool_name, output, err);
+        writeAndRegisterArtifact(a, scratch, output, bytes, tool_name, artifact_kind, argv, "", "", "", "performance workflow artifact") catch |err| return artifactWriteErrorResult(a, result_allocator, tool_name, output, err);
     }
     return structured(result_allocator, .{ .object = obj });
 }
 
 /// Implements register existing artifact result workflow logic using caller-owned inputs.
 pub fn registerExistingArtifactResult(a: *App, result_allocator: std.mem.Allocator, scratch: std.mem.Allocator, tool_name: []const u8, path: []const u8, artifact_kind: []const u8, argv: []const []const u8, backend: []const u8, notes: []const u8, apply: bool) !Result {
-    const bytes = a.workspace.readFileAlloc(a.io, path, max_evidence_bytes) catch |err| return workspacePathErrorResult(a, result_allocator, tool_name, path, err);
+    const bytes = a.workspace.readFileAlloc(a.io, path, max_evidence_bytes) catch |err| return artifactReadErrorResult(a, result_allocator, tool_name, path, err);
     defer result_allocator.free(bytes);
     const resolved_abs = a.workspace.resolve(path) catch |err| return workspacePathErrorResult(a, result_allocator, tool_name, path, err);
     defer a.workspace.allocator.free(resolved_abs);
@@ -606,10 +684,10 @@ pub fn profileSamplesCount(value: std.json.Value) usize {
 fn profileArrayLikeLength(value: std.json.Value) usize {
     return switch (value) {
         .array => |array| array.items.len,
-        .object => |obj| if (obj.get("length")) |len| @intCast(@max(0, switch (len) {
+        .object => |obj| if (obj.get("length")) |len| std.math.cast(usize, @max(0, switch (len) {
             .integer => |i| i,
             else => 0,
-        })) else 0,
+        })) orelse std.math.maxInt(usize) else 0,
         else => 0,
     };
 }
@@ -637,13 +715,16 @@ pub fn asciiLowerAlloc(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
     return out;
 }
 
-/// Appends evidence pointer data into caller-provided storage, propagating allocation failures.
-pub fn appendEvidencePointer(allocator: std.mem.Allocator, evidence: *std.json.Array, name: []const u8, value: ?[]const u8) !void {
+/// Appends one evidence slot and reports whether the caller actually supplied
+/// it: an absent or blank value is recorded as not provided.
+pub fn appendEvidencePointer(allocator: std.mem.Allocator, evidence: *std.json.Array, name: []const u8, value: ?[]const u8) !bool {
+    const provided = if (value) |text| std.mem.trim(u8, text, " \t\r\n").len > 0 else false;
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "name", .{ .string = name });
-    try obj.put(allocator, "provided", .{ .bool = value != null });
+    try obj.put(allocator, "provided", .{ .bool = provided });
     try obj.put(allocator, "value", stringOrNull(value));
     try evidence.append(.{ .object = obj });
+    return provided;
 }
 
 /// Serializes hint fields into an allocator-owned JSON value; allocation failures propagate.
@@ -726,5 +807,19 @@ pub fn performanceToolError(allocator: std.mem.Allocator, tool_name: []const u8,
         .code = "performance_evidence_failed",
         .category = "analysis",
         .resolution = "Provide readable LCOV, zigars coverage JSON, benchmark JSON, or simple textual benchmark timing evidence and retry.",
+    }, err);
+}
+
+/// Error result for comparison evidence that is unreadable or is not a
+/// comparison at all; such evidence is reported, never scored as a pass.
+pub fn comparisonEvidenceError(allocator: std.mem.Allocator, tool_name: []const u8, err: anyerror) !Result {
+    if (err == error.OutOfMemory) return error.OutOfMemory;
+    return toolErrorFromError(allocator, .{
+        .tool = tool_name,
+        .operation = "parse_comparison",
+        .phase = "performance_workflow",
+        .code = if (err == error.NotComparisonEvidence) "not_comparison_evidence" else "invalid_comparison_evidence",
+        .category = "analysis",
+        .resolution = "Pass complete benchmark comparison JSON, such as a zig_bench_compare result with regression_count or a regressions list, then retry.",
     }, err);
 }

@@ -133,7 +133,11 @@ pub const zigars_zvm_switch_plan = tool(.{
 /// Check configured Zig and ZLS versions against project hints and each other.
 pub const zig_zls_match_check = tool(.{
     .description = "Check configured Zig and ZLS versions against project hints and each other with explicit compatibility evidence.",
-    .input_schema = schema(&.{ .{ "probe_backends", "boolean", false }, .{ "timeout_ms", "integer", false } }),
+    // The check is the version probes, so probe_backends defaults to true here
+    // (the generic hint's false would describe a call that compares nothing).
+    .input_schema = schemaWithHints(&.{ .{ "probe_backends", "boolean", false }, .{ "timeout_ms", "integer", false } }, &.{
+        fieldHint("probe_backends", .{ .description = "Run the bounded `zig version` and `zls --version` probes the comparison is based on; false reports both versions as unknown.", .default_bool = true }),
+    }),
     .read_only = true,
     .group = .environment_profiles,
     .risk = .{ .executes_backend = true },

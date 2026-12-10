@@ -29,6 +29,9 @@ pub const Token = struct {
         end_blocking: ?*const fn (*anyopaque) void = null,
         /// Optional: receives progress samples from work that polls a subprocess.
         report_progress: ?*const fn (*anyopaque, ProgressSample) void = null,
+        /// Optional: requests cancellation of the work this token belongs to.
+        /// Must be safe to call from a thread other than the token holder's.
+        request: ?*const fn (*anyopaque, []const u8) void = null,
     };
 
     /// Returns true when cancellation has been requested.
@@ -70,6 +73,18 @@ pub const Token = struct {
         const vtable = self.vtable orelse return;
         const ptr = self.ptr orelse return;
         if (vtable.report_progress) |report| report(ptr, sample);
+    }
+
+    /// Requests cancellation of the work this token belongs to, on behalf of
+    /// state that records which call owns a piece of work (a runtime job being
+    /// cancelled by `tasks/cancel`). Returns false for tokens that cannot be
+    /// cancelled through the token. The backing owner must still be alive.
+    pub fn request(self: Token, value: []const u8) bool {
+        const vtable = self.vtable orelse return false;
+        const ptr = self.ptr orelse return false;
+        const hook = vtable.request orelse return false;
+        hook(ptr, value);
+        return true;
     }
 };
 
@@ -152,6 +167,7 @@ pub const State = struct {
                 .begin_blocking = beginBlocking,
                 .end_blocking = endBlocking,
                 .report_progress = reportProgress,
+                .request = requestFromToken,
             },
         };
     }
@@ -216,7 +232,22 @@ pub const State = struct {
         const hook = self.progress_hook orelse return;
         hook.report(hook.context, sample);
     }
+
+    fn requestFromToken(ptr: *anyopaque, value: []const u8) void {
+        const self: *State = @ptrCast(@alignCast(ptr));
+        self.request(value);
+    }
 };
+
+test "cancellation token can request cancellation of its owner" {
+    var state = State{};
+    const token_value = state.token();
+    try std.testing.expect(token_value.request("tasks/cancel"));
+    try std.testing.expect(token_value.isCancelled());
+    try std.testing.expectEqualStrings("tasks/cancel", token_value.reason());
+    // A token without an owner has nothing to cancel.
+    try std.testing.expect(!(Token{}).request("ignored"));
+}
 
 test "cancellation token reports bounded reason" {
     var state = State{};

@@ -241,8 +241,29 @@ fn renderFailureResult(
     return switch (failure) {
         .workspace_path_failed => |details| mcp_errors.workspacePath(allocator, tool_name, details.path, context.workspace.root, details.err),
         .output_requires_apply => |details| mcp_errors.artifactOutputRequiresApply(allocator, tool_name, details.field, details.path, details.expected_extension),
+        .output_collision => |details| outputCollisionResult(allocator, tool_name, details),
         .render_failed => |details| flamegraphFailureResult(allocator, details.request, details.failure),
     };
+}
+
+/// Reports an output argument that names the same file as an input or as
+/// another output of the call. Nothing ran and nothing was written.
+fn outputCollisionResult(allocator: std.mem.Allocator, tool_name: []const u8, collision: flamegraph_usecase.OutputCollision) mcp.tools.ToolError!mcp.tools.ToolResult {
+    return mcp_errors.result(allocator, .{
+        .kind = "argument_error",
+        .tool = tool_name,
+        .operation = "parse_arguments",
+        .phase = "validate_argument",
+        .code = "invalid_argument",
+        .category = "argument",
+        .resolution = "Choose a separate file for every output; zigars does not write over a profiling input or over another output of the same call.",
+        .details = &.{
+            .{ .key = "field", .value = .{ .string = collision.field } },
+            .{ .key = "expected", .value = .{ .string = "a file that is not an input or another output of this call" } },
+            .{ .key = "actual", .value = .{ .string = collision.path } },
+            .{ .key = "conflicts_with", .value = .{ .string = collision.other_field } },
+        },
+    });
 }
 
 /// Maps usecase error failures to structured MCP errors.
@@ -270,6 +291,7 @@ fn diffFailureResult(
     return switch (failure) {
         .workspace_path_failed => |details| mcp_errors.workspacePath(allocator, "zig_flamegraph_diff", details.path, context.workspace.root, details.err),
         .output_requires_apply => |details| mcp_errors.artifactOutputRequiresApply(allocator, "zig_flamegraph_diff", details.field, details.path, details.expected_extension),
+        .output_collision => |details| outputCollisionResult(allocator, "zig_flamegraph_diff", details),
         .workspace_input_read_failed => |details| workspaceToolError(allocator, "zig_flamegraph_diff", "diff_folded_stacks", "read_workspace_input", "workspace_input_read_failed", details.path, details.abs_path, details.err, "Pass an existing readable profiler input file inside the configured workspace."),
         .workspace_parent_prepare_failed => |details| workspaceToolError(allocator, "zig_flamegraph_diff", "prepare_backend_output", "create_output_parent", "workspace_artifact_write_failed", details.path, details.abs_path, details.err, "Choose a workspace-local output path whose parent directory can be created."),
         .backend_run_failed => |details| backendErrorResult(allocator, "diff-folded", "diff", details.err, "confirm --diff-folded-path points to an executable diff-folded binary and both folded inputs are readable"),
@@ -1648,6 +1670,24 @@ test "profiling flamegraph adapters enforce the artifact output policy before an
     defer mcp_result.deinitToolResult(allocator, diff_outside);
     try expectToolErrorCode(diff_outside, "artifact_output_requires_apply");
     try std.testing.expectEqualStrings("intermediate", diff_outside.structuredContent.?.object.get("field").?.string);
+
+    // An intermediate that is one of the folded inputs is refused even with
+    // apply=true: diff-folded would write its result over the evidence.
+    try expectDiffResolves(&workspace, "before.folded", "/workspace/before.folded", "after.folded", "/workspace/after.folded", ".zigars-cache/profile/diff.svg", "/workspace/.zigars-cache/profile/diff.svg", "before.folded", "/workspace/before.folded");
+    const diff_collision = try zigFlamegraphDiff(allocator, context, try profilingTestArgs(allocator, "{\"before\":\"before.folded\",\"after\":\"after.folded\",\"output\":\".zigars-cache/profile/diff.svg\",\"intermediate\":\"before.folded\",\"apply\":true}"));
+    defer mcp_result.deinitToolResult(allocator, diff_collision);
+    try expectToolErrorCode(diff_collision, "invalid_argument");
+    try std.testing.expectEqualStrings("intermediate", diff_collision.structuredContent.?.object.get("field").?.string);
+    try std.testing.expectEqualStrings("before", diff_collision.structuredContent.?.object.get("conflicts_with").?.string);
+
+    // The single-input render refuses an output that is its own input.
+    try workspace.expectResolve(.{ .path = "stacks.folded", .provenance = "profiling input path resolution" }, "/workspace/stacks.folded");
+    try workspace.expectResolve(.{ .path = "stacks.folded", .for_output = true, .provenance = "profiling output path resolution" }, "/workspace/stacks.folded");
+    const render_collision = try zigFlamegraph(allocator, context, try profilingTestArgs(allocator, "{\"format\":\"recursive\",\"input\":\"stacks.folded\",\"output\":\"stacks.folded\",\"apply\":true}"));
+    defer mcp_result.deinitToolResult(allocator, render_collision);
+    try expectToolErrorCode(render_collision, "invalid_argument");
+    try std.testing.expectEqualStrings("output", render_collision.structuredContent.?.object.get("field").?.string);
+    try std.testing.expectEqualStrings("input", render_collision.structuredContent.?.object.get("conflicts_with").?.string);
 
     // No backend ran and nothing was written.
     try std.testing.expectEqual(@as(usize, 0), workspace.writeCalls().len);

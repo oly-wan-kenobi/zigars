@@ -49,6 +49,44 @@ pub fn checkOutputPolicy(root: []const u8, field: []const u8, path: []const u8, 
     };
 }
 
+/// An output argument that resolves to the same canonical file as an input
+/// or as another output: writing it would replace that file. Nothing ran.
+pub const OutputCollision = struct {
+    /// Caller-supplied argument name of the refused output.
+    field: []const u8,
+    path: []const u8,
+    /// The argument it collides with, and that argument's path.
+    other_field: []const u8,
+    other_path: []const u8,
+};
+
+/// One named path argument with its resolved, canonical absolute path.
+pub const NamedPath = struct {
+    field: []const u8,
+    path: []const u8,
+    abs: []const u8,
+};
+
+/// Returns the first output that is the same canonical file as an input or
+/// as an earlier output, or null when every output has a file of its own.
+/// The slices in the result are borrowed from the arguments.
+pub fn findOutputCollision(inputs: []const NamedPath, outputs: []const NamedPath) ?OutputCollision {
+    for (outputs, 0..) |output, index| {
+        for (inputs) |input| {
+            if (sameCanonicalPath(output.abs, input.abs)) return .{ .field = output.field, .path = output.path, .other_field = input.field, .other_path = input.path };
+        }
+        for (outputs[0..index]) |earlier| {
+            if (sameCanonicalPath(output.abs, earlier.abs)) return .{ .field = output.field, .path = output.path, .other_field = earlier.field, .other_path = earlier.path };
+        }
+    }
+    return null;
+}
+
+/// Compares two resolved paths, ignoring trailing separators.
+fn sameCanonicalPath(left: []const u8, right: []const u8) bool {
+    return std.mem.eql(u8, std.mem.trimEnd(u8, left, "/\\"), std.mem.trimEnd(u8, right, "/\\"));
+}
+
 /// Carries owned argv data across use case and port boundaries.
 pub const OwnedArgv = struct {
     items: [][]const u8,

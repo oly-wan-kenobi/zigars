@@ -15,6 +15,8 @@ const toolchain_awareness = @import("../static_analysis/toolchain_awareness.zig"
 pub const max_resource_read: usize = 1024 * 1024;
 /// Maximum roots accepted by this workflow module.
 pub const max_roots: usize = 16;
+/// Longest subscription URI the runtime session retains without truncating.
+pub const max_subscription_uri_bytes: usize = 160;
 
 /// Error set returned by runtime ux workflow failures.
 pub const RuntimeUxError = ports.PortError || error{
@@ -70,6 +72,13 @@ pub fn runJobValue(allocator: std.mem.Allocator, context: app_context.RuntimeUxC
     const plan = try buildRunPlan(allocator, context, request);
     const title = try std.fmt.allocPrint(allocator, "{s} {s}", .{ request.tool_name, request.command });
     const job = try context.runtime_session.startJob(title, plan.command_text, request.timeout_ms);
+    // Every exit after startJob must leave the job in a terminal state: a job
+    // left `running` would outlive the call that owns it (and that call's
+    // cancellation token), and `tasks/cancel` would still try to stop it.
+    var finalized = false;
+    errdefer if (!finalized) {
+        _ = context.runtime_session.failJob(job.id, "InternalError", 0) catch {};
+    };
 
     const result = context.command_runner.run(allocator, .{
         .argv = plan.argv,
@@ -77,7 +86,10 @@ pub fn runJobValue(allocator: std.mem.Allocator, context: app_context.RuntimeUxC
         .timeout_ms = if (request.timeout_ms > 0) @intCast(request.timeout_ms) else null,
         .provenance = request.tool_name,
     }) catch |err| {
+        // A job cancelled through tasks/cancel or zigars_job_cancel keeps its
+        // `cancelled` status; failJob only records how the command ended.
         _ = context.runtime_session.failJob(job.id, @errorName(err), 0) catch {};
+        finalized = true;
         return commandErrorJobValue(allocator, context, request.tool_name, job, plan.argv, request.timeout_ms, err, request.include_events);
     };
     defer result.deinit(allocator);
@@ -96,6 +108,7 @@ pub fn runJobValue(allocator: std.mem.Allocator, context: app_context.RuntimeUxC
         .stdout_truncated = result.stdout_truncated,
         .stderr_truncated = result.stderr_truncated,
     });
+    finalized = true;
 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
@@ -237,6 +250,7 @@ pub fn resourceQueryValue(allocator: std.mem.Allocator, context: app_context.Run
 /// Serializes resource subscribe fields into an allocator-owned JSON value; allocation failures propagate.
 pub fn resourceSubscribeValue(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, uri: []const u8) RuntimeUxError!std.json.Value {
     // Keep resource response shaping centralized so capability contracts remain stable.
+    if (!isSubscribableUri(uri)) return error.InvalidArguments;
     const sub = try context.runtime_session.subscribe(uri);
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
@@ -246,6 +260,25 @@ pub fn resourceSubscribeValue(allocator: std.mem.Allocator, context: app_context
     try obj.put(allocator, "notification_method", .{ .string = "notifications/resources/updated" });
     try obj.put(allocator, "scope", .{ .string = "process_local" });
     return .{ .object = obj };
+}
+
+/// Reports whether `uri` is something a client can subscribe to: an absolute
+/// URI (`scheme:rest`, RFC 3986 scheme characters) with a non-empty remainder
+/// and no whitespace or control bytes. An empty or free-text value would
+/// otherwise occupy a subscription slot that no resource update can match.
+pub fn isSubscribableUri(uri: []const u8) bool {
+    if (uri.len == 0 or uri.len > max_subscription_uri_bytes) return false;
+    if (!std.ascii.isAlphabetic(uri[0])) return false;
+    const colon = std.mem.indexOfScalar(u8, uri, ':') orelse return false;
+    for (uri[0..colon]) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '+' and c != '-' and c != '.') return false;
+    }
+    const rest = uri[colon + 1 ..];
+    if (std.mem.trim(u8, rest, "/").len == 0) return false;
+    for (uri) |c| {
+        if (c <= ' ' or c == 0x7f) return false;
+    }
+    return true;
 }
 
 /// Serializes resource unsubscribe fields into an allocator-owned JSON value; allocation failures propagate.
@@ -268,8 +301,11 @@ pub fn rootsSyncValue(allocator: std.mem.Allocator, context: app_context.Runtime
     // Keep this logic centralized so callers observe one consistent behavior path.
     try context.runtime_session.ensureDefaultRoot(context.workspace.root);
     const before = try context.runtime_session.rootCount();
-    const preview = try rootsPreviewValue(allocator, roots, context.workspace.root);
-    if (apply) try context.runtime_session.syncRoots(context.workspace.root, roots, true);
+    const paths = try parseRootPaths(allocator, roots);
+    const preview = try rootsPreviewValue(allocator, paths, context.workspace.root);
+    // The session receives the decoded paths, one per line, so the applied
+    // roots are exactly the previewed ones.
+    if (apply) try context.runtime_session.syncRoots(context.workspace.root, try std.mem.join(allocator, "\n", paths), true);
     const after = try context.runtime_session.rootCount();
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
@@ -720,7 +756,8 @@ fn jobsQueryValue(allocator: std.mem.Allocator, context: app_context.RuntimeUxCo
     var page = std.json.Array.init(allocator);
     const count = try context.runtime_session.jobCount();
     var index: usize = @intCast(@min(cursor, count));
-    const end = @min(count, index + limit);
+    // Saturating: cursor and limit come from the client.
+    const end = @min(count, index +| limit);
     while (index < end) : (index += 1) try page.append(try jobValue(allocator, try context.runtime_session.jobAt(index)));
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
@@ -789,7 +826,9 @@ fn eventsPageValue(allocator: std.mem.Allocator, context: app_context.RuntimeUxC
     // cursor is an exclusive 0-based offset; event sequences are 1-based, so the
     // next page starts at cursor+1. nextCursor is emitted as the last consumed
     // sequence, ready to pass back as the cursor for the following page.
-    var sequence = cursor + 1;
+    // The cursor is client-supplied: saturate so a cursor of maxInt(u64) reads
+    // as "past the last event" (an empty page) instead of overflowing.
+    var sequence = cursor +| 1;
     var events = std.json.Array.init(allocator);
     var appended: usize = 0;
     while (sequence <= count and appended < limit) : (sequence += 1) {
@@ -848,24 +887,55 @@ fn subscriptionValue(allocator: std.mem.Allocator, sub: ports.RuntimeSubscriptio
     return .{ .object = obj };
 }
 
-/// Serializes roots preview fields into an allocator-owned JSON value; allocation failures propagate.
-fn rootsPreviewValue(allocator: std.mem.Allocator, roots_text: []const u8, default_root: []const u8) !std.json.Value {
-    var roots = std.json.Array.init(allocator);
-    var count: usize = 0;
-    var tokens = std.mem.tokenizeAny(u8, roots_text, "\n\r\t ");
-    while (tokens.next()) |token| {
-        if (count >= max_roots) break;
-        const path = if (std.mem.startsWith(u8, token, "file://")) token["file://".len..] else token;
+/// Splits a roots list into decoded filesystem paths, at most `max_roots`.
+/// Roots are separated by newlines only, so a path may contain spaces; blank
+/// lines are skipped. A `file://` URI (optionally with an empty or `localhost`
+/// authority) is reduced to its percent-decoded path; any other entry is taken
+/// as a literal path. A malformed percent escape, or a `file://` URI naming
+/// another host, is `error.InvalidArguments`. Returned slices are owned by
+/// `allocator` or borrowed from `roots_text`.
+pub fn parseRootPaths(allocator: std.mem.Allocator, roots_text: []const u8) RuntimeUxError![]const []const u8 {
+    var paths = std.ArrayList([]const u8).empty;
+    errdefer paths.deinit(allocator);
+    var lines = std.mem.tokenizeAny(u8, roots_text, "\n\r");
+    while (lines.next()) |line| {
+        if (paths.items.len >= max_roots) break;
+        const entry = std.mem.trim(u8, line, " \t");
+        if (entry.len == 0) continue;
+        const path = try rootEntryPath(allocator, entry);
         if (path.len == 0) continue;
+        try paths.append(allocator, path);
+    }
+    return paths.toOwnedSlice(allocator);
+}
+
+/// Resolves one roots-list entry to a filesystem path (see `parseRootPaths`).
+fn rootEntryPath(allocator: std.mem.Allocator, entry: []const u8) RuntimeUxError![]const u8 {
+    const scheme = "file://";
+    if (!std.ascii.startsWithIgnoreCase(entry, scheme)) return entry;
+    const after_scheme = entry[scheme.len..];
+    // file://<authority>/<path>: only the local host can name a workspace root.
+    const path_start = std.mem.indexOfScalar(u8, after_scheme, '/') orelse return error.InvalidArguments;
+    const authority = after_scheme[0..path_start];
+    if (authority.len != 0 and !std.ascii.eqlIgnoreCase(authority, "localhost")) return error.InvalidArguments;
+    return resource_uri.percentDecode(allocator, after_scheme[path_start..]) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.InvalidPercentEncoding => error.InvalidArguments,
+    };
+}
+
+/// Serializes roots preview fields into an allocator-owned JSON value; allocation failures propagate.
+fn rootsPreviewValue(allocator: std.mem.Allocator, paths: []const []const u8, default_root: []const u8) !std.json.Value {
+    var roots = std.json.Array.init(allocator);
+    for (paths, 0..) |path, index| {
         var item = std.json.ObjectMap.empty;
-        try item.put(allocator, "id", .{ .string = try std.fmt.allocPrint(allocator, "root-{d}", .{count + 1}) });
+        try item.put(allocator, "id", .{ .string = try std.fmt.allocPrint(allocator, "root-{d}", .{index + 1}) });
         try item.put(allocator, "path", .{ .string = path });
         try item.put(allocator, "name", .{ .string = std.fs.path.basename(path) });
-        try item.put(allocator, "selected", .{ .bool = count == 0 });
+        try item.put(allocator, "selected", .{ .bool = index == 0 });
         try roots.append(.{ .object = item });
-        count += 1;
     }
-    if (count == 0) {
+    if (paths.len == 0) {
         var item = std.json.ObjectMap.empty;
         try item.put(allocator, "id", .{ .string = "root-1" });
         try item.put(allocator, "path", .{ .string = default_root });
@@ -1311,7 +1381,7 @@ test "runtime UX value builders clean partial objects on allocation failure" {
         if (backendCacheValue(allocator, .{ .zig = true, .zls = true, .zlint = true })) |_| {} else |err| try expectRuntimeOom(err);
         if (cachedProbeValue(allocator, true)) |_| {} else |err| try expectRuntimeOom(err);
         if (analysisCacheStatusValue(allocator, .{ .cached = true, .signature = 0xabc, .hits = 1, .refreshes = 2 })) |_| {} else |err| try expectRuntimeOom(err);
-        if (rootsPreviewValue(allocator, "", "/repo")) |_| {} else |err| try expectRuntimeOom(err);
+        if (rootsPreviewValue(allocator, &.{}, "/repo")) |_| {} else |err| try expectRuntimeOom(err);
     }
 }
 

@@ -97,6 +97,54 @@ test "flamegraph diff run reports late input parent and render failures" {
     }
 }
 
+test "flamegraph diff refuses an output or intermediate that is an input or the other output" {
+    const allocator = std.testing.allocator;
+
+    const Case = struct {
+        output: []const u8,
+        output_abs: []const u8,
+        intermediate: []const u8,
+        intermediate_abs: []const u8,
+        field: []const u8,
+        other_field: []const u8,
+    };
+    const cases = [_]Case{
+        // The reported case: diff-folded would write its result over `before`.
+        .{ .output = "diff.svg", .output_abs = "/workspace/diff.svg", .intermediate = "before.folded", .intermediate_abs = "/workspace/before.folded", .field = "intermediate", .other_field = "before" },
+        // A different spelling of `after` resolves to the same file.
+        .{ .output = "diff.svg", .output_abs = "/workspace/diff.svg", .intermediate = "./after.folded", .intermediate_abs = "/workspace/after.folded", .field = "intermediate", .other_field = "after" },
+        // The SVG would replace an input.
+        .{ .output = "after.folded", .output_abs = "/workspace/after.folded", .intermediate = "diff.folded", .intermediate_abs = "/workspace/diff.folded", .field = "output", .other_field = "after" },
+        // The SVG would replace the intermediate it is rendered from.
+        .{ .output = "diff.out", .output_abs = "/workspace/diff.out", .intermediate = "diff.out", .intermediate_abs = "/workspace/diff.out", .field = "intermediate", .other_field = "output" },
+    };
+
+    for (cases) |case| {
+        var commands = fake_command.FakeCommandRunner.init(allocator);
+        defer commands.deinit();
+        var workspace = fake_workspace.FakeWorkspaceStore.init(allocator);
+        defer workspace.deinit();
+        const context = testProfilingContext(&commands, &workspace);
+
+        try workspace.expectResolve(.{ .path = "before.folded", .provenance = "profiling input path resolution" }, "/workspace/before.folded");
+        try workspace.expectResolve(.{ .path = "after.folded", .provenance = "profiling input path resolution" }, "/workspace/after.folded");
+        try workspace.expectResolve(.{ .path = case.output, .for_output = true, .provenance = "profiling output path resolution" }, case.output_abs);
+        try workspace.expectResolve(.{ .path = case.intermediate, .for_output = true, .provenance = "profiling output path resolution" }, case.intermediate_abs);
+        // apply=true lifts the artifact-root policy but never this refusal.
+        var result = try flamegraph_diff.run(allocator, context, .{ .before = "before.folded", .after = "after.folded", .output = case.output, .intermediate = case.intermediate, .apply = true });
+        defer result.deinit(allocator);
+        try std.testing.expectEqual(.err, std.meta.activeTag(result));
+        try std.testing.expectEqual(.output_collision, std.meta.activeTag(result.err.failure));
+        const collision = result.err.failure.output_collision;
+        try std.testing.expectEqualStrings(case.field, collision.field);
+        try std.testing.expectEqualStrings(case.other_field, collision.other_field);
+        // No input was probed, no directory created, no backend ran, nothing written.
+        try std.testing.expectEqual(@as(usize, 0), workspace.writeCalls().len);
+        try commands.verify();
+        try workspace.verify();
+    }
+}
+
 /// Implements test profiling context workflow logic using caller-owned inputs.
 fn testProfilingContext(
     commands: *fake_command.FakeCommandRunner,

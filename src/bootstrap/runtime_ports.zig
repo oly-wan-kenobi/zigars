@@ -136,7 +136,7 @@ pub const RuntimePorts = struct {
                 .request_counter = &app.zls_requests,
                 .cancellation_token = app.active_cancellation,
             }),
-            .runtime_session = infra.runtime_ux.session.Session.init(&app.runtime_ux),
+            .runtime_session = infra.runtime_ux.session.Session.initForCall(&app.runtime_ux, app.active_cancellation),
             .tool_catalog = .{},
             .tool_manifest = .{},
         };
