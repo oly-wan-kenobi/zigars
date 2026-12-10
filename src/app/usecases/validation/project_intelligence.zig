@@ -9,6 +9,7 @@ const zig_analysis = @import("../../../domain/zig/analysis.zig");
 const project_values = @import("../static_analysis/project_values.zig");
 const semantic_usecase = @import("../static_analysis/semantic_index.zig");
 const workflows = @import("workflows.zig");
+const jsonl_log = @import("jsonl_log.zig");
 const support = @import("project_intelligence/support.zig");
 
 // Shared leaf helpers extracted to project_intelligence/support.zig. Re-aliased
@@ -89,6 +90,11 @@ const changedPathList = internals.changedPathList;
 const classifyEventLine = internals.classifyEventLine;
 const collectDeclarationsForSymbol = internals.collectDeclarationsForSymbol;
 const collectImportersForFile = internals.collectImportersForFile;
+const import_graph = internals.import_graph;
+const noteBuildOnlyFile = internals.noteBuildOnlyFile;
+const unresolvedModulesValue = internals.unresolvedModulesValue;
+/// Most bytes of `build.zig` read to find the root files of named modules.
+const module_roots_source_max_bytes: usize = 4 * 1024 * 1024;
 const collectLineEvents = internals.collectLineEvents;
 const collectPublicApiForFile = internals.collectPublicApiForFile;
 const collectTestsForFile = internals.collectTestsForFile;
@@ -116,7 +122,11 @@ const phaseByName = internals.phaseByName;
 const phaseCommandValue = internals.phaseCommandValue;
 const phaseEventsValue = internals.phaseEventsValue;
 const policyValue = internals.policyValue;
-const preimageIdentityForPath = internals.preimageIdentityForPath;
+const memoryPreimageValue = internals.memoryPreimageValue;
+/// Most bytes the live project-memory file may hold.
+pub const project_memory_max_bytes = internals.project_memory_max_bytes;
+/// Most bytes a rotation leaves in the project-memory file.
+pub const project_memory_retain_bytes = internals.project_memory_retain_bytes;
 const preimageValue = internals.preimageValue;
 const preimageValueFromUsecase = internals.preimageValueFromUsecase;
 const profileStateValue = internals.profileStateValue;
@@ -262,16 +272,25 @@ pub fn validatePatchValue(
     }
     if (!ran_full_build) try skipped_phases.append(try skippedPhaseValue(allocator, "build_test", "mode/path selection or stop_on_failure skipped full build test"));
 
+    // No command ran (quick mode over files that select none): the patch was
+    // not validated, which is not the same as validated and passing.
+    const no_evidence = phases.items.len == 0;
+    if (no_evidence) {
+        ok = false;
+        try skipped_phases.append(try skippedPhaseValue(allocator, "commands", "No validation command was selected for these files and mode; nothing was validated."));
+    }
+
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = "zigars_validate_patch" });
     try obj.put(allocator, "ok", .{ .bool = ok });
+    try obj.put(allocator, "status", .{ .string = workflows.RunStatus.of(ok, no_evidence).name() });
     try obj.put(allocator, "mode", .{ .string = request.mode });
     try obj.put(allocator, "changed_files", .{ .array = files });
     try obj.put(allocator, "phases", .{ .array = phases });
     try obj.put(allocator, "skipped_phases", .{ .array = skipped_phases });
     try obj.put(allocator, "ran_full_build_test", .{ .bool = ran_full_build });
-    try obj.put(allocator, "workflow_contract", try workflowContractValue(allocator, "git/status changed files or user-supplied changed_files plus command exit status", "patch readiness from selected validation phases", if (ran_full_build) "high" else "medium", "quick mode and stop_on_failure can skip later phases; inspect skipped_phases", "rerun failed phase or run zigars_validate_patch mode=full", "stop when all selected phases pass", &.{ "zigars_failure_fusion", "zigars_validate_patch" }));
+    try obj.put(allocator, "workflow_contract", try workflowContractValue(allocator, "git/status changed files or user-supplied changed_files plus command exit status", "patch readiness from selected validation phases", if (no_evidence) "low" else if (ran_full_build) "high" else "medium", "quick mode and stop_on_failure can skip later phases; inspect skipped_phases", "rerun failed phase or run zigars_validate_patch mode=full", "stop when all selected phases pass", &.{ "zigars_failure_fusion", "zigars_validate_patch" }));
     try obj.put(allocator, "next_action", try validationNextActionValue(allocator, ok, phases));
     return .{ .object = obj };
 }
@@ -299,7 +318,8 @@ pub fn failureFusionFromCommandValue(
     request: FailureFusionRequest,
 ) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    if (request.text) |raw_text| return failureFusionValue(allocator, raw_text, "", &.{ "zig", "build", "test" }, false);
+    // Captured text has no command behind it, so it gets no argv to rerun.
+    if (request.text) |raw_text| return failureFusionValue(allocator, raw_text, "", &.{}, false);
     var argv = try buildExplainArgv(allocator, context, request);
     defer argv.deinit(allocator);
     var result = context.command_runner.run(allocator, .{
@@ -482,15 +502,36 @@ pub fn semanticImpactValue(
     var commands = std.json.Array.init(allocator);
     var inferred = std.json.Array.init(allocator);
     var unknowns = std.json.Array.init(allocator);
+    var build_only = std.json.Array.init(allocator);
 
-    for (files.items) |file| {
+    // Named modules are followed only where build.zig states their root file;
+    // an unreadable build.zig leaves every named import unresolved.
+    const build_source: ?ports.WorkspaceReadResult = context.workspace_store.read(allocator, .{
+        .path = "build.zig",
+        .max_bytes = module_roots_source_max_bytes,
+        .provenance = "zigars_impact module roots",
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => null,
+    };
+    defer if (build_source) |read| read.deinit(allocator);
+    const module_roots = try import_graph.moduleRoots(allocator, if (build_source) |read| read.bytes else "");
+    defer allocator.free(module_roots);
+    var graph = try import_graph.Graph.init(allocator, root.get("imports") orelse .null, module_roots);
+    defer graph.deinit();
+
+    for (files.items) |raw_file| {
+        const file = import_graph.normalizeTarget(raw_file);
         if (file.len == 0 or std.mem.eql(u8, file, "/dev/null")) continue;
         try appendUniqueFileObject(allocator, &touched, file, "input_changed_file", "high");
         if (std.mem.endsWith(u8, file, ".zig")) {
             try appendUniqueCommand(allocator, &commands, try shell_words.pathCommand(allocator, "zig ast-check", file));
-            try appendUniqueCommand(allocator, &commands, try shell_words.pathCommand(allocator, "zig test", file));
+            // `zig test <file>` cannot see modules that build.zig wires in.
+            if (!try noteBuildOnlyFile(allocator, &graph, &build_only, file)) {
+                try appendUniqueCommand(allocator, &commands, try shell_words.pathCommand(allocator, "zig test", file));
+            }
         }
-        try collectImportersForFile(allocator, root.get("imports") orelse .null, &importers, file);
+        try collectImportersForFile(allocator, &graph, root, &importers, file);
         try collectTestsForFile(allocator, root.get("tests") orelse .null, &tests, file);
         try collectPublicApiForFile(allocator, root.get("declarations") orelse .null, &public_api, file);
     }
@@ -501,13 +542,43 @@ pub fn semanticImpactValue(
         try collectTestsForSymbol(allocator, root.get("tests") orelse .null, &tests, symbol);
     }
 
-    try appendCommandsFromMatches(allocator, &commands, tests);
+    // Tests in a file that needs named modules run through the build graph.
+    var direct_tests = std.json.Array.init(allocator);
+    defer direct_tests.deinit();
+    for (tests.items) |item| {
+        const test_file = switch (item) {
+            .object => |o| stringField(o, "file") orelse continue,
+            else => continue,
+        };
+        if (try noteBuildOnlyFile(allocator, &graph, &build_only, test_file)) continue;
+        try direct_tests.append(item);
+    }
+    try appendCommandsFromMatches(allocator, &commands, direct_tests);
     try appendUniqueCommand(allocator, &commands, "zig build test");
     if (files.items.len == 0 and symbols.items.len == 0) {
         try unknowns.append(try ownedString(allocator, "No files, symbols, or diff paths were supplied; result falls back to workspace-level validation."));
     }
-    try inferred.append(try ownedString(allocator, "Importers are inferred from parser-backed @import declarations when available and basename matching otherwise."));
+
+    // A named module that build.zig does not map to a file hides every
+    // importer behind it, so the importer list may be incomplete.
+    const unresolved_modules = try unresolvedModulesValue(allocator, &graph);
+    const unresolved_count = unresolved_modules.array.items.len;
+    if (unresolved_count > 0) {
+        var names = std.ArrayList(u8).empty;
+        defer names.deinit(allocator);
+        for (unresolved_modules.array.items, 0..) |item, position| {
+            if (position > 0) try names.appendSlice(allocator, ", ");
+            try names.appendSlice(allocator, stringField(item.object, "module") orelse "");
+        }
+        const message = try std.fmt.allocPrint(allocator, "Named module imports not resolved to source files ({s}); files that reach a changed file only through these modules are not listed. See unresolved_named_imports.", .{names.items});
+        defer allocator.free(message);
+        try unknowns.append(try ownedString(allocator, message));
+    }
+    const confidence: []const u8 = if (unresolved_count > 0) "medium" else "high";
+
+    try inferred.append(try ownedString(allocator, "Importers are the transitive closure over parser-resolved relative @import paths; named modules are followed only where build.zig states the module's root file literally."));
     try inferred.append(try ownedString(allocator, "Affected tests are selected from parser-backed test declarations and file/symbol name matches."));
+    try inferred.append(try ownedString(allocator, "Files that import named modules get zig build test instead of zig test <file>, because only the build graph provides those modules."));
 
     var inspected = std.json.ObjectMap.empty;
     try inspected.put(allocator, "semantic_index_format", root.get("format") orelse .{ .string = "zigars.semantic_index" });
@@ -526,12 +597,14 @@ pub fn semanticImpactValue(
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = "zigars_impact" });
     try obj.put(allocator, "mode", .{ .string = "semantic" });
-    try putSemanticMetadata(allocator, &obj, "zigars_impact");
+    try putSemanticMetadata(allocator, &obj, "zigars_impact", confidence);
     try obj.put(allocator, "schema_version", .{ .integer = schema_version });
     try obj.put(allocator, "evidence_sources", try stringArrayValue(allocator, &.{ "parser", "heuristic" }));
     try obj.put(allocator, "inspected", .{ .object = inspected });
     try obj.put(allocator, "directly_touched_files", .{ .array = touched });
     try obj.put(allocator, "affected_importers", .{ .array = importers });
+    try obj.put(allocator, "unresolved_named_imports", unresolved_modules);
+    try obj.put(allocator, "build_graph_only_files", .{ .array = build_only });
     try obj.put(allocator, "affected_declarations", .{ .array = declarations });
     try obj.put(allocator, "affected_tests", .{ .array = tests });
     try obj.put(allocator, "public_api", .{ .array = public_api });
@@ -559,8 +632,9 @@ pub fn testSelectSemanticValue(
 
     var commands = std.json.Array.init(allocator);
     var reasons = std.json.Array.init(allocator);
-    try appendCommandsForImpact(allocator, &commands, &reasons, impact_obj.get("directly_touched_files") orelse .null, "changed Zig file");
-    try appendCommandsForImpact(allocator, &commands, &reasons, impact_obj.get("affected_tests") orelse .null, "semantic test match");
+    const build_only = impact_obj.get("build_graph_only_files") orelse .null;
+    try appendCommandsForImpact(allocator, &commands, &reasons, impact_obj.get("directly_touched_files") orelse .null, "changed Zig file", build_only);
+    try appendCommandsForImpact(allocator, &commands, &reasons, impact_obj.get("affected_tests") orelse .null, "semantic test match", build_only);
     try appendUniqueCommand(allocator, &commands, "zig build test");
 
     var skipped = std.json.Array.init(allocator);
@@ -570,7 +644,8 @@ pub fn testSelectSemanticValue(
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "kind", .{ .string = "zig_test_select" });
     try obj.put(allocator, "mode", .{ .string = "semantic" });
-    try putSemanticMetadata(allocator, &obj, "zig_test_select");
+    // The selection is only as complete as the impact it is built from.
+    try putSemanticMetadata(allocator, &obj, "zig_test_select", stringField(impact_obj, "confidence") orelse "medium");
     try obj.put(allocator, "schema_version", .{ .integer = schema_version });
     try obj.put(allocator, "impact", impact);
     try obj.put(allocator, "commands", .{ .array = commands });
@@ -614,14 +689,28 @@ pub fn validationRunValue(allocator: std.mem.Allocator, report: workflows.RunRep
     try obj.put(allocator, "kind", .{ .string = "zigars_validation_run" });
     try obj.put(allocator, "schema_version", .{ .integer = report.schema_version });
     try obj.put(allocator, "ok", .{ .bool = report.ok });
+    // `passed`, `failed`, or `no_evidence` when no command phase ran.
+    try obj.put(allocator, "status", .{ .string = report.status().name() });
     try obj.put(allocator, "plan", try validationPlanValueFromUsecase(allocator, report.plan));
     try obj.put(allocator, "phases", .{ .array = phases });
     try obj.put(allocator, "skipped_phases", try skippedPhasesValue(allocator, report.skipped_phases));
-    try obj.put(allocator, "history_record", try historyRecordValueFromUsecase(allocator, report.history_record, report.phases, report.skipped_phases));
+    try obj.put(allocator, "history_record", try historyRecordValueFromUsecase(allocator, report.history_record, report.phases));
     try obj.put(allocator, "history_path", try ownedString(allocator, report.history_path));
     try obj.put(allocator, "history_applied", .{ .bool = report.history_applied });
     try obj.put(allocator, "requires_apply_for_history", .{ .bool = report.requires_apply_for_history });
     try obj.put(allocator, "preimage_identity", try preimageValueFromUsecase(allocator, report.preimage_identity));
+    if (report.history_rotation) |rotation| {
+        // The history file reached its size bound: the oldest records moved
+        // to this archive file and stay readable there.
+        var rotated = std.json.ObjectMap.empty;
+        try rotated.put(allocator, "archive_path", try ownedString(allocator, rotation.archive_path));
+        try rotated.put(allocator, "archived_bytes", .{ .integer = @intCast(rotation.archived_bytes) });
+        try rotated.put(allocator, "retained_bytes", .{ .integer = @intCast(rotation.retained_bytes) });
+        try obj.put(allocator, "history_rotation", .{ .object = rotated });
+    } else {
+        try obj.put(allocator, "history_rotation", .null);
+    }
+    try obj.put(allocator, "history_output_elided", .{ .bool = report.history_output_elided });
     try obj.put(allocator, "next_action", try validationNextActionValue(allocator, report.ok, phases));
     try obj.put(allocator, "stop_condition", .{ .string = "Stop when all selected phases pass and skipped_phases are acceptable for the change risk." });
     return .{ .object = obj };
@@ -650,12 +739,20 @@ fn validationRunsHistoryValue(allocator: std.mem.Allocator, tool_name: []const u
     try obj.put(allocator, "view", .{ .string = @tagName(result.view) });
     try obj.put(allocator, "schema_version", .{ .integer = result.schema_version });
     try obj.put(allocator, "history_available", .{ .bool = result.history_available });
+    // `runs` holds the newest `limit` records, oldest first; `last_run` is
+    // the newest record of the source and `last_good` the newest passing one
+    // among `runs`.
     try obj.put(allocator, "run_count", .{ .integer = @intCast(result.runs.len) });
+    try obj.put(allocator, "total_run_count", .{ .integer = @intCast(result.total_runs) });
+    try obj.put(allocator, "malformed_record_count", .{ .integer = @intCast(result.malformed_records) });
     try obj.put(allocator, "last_run", if (result.last_run_index) |index| try historyRunJsonValue(allocator, result.runs[index]) else .null);
     try obj.put(allocator, "last_good", if (result.last_good_index) |index| try historyRunJsonValue(allocator, result.runs[index]) else .null);
     try obj.put(allocator, "runs", try historyRunsArrayValue(allocator, result.runs));
     try obj.put(allocator, "failure_summary", try failureGroupsValueFromUsecase(allocator, result.failure_groups));
-    try obj.put(allocator, "limitations", .{ .string = "History reflects records supplied to or written by zigars validation tools; it is not a complete CI database." });
+    try obj.put(allocator, "limitations", .{ .string = if (result.malformed_records > 0)
+        "History reflects records supplied to or written by zigars validation tools; it is not a complete CI database. Lines that are not a JSON object were skipped; see malformed_record_count."
+    else
+        "History reflects records supplied to or written by zigars validation tools; it is not a complete CI database." });
     return .{ .object = obj };
 }
 
@@ -669,6 +766,9 @@ fn validationFlakeHistoryValue(allocator: std.mem.Allocator, tool_name: []const 
     try obj.put(allocator, "schema_version", .{ .integer = result.schema_version });
     try obj.put(allocator, "history_available", .{ .bool = result.history_available });
     try obj.put(allocator, "flakes", try failureGroupsValueFromUsecase(allocator, result.failure_groups));
+    try obj.put(allocator, "run_count", .{ .integer = @intCast(result.runs.len) });
+    try obj.put(allocator, "total_run_count", .{ .integer = @intCast(result.total_runs) });
+    try obj.put(allocator, "malformed_record_count", .{ .integer = @intCast(result.malformed_records) });
     try obj.put(allocator, "confidence", .{ .string = if (result.runs.len >= 3) "medium" else "low" });
     try obj.put(allocator, "limitations", .{ .string = "Flake detection is recurrence over retained validation records; confirm with repeated test runs before suppressing failures." });
     return .{ .object = obj };
@@ -685,6 +785,8 @@ fn validationFailureHistoryValue(allocator: std.mem.Allocator, tool_name: []cons
     try obj.put(allocator, "history_available", .{ .bool = result.history_available });
     try obj.put(allocator, "recurring_failures", try failureGroupsValueFromUsecase(allocator, result.failure_groups));
     try obj.put(allocator, "run_count", .{ .integer = @intCast(result.runs.len) });
+    try obj.put(allocator, "total_run_count", .{ .integer = @intCast(result.total_runs) });
+    try obj.put(allocator, "malformed_record_count", .{ .integer = @intCast(result.malformed_records) });
     return .{ .object = obj };
 }
 
@@ -799,8 +901,12 @@ pub fn handoffPackValue(
 }
 
 /// Builds an architecture decision record and, only when request.apply is true,
-/// appends it as a JSONL line to the project-memory file (capturing a preimage
-/// first). Without apply it previews and reports requires_apply. Returns an
+/// appends it as a JSONL line to the project-memory file. Without apply it
+/// previews and reports requires_apply. The append never drops an earlier
+/// record: only a missing file counts as empty, a file that exists but cannot
+/// be read (including one over `project_memory_max_bytes`) fails the call
+/// with the read error and is left untouched, and a file that would outgrow
+/// its bound is rotated into an archive file next to it. Returns an
 /// allocator-owned JSON result the caller must deinit.
 pub fn decisionRecordValue(
     allocator: std.mem.Allocator,
@@ -808,31 +914,37 @@ pub fn decisionRecordValue(
     request: DecisionRecordRequest,
 ) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const record = try decisionRecordDataValue(allocator, context, request.title, request.decision, request.rationale, request.category);
-    const preimage = preimageIdentityForPath(allocator, context, request.path) catch .null;
+    const instant = try context.clock_and_ids.now();
+    const record = try decisionRecordDataValue(allocator, instant.unix_ms, request.title, request.decision, request.rationale, request.category);
+    // One read gives the preimage identity and the text the record follows.
+    var existing = try jsonl_log.readExisting(allocator, context.workspace_store, request.path, project_memory_max_bytes, "project_intelligence.decision_record.existing");
+    defer existing.deinit(allocator);
+    const preimage = try memoryPreimageValue(allocator, existing);
+    var rotation_value: std.json.Value = .null;
     if (request.apply) {
+        const old_bytes = switch (existing) {
+            .absent => "",
+            .present => |bytes| bytes,
+            .unreadable => |err| return err,
+        };
         const line = try jsonLineForRecord(allocator, record);
         defer allocator.free(line);
-        const existing = if (context.workspace_store.read(allocator, .{
+        var rotation = try jsonl_log.append(allocator, context.workspace_store, .{
             .path = request.path,
-            .max_bytes = 4 * 1024 * 1024,
-            .provenance = "project_intelligence.decision_record.existing",
-        }) catch null) |read_result| blk: {
-            defer read_result.deinit(allocator);
-            break :blk try allocator.dupe(u8, read_result.bytes);
-        } else try allocator.dupe(u8, "");
-        defer allocator.free(existing);
-        var bytes: std.ArrayList(u8) = .empty;
-        defer bytes.deinit(allocator);
-        try bytes.appendSlice(allocator, existing);
-        if (bytes.items.len > 0 and bytes.items[bytes.items.len - 1] != '\n') try bytes.append(allocator, '\n');
-        try bytes.appendSlice(allocator, line);
-        try bytes.append(allocator, '\n');
-        _ = try context.workspace_store.write(.{
-            .path = request.path,
-            .bytes = bytes.items,
+            .existing = old_bytes,
+            .record = line,
+            .limits = .{ .max_bytes = project_memory_max_bytes, .retain_bytes = project_memory_retain_bytes },
+            .stamp_ms = instant.unix_ms,
             .provenance = "project_intelligence.decision_record",
         });
+        if (rotation) |*rotated| {
+            defer rotated.deinit(allocator);
+            var rotated_obj = std.json.ObjectMap.empty;
+            try rotated_obj.put(allocator, "archive_path", try ownedString(allocator, rotated.archive_path));
+            try rotated_obj.put(allocator, "archived_bytes", .{ .integer = @intCast(rotated.archived_bytes) });
+            try rotated_obj.put(allocator, "retained_bytes", .{ .integer = @intCast(rotated.retained_bytes) });
+            rotation_value = .{ .object = rotated_obj };
+        }
     }
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
@@ -842,26 +954,35 @@ pub fn decisionRecordValue(
     try obj.put(allocator, "applied", .{ .bool = request.apply });
     try obj.put(allocator, "requires_apply", .{ .bool = !request.apply });
     try obj.put(allocator, "preimage_identity", preimage);
+    // Set when the memory file reached its size bound and the oldest records
+    // moved to an archive file.
+    try obj.put(allocator, "memory_rotation", rotation_value);
     return .{ .object = obj };
 }
 
-/// Serializes project memory fields into an allocator-owned JSON value; allocation failures propagate.
+/// Lists or searches project memory: every record within the read bound is
+/// loaded and filtered, and the newest `limit` matches are returned in file
+/// order. Lines that are not a JSON object are skipped and counted. Returns
+/// an allocator-owned value; allocation failures propagate.
 pub fn projectMemoryValue(
     allocator: std.mem.Allocator,
     context: app_context.ProjectIntelligenceContext,
     request: ProjectMemoryRequest,
 ) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const notes = try loadJsonLines(allocator, context, request.content, request.path, request.limit);
-    const filtered = try filterRecords(allocator, notes, request.query, request.category, request.limit);
+    const loaded = try loadJsonLines(allocator, context, request.content, request.path);
+    const filtered = try filterRecords(allocator, loaded.records, request.query, request.category, request.limit);
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", try ownedString(allocator, request.tool_name));
     try obj.put(allocator, "include_builtins", .{ .bool = request.include_builtins });
     try obj.put(allocator, "path", try ownedString(allocator, request.path));
-    try obj.put(allocator, "notes", filtered);
-    try obj.put(allocator, "note_count", .{ .integer = @intCast(filtered.array.items.len) });
-    try obj.put(allocator, "memory_available", .{ .bool = notes.array.items.len > 0 });
+    try obj.put(allocator, "notes", .{ .array = filtered.notes });
+    try obj.put(allocator, "note_count", .{ .integer = @intCast(filtered.notes.items.len) });
+    try obj.put(allocator, "matched_count", .{ .integer = @intCast(filtered.matched) });
+    try obj.put(allocator, "record_count", .{ .integer = @intCast(loaded.records.items.len) });
+    try obj.put(allocator, "malformed_record_count", .{ .integer = @intCast(loaded.malformed) });
+    try obj.put(allocator, "memory_available", .{ .bool = loaded.records.items.len > 0 });
     if (request.include_builtins) try obj.put(allocator, "built_in_project_policies", try builtInProjectPoliciesValue(allocator));
     try obj.put(allocator, "write_tool", .{ .string = "zigars_decision_record" });
     return .{ .object = obj };
@@ -1195,9 +1316,10 @@ pub fn validationNextActionValue(allocator: std.mem.Allocator, ok: bool, phases:
         try obj.put(allocator, "reason", .{ .string = "inspect the first failing validation phase and primary diagnostic" });
         return .{ .object = obj };
     }
-    try obj.put(allocator, "status", .{ .string = "blocked" });
-    try obj.put(allocator, "tool", .{ .string = "zigars_validate_patch" });
-    try obj.put(allocator, "reason", .{ .string = "validation failed without a command phase" });
+    // Not ok and nothing failed: no command phase ran at all.
+    try obj.put(allocator, "status", .{ .string = "no_evidence" });
+    try obj.put(allocator, "tool", .{ .string = "zigars_validation_plan" });
+    try obj.put(allocator, "reason", .{ .string = "no command phase ran, so nothing was validated; pass changed Zig files or use mode=standard or mode=full so the plan selects commands" });
     return .{ .object = obj };
 }
 
@@ -1219,7 +1341,9 @@ pub fn failureFusionValue(allocator: std.mem.Allocator, stderr: []const u8, stdo
     try obj.put(allocator, "tests", tests);
     try obj.put(allocator, "primary_failure", try primaryFailureValue(allocator, compiler, tests));
     try obj.put(allocator, "suggested_tools", .{ .array = suggested });
-    try obj.put(allocator, "rerun_command", .{ .string = try project_values.commandString(allocator, argv) });
+    // The rerun is the command that produced this output. Captured text comes
+    // with no command, and guessing one would send the caller somewhere else.
+    try obj.put(allocator, "rerun_command", if (argv.len == 0) .null else .{ .string = try project_values.commandString(allocator, argv) });
     try obj.put(allocator, "workflow_contract", try workflowContractValue(allocator, "compiler stderr/stdout and command exit status", "primary failure is selected from parsed compiler/test output", "medium", "compiler and test parsing is best-effort; raw command output remains the audit source", "rerun_command then zigars_validate_patch", "stop when the primary diagnostic is resolved or validation passes", &.{ "zigars_impact", "zig_test_select", "zigars_validate_patch" }));
     return .{ .object = obj };
 }

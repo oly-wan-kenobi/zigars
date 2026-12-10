@@ -259,6 +259,92 @@ test "zig_zon_dep_sync refuses a file url declared in build.zig.zon" {
     try fixture.workspace.verify();
 }
 
+test "zig_deps_add and zig_deps_upgrade refuse the urls zig_zon_dep_sync refuses" {
+    const rejected = [_][]const u8{
+        "file:///etc/passwd",
+        "ssh://git@example.invalid/x/y",
+        "git+http://example.invalid/x/y",
+        "vendor/pkg",
+        "--global-cache-dir=/tmp/escape",
+    };
+    for (rejected) |url| {
+        inline for (.{ "zig_deps_add", "zig_deps_upgrade" }) |tool_name| {
+            var fixture = try Fixture.init();
+            defer fixture.deinit();
+            try fixture.workspace.expectRead(.{ .path = "build.zig.zon", .max_bytes = 2 * 1024 * 1024, .provenance = tool_name }, manifest);
+
+            var args = std.json.ObjectMap.empty;
+            defer args.deinit(std.testing.allocator);
+            const is_add = comptime std.mem.eql(u8, tool_name, "zig_deps_add");
+            try args.put(std.testing.allocator, "dependency", .{ .string = if (is_add) "beta" else "alpha" });
+            try args.put(std.testing.allocator, "url", .{ .string = url });
+            try args.put(std.testing.allocator, "hash", .{ .string = "x-1.0.0-AAAA" });
+            try args.put(std.testing.allocator, "apply", .{ .bool = true });
+
+            var app = workflows.App.init(fixture.context(), std.testing.allocator);
+            const result = if (is_add)
+                try workflows.zigDepsAdd(&app, std.testing.allocator, .{ .object = args })
+            else
+                try workflows.zigDepsUpgrade(&app, std.testing.allocator, .{ .object = args });
+            defer deinitResult(std.testing.allocator, result);
+            try std.testing.expect(result.is_error);
+            try std.testing.expectEqualStrings("url", result.value.object.get("field").?.string);
+            try std.testing.expectEqualStrings(url, result.value.object.get("actual").?.string);
+            // Nothing was written: the manifest read is the only port call.
+            try std.testing.expectEqual(@as(usize, 0), fixture.workspace.writeCalls().len);
+            try fixture.workspace.verify();
+        }
+    }
+}
+
+test "zig_deps_add refuses a path dependency outside the workspace" {
+    const Case = struct { manifest_path: ?[]const u8, path: []const u8 };
+    const rejected = [_]Case{
+        .{ .manifest_path = null, .path = "/etc" },
+        .{ .manifest_path = null, .path = "../outside" },
+        .{ .manifest_path = null, .path = "libs/../../outside" },
+        .{ .manifest_path = "pkg/build.zig.zon", .path = "../../outside" },
+    };
+    for (rejected) |case| {
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        try fixture.workspace.expectRead(.{ .path = case.manifest_path orelse "build.zig.zon", .max_bytes = 2 * 1024 * 1024, .provenance = "zig_deps_add" }, manifest);
+
+        var args = std.json.ObjectMap.empty;
+        defer args.deinit(std.testing.allocator);
+        try args.put(std.testing.allocator, "dependency", .{ .string = "local" });
+        try args.put(std.testing.allocator, "path", .{ .string = case.path });
+        if (case.manifest_path) |manifest_path| try args.put(std.testing.allocator, "manifest_path", .{ .string = manifest_path });
+
+        var app = workflows.App.init(fixture.context(), std.testing.allocator);
+        const result = try workflows.zigDepsAdd(&app, std.testing.allocator, .{ .object = args });
+        defer deinitResult(std.testing.allocator, result);
+        try std.testing.expect(result.is_error);
+        try std.testing.expectEqualStrings("path", result.value.object.get("field").?.string);
+        try std.testing.expectEqual(@as(usize, 0), fixture.workspace.writeCalls().len);
+        try fixture.workspace.verify();
+    }
+}
+
+test "zig_deps_add accepts a sibling path dependency that stays inside the workspace" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.workspace.expectRead(.{ .path = "pkg/build.zig.zon", .max_bytes = 2 * 1024 * 1024, .provenance = "zig_deps_add" }, manifest);
+    try fixture.workspace.expectRead(.{ .path = "pkg/build.zig.zon", .max_bytes = 10 * 1024 * 1024, .provenance = "patch_session_snapshot" }, manifest);
+
+    var args_tree = try std.json.parseFromSlice(std.json.Value, std.testing.allocator,
+        \\{"dependency":"shared","path":"../shared","manifest_path":"pkg/build.zig.zon"}
+    , .{});
+    defer args_tree.deinit();
+
+    var app = workflows.App.init(fixture.context(), std.testing.allocator);
+    const result = try workflows.zigDepsAdd(&app, std.testing.allocator, args_tree.value);
+    defer deinitResult(std.testing.allocator, result);
+    try std.testing.expect(!result.is_error);
+    try std.testing.expectEqual(false, result.value.object.get("applied").?.bool);
+    try fixture.workspace.verify();
+}
+
 const Fixture = struct {
     runner: fakes.FakeCommandRunner,
     workspace: fakes.FakeWorkspaceStore,

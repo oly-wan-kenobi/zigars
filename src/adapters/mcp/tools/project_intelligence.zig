@@ -166,8 +166,26 @@ pub fn zigarsValidationRun(allocator: std.mem.Allocator, context: app_context.Pr
         .ok => |report| structured(allocator, "zigars_validation_run", "run", pi.validationRunValue(allocator, report)),
         .err => |failure| switch (failure) {
             .history_write_failed => |details| mcp_errors.workspacePath(allocator, "zigars_validation_run", details.path, context.workspace.root, details.err),
+            // The history file is there but could not be read. Nothing was
+            // written: replacing it would drop every earlier record.
+            .history_unreadable => |details| if (isPathPolicyError(details.err))
+                mcp_errors.workspacePath(allocator, "zigars_validation_run", details.path, context.workspace.root, details.err)
+            else
+                mcp_errors.fromError(allocator, .{
+                    .tool = "zigars_validation_run",
+                    .operation = details.error_info.operation,
+                    .phase = details.error_info.phase,
+                    .code = details.error_info.code,
+                    .category = "agent_workflow",
+                    .resolution = details.error_info.resolution,
+                }, details.err),
         },
     };
+}
+
+/// True for errors that reject the path itself, before any file is touched.
+fn isPathPolicyError(err: anyerror) bool {
+    return err == error.PathOutsideWorkspace or err == error.EmptyPath or err == error.UnsafeWindowsPath or err == error.ProtectedSourcePath;
 }
 
 /// Handles MCP `zig_build_events` requests by delegating to app logic and shaping owned results/errors.
@@ -259,14 +277,29 @@ pub fn zigarsDecisionRecord(allocator: std.mem.Allocator, context: app_context.P
     // Keep this logic centralized so callers observe one consistent behavior path.
     const title = argString(args, "title") orelse return mcp_errors.missingArgument(allocator, "zigars_decision_record", "title", "short decision title");
     const decision = argString(args, "decision") orelse return mcp_errors.missingArgument(allocator, "zigars_decision_record", "decision", "decision text");
-    return structured(allocator, "zigars_decision_record", "decision_record", pi.decisionRecordValue(allocator, context, .{
+    const path = argString(args, "path") orelse pi.memory_path_default;
+    const value = pi.decisionRecordValue(allocator, context, .{
         .title = title,
         .decision = decision,
         .rationale = argString(args, "rationale"),
         .category = argString(args, "category") orelse "architecture",
-        .path = argString(args, "path") orelse pi.memory_path_default,
+        .path = path,
         .apply = argBool(args, "apply", false),
-    }));
+    }) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        if (isPathPolicyError(err)) return mcp_errors.workspacePath(allocator, "zigars_decision_record", path, context.workspace.root, err);
+        // The append reads the memory file, then writes it. Either step failing
+        // leaves the file as it was; an unreadable file is never rewritten.
+        return mcp_errors.fromError(allocator, .{
+            .tool = "zigars_decision_record",
+            .operation = "project_memory",
+            .phase = "append_record",
+            .code = "project_memory_append_failed",
+            .category = "agent_workflow",
+            .resolution = "The project memory file could not be read or written, so nothing was changed and no earlier record was lost. A file over 4 MiB cannot be appended to: move or trim it. Otherwise check its permissions or pass another path.",
+        }, err);
+    };
+    return structured(allocator, "zigars_decision_record", "decision_record", value);
 }
 
 /// Handles MCP `zigars_project_memory` requests: workspace project notes, plus
@@ -385,6 +418,7 @@ fn workflowError(allocator: std.mem.Allocator, tool_name: []const u8, phase: []c
     if (err == error.OutOfMemory) return error.OutOfMemory;
     if (err == error.MissingFile) return mcp_errors.missingArgument(allocator, tool_name, "file", "workspace-relative Zig file for this command");
     if (err == error.InvalidCommand) return mcp_errors.invalidArgument(allocator, tool_name, "command", "one of build, build-test, test, check, fmt-check", argActual(err), "Choose an allow-listed command.");
+    if (err == error.FilterNeedsTestFile) return mcp_errors.invalidArgument(allocator, tool_name, "filter", "a filter only with command=test and a file", "filter without command=test", "filter is passed to zig test <file> as --test-filter. zig build test has no standard filter option: drop filter, or name a file with command=test, or pass the project's own build option in args.");
     if (err == error.InvalidArguments) return mcp_errors.invalidArgument(allocator, tool_name, null, "valid tool arguments", "invalid", "Inspect the tool inputSchema and retry with supported values.");
     if (err == error.UnsafeBuildFlag) return mcp_errors.invalidArgument(allocator, tool_name, "args", "zig arguments allowed by the zigars build-flag policy", "rejected", "Drop flags that redirect zig output, caches, toolchain, build logic, or system roots, and keep path operands workspace-relative.");
     if (err == error.PathOutsideWorkspace or err == error.EmptyPath) return mcp_errors.workspacePath(allocator, tool_name, "", "", err);

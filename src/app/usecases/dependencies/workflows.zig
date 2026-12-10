@@ -234,6 +234,34 @@ fn directMutation(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value, 
     var input = readManifest(a, allocator, args, op.toolName()) catch |err| return dependencyError(allocator, op.toolName(), "read_manifest", err);
     defer input.deinit(allocator);
     const dependency = support.argString(args, "dependency") orelse support.argString(args, "name") orelse return support.missingArgumentResult(allocator, op.toolName(), "dependency", "dependency name");
+    // A URL written by add or upgrade is the one `zig fetch` and
+    // zig_zon_dep_sync read back later, so it gets the same policy before it
+    // reaches the manifest. A path dependency must stay inside the workspace.
+    if (op == .add or op == .upgrade) {
+        if (support.argString(args, "url")) |url| {
+            if (zon.checkFetchUrl(url)) |rejection| return support.invalidArgumentResult(
+                allocator,
+                op.toolName(),
+                "url",
+                "https://, http://, or git+https:// URL that does not start with '-'",
+                url,
+                rejection.message(),
+            );
+        }
+    }
+    if (op == .add) {
+        if (support.argString(args, "path")) |dep_path| {
+            const manifest_dir = std.fs.path.dirnamePosix(input.path) orelse "";
+            if (zon.checkDependencyPath(manifest_dir, dep_path)) |rejection| return support.invalidArgumentResult(
+                allocator,
+                op.toolName(),
+                "path",
+                "path relative to the directory of build.zig.zon that stays inside the workspace",
+                dep_path,
+                rejection.message(),
+            );
+        }
+    }
     var model = zon.parse(allocator, input.bytes) catch return error.OutOfMemory;
     defer model.deinit(allocator);
     const updated = switch (op) {

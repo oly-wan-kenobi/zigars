@@ -319,3 +319,283 @@ test "fetchedHashFromOutput keeps the labelled forms and rejects everything else
     try std.testing.expect(!zon.isPackageHash("1220" ++ comptime repeated("zz", 32)));
     try std.testing.expect(!zon.isPackageHash(comptime repeated("x", 300)));
 }
+
+/// Asserts that `text` is what `zig fmt` would write for it: it parses as ZON
+/// and the formatter's rendering is byte-identical.
+fn expectZigFmtClean(text: []const u8) !void {
+    const source = try std.testing.allocator.dupeSentinel(u8, text, 0);
+    defer std.testing.allocator.free(source);
+    var tree = try std.zig.Ast.parse(std.testing.allocator, source, .{ .mode = .zon });
+    defer tree.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 0), tree.errors.len);
+    const rendered = try tree.renderAlloc(std.testing.allocator);
+    defer std.testing.allocator.free(rendered);
+    try std.testing.expectEqualStrings(rendered, text);
+}
+
+/// Applies one edit to `text` and returns the owned result.
+const Edit = union(enum) {
+    add_url: struct { name: []const u8, url: []const u8, hash: ?[]const u8 },
+    add_path: struct { name: []const u8, path: []const u8 },
+    remove: []const u8,
+    hash: struct { name: []const u8, hash: []const u8 },
+};
+
+fn applyEdit(text: []const u8, edit: Edit) ![]u8 {
+    var model = try zon.parse(std.testing.allocator, text);
+    defer model.deinit(std.testing.allocator);
+    return switch (edit) {
+        .add_url => |add| zon.addDependency(std.testing.allocator, model, add.name, add.url, add.hash, null),
+        .add_path => |add| zon.addDependency(std.testing.allocator, model, add.name, null, null, add.path),
+        .remove => |name| zon.removeDependency(std.testing.allocator, model, name),
+        .hash => |set| zon.replaceHash(std.testing.allocator, model, set.name, set.hash),
+    };
+}
+
+fn expectEdit(text: []const u8, edit: Edit, expected: []const u8) !void {
+    try expectZigFmtClean(text);
+    const edited = try applyEdit(text, edit);
+    defer std.testing.allocator.free(edited);
+    try std.testing.expectEqualStrings(expected, edited);
+    try expectZigFmtClean(edited);
+}
+
+test "zon dependency add leaves a formatted manifest formatted" {
+    try expectZigFmtClean(manifest);
+
+    // Closing brace on its own line: the entry gets its own line before it.
+    try expectEdit(manifest, .{ .add_path = .{ .name = "newdep", .path = "libs/local" } },
+        \\.{
+        \\    .name = .fixture,
+        \\    .version = "0.1.0",
+        \\    .dependencies = .{
+        \\        .alpha = .{
+        \\            .url = "https://example.invalid/alpha.tar.gz",
+        \\            .hash = "oldhash",
+        \\        },
+        \\        .beta = .{ .path = "vendor/beta" },
+        \\        .@"gamma-dash" = .{ .url = "https://example.invalid/gamma.tar.gz" },
+        \\        .newdep = .{ .path = "libs/local" },
+        \\    },
+        \\}
+        \\
+    );
+
+    // Empty one-line block: opened onto three lines.
+    try expectEdit(".{\n    .dependencies = .{},\n}\n", .{ .add_url = .{ .name = "dep", .url = "https://example.invalid/d.tar.gz", .hash = "h" } },
+        \\.{
+        \\    .dependencies = .{
+        \\        .dep = .{ .url = "https://example.invalid/d.tar.gz", .hash = "h" },
+        \\    },
+        \\}
+        \\
+    );
+
+    // One-line block with a member: the new one joins the line.
+    try expectEdit(".{\n    .dependencies = .{ .a = .{ .path = \"a\" } },\n}\n", .{ .add_path = .{ .name = "b", .path = "b" } }, ".{\n    .dependencies = .{ .a = .{ .path = \"a\" }, .b = .{ .path = \"b\" } },\n}\n");
+}
+
+test "zon dependency add repairs a missing comma before the new entry" {
+    const no_comma =
+        \\.{
+        \\    .dependencies = .{
+        \\        .a = .{ .path = "a" } // kept
+        \\    },
+        \\}
+        \\
+    ;
+    const edited = try applyEdit(no_comma, .{ .add_path = .{ .name = "b", .path = "b" } });
+    defer std.testing.allocator.free(edited);
+    try std.testing.expectEqualStrings(
+        \\.{
+        \\    .dependencies = .{
+        \\        .a = .{ .path = "a" }, // kept
+        \\        .b = .{ .path = "b" },
+        \\    },
+        \\}
+        \\
+    , edited);
+    try expectZigFmtClean(edited);
+}
+
+test "zon dependency remove leaves a formatted manifest formatted" {
+    // An entry on its own line goes with its indentation.
+    try expectEdit(manifest, .{ .remove = "beta" },
+        \\.{
+        \\    .name = .fixture,
+        \\    .version = "0.1.0",
+        \\    .dependencies = .{
+        \\        .alpha = .{
+        \\            .url = "https://example.invalid/alpha.tar.gz",
+        \\            .hash = "oldhash",
+        \\        },
+        \\        .@"gamma-dash" = .{ .url = "https://example.invalid/gamma.tar.gz" },
+        \\    },
+        \\}
+        \\
+    );
+    // A multi-line entry, and the last entry of the block.
+    try expectEdit(manifest, .{ .remove = "alpha" },
+        \\.{
+        \\    .name = .fixture,
+        \\    .version = "0.1.0",
+        \\    .dependencies = .{
+        \\        .beta = .{ .path = "vendor/beta" },
+        \\        .@"gamma-dash" = .{ .url = "https://example.invalid/gamma.tar.gz" },
+        \\    },
+        \\}
+        \\
+    );
+    try expectEdit(manifest, .{ .remove = "gamma-dash" },
+        \\.{
+        \\    .name = .fixture,
+        \\    .version = "0.1.0",
+        \\    .dependencies = .{
+        \\        .alpha = .{
+        \\            .url = "https://example.invalid/alpha.tar.gz",
+        \\            .hash = "oldhash",
+        \\        },
+        \\        .beta = .{ .path = "vendor/beta" },
+        \\    },
+        \\}
+        \\
+    );
+
+    // The only entry: the block collapses.
+    try expectEdit(".{\n    .dependencies = .{\n        .a = .{ .path = \"a\" },\n    },\n}\n", .{ .remove = "a" }, ".{\n    .dependencies = .{},\n}\n");
+    try expectEdit(".{\n    .dependencies = .{ .a = .{ .path = \"a\" } },\n}\n", .{ .remove = "a" }, ".{\n    .dependencies = .{},\n}\n");
+
+    // One-line block: first and last member.
+    const one_line = ".{\n    .dependencies = .{ .a = .{ .path = \"a\" }, .b = .{ .path = \"b\" } },\n}\n";
+    try expectEdit(one_line, .{ .remove = "a" }, ".{\n    .dependencies = .{ .b = .{ .path = \"b\" } },\n}\n");
+    try expectEdit(one_line, .{ .remove = "b" }, ".{\n    .dependencies = .{ .a = .{ .path = \"a\" } },\n}\n");
+}
+
+test "zon dependency remove keeps a comment that follows the entry" {
+    const commented =
+        \\.{
+        \\    .dependencies = .{
+        \\        .a = .{ .path = "a" }, // why a went away
+        \\        .b = .{ .path = "b" },
+        \\    },
+        \\}
+        \\
+    ;
+    try expectEdit(commented, .{ .remove = "a" },
+        \\.{
+        \\    .dependencies = .{
+        \\        // why a went away
+        \\        .b = .{ .path = "b" },
+        \\    },
+        \\}
+        \\
+    );
+}
+
+test "zon dependency hash insertion is valid and formatted for both entry layouts" {
+    // One-line entry: the old insertion dropped the comma between the fields.
+    try expectEdit(manifest, .{ .hash = .{ .name = "gamma-dash", .hash = "ghash" } },
+        \\.{
+        \\    .name = .fixture,
+        \\    .version = "0.1.0",
+        \\    .dependencies = .{
+        \\        .alpha = .{
+        \\            .url = "https://example.invalid/alpha.tar.gz",
+        \\            .hash = "oldhash",
+        \\        },
+        \\        .beta = .{ .path = "vendor/beta" },
+        \\        .@"gamma-dash" = .{ .url = "https://example.invalid/gamma.tar.gz", .hash = "ghash" },
+        \\    },
+        \\}
+        \\
+    );
+    try expectEdit(
+        \\.{
+        \\    .dependencies = .{
+        \\        .a = .{
+        \\            .url = "https://example.invalid/a.tar.gz",
+        \\        },
+        \\    },
+        \\}
+        \\
+    , .{ .hash = .{ .name = "a", .hash = "ahash" } },
+        \\.{
+        \\    .dependencies = .{
+        \\        .a = .{
+        \\            .url = "https://example.invalid/a.tar.gz",
+        \\            .hash = "ahash",
+        \\        },
+        \\    },
+        \\}
+        \\
+    );
+}
+
+test "zon dependency add and upgrade apply the zig fetch URL policy" {
+    var model = try zon.parse(std.testing.allocator, manifest);
+    defer model.deinit(std.testing.allocator);
+
+    const refused = [_][]const u8{
+        "file:///etc/passwd",
+        "file:/etc/passwd",
+        "ssh://git@example.invalid/x/y",
+        "git+http://example.invalid/x/y",
+        "example.invalid/no-scheme.tar.gz",
+        "--help",
+        "",
+    };
+    for (refused) |url| {
+        try std.testing.expect(zon.checkFetchUrl(url) != null);
+        try std.testing.expectError(error.InvalidDependencyField, zon.addDependency(std.testing.allocator, model, "delta", url, "dhash", null));
+        try std.testing.expectError(error.InvalidDependencyField, zon.upgradeDependency(std.testing.allocator, model, "alpha", url, null));
+    }
+
+    const accepted = [_][]const u8{ "https://example.invalid/d.tar.gz", "http://example.invalid/d.tar.gz", "git+https://example.invalid/x/y#v1" };
+    for (accepted) |url| {
+        const added = try zon.addDependency(std.testing.allocator, model, "delta", url, "dhash", null);
+        std.testing.allocator.free(added);
+        const upgraded = try zon.upgradeDependency(std.testing.allocator, model, "alpha", url, null);
+        std.testing.allocator.free(upgraded);
+    }
+}
+
+test "checkDependencyPath refuses absolute paths and paths that leave the workspace" {
+    try std.testing.expect(zon.checkDependencyPath("", "libs/local") == null);
+    try std.testing.expect(zon.checkDependencyPath("", "./libs/../other") == null);
+    try std.testing.expect(zon.checkDependencyPath("pkg/app", "../shared") == null);
+    try std.testing.expect(zon.checkDependencyPath("pkg/app", "../../shared") == null);
+
+    try std.testing.expectEqual(zon.DependencyPathRejection.empty, zon.checkDependencyPath("", "").?);
+    try std.testing.expectEqual(zon.DependencyPathRejection.absolute, zon.checkDependencyPath("", "/etc").?);
+    try std.testing.expectEqual(zon.DependencyPathRejection.absolute, zon.checkDependencyPath("", "C:/deps").?);
+    try std.testing.expectEqual(zon.DependencyPathRejection.escapes_workspace, zon.checkDependencyPath("", "../outside").?);
+    try std.testing.expectEqual(zon.DependencyPathRejection.escapes_workspace, zon.checkDependencyPath("", "libs/../../outside").?);
+    try std.testing.expectEqual(zon.DependencyPathRejection.escapes_workspace, zon.checkDependencyPath("pkg/app", "../../../outside").?);
+
+    var model = try zon.parse(std.testing.allocator, manifest);
+    defer model.deinit(std.testing.allocator);
+    try std.testing.expectError(error.InvalidDependencyField, zon.addDependency(std.testing.allocator, model, "abs", null, null, "/etc"));
+}
+
+test "zon dependency parse numbers lines in one pass over a large manifest" {
+    // 20,000 entries, about 1.3 MB. Counting lines from the start of the text
+    // for every entry took over ten seconds here; one forward pass is linear.
+    const entry_count = 20_000;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(std.testing.allocator);
+    try text.appendSlice(std.testing.allocator, ".{\n    .dependencies = .{\n");
+    for (0..entry_count) |index| {
+        var line_buf: [96]u8 = undefined;
+        const line = try std.fmt.bufPrint(&line_buf, "        .dep{d:0>5} = .{{ .path = \"vendor/dependency-number-{d:0>5}\" }},\n", .{ index, index });
+        try text.appendSlice(std.testing.allocator, line);
+    }
+    try text.appendSlice(std.testing.allocator, "    },\n}\n");
+
+    var model = try zon.parse(std.testing.allocator, text.items);
+    defer model.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, entry_count), model.entries.len);
+    try std.testing.expectEqual(@as(usize, 3), model.entries[0].line);
+    try std.testing.expectEqual(@as(usize, 3 + 12_345), model.entries[12_345].line);
+    try std.testing.expectEqual(@as(usize, 3 + entry_count - 1), model.entries[entry_count - 1].line);
+    try std.testing.expectEqualStrings("dep19999", model.entries[entry_count - 1].name);
+}

@@ -135,7 +135,14 @@ pub fn run(
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(allocator, &.{ context.tool_paths.zig, "build", build_protocol.listen_flag });
     try argv.appendSlice(allocator, plan.options);
-    report.argv = argv.items;
+    report.protocol_argv = argv.items;
+    // What a person runs to get the same build: the caller's steps and -D
+    // options in their order. `--listen=-` only makes sense to a protocol
+    // client, so it stays in `protocol_argv`.
+    var user_argv: std.ArrayList([]const u8) = .empty;
+    try user_argv.appendSlice(allocator, &.{ context.tool_paths.zig, "build" });
+    try user_argv.appendSlice(allocator, request.extra_args);
+    report.argv = user_argv.items;
     const session = interactive.start(allocator, .{
         .argv = argv.items,
         .cwd = context.workspace.root,
@@ -235,7 +242,10 @@ const Report = struct {
     reason: []const u8 = "",
     zig_version: ?[]const u8 = null,
     requested: []const []const u8 = &.{},
+    /// The equivalent `zig build <steps> <-D...>` a person can run.
     argv: []const []const u8 = &.{},
+    /// The `zig build --listen=- <-D...>` session zigars drove.
+    protocol_argv: []const []const u8 = &.{},
     config: ?build_configuration.Configuration = null,
     total: u32 = 0,
     handshake_version: ?u32 = null,
@@ -283,6 +293,7 @@ const Report = struct {
         try obj.put(self.allocator, "schema_version", .{ .integer = types.schema_version });
         try obj.put(self.allocator, "ok", .{ .bool = false });
         try obj.put(self.allocator, "argv", try stringArray(self.allocator, self.argv));
+        try obj.put(self.allocator, "protocol_argv", try stringArray(self.allocator, self.protocol_argv));
         try obj.put(self.allocator, "parsing_basis", .{ .string = "build_protocol" });
         try obj.put(self.allocator, "events", .{ .array = std.json.Array.init(self.allocator) });
         try obj.put(self.allocator, "error_kind", .{ .string = errorKind(err) });
@@ -466,6 +477,7 @@ const Report = struct {
         try obj.put(a, "schema_version", .{ .integer = types.schema_version });
         try obj.put(a, "ok", .{ .bool = ok });
         try obj.put(a, "argv", try stringArray(a, self.argv));
+        try obj.put(a, "protocol_argv", try stringArray(a, self.protocol_argv));
         try obj.put(a, "parsing_basis", .{ .string = "build_protocol" });
         try obj.put(a, "events", .{ .array = events });
         try obj.put(a, "diagnostics_text", .{ .string = text });

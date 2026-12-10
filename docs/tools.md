@@ -512,7 +512,17 @@ skipped phases, unknowns, and a stop condition. `zigars_validation_run` executes
 only allow-listed Zig command phases without a shell and records phase results,
 structured events, skipped phases, next action, and a history record. History is
 preview-first: `.zigars-cache/validation/history.jsonl` is appended only when
-`apply=true`, and the preimage identity is reported before the write.
+`apply=true`, and the preimage identity is reported before the write. A run in
+which no command phase ran (for example quick mode over only non-Zig files) is
+`status: "no_evidence"` with `ok: false`, never a pass. A `docs-check` phase
+is planned for changed Markdown only when the project's `build.zig` declares a
+`docs-check` step; otherwise it is listed under `skipped_phases`. The append
+never loses earlier records: only a missing history file counts as empty, a
+file that exists but cannot be read (for example one over the 8 MiB read
+bound) fails the run with `validation_history_unreadable` and is left
+untouched, and a file that would outgrow 8 MiB has its oldest lines moved to an
+archive file next to it (`history.<unix_ms>.jsonl`, reported as
+`history_rotation`). Each phase's command output is stored once per record.
 
 `zig_build_events`, `zig_test_events`, and `zig_test_timing` expose a stable
 event-shaping contract for captured or executed Zig output. Captured text is
@@ -530,15 +540,23 @@ per-step events, compile errors decoded from error bundles, a
 JSONL history and summarizes it as `view: "runs"` (default: last runs and a
 failure summary), `view: "failures"` (recurring failure fingerprints), or
 `view: "flakes"` (flake candidates with a confidence level), with history
-availability. They are workflow memory over observed records, not a
+availability. `runs` holds the newest `limit` records (oldest first),
+`last_run` is the newest record in the source, `total_run_count` counts every
+record, and lines that are not a JSON object are skipped and counted in
+`malformed_record_count`. They are workflow memory over observed records, not a
 replacement for CI logs.
 
 `zigars_session_snapshot` packages current goal, changed files, validation
 state, profile state, workspace metadata, a recommended next action, and
 limitations; `handoff: true` wraps it in a portable handoff pack with
 recommended next steps. `zigars_decision_record`
-previews or appends structured decision records only with `apply=true`;
-`zigars_project_memory` reads those records and, unless
+previews or appends structured decision records only with `apply=true`; like
+the validation history, the append fails without writing when the existing
+memory file cannot be read (including one over 4 MiB) and rotates the oldest
+lines into an archive file (`memory_rotation`) instead of dropping them.
+`zigars_project_memory` searches every record and returns the newest `limit`
+matches (`matched_count`, `record_count`, and `malformed_record_count` say how
+many there were); it reads those records and, unless
 `include_builtins: false`, exposes built-in zigars policies such as
 generated-path and apply-gate rules.
 

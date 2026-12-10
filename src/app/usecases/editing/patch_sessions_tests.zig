@@ -559,7 +559,10 @@ test "patch session validate composes typed validation result" {
     defer outcome.deinit(std.testing.allocator);
     const report = outcome.ok;
 
-    try std.testing.expect(report.ok);
+    // Quick mode over a non-Zig file runs no command, which validates nothing:
+    // the report says so instead of passing.
+    try std.testing.expect(!report.ok);
+    try std.testing.expect(report.no_evidence);
     try std.testing.expect(!report.history_applied);
     try std.testing.expect(report.requires_apply_for_history);
     try std.testing.expect(report.skipped_phases.len >= 1);

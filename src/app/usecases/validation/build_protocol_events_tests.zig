@@ -198,6 +198,17 @@ test "a compile error is answered with the error bundle's diagnostics" {
     }
     try std.testing.expect(found);
     try std.testing.expectEqualSlices(u8, note_client, h.sessions.session(0).writes.items);
+    // The reported command is the one a person runs; `--listen=-` is only
+    // meaningful to a protocol client and stays in protocol_argv.
+    try expectWords(&.{ "zig", "build", "install" }, field(value, "argv"));
+    try expectWords(&.{ "zig", "build", "--listen=-" }, field(value, "protocol_argv"));
+    try std.testing.expectEqualStrings("zig build install", field(field(value, "compiler"), "next_command").string);
+    try std.testing.expectEqualStrings("zig build install", field(field(value, "tests"), "rerun_commands").array.items[0].string);
+}
+
+fn expectWords(expected: []const []const u8, actual: std.json.Value) !void {
+    try std.testing.expectEqual(expected.len, actual.array.items.len);
+    for (expected, actual.array.items) |word, item| try std.testing.expectEqualStrings(word, item.string);
 }
 
 test "a failing unit test falls back to stderr parsing and keeps the step events" {
@@ -296,6 +307,8 @@ test "-D options reach both configuration reads and the session" {
     const value = try h.run(&.{ "-Doptimize=ReleaseFast", "test" });
     try h.verify();
     try std.testing.expectEqualStrings("used", field(field(value, "build_protocol"), "status").string);
+    try expectWords(&.{ "zig", "build", "-Doptimize=ReleaseFast", "test" }, field(value, "argv"));
+    try expectWords(&.{ "zig", "build", "--listen=-", "-Doptimize=ReleaseFast" }, field(value, "protocol_argv"));
 }
 
 test "an unknown step, another handshake version, or a changed configuration falls back" {

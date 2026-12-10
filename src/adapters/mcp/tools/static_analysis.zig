@@ -529,6 +529,7 @@ pub fn zigTestFailureTriage(
     if (rejection) |found| return mcp_errors.zigArgumentRejected(allocator, "zig_test_failure_triage", found);
     const value = project_values.testFailureTriageFromWorkspaceValue(scratch, context, request) catch |err| switch (err) {
         error.InvalidArguments => return splitToolArgsError(allocator, "zig_test_failure_triage", "args", argString(args, "args") orelse "", err),
+        error.FilterNeedsTestFile => return mcp_errors.invalidArgument(allocator, "zig_test_failure_triage", "filter", "a filter only together with file", request.filter orelse "", "filter is passed to zig test <file> as --test-filter. Without file the tool runs zig build test, which has no standard filter option: drop filter, add file, or pass the project's own build option in args."),
         error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return staticPathError(allocator, context, "zig_test_failure_triage", argString(args, "file") orelse "", err),
         else => return staticToolError(allocator, "zig_test_failure_triage", "run_tests", "static_analysis", err),
     };
@@ -1649,9 +1650,15 @@ test "static adapter public error branches preserve structured failures" {
 
     var no_runner_context = context;
     no_runner_context.command_runner = null;
-    const triage_backend_error = try zigTestFailureTriage(backing_allocator, no_runner_context, try testArgs(allocator, "{\"filter\":\"unit\"}"));
+    const triage_backend_error = try zigTestFailureTriage(backing_allocator, no_runner_context, try testArgs(allocator, "{}"));
     defer mcp_result.deinitToolResult(backing_allocator, triage_backend_error);
     try std.testing.expectEqualStrings("missing_command_runner", triage_backend_error.structuredContent.?.object.get("code").?.string);
+    // Without file the tool runs `zig build test`, which has no standard
+    // filter option: a filter is refused rather than silently dropped.
+    const triage_filter_error = try zigTestFailureTriage(backing_allocator, no_runner_context, try testArgs(allocator, "{\"filter\":\"unit\"}"));
+    defer mcp_result.deinitToolResult(backing_allocator, triage_filter_error);
+    try std.testing.expectEqualStrings("invalid_argument", triage_filter_error.structuredContent.?.object.get("code").?.string);
+    try std.testing.expectEqualStrings("filter", triage_filter_error.structuredContent.?.object.get("field").?.string);
 
     var failing = std.testing.FailingAllocator.init(backing_allocator, .{ .fail_index = 0 });
     try std.testing.expectError(error.OutOfMemory, zigApiCheckGit(failing.allocator(), context, try testArgs(allocator,
