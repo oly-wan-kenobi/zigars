@@ -23,6 +23,8 @@ pub const FakeWorkspaceScanner = struct {
     const ExpectedScan = struct {
         request: ports.WorkspaceScanRequest,
         result: ExpectedScanResult,
+        /// Uncapped match count reported with a truncated result.
+        matched_file_count: ?usize = null,
 
         /// Frees the cloned scan request and stored scan outcome.
         fn deinit(self: ExpectedScan, allocator: Allocator) void {
@@ -99,6 +101,14 @@ pub const FakeWorkspaceScanner = struct {
         files_owned = false;
     }
 
+    /// Adds an ordered successful scan expectation whose result reports that
+    /// the file cap left files out: `files` is what survived the cap and
+    /// `matched_file_count` the number of files found before it.
+    pub fn expectTruncatedScan(self: *Self, request: ports.WorkspaceScanRequest, files: []const []const u8, matched_file_count: usize) !void {
+        try self.expectScan(request, files);
+        self.expected_scans.items[self.expected_scans.items.len - 1].matched_file_count = matched_file_count;
+    }
+
     /// Adds an ordered failing scan expectation.
     pub fn expectScanError(self: *Self, request: ports.WorkspaceScanRequest, err: ports.PortError) !void {
         // Preserve a single error-shaping path so callers receive consistent metadata.
@@ -146,7 +156,12 @@ pub const FakeWorkspaceScanner = struct {
         for (expected_files, 0..) |file, index| {
             copied[index] = .{ .path = try common.dupString(allocator, file.path) };
         }
-        return .{ .files = copied, .owns_memory = true };
+        return .{
+            .files = copied,
+            .owns_memory = true,
+            .truncated = if (expected.matched_file_count) |matched| matched > copied.len else false,
+            .matched_file_count = expected.matched_file_count,
+        };
     }
 
     /// Clones request into allocator-owned storage.

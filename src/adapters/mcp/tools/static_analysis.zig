@@ -121,6 +121,7 @@ fn importGraphResult(
         break :blk std.json.Value{ .object = obj };
     };
     try value.object.put(scratch, "mode", .{ .string = "graph" });
+    try graph.putCoverage(scratch, &value.object);
     return staticStructuredValue(allocator, scratch, "zig_imports", value);
 }
 
@@ -868,7 +869,7 @@ pub fn zigSemanticQuery(
     const value = semantic_index.query(scratch, context, .{
         .query = query,
         .kind = argString(args, "kind"),
-        .index_limit = limit_arg orelse semantic_index.default_limit,
+        .index_limit = semantic_index.lookupIndexLimit(limit_arg),
         .match_limit = limit_arg orelse 50,
         .refresh = argBool(args, "refresh", false),
     }) catch |err| return semanticToolError(allocator, "zig_semantic_query", "query_index", "query_index", err);
@@ -889,7 +890,7 @@ pub fn zigSemanticDecl(
     const scratch = arena.allocator();
     const value = semantic_index.decl(scratch, context, .{
         .symbol = symbol,
-        .index_limit = limit_arg orelse semantic_index.default_limit,
+        .index_limit = semantic_index.lookupIndexLimit(limit_arg),
         .match_limit = limit_arg orelse 20,
         .refresh = argBool(args, "refresh", false),
     }) catch |err| return semanticToolError(allocator, "zig_semantic_decl", "decl_index", "decl_index", err);
@@ -934,7 +935,7 @@ pub fn zigStaticFusion(
     const scratch = arena.allocator();
     const value = semantic_index.staticFusion(scratch, context, .{
         .query = query_text,
-        .index_limit = limit_arg orelse semantic_index.default_limit,
+        .index_limit = semantic_index.lookupIndexLimit(limit_arg),
         .match_limit = limit_arg orelse 20,
         .zlint_findings = argString(args, "zlint_findings"),
         .zwanzig_findings = argString(args, "zwanzig_findings"),

@@ -8,6 +8,7 @@
 const std = @import("std");
 const builtin_catalog = @import("builtin_catalog.zig");
 const parser_toolchain = @import("../zig/parser_toolchain.zig");
+const syntax_nesting = @import("../zig/syntax_nesting.zig");
 
 /// A bundled Zig release (`0.16`, `0.17`).
 pub const Release = parser_toolchain.Release;
@@ -775,8 +776,44 @@ pub fn autodocIngest(allocator: std.mem.Allocator, source_kind: []const u8, path
 }
 
 /// Collects autodoc entries from JSON into caller-owned storage; allocation failures are returned.
+/// The walk is depth-first in document order and keeps its position on a heap
+/// stack, so client-controlled nesting depth cannot exhaust the native stack.
 fn collectJsonDocEntries(allocator: std.mem.Allocator, value: std.json.Value, entries: *std.ArrayList(AutodocEntry), limit: usize) !void {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    var pending: std.ArrayList(JsonDocCursor) = .empty;
+    defer pending.deinit(allocator);
+    try visitJsonDocValue(allocator, value, entries, limit, &pending);
+    while (pending.items.len > 0) {
+        if (entries.items.len >= limit) return;
+        const child: ?std.json.Value = switch (pending.items[pending.items.len - 1]) {
+            .object => |*fields| if (fields.next()) |field| field.value_ptr.* else null,
+            .array => |*items| if (items.len > 0) item: {
+                const first = items.*[0];
+                items.* = items.*[1..];
+                break :item first;
+            } else null,
+        };
+        if (child) |next| {
+            try visitJsonDocValue(allocator, next, entries, limit, &pending);
+        } else {
+            _ = pending.pop();
+        }
+    }
+}
+
+/// Remaining children of a JSON container that is being walked.
+const JsonDocCursor = union(enum) {
+    object: std.json.ObjectMap.Iterator,
+    array: []const std.json.Value,
+};
+
+/// Records `value` as an entry when it looks like one and queues its children.
+fn visitJsonDocValue(
+    allocator: std.mem.Allocator,
+    value: std.json.Value,
+    entries: *std.ArrayList(AutodocEntry),
+    limit: usize,
+    pending: *std.ArrayList(JsonDocCursor),
+) !void {
     if (entries.items.len >= limit) return;
     switch (value) {
         .object => |obj| {
@@ -788,10 +825,9 @@ fn collectJsonDocEntries(allocator: std.mem.Allocator, value: std.json.Value, en
                     .source_family = "autodoc_json",
                 });
             }
-            var it = obj.iterator();
-            while (it.next()) |field| try collectJsonDocEntries(allocator, field.value_ptr.*, entries, limit);
+            try pending.append(allocator, .{ .object = obj.iterator() });
         },
-        .array => |array| for (array.items) |item| try collectJsonDocEntries(allocator, item, entries, limit),
+        .array => |array| try pending.append(allocator, .{ .array = array.items }),
         else => {},
     }
 }
@@ -847,12 +883,21 @@ pub const DocExampleCheckResult = struct {
 pub fn snippetCheck(allocator: std.mem.Allocator, label: []const u8, content: []const u8) !SnippetCheck {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const source = try allocator.dupeSentinel(u8, content, 0);
-    var tree = try std.zig.Ast.parse(allocator, source, .{ .mode = .zig });
-    defer {
-        const parsed_source = tree.source;
-        tree.deinit(allocator);
-        allocator.free(parsed_source);
+    defer allocator.free(source);
+    if (syntax_nesting.scan(source).too_deep) {
+        // The recursive parser would exhaust the native stack on this input,
+        // so there is no parser verdict: the snippet is reported unchecked.
+        return .{
+            .label = try allocator.dupe(u8, label),
+            .parse_status = "nesting_too_deep",
+            .ok = false,
+            .parse_error_count = 0,
+            .confidence = "low",
+            .source_bytes = content.len,
+        };
     }
+    var tree = try std.zig.Ast.parse(allocator, source, .{ .mode = .zig });
+    defer tree.deinit(allocator);
     return .{
         .label = try allocator.dupe(u8, label),
         .parse_status = if (tree.errors.len == 0) "ok" else "syntax_errors",

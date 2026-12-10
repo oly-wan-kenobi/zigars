@@ -63,3 +63,80 @@ test "workspace scanner cleans partial results on allocation failure" {
     }
     try std.testing.expect(saw_oom);
 }
+
+test "workspace scanner caps sorted paths and reports what the cap left out" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    // Created out of order so readdir order cannot happen to be sorted order.
+    for ([_][]const u8{ "root/src/f5.zig", "root/src/f1.zig", "root/src/f4.zig", "root/b.zig", "root/src/f2.zig", "root/a.zig", "root/src/f3.zig" }) |path| {
+        if (std.fs.path.dirname(path)) |dir| try tmp.dir.createDirPath(io, dir);
+        try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "pub const x = 1;\n" });
+    }
+
+    const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..], "root" });
+    defer allocator.free(base);
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(io, base, allocator);
+    defer allocator.free(root);
+
+    var workspace = try workspace_mod.Workspace.init(allocator, io, root, null);
+    defer workspace.deinit();
+    var scanner = Scanner.init(&workspace, io);
+
+    const capped = try scanner.port().scanZigFiles(allocator, .{ .max_files = 3 });
+    defer capped.deinit(allocator);
+    try std.testing.expect(capped.truncated);
+    try std.testing.expectEqual(@as(?usize, 7), capped.matched_file_count);
+    try std.testing.expectEqual(@as(usize, 3), capped.files.len);
+    try std.testing.expectEqualStrings("a.zig", capped.files[0].path);
+    try std.testing.expectEqualStrings("b.zig", capped.files[1].path);
+    try std.testing.expectEqualStrings("src" ++ std.fs.path.sep_str ++ "f1.zig", capped.files[2].path);
+
+    const whole = try scanner.port().scanZigFiles(allocator, .{ .max_files = 7 });
+    defer whole.deinit(allocator);
+    try std.testing.expect(!whole.truncated);
+    try std.testing.expectEqual(@as(usize, 7), whole.files.len);
+    try std.testing.expectEqualStrings("src" ++ std.fs.path.sep_str ++ "f5.zig", whole.files[6].path);
+}
+
+test "workspace scanner skips generated and metadata directories by whole name" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const kept = [_][]const u8{ "zig-outline.zig", "zig-output/real.zig", "src/.github.zig", "node_modules_notes/x.zig" };
+    const skipped = [_][]const u8{ ".git/hooks/x.zig", "node_modules/pkg/x.zig", "zig-out/bin/x.zig", "zig-pkg/dep/x.zig", ".zig-cache/o/x.zig", ".zigars-cache/x.zig", "src/zig-out/x.zig" };
+    for (kept ++ skipped) |path| {
+        const full = try std.fs.path.join(allocator, &.{ "root", path });
+        defer allocator.free(full);
+        if (std.fs.path.dirname(full)) |dir| try tmp.dir.createDirPath(io, dir);
+        try tmp.dir.writeFile(io, .{ .sub_path = full, .data = "pub const x = 1;\n" });
+    }
+
+    const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..], "root" });
+    defer allocator.free(base);
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(io, base, allocator);
+    defer allocator.free(root);
+
+    var workspace = try workspace_mod.Workspace.init(allocator, io, root, null);
+    defer workspace.deinit();
+    var scanner = Scanner.init(&workspace, io);
+
+    const result = try scanner.port().scanZigFiles(allocator, .{});
+    defer result.deinit(allocator);
+    try std.testing.expect(!result.truncated);
+    try std.testing.expectEqual(kept.len, result.files.len);
+    for (result.files) |file| {
+        var found = false;
+        for (kept) |path| {
+            const native = try allocator.dupe(u8, path);
+            defer allocator.free(native);
+            std.mem.replaceScalar(u8, native, '/', std.fs.path.sep);
+            if (std.mem.eql(u8, native, file.path)) found = true;
+        }
+        try std.testing.expect(found);
+    }
+}

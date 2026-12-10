@@ -165,8 +165,13 @@ pub fn run(client: anytype, workspace: []const u8) !void {
 
     const semantic_refs = try client.callTool("zig_semantic_refs", "{\"symbol\":\"main\",\"limit\":5}");
     defer client.allocator.free(semantic_refs);
-    try client.expectPathString(semantic_refs, "references.0.source", "zlint");
+    // The fake ZLint claims one call reference to `main`, but the fixture file
+    // only declares it. A declaration line is not a reference ZLint accounts
+    // for, so it stays heuristic even though the ZLint probe ran on the file.
+    try client.expectPathString(semantic_refs, "references.0.source", "heuristic");
+    try client.expectPathJson(semantic_refs, "references.0.semantic_confirmed", .{ .bool = false });
     try client.expectPathJson(semantic_refs, "zlint_ast_files", .{ .integer = 1 });
+    try client.expectPathJson(semantic_refs, "zlint_confirmed_count", .{ .integer = 0 });
 
     const graph = try client.callTool("zig_analysis_graphs", "{\"mode\":\"cfg\",\"path\":\"src/main.zig\",\"output\":\".zigars-cache/graphs/cfg\"}");
     defer client.allocator.free(graph);

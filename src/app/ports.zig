@@ -532,9 +532,15 @@ pub const WorkspaceScanFile = struct {
 };
 
 /// Workspace scan result; file paths are borrowed unless owns_memory is set.
+/// `files` is sorted by path, so a capped listing is the same on every run.
 pub const WorkspaceScanResult = struct {
     files: []WorkspaceScanFile,
     owns_memory: bool = false,
+    /// True when `max_files` cut the listing: matching files were left out.
+    truncated: bool = false,
+    /// Matching files found before the cap was applied; null when the adapter
+    /// did not count them.
+    matched_file_count: ?usize = null,
 
     /// Frees file paths and the files slice when owned by the result.
     pub fn deinit(self: WorkspaceScanResult, allocator: Allocator) void {

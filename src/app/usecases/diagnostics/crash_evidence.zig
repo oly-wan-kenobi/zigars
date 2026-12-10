@@ -1,7 +1,8 @@
 //! Turns raw crash/sanitizer/panic text into typed evidence: a sanitizer and
 //! failure-kind classification, parsed (count-bounded) stack frames, and a
 //! stable crash identity. The identity is a prefixed 64-bit SHA-256 digest of
-//! the input text, used to confirm a later reproduction yields the same crash.
+//! the input text with run-specific thread ids and addresses normalized, used
+//! to confirm a later reproduction yields the same crash.
 //!
 //! All returned structs own allocations; callers must call deinit. This is pure
 //! evidence extraction — no command execution and no I/O — so the structured
@@ -139,11 +140,15 @@ fn normalizedLimit(limit: usize) usize {
 }
 
 /// Builds a stable crash identity as `prefix:<first 16 hex chars of SHA-256>`.
-/// The truncated digest is enough to correlate identical crash text across runs
-/// without being a security claim. Returns allocator-owned bytes.
+/// The digest covers the crash text with run-specific parts (thread ids,
+/// addresses, sanitizer pids) normalized away, so two captures of the same
+/// crash share one identity. The truncated digest is enough to correlate crash
+/// text across runs without being a security claim. Returns allocator-owned bytes.
 fn identityFromText(allocator: std.mem.Allocator, text: []const u8, prefix: []const u8) ![]const u8 {
+    const stable = try crash.normalizeVolatileText(allocator, text);
+    defer allocator.free(stable);
     var digest: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(text, &digest, .{});
+    std.crypto.hash.sha2.Sha256.hash(stable, &digest, .{});
     const hex = std.fmt.bytesToHex(digest, .lower);
     return std.fmt.allocPrint(allocator, "{s}:{s}", .{ prefix, hex[0..16] });
 }

@@ -9,6 +9,7 @@ pub const compiler_output = @import("compiler_output.zig");
 pub const migration_catalog = @import("migration_catalog.zig");
 pub const parser_toolchain = @import("parser_toolchain.zig");
 pub const static_analysis_contracts = @import("static_analysis_contracts.zig");
+pub const syntax_nesting = @import("syntax_nesting.zig");
 pub const zon_dependencies = @import("zon_dependencies.zig");
 
 test {
@@ -22,6 +23,7 @@ test {
     _ = migration_catalog;
     _ = parser_toolchain;
     _ = static_analysis_contracts;
+    _ = syntax_nesting;
     _ = zon_dependencies;
     _ = @import("analysis_tests.zig");
     _ = @import("backend_catalog_tests.zig");
@@ -33,5 +35,6 @@ test {
     _ = @import("migration_catalog_tests.zig");
     _ = @import("parser_toolchain_tests.zig");
     _ = @import("static_analysis_contracts_tests.zig");
+    _ = @import("syntax_nesting_tests.zig");
     _ = @import("zon_dependencies_tests.zig");
 }

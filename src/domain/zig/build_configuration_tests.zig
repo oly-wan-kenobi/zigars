@@ -201,3 +201,18 @@ test "configurations past the step cap are truncated and flagged" {
     try std.testing.expectEqual(total, config.step_count);
     try std.testing.expect(config.steps_truncated);
 }
+
+test "deeply nested configuration text is rejected before the ZON parser sees it" {
+    // 3000 nested tuples overflow the recursive parser's stack in a Debug
+    // build, 20000 in a ReleaseSafe one.
+    const allocator = std.testing.allocator;
+    for ([_]usize{ 3000, 20_000, 100_000 }) |depth| {
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(allocator);
+        try text.appendSlice(allocator, ".{ .steps = ");
+        for (0..depth) |_| try text.appendSlice(allocator, ".{");
+        try text.appendNTimes(allocator, '}', depth);
+        try text.appendSlice(allocator, " }");
+        try std.testing.expectError(error.NestingTooDeep, build_configuration.parse(allocator, text.items));
+    }
+}

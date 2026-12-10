@@ -1101,6 +1101,7 @@ fn putParseMetadata(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, pars
         .ok => "ok",
         .syntax_errors => "syntax_errors",
         .heuristic_fallback => "heuristic_fallback",
+        .nesting_too_deep => "nesting_too_deep",
     } });
     try obj.put(allocator, "partial_result", .{ .bool = parse.partial_result });
     try obj.put(allocator, "result_complete", .{ .bool = parse.result_complete });

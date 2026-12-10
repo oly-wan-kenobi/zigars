@@ -567,3 +567,64 @@ test "docs index builders avoid double-free and leaks under testing allocator" {
         }
     }
 }
+
+test "snippet check refuses source nested too deeply to parse in-process" {
+    const allocator = std.testing.allocator;
+    // 3000 levels overflowed a Debug server's stack, 20000 a ReleaseSafe one.
+    for ([_]usize{ 3000, 20_000 }) |depth| {
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(allocator);
+        try text.appendSlice(allocator, "const x = ");
+        try text.appendNTimes(allocator, '(', depth);
+        try text.append(allocator, '1');
+        try text.appendNTimes(allocator, ')', depth);
+        try text.appendSlice(allocator, ";\n");
+
+        const result = try docs_index.snippetCheck(allocator, "deep", text.items);
+        defer result.deinit(allocator);
+        try std.testing.expectEqualStrings("nesting_too_deep", result.parse_status);
+        try std.testing.expect(!result.ok);
+        try std.testing.expectEqualStrings("low", result.confidence);
+        try std.testing.expectEqual(text.items.len, result.source_bytes);
+    }
+
+    const shallow = try docs_index.snippetCheck(allocator, "shallow", "const x = ((((1))));\n");
+    defer shallow.deinit(allocator);
+    try std.testing.expectEqualStrings("ok", shallow.parse_status);
+    try std.testing.expect(shallow.ok);
+}
+
+test "autodoc ingest walks very deep JSON without native recursion" {
+    const allocator = std.testing.allocator;
+
+    // 200,000 nested arrays crashed the recursive walk.
+    var arrays: std.ArrayList(u8) = .empty;
+    defer arrays.deinit(allocator);
+    try arrays.appendNTimes(allocator, '[', 200_000);
+    try arrays.appendSlice(allocator, "{\"name\":\"Deep\",\"docs\":\"found\"}");
+    try arrays.appendNTimes(allocator, ']', 200_000);
+    const deep = try docs_index.autodocIngest(allocator, "autodoc_json", "autodoc.json", arrays.items, 10);
+    defer deep.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 1), deep.entries.len);
+    try std.testing.expectEqualStrings("Deep", deep.entries[0].name.?);
+
+    // Objects nest the same way, and entries keep document order.
+    var objects: std.ArrayList(u8) = .empty;
+    defer objects.deinit(allocator);
+    try objects.appendSlice(allocator, "{\"name\":\"Outer\",\"items\":[{\"name\":\"First\"},");
+    for (0..60_000) |_| try objects.appendSlice(allocator, "{\"child\":");
+    try objects.appendSlice(allocator, "{\"name\":\"Second\"}");
+    try objects.appendNTimes(allocator, '}', 60_000);
+    try objects.appendSlice(allocator, ",{\"name\":\"Third\"}]}");
+    const ordered = try docs_index.autodocIngest(allocator, "autodoc_json", "autodoc.json", objects.items, 10);
+    defer ordered.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 4), ordered.entries.len);
+    for ([_][]const u8{ "Outer", "First", "Second", "Third" }, ordered.entries) |want, entry| {
+        try std.testing.expectEqualStrings(want, entry.name.?);
+    }
+
+    // The entry limit still stops the walk.
+    const limited = try docs_index.autodocIngest(allocator, "autodoc_json", "autodoc.json", objects.items, 2);
+    defer limited.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 2), limited.entries.len);
+}

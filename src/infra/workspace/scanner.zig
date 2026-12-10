@@ -35,8 +35,10 @@ pub const Scanner = struct {
 
     /// Scans Zig source files under the workspace (or a prefix sub-path) and
     /// returns an allocator-owned result; call result.deinit(allocator) to free.
-    /// Files listed under paths excluded by zig_analysis.skipWorkspacePath are
-    /// silently omitted (e.g. .zig-cache, zig-out).
+    /// Directories excluded by zig_analysis.skipWorkspacePath (e.g. .zig-cache,
+    /// zig-out, .git) are not entered. The whole tree is walked and the paths
+    /// are sorted before `max_files` is applied, so a capped listing is the
+    /// same on every run and reports `truncated` with the uncapped count.
     fn scanZigFiles(
         ptr: *anyopaque,
         allocator: std.mem.Allocator,
@@ -55,31 +57,55 @@ pub const Scanner = struct {
         var dir = self.workspace.openResolvedDir(self.io, resolved_prefix, true) catch |err| return filesystem.mapPortError(err);
         defer dir.close(self.io);
 
-        var walker = dir.walk(allocator) catch return error.OutOfMemory;
-        defer walker.deinit();
+        var walker = dir.walkSelectively(allocator) catch return error.OutOfMemory;
+        defer {
+            // The walker frees its memory but not the directories it still has
+            // open after an early return; `leave` closes all but the root.
+            while (walker.stack.items.len > 0) walker.leave(self.io);
+            walker.deinit();
+        }
 
         var files: std.ArrayList(ports.WorkspaceScanFile) = .empty;
         errdefer {
             for (files.items) |file| allocator.free(file.path);
             files.deinit(allocator);
         }
-        const limit = request.max_files orelse std.math.maxInt(usize);
-        while (files.items.len < limit) {
+        while (true) {
             const maybe_entry = walker.next(self.io) catch |err| return filesystem.mapPortError(err);
             const entry = maybe_entry orelse break;
-            if (entry.kind != .file) continue;
-            if (!std.mem.endsWith(u8, entry.path, ".zig")) continue;
-            if (zig_analysis.skipWorkspacePath(entry.path)) continue;
-            const rel = try allocator.dupe(u8, entry.path);
-            var rel_owned = true;
-            defer if (rel_owned) allocator.free(rel);
-            try files.append(allocator, .{ .path = rel });
-            rel_owned = false;
+            switch (entry.kind) {
+                .directory => {
+                    if (zig_analysis.skipWorkspacePath(entry.path)) continue;
+                    walker.enter(self.io, entry) catch |err| return filesystem.mapPortError(err);
+                },
+                .file => {
+                    if (!std.mem.endsWith(u8, entry.path, ".zig")) continue;
+                    if (zig_analysis.skipWorkspacePath(entry.path)) continue;
+                    const rel = try allocator.dupe(u8, entry.path);
+                    var rel_owned = true;
+                    defer if (rel_owned) allocator.free(rel);
+                    try files.append(allocator, .{ .path = rel });
+                    rel_owned = false;
+                },
+                else => {},
+            }
         }
+
+        std.mem.sort(ports.WorkspaceScanFile, files.items, {}, pathLessThan);
+        const matched = files.items.len;
+        const kept = @min(matched, request.max_files orelse matched);
+        for (files.items[kept..]) |file| allocator.free(file.path);
+        files.shrinkRetainingCapacity(kept);
 
         return .{
             .files = try files.toOwnedSlice(allocator),
             .owns_memory = true,
+            .truncated = kept < matched,
+            .matched_file_count = matched,
         };
+    }
+
+    fn pathLessThan(_: void, a: ports.WorkspaceScanFile, b: ports.WorkspaceScanFile) bool {
+        return std.mem.lessThan(u8, a.path, b.path);
     }
 };

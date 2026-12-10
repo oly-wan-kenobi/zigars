@@ -194,7 +194,7 @@ pub fn probe(arena: Allocator, context: app_context.StaticAnalysisContext, reque
     }
     const config = build_configuration.parse(arena, run.stdout) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidZon, error.UnexpectedShape => {
+        error.InvalidZon, error.UnexpectedShape, error.NestingTooDeep => {
             result.status = .failed;
             result.reason = try std.fmt.allocPrint(arena, "`{s}` printed output zigars could not read ({s}).", .{ configuration_command, @errorName(err) });
             return result;

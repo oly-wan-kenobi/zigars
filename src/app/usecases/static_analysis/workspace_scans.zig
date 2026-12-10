@@ -3,11 +3,43 @@ const std = @import("std");
 
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
+const zig_analysis = @import("../../../domain/zig/analysis.zig");
 
-/// Default scan limit used when the caller omits an explicit value.
+/// Default scan limit used when the caller omits an explicit value. A scan
+/// that hits it says so (`scan_truncated`, `partial_result`), so callers can
+/// raise `limit` instead of trusting an incomplete graph.
 pub const default_scan_limit: usize = 200;
 /// Default source read limit used when the caller omits an explicit value.
 pub const default_source_read_limit: usize = 512 * 1024;
+
+/// How much of the workspace a file-capped scan covered. Files are taken in
+/// sorted path order, so the same files are covered on every run.
+pub const ScanCoverage = struct {
+    /// File cap the scan ran with.
+    limit: usize = 0,
+    /// True when the workspace holds more matching files than `limit`.
+    truncated: bool = false,
+    /// Matching files found before the cap; null when the scanner did not count.
+    matched_file_count: ?usize = null,
+
+    /// Coverage of one scanner result that was requested with `limit`.
+    pub fn fromScan(limit: usize, scan: ports.WorkspaceScanResult) ScanCoverage {
+        return .{ .limit = limit, .truncated = scan.truncated, .matched_file_count = scan.matched_file_count };
+    }
+};
+
+/// Writes scan coverage onto a result object: `scan_limit`, `scan_truncated`,
+/// and, when the scanner counted them, `matched_file_count` and
+/// `omitted_file_count`. Result objects that carry `scan_truncated: true` are
+/// incomplete, and the MCP adapter lowers their stated confidence.
+pub fn putScanCoverage(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, coverage: ScanCoverage) !void {
+    try obj.put(allocator, "scan_limit", .{ .integer = @intCast(coverage.limit) });
+    try obj.put(allocator, "scan_truncated", .{ .bool = coverage.truncated });
+    if (coverage.matched_file_count) |matched| {
+        try obj.put(allocator, "matched_file_count", .{ .integer = @intCast(matched) });
+        try obj.put(allocator, "omitted_file_count", .{ .integer = @intCast(matched -| coverage.limit) });
+    }
+}
 
 /// Carries import graph request data across use case and port boundaries.
 pub const ImportGraphRequest = struct {
@@ -49,6 +81,8 @@ pub const SkippedFile = struct {
 pub const ImportGraphResult = struct {
     files: []ImportFile,
     skipped_files: []SkippedFile,
+    /// How much of the workspace the scan covered.
+    coverage: ScanCoverage = .{},
 
     /// Releases allocations owned by this value; callers must not use owned slices after this returns.
     pub fn deinit(self: ImportGraphResult, allocator: std.mem.Allocator) void {
@@ -57,13 +91,27 @@ pub const ImportGraphResult = struct {
         for (self.skipped_files) |item| item.deinit(allocator);
         allocator.free(self.skipped_files);
     }
+
+    /// True when files were left out: the scan hit its cap or a read failed.
+    pub fn partial(self: ImportGraphResult) bool {
+        return self.coverage.truncated or self.skipped_files.len > 0;
+    }
+
+    /// Writes scan coverage plus `partial_result`/`result_complete` onto a
+    /// result object built from this graph.
+    pub fn putCoverage(self: ImportGraphResult, allocator: std.mem.Allocator, obj: *std.json.ObjectMap) !void {
+        try putScanCoverage(allocator, obj, self.coverage);
+        try obj.put(allocator, "partial_result", .{ .bool = self.partial() });
+        try obj.put(allocator, "result_complete", .{ .bool = !self.partial() });
+    }
 };
 
-/// Builds an advisory import graph by scanning each workspace .zig file for
-/// string-literal `@import("...")` targets (no parse, so dynamic or aliased
-/// imports are missed). Unreadable files are recorded in `skipped_files`
-/// instead of failing the scan. The returned result owns every slice and string;
-/// the caller `deinit`s it.
+/// Builds an advisory import graph from the string-literal `@import("...")`
+/// calls in each workspace .zig file's token stream (no parse, so dynamic or
+/// aliased imports are missed; text in comments and strings is not an import).
+/// Unreadable files are recorded in `skipped_files` instead of failing the
+/// scan, and `coverage` says whether the file cap left files out. The returned
+/// result owns every slice and string; the caller `deinit`s it.
 pub fn importGraph(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, request: ImportGraphRequest) ports.PortError!ImportGraphResult {
     const normalized_limit = @max(request.limit, 1);
     var scan = try context.workspace_scanner.scanZigFiles(allocator, .{
@@ -71,6 +119,7 @@ pub fn importGraph(allocator: std.mem.Allocator, context: app_context.StaticAnal
         .provenance = "static_analysis.import_graph",
     });
     defer scan.deinit(allocator);
+    const coverage = ScanCoverage.fromScan(normalized_limit, scan);
 
     // `*_owned` flags drive the defers: while true the list (and its entries) are
     // freed on any early error; once ownership is handed to the result they flip
@@ -102,12 +151,13 @@ pub fn importGraph(allocator: std.mem.Allocator, context: app_context.StaticAnal
         var imports_owned = true;
         defer if (imports_owned) imports.deinit(allocator);
         defer if (imports_owned) for (imports.items) |item| allocator.free(item.import);
-        var pos: usize = 0;
-        while (std.mem.indexOfPos(u8, read.bytes, pos, "@import(\"")) |hit| {
-            const start = hit + "@import(\"".len;
-            const end = std.mem.indexOfScalarPos(u8, read.bytes, start, '"') orelse break;
-            try imports.append(allocator, .{ .import = try allocator.dupe(u8, read.bytes[start..end]) });
-            pos = end + 1;
+        const source = try allocator.dupeSentinel(u8, read.bytes, 0);
+        defer allocator.free(source);
+        var targets = zig_analysis.ImportTargetIterator.init(source);
+        while (targets.next()) |target| {
+            const name = try zig_analysis.importTargetName(allocator, target);
+            errdefer allocator.free(name);
+            try imports.append(allocator, .{ .import = name });
         }
 
         const owned_file = try allocator.dupe(u8, file.path);
@@ -129,6 +179,7 @@ pub fn importGraph(allocator: std.mem.Allocator, context: app_context.StaticAnal
     return .{
         .files = owned_files,
         .skipped_files = owned_skipped,
+        .coverage = coverage,
     };
 }
 
@@ -155,6 +206,11 @@ pub fn importGraphText(allocator: std.mem.Allocator, result: ImportGraphResult) 
     }
     if (result.skipped_files.len > 0) {
         try out.print(allocator, "\nSkipped unreadable files: {d}\n", .{result.skipped_files.len});
+    }
+    if (result.coverage.truncated) {
+        try out.print(allocator, "\nScan truncated: only the first {d} Zig files in path order were read", .{result.coverage.limit});
+        if (result.coverage.matched_file_count) |matched| try out.print(allocator, " ({d} found)", .{matched});
+        try out.appendSlice(allocator, "; raise `limit` to cover the rest.\n");
     }
     const text = try out.toOwnedSlice(allocator);
     out_owned = false;

@@ -18,6 +18,7 @@
 //! an arena; the intermediate AST and ZOIR are freed before returning.
 const std = @import("std");
 const parser_toolchain = @import("parser_toolchain.zig");
+const syntax_nesting = @import("syntax_nesting.zig");
 
 const Allocator = std.mem.Allocator;
 const Ast = std.zig.Ast;
@@ -40,6 +41,8 @@ pub const ParseError = Allocator.Error || error{
     InvalidZon,
     /// The ZON parsed but is not shaped like a build configuration.
     UnexpectedShape,
+    /// The text nests too deeply to hand to the recursive in-process parser.
+    NestingTooDeep,
 };
 
 /// Package that declared a step: the root project or a dependency.
@@ -205,6 +208,7 @@ pub fn support(version: ?[]const u8) Support {
 pub fn parse(allocator: Allocator, text: []const u8) ParseError!Configuration {
     const source = try allocator.dupeSentinel(u8, text, 0);
     defer allocator.free(source);
+    try syntax_nesting.check(source);
     var tree = try Ast.parse(allocator, source, .{ .mode = .zon });
     defer tree.deinit(allocator);
     if (tree.errors.len > 0) return error.InvalidZon;

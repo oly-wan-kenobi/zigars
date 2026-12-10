@@ -4,6 +4,7 @@
 const std = @import("std");
 
 const app_context = @import("../../context.zig");
+const ports = @import("../../ports.zig");
 const semantic_index = @import("semantic_index.zig");
 const fakes = @import("../../../testing/fakes/root.zig");
 
@@ -228,4 +229,223 @@ test "semantic fusion combines cached parser matches with lint evidence" {
     try std.testing.expectEqual(@as(i64, 1), evidence.get("zwanzig_related_count").?.integer);
     try scanner_fake.verify();
     try store_fake.verify();
+}
+
+/// Signature `semanticSignature` computes for `files` (path, then bytes).
+fn signatureOf(files: []const [2][]const u8) u64 {
+    var hasher = std.hash.Wyhash.init(semantic_index.semantic_format_version);
+    for (files) |file| {
+        hasher.update(file[0]);
+        hasher.update(file[1]);
+    }
+    return hasher.final();
+}
+
+test "semantic index cache stores no caller kind and each caller gets its own" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var store_fake = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer store_fake.deinit();
+    var scanner_fake = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner_fake.deinit();
+    var cache_fake = fakes.FakeStaticCache.init(std.testing.allocator);
+    defer cache_fake.deinit();
+
+    const source = "pub fn main() void {}\n";
+    const signature_scan: ports.WorkspaceScanRequest = .{ .max_files = 4, .provenance = "static_analysis.semantic_signature" };
+    const signature_read: ports.WorkspaceReadRequest = .{ .path = "src/main.zig", .max_bytes = semantic_index.default_source_read_limit, .provenance = "static_analysis.semantic_signature" };
+    // First caller: a miss that builds and stores the index.
+    try scanner_fake.expectScan(signature_scan, &.{"src/main.zig"});
+    try store_fake.expectRead(signature_read, source);
+    try scanner_fake.expectScan(.{ .max_files = 4, .provenance = "static_analysis.semantic_index" }, &.{"src/main.zig"});
+    try store_fake.expectRead(.{ .path = "src/main.zig", .max_bytes = semantic_index.default_source_read_limit, .provenance = "static_analysis.semantic_index" }, source);
+    // Second caller: a hit on the stored index.
+    try scanner_fake.expectScan(signature_scan, &.{"src/main.zig"});
+    try store_fake.expectRead(signature_read, source);
+
+    var context = testContext(&store_fake, &scanner_fake, null);
+    context.semantic_index_cache = cache_fake.port();
+
+    const first = try semantic_index.buildIndex(arena.allocator(), context, .{ .limit = 4, .tool_name = "zig_semantic_query" });
+    try std.testing.expectEqualStrings("zig_semantic_query", first.value.object.get("kind").?.string);
+    try std.testing.expectEqual(@as(usize, 1), cache_fake.store_calls);
+    // Declarations carry their own `kind` ("fn"); the index object has none.
+    const stored = try std.json.parseFromSlice(std.json.Value, arena.allocator(), cache_fake.bytes.?, .{});
+    try std.testing.expect(stored.value.object.get("kind") == null);
+    try std.testing.expect(std.mem.indexOf(u8, cache_fake.bytes.?, "zig_semantic_query") == null);
+
+    const second = try semantic_index.buildIndex(arena.allocator(), context, .{ .limit = 4, .tool_name = "zig_semantic_index_build" });
+    try std.testing.expectEqual(@as(usize, 1), cache_fake.hits);
+    try std.testing.expectEqualStrings("zig_semantic_index_build", second.value.object.get("kind").?.string);
+    try std.testing.expectEqual(first.value.object.get("declaration_count").?.integer, second.value.object.get("declaration_count").?.integer);
+    try scanner_fake.verify();
+    try store_fake.verify();
+}
+
+test "semantic index build over a truncated scan is not complete" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var store_fake = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer store_fake.deinit();
+    var scanner_fake = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner_fake.deinit();
+
+    try scanner_fake.expectTruncatedScan(.{ .max_files = 1, .provenance = "static_analysis.semantic_index" }, &.{"a.zig"}, 601);
+    try store_fake.expectRead(.{ .path = "a.zig", .max_bytes = semantic_index.default_source_read_limit, .provenance = "static_analysis.semantic_index" }, "pub fn a() void {}\n");
+
+    const value = try semantic_index.semanticIndexValue(arena.allocator(), testContext(&store_fake, &scanner_fake, null), 1, "zig_semantic_index_build");
+    const obj = value.object;
+    try std.testing.expect(obj.get("scan_truncated").?.bool);
+    try std.testing.expect(obj.get("partial_result").?.bool);
+    try std.testing.expect(!obj.get("result_complete").?.bool);
+    try std.testing.expectEqual(@as(i64, 1), obj.get("scan_limit").?.integer);
+    try std.testing.expectEqual(@as(i64, 601), obj.get("matched_file_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 600), obj.get("omitted_file_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 1), obj.get("file_count").?.integer);
+    try scanner_fake.verify();
+    try store_fake.verify();
+
+    // Asking for few records never shrinks the index a lookup searches.
+    try std.testing.expectEqual(semantic_index.default_limit, semantic_index.lookupIndexLimit(5));
+    try std.testing.expectEqual(semantic_index.default_limit, semantic_index.lookupIndexLimit(null));
+    try std.testing.expectEqual(semantic_index.default_limit + 1, semantic_index.lookupIndexLimit(semantic_index.default_limit + 1));
+}
+
+test "semantic decl matches declaration names, exact names first, never paths or bodies" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var store_fake = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer store_fake.deinit();
+    var scanner_fake = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner_fake.deinit();
+    var cache_fake = fakes.FakeStaticCache.init(std.testing.allocator);
+    defer cache_fake.deinit();
+
+    const files = [_][2][]const u8{
+        .{ "build.zig", "pub fn build(b: *std.Build) void { _ = b.path(\"src/main.zig\"); }\n" },
+        .{ "src/main.zig", "pub fn main() void {}\n" },
+    };
+    // The index lists `main` after declarations whose path or body mention it.
+    try cache_fake.seed(signatureOf(&files),
+        \\{"declarations":[
+        \\{"file":"build.zig","name":"build","signature":"pub fn build(b: *std.Build) void { _ = b.path(\"src/main.zig\"); }"},
+        \\{"file":"src/main.zig","name":"std","signature":"const std = @import(\"std\");"},
+        \\{"file":"src/main.zig","name":"mainLoop","signature":"fn mainLoop() void { main(); }"},
+        \\{"file":"src/main.zig","name":"Main","signature":"const Main = struct {};"},
+        \\{"file":"src/main.zig","name":"main","signature":"pub fn main() void {}"}
+        \\],"imports":[],"tests":[]}
+    );
+    for (0..2) |_| {
+        try scanner_fake.expectScan(.{ .max_files = 8, .provenance = "static_analysis.semantic_signature" }, &.{ files[0][0], files[1][0] });
+        for (files) |file| try store_fake.expectRead(.{ .path = file[0], .max_bytes = semantic_index.default_source_read_limit, .provenance = "static_analysis.semantic_signature" }, file[1]);
+    }
+
+    var context = testContext(&store_fake, &scanner_fake, null);
+    context.semantic_index_cache = cache_fake.port();
+
+    const all = try semantic_index.decl(arena.allocator(), context, .{ .symbol = "main", .index_limit = 8, .match_limit = 10 });
+    const found = all.object.get("declarations").?.array.items;
+    try std.testing.expectEqual(@as(usize, 3), found.len);
+    const expected = [_]struct { name: []const u8, kind: []const u8, name_match: []const u8 }{
+        .{ .name = "main", .kind = "declaration", .name_match = "exact" },
+        .{ .name = "Main", .kind = "fuzzy_declaration", .name_match = "case_insensitive" },
+        .{ .name = "mainLoop", .kind = "fuzzy_declaration", .name_match = "substring" },
+    };
+    for (expected, found) |want, item| {
+        try std.testing.expectEqualStrings(want.kind, item.object.get("match_kind").?.string);
+        try std.testing.expectEqualStrings(want.name_match, item.object.get("name_match").?.string);
+        try std.testing.expectEqualStrings(want.name, item.object.get("item").?.object.get("name").?.string);
+    }
+    try std.testing.expectEqual(@as(i64, 1), all.object.get("exact_match_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 2), all.object.get("fuzzy_match_count").?.integer);
+
+    // A record limit keeps the exact match rather than whatever came first.
+    const one = try semantic_index.decl(arena.allocator(), context, .{ .symbol = "main", .index_limit = 8, .match_limit = 1 });
+    const kept = one.object.get("declarations").?.array.items;
+    try std.testing.expectEqual(@as(usize, 1), kept.len);
+    try std.testing.expectEqualStrings("main", kept[0].object.get("item").?.object.get("name").?.string);
+    try scanner_fake.verify();
+    try store_fake.verify();
+}
+
+test "semantic refs confirm only references ZLint accounts for, and propagate cancellation" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var store_fake = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer store_fake.deinit();
+    var scanner_fake = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner_fake.deinit();
+    var command_fake = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer command_fake.deinit();
+
+    const scan: ports.WorkspaceScanRequest = .{ .max_files = null, .provenance = "static_analysis.semantic_refs" };
+    const zlint_run: ports.CommandRequest = .{
+        .argv = &.{ "zlint-bin", "--print-ast", "/workspace/src/main.zig" },
+        .cwd = "/workspace",
+        .timeout_ms = 250,
+        .provenance = "static_analysis.zlint_ast",
+    };
+    const unambiguous =
+        \\pub fn foobar() void {}
+        \\fn foo_private() void {}
+        \\fn foo() void {}
+        \\pub fn main() void {
+        \\    foo();
+        \\    foo_private();
+        \\    foobar();
+        \\}
+    ;
+    const one_reference = "{\"symbols\":[{\"name\":\"foo\",\"references\":[{\"flags\":[\"call\"]}]}]}";
+
+    // ZLint's one reference is the one `foo` token outside a declaration name.
+    try scanner_fake.expectScan(scan, &.{"src/main.zig"});
+    try store_fake.expectRead(.{ .path = "src/main.zig", .max_bytes = semantic_index.default_source_read_limit, .provenance = "static_analysis.semantic_refs" }, unambiguous);
+    try store_fake.expectResolve(.{ .path = "src/main.zig", .provenance = "static_analysis.zlint_ast" }, "/workspace/src/main.zig");
+    try command_fake.expectRun(zlint_run, .{ .stdout = one_reference });
+    const value = try semantic_index.sourceRefs(arena.allocator(), testContext(&store_fake, &scanner_fake, &command_fake), .{ .symbol = "foo", .limit = 20, .timeout_ms = 250 });
+    const refs = value.object.get("references").?.array.items;
+    try std.testing.expectEqual(@as(usize, 6), refs.len);
+    for (refs) |ref| {
+        const line = ref.object.get("line").?.integer;
+        const confirmed = ref.object.get("semantic_confirmed").?.bool;
+        try std.testing.expectEqual(line == 5, confirmed);
+        try std.testing.expectEqualStrings(if (line == 5) "zlint" else "heuristic", ref.object.get("source").?.string);
+    }
+    try std.testing.expectEqual(@as(i64, 1), value.object.get("zlint_confirmed_count").?.integer);
+
+    // Two `foo` tokens but one ZLint reference: which one is unknown, so
+    // nothing is confirmed.
+    try scanner_fake.expectScan(scan, &.{"src/main.zig"});
+    try store_fake.expectRead(.{ .path = "src/main.zig", .max_bytes = semantic_index.default_source_read_limit, .provenance = "static_analysis.semantic_refs" },
+        \\fn foo() void {}
+        \\pub fn main() void {
+        \\    const inner = struct {
+        \\        fn foo() void {}
+        \\    };
+        \\    foo();
+        \\    inner.foo();
+        \\}
+    );
+    try store_fake.expectResolve(.{ .path = "src/main.zig", .provenance = "static_analysis.zlint_ast" }, "/workspace/src/main.zig");
+    try command_fake.expectRun(zlint_run, .{ .stdout = one_reference });
+    const ambiguous = try semantic_index.sourceRefs(arena.allocator(), testContext(&store_fake, &scanner_fake, &command_fake), .{ .symbol = "foo", .limit = 20, .timeout_ms = 250 });
+    for (ambiguous.object.get("references").?.array.items) |ref| {
+        try std.testing.expect(!ref.object.get("semantic_confirmed").?.bool);
+    }
+    try std.testing.expectEqual(@as(i64, 0), ambiguous.object.get("zlint_confirmed_count").?.integer);
+
+    // A cancelled ZLint run ends the request instead of degrading it.
+    try scanner_fake.expectScan(scan, &.{"src/main.zig"});
+    try store_fake.expectRead(.{ .path = "src/main.zig", .max_bytes = semantic_index.default_source_read_limit, .provenance = "static_analysis.semantic_refs" }, unambiguous);
+    try store_fake.expectResolve(.{ .path = "src/main.zig", .provenance = "static_analysis.zlint_ast" }, "/workspace/src/main.zig");
+    try command_fake.expectRunError(zlint_run, error.Cancelled);
+    try std.testing.expectError(error.Cancelled, semantic_index.sourceRefs(arena.allocator(), testContext(&store_fake, &scanner_fake, &command_fake), .{ .symbol = "foo", .limit = 20, .timeout_ms = 250 }));
+
+    try scanner_fake.verify();
+    try store_fake.verify();
+    try command_fake.verify();
 }
