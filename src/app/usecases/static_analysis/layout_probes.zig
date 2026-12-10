@@ -850,7 +850,13 @@ fn cacheDir(allocator: std.mem.Allocator, context: app_context.StaticAnalysisCon
     if (context.workspace.root.len > 0 and std.mem.startsWith(u8, context.workspace.cache_root, context.workspace.root)) {
         var relative = context.workspace.cache_root[context.workspace.root.len..];
         relative = std.mem.trimStart(u8, relative, "/\\");
-        if (relative.len > 0) return std.fs.path.join(allocator, &.{ relative, "abi-layout", "cache" });
+        if (relative.len > 0) {
+            // Workspace-relative names use `/` on every host, like
+            // `probePath`, so the result and the sandbox request agree.
+            const joined = try std.fmt.allocPrint(allocator, "{s}/abi-layout/cache", .{relative});
+            if (std.fs.path.sep == '\\') std.mem.replaceScalar(u8, joined, '\\', '/');
+            return joined;
+        }
     }
     return allocator.dupe(u8, ".zigars-cache/abi-layout/cache");
 }
@@ -1491,7 +1497,7 @@ test "layout probes hand the compiler absolute sandbox-resolved paths" {
     const probe_source = try buildProbeSource(allocator, moved);
     for (targets, [_]u64{ 16, 12 }) |target, b_offset| {
         const relative = try probePath(allocator, moved, target, probe_source);
-        const absolute = try std.fs.path.join(allocator, &.{ "/workspace", relative });
+        const absolute = try std.fmt.allocPrint(allocator, "/workspace/{s}", .{relative});
         try fake_workspace.expectWrite(.{ .path = relative, .bytes = probe_source, .provenance = probe_provenance }, .{ .bytes_written = probe_source.len });
         try fake_workspace.expectResolve(.{ .path = relative, .for_output = true, .provenance = probe_provenance }, absolute);
         try fake_runner.expectRun(.{
