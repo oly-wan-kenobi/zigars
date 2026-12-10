@@ -103,7 +103,11 @@ pub const Store = struct {
         if (max_bytes == 0) {
             // max_bytes == 0 means the caller wants an existence/openability check
             // without reading any bytes; open and immediately close, return empty.
-            var file = self.workspace.openResolvedFile(self.io, resolved) catch |err| return mapPortError(err);
+            // A directory is there too, as far as that check goes.
+            var file = self.workspace.openResolvedFile(self.io, resolved) catch |err| switch (err) {
+                error.IsDir => return .{ .bytes = "" },
+                else => return mapPortError(err),
+            };
             file.close(self.io);
             return .{ .bytes = "" };
         }
@@ -120,13 +124,13 @@ pub const Store = struct {
         const self: *Self = @ptrCast(@alignCast(ptr));
         if (self.isCancelled()) return error.Cancelled;
         const written = switch (request.intent) {
-            .artifact => self.workspace.writeArtifactFile(self.io, request.path, request.bytes),
-            .source_mutation => self.workspace.writeFile(self.io, request.path, request.bytes),
+            .artifact => self.workspace.writeArtifactFileOutcome(self.io, request.path, request.bytes),
+            .source_mutation => self.workspace.writeFileOutcome(self.io, request.path, request.bytes),
         };
-        written catch |err| return mapPortError(err);
+        const outcome = written catch |err| return mapPortError(err);
         return .{
             .bytes_written = request.bytes.len,
-            .replaced_existing = false,
+            .replaced_existing = outcome.replaced_existing,
         };
     }
 
@@ -147,7 +151,10 @@ pub const Store = struct {
         return .{ .deleted = true };
     }
 
-    /// Checks path existence through this port implementation.
+    /// Checks path existence through this port implementation. A directory
+    /// reports `entry_count`, the number of its direct children; nothing below
+    /// them is visited. An entry that is neither a directory nor a regular
+    /// file (a FIFO, socket, or device) exists with no `kind`.
     fn exists(ptr: *anyopaque, allocator: std.mem.Allocator, request: ports.WorkspaceExistsRequest) ports.PortError!ports.WorkspaceExistsResult {
         const self: *Self = @ptrCast(@alignCast(ptr));
         const resolved = if (request.for_output)
@@ -157,18 +164,22 @@ pub const Store = struct {
         defer self.workspace.allocator.free(resolved);
 
         var dir = self.workspace.openResolvedDir(self.io, resolved, true) catch {
-            var file = self.workspace.openResolvedFile(self.io, resolved) catch return .{ .exists = false };
+            var file = self.workspace.openResolvedFile(self.io, resolved) catch |err| switch (err) {
+                error.NotRegularFile => return .{ .exists = true },
+                else => return .{ .exists = false },
+            };
             file.close(self.io);
             return .{ .exists = true, .kind = .file };
         };
         defer dir.close(self.io);
 
-        var walker = dir.walk(allocator) catch return .{ .exists = true, .kind = .directory, .entry_count = null };
-        defer walker.deinit();
+        // One pass over the directory itself: the count is of direct children,
+        // so there is no reason to descend into them.
+        _ = allocator;
         var count: usize = 0;
-        while ((walker.next(self.io) catch null)) |entry| {
-            // Only direct-child paths contribute to entry_count; nested entries are ignored.
-            if (std.mem.indexOfScalar(u8, entry.path, std.fs.path.sep) == null) count += 1;
+        var entries = dir.iterate();
+        while (entries.next(self.io) catch return .{ .exists = true, .kind = .directory, .entry_count = null }) |_| {
+            count += 1;
         }
         return .{ .exists = true, .kind = .directory, .entry_count = count };
     }
@@ -188,7 +199,9 @@ pub const Store = struct {
         if (self.isCancelled()) return error.Cancelled;
         const resolved = self.workspace.resolveOutput(request.path) catch |err| return mapPortError(err);
         defer self.workspace.allocator.free(resolved);
-        std.Io.Dir.cwd().createDirPath(self.io, resolved) catch |err| return mapPortError(err);
+        // Created component by component from a handle on the workspace root,
+        // never by re-walking the path string from the process cwd.
+        self.workspace.ensureResolvedDir(self.io, resolved) catch |err| return mapPortError(err);
         return .{};
     }
 

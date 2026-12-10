@@ -149,7 +149,9 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
     defer if (audit_writer) |*writer| writer.deinit(allocator);
     if (runtime.config.audit_log_path) |audit_path| {
         const audit_started = startup.begin();
-        const resolved_audit_path = try runtime.workspace.resolveOutput(audit_path);
+        // The audit log is generated output: it may not replace or extend
+        // protected source or anything under `.git/`.
+        const resolved_audit_path = try runtime.workspace.resolveArtifactOutput(audit_path);
         defer allocator.free(resolved_audit_path);
         if (runtime.config.audit_log_mode == .full) {
             try stderrPrint(init.io, "zigars: WARNING: --audit-log-mode full records raw MCP payloads, including user prompts and tool arguments. Use only for intentional local forensic debugging.\n", .{});

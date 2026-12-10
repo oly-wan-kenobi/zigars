@@ -1,6 +1,6 @@
 //! Pure path rules for the workspace sandbox that do not touch the file
-//! system: root containment, and the Windows-only names a workspace path may
-//! not use.
+//! system: root containment, the length cap, the NUL-byte ban, and the
+//! Windows-only names a workspace path may not use.
 //!
 //! On Windows a path component can address something other than a plain file:
 //!
@@ -70,6 +70,26 @@ pub fn checkWindowsRelative(rel: []const u8) ?WindowsPathProblem {
         if (component.len > 0 and isWindowsDeviceName(component)) return .reserved_device_name;
     }
     return null;
+}
+
+/// Length cap, in bytes, on a path the sandbox resolves: a path must be shorter
+/// than this both as given and after lexical normalization. It equals Linux's
+/// PATH_MAX, beyond which no system call can address a path, and it bounds the
+/// resolver's work: a path this long has fewer than `max_path_bytes / 2`
+/// components, so resolving one takes a bounded number of steps.
+pub const max_path_bytes: usize = 4096;
+
+/// True when `path` is short enough for the sandbox to resolve.
+pub fn withinLengthLimit(path: []const u8) bool {
+    return path.len < max_path_bytes;
+}
+
+/// True when `path` holds a NUL byte. No file system can store such a name,
+/// and every system call and `exec` reads a path up to its first NUL: a
+/// backend handed `src/main.zig\x00.svg` would write `src/main.zig`, while the
+/// checks before it saw an `.svg` artifact. The sandbox resolves no such path.
+pub fn containsNul(path: []const u8) bool {
+    return std.mem.indexOfScalar(u8, path, 0) != null;
 }
 
 /// True when `path` is exactly `root` or a descendant separated by `separator`.

@@ -112,13 +112,28 @@ pub fn Workspace(comptime Context: type) type {
             return @constCast(resolved.path);
         }
 
-        /// Resolves an output path through the workspace port.
+        /// Resolves an artifact output path through the workspace port.
+        ///
+        /// Every caller hands the result to a backend or a writer as the place
+        /// for generated output (a trace, a report, a profile), so the
+        /// canonical target is held to the artifact policy here, once, for all
+        /// of them: protected source (a Zig, ZON, or C-family file outside the
+        /// artifact roots, or anything under `.git/`) fails with
+        /// ProtectedSourcePath, with or without `apply`. The check runs on the
+        /// resolved path, so `..` or a symlink that lands on source is refused
+        /// too.
         pub fn resolveOutput(self: Self, path: []const u8) ![]u8 {
             const resolved = try self.context.workspace_store.resolve(self.allocator, .{
                 .path = path,
                 .for_output = true,
                 .provenance = "arch110-workflow-resolve-output",
             });
+            if (artifact_paths.workspaceRelative(self.root, resolved.path)) |relative| {
+                if (artifact_paths.isProtectedSource(relative)) {
+                    resolved.deinit(self.allocator);
+                    return error.ProtectedSourcePath;
+                }
+            }
             return @constCast(resolved.path);
         }
 
@@ -1348,6 +1363,67 @@ test "workflow support workspace facade delegates through workspace store port" 
     try std.testing.expectEqualStrings("pub fn main() void {}", try workspace.readFileAlloc({}, "src/main.zig", 1024));
     try workspace.putFile("out/report.json", "{}");
     try workspace.ensureParentForAbsoluteOutput("/workspace/out/report.json");
+}
+
+test "workflow support workspace facade refuses protected source as an artifact output" {
+    // The port resolves every output to where it was asked for, as the real
+    // store does for a path inside the workspace; the facade applies the
+    // artifact policy to that canonical path.
+    const Stub = struct {
+        fn resolve(_: *anyopaque, allocator: std.mem.Allocator, request: ports.WorkspaceResolveRequest) ports.PortError!ports.WorkspaceResolveResult {
+            if (!request.for_output) return error.StaleArguments;
+            // A link in the cache that points at source canonicalizes to it.
+            const target = if (std.mem.eql(u8, request.path, ".zigars-cache/link.tracy")) "src/main.zig" else request.path;
+            const path = try std.fs.path.join(allocator, &.{ "/workspace", target });
+            return .{ .path = path, .owns_path = true };
+        }
+
+        fn read(_: *anyopaque, _: std.mem.Allocator, _: ports.WorkspaceReadRequest) ports.PortError!ports.WorkspaceReadResult {
+            return error.UnexpectedCall;
+        }
+
+        fn write(_: *anyopaque, _: ports.WorkspaceWriteRequest) ports.PortError!ports.WorkspaceWriteResult {
+            return error.UnexpectedCall;
+        }
+
+        const vtable = ports.WorkspaceStore.VTable{ .resolve = resolve, .read = read, .write = write };
+    };
+
+    var token: u8 = 0;
+    const Context = struct {
+        workspace: struct { root: []const u8, cache_root: []const u8 },
+        workspace_store: ports.WorkspaceStore,
+    };
+    const ctx = Context{
+        .workspace = .{ .root = "/workspace", .cache_root = "/workspace/.zigars-cache" },
+        .workspace_store = .{ .ptr = &token, .vtable = &Stub.vtable },
+    };
+    // The testing allocator fails the test if a refused path is leaked.
+    const workspace = Workspace(Context).init(ctx, std.testing.allocator);
+
+    for ([_][]const u8{
+        "src/main.zig",
+        "build.zig",
+        "build.zig.zon",
+        "include/api.h",
+        ".git/config",
+        ".git/hooks/pre-commit",
+        ".zigars-cache/link.tracy",
+    }) |protected| {
+        try std.testing.expectError(error.ProtectedSourcePath, workspace.resolveOutput(protected));
+    }
+
+    for ([_][]const u8{
+        ".zigars-cache/trace.tracy",
+        "zig-out/profile.json",
+        "reports/heap.txt",
+        // Generated source is allowed inside the artifact roots.
+        ".zigars-cache/abi-layout/probe.zig",
+    }) |allowed| {
+        const resolved = try workspace.resolveOutput(allowed);
+        defer std.testing.allocator.free(resolved);
+        try std.testing.expect(std.mem.endsWith(u8, resolved, allowed));
+    }
 }
 
 test "workflow support command and changed path helpers use command runner port" {

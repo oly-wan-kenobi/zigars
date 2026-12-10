@@ -18,7 +18,14 @@ The primary boundary is the configured workspace:
 - Existing input paths, existing output paths, and the nearest existing output
   parent are realpathed. Symlinks are supported only when the real target stays
   inside the workspace; symlink escapes are rejected even when the final output
-  directory does not exist yet.
+  directory does not exist yet. A symlink that cannot be resolved (dangling or
+  looping) is refused wherever it appears in an input or output path, so a
+  backend is never handed a name that would create the link's target. Paths of
+  4096 bytes or more and paths that hold a NUL byte are refused too. All of
+  these return `path_outside_workspace`.
+- Reads open without blocking and accept regular files only: a FIFO, socket,
+  or device node inside the workspace fails the call at once instead of
+  hanging it.
 - Reads, existence checks, directory scans, deletes, and writes then open the
   canonical path through its parent directory handle: the final component is
   opened without following symlinks, and on Linux and macOS the parent
@@ -45,7 +52,10 @@ The primary boundary is the configured workspace:
   with `protected_source_path`, checked on the canonical target, so a symlink or
   `..` that lands on `src/main.zig` is refused too. This covers baselines,
   reports, generated configs, SBOMs, and every other artifact writer, with or
-  without `apply=true`.
+  without `apply=true`. Tools whose backend writes the output itself
+  (`zig_tracy_capture`, `zig_samply_record`, `zig_heaptrack_run`,
+  `zig_callgrind_report`, `zig_afl_run`) get the same refusal when the output
+  path is resolved, before the backend runs.
 - `zig_flamegraph`, `zig_flamegraph_diff`, and `zig_analysis_graphs` write
   without `apply=true` only under `.zigars-cache/` or `zig-out/`. The flamegraph
   tools also need the expected extension (`.svg`, and `.folded` for the diff
@@ -58,7 +68,12 @@ The primary boundary is the configured workspace:
 - Audit JSONL is off by default. When enabled with `--audit-log`, metadata mode
   records payload hashes and sizes, redacted mode masks secret-like JSON fields,
   and full mode records raw MCP payloads only with explicit
-  `--audit-log-mode full` plus a stderr privacy warning.
+  `--audit-log-mode full` plus a stderr privacy warning. The audit path is
+  resolved like any artifact output: it may not be protected source or lie
+  under `.git/`, and a symlink that is dangling or leaves the workspace is
+  refused. The server does not start unless the resolved path is a regular
+  file or can be created as one, and the final component is opened without
+  following a symlink. Records are appended with `O_APPEND` on POSIX.
 - Tool arguments are validated against typed metadata before handlers run.
 - Free-form `args` are split into argv vectors and are not passed through a
   shell.

@@ -1,7 +1,9 @@
 //! Workspace path sandbox: every user-supplied path is canonicalized and
 //! re-checked against the workspace root before any filesystem access.
 //! Symlinks are resolved through realpath; a path whose canonical form escapes
-//! the root is rejected with PathOutsideWorkspace at resolution time.
+//! the root is rejected with PathOutsideWorkspace at resolution time, and so is
+//! a symlink that cannot be canonicalized (dangling or looping), because a
+//! backend handed that name would write through it.
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -11,6 +13,9 @@ const workspace_scope = @import("../../domain/workspace_scope.zig");
 
 /// Errors raised when workspace-relative paths cannot be made safe.
 pub const WorkspaceError = error{
+    /// The path is outside the workspace, is longer than `max_path_bytes`,
+    /// holds a NUL byte, or goes through a symlink whose target cannot be
+    /// canonicalized.
     PathOutsideWorkspace,
     EmptyPath,
     /// An artifact output resolved to protected source (see
@@ -20,6 +25,24 @@ pub const WorkspaceError = error{
     /// On Windows, a path below the root names an NTFS alternate data stream
     /// (contains `:`) or a reserved device such as `NUL` or `COM1`.
     UnsafeWindowsPath,
+};
+
+/// Everything path resolution can fail with. Callers convert this set to
+/// port errors as it stands, so the resolver reports any other failure to
+/// inspect a path as PathOutsideWorkspace.
+pub const ResolveError = WorkspaceError || std.mem.Allocator.Error;
+
+/// Raised by a read of something other than a regular file or a directory: a
+/// FIFO, a socket, or a device node. A directory reports `error.IsDir`.
+pub const NotRegularFileError = error{NotRegularFile};
+
+/// Longest path, in bytes, that the resolver accepts, both as given and after
+/// lexical normalization (see `workspace_paths.max_path_bytes`).
+pub const max_path_bytes = workspace_paths.max_path_bytes;
+
+/// Whether a write replaced an entry that was already at the output path.
+pub const WriteOutcome = struct {
+    replaced_existing: bool,
 };
 
 /// Owns canonical workspace roots and resolves all file access through them.
@@ -60,16 +83,19 @@ pub const Workspace = struct {
     /// Resolves an existing input path and rejects paths outside the workspace.
     /// Returned slice is allocator-owned; caller must free it.
     /// Symlinks that resolve inside the root are allowed; outside-pointing
-    /// symlinks are rejected with PathOutsideWorkspace.
-    pub fn resolve(self: Workspace, path: []const u8) ![]const u8 {
+    /// symlinks, and symlinks that cannot be canonicalized (dangling or
+    /// looping), are rejected with PathOutsideWorkspace.
+    pub fn resolve(self: Workspace, path: []const u8) ResolveError![]const u8 {
         return resolveInsideRoot(self.allocator, self.io, self.root, path);
     }
 
     /// Resolves an output path whose parent may not exist yet.
-    /// The parent chain is canonicalized; a symlinked parent escaping the root
-    /// is rejected. The final component need not exist. Returned slice is
-    /// allocator-owned; caller must free it.
-    pub fn resolveOutput(self: Workspace, path: []const u8) ![]const u8 {
+    /// The existing part of the path is canonicalized; a symlink in it that
+    /// escapes the root is rejected. The final component and any missing
+    /// parents need not exist, but none of them may be a symlink: a dangling
+    /// symlink is refused, never returned as a path a backend could write
+    /// through. Returned slice is allocator-owned; caller must free it.
+    pub fn resolveOutput(self: Workspace, path: []const u8) ResolveError![]const u8 {
         return resolveOutputInsideRoot(self.allocator, self.io, self.root, path);
     }
 
@@ -78,7 +104,7 @@ pub const Workspace = struct {
     /// protected source with ProtectedSourcePath. The check runs on the
     /// canonical path, so a symlink or `..` that lands on `src/main.zig` is
     /// refused as well. Returned slice is allocator-owned.
-    pub fn resolveArtifactOutput(self: Workspace, path: []const u8) ![]const u8 {
+    pub fn resolveArtifactOutput(self: Workspace, path: []const u8) ResolveError![]const u8 {
         const resolved = try self.resolveOutput(path);
         errdefer self.allocator.free(resolved);
         if (self.isProtectedSource(resolved)) return WorkspaceError.ProtectedSourcePath;
@@ -106,7 +132,9 @@ pub const Workspace = struct {
 
     /// Opens a canonical path returned by `resolve` or `resolveOutput` for
     /// reading through the contained parent handle, without following a
-    /// final-component symlink. Caller closes the file.
+    /// final-component symlink and without blocking. Only a regular file
+    /// opens: a directory fails with IsDir, and a FIFO, socket, or device
+    /// with NotRegularFile (see `NotRegularFileError`). Caller closes the file.
     pub fn openResolvedFile(self: Workspace, io: std.Io, resolved: []const u8) !std.Io.File {
         var contained = try openContainedFinalComponent(io, self.root, resolved, false);
         defer contained.parent.close(io);
@@ -151,6 +179,16 @@ pub const Workspace = struct {
         });
     }
 
+    /// Creates the directory at a canonical path returned by `resolveOutput`,
+    /// and its missing parents. Each directory is created and entered from a
+    /// handle on the one above it, starting at the root, and no step follows
+    /// a symlink, so nothing is ever created outside the workspace.
+    pub fn ensureResolvedDir(self: Workspace, io: std.Io, resolved: []const u8) !void {
+        if (!isInside(self.root, resolved)) return WorkspaceError.PathOutsideWorkspace;
+        var dir = try createContainedDirPath(io, self.root, resolved);
+        dir.close(io);
+    }
+
     /// Atomically writes a workspace-relative output file, creating parents as needed.
     ///
     /// The atomic file is created relative to the canonicalized parent
@@ -162,6 +200,11 @@ pub const Workspace = struct {
     /// This writes source when asked: only apply-gated source mutations may
     /// call it. Generated output goes through `writeArtifactFile`.
     pub fn writeFile(self: Workspace, io: std.Io, path: []const u8, bytes: []const u8) !void {
+        _ = try self.writeFileOutcome(io, path, bytes);
+    }
+
+    /// `writeFile`, also reporting whether an existing entry was replaced.
+    pub fn writeFileOutcome(self: Workspace, io: std.Io, path: []const u8, bytes: []const u8) !WriteOutcome {
         const resolved = try self.resolveOutput(path);
         defer self.allocator.free(resolved);
         return self.writeResolved(io, resolved, bytes);
@@ -170,13 +213,18 @@ pub const Workspace = struct {
     /// Atomically writes a generated artifact like `writeFile`, but refuses a
     /// canonical target that is protected source with ProtectedSourcePath.
     pub fn writeArtifactFile(self: Workspace, io: std.Io, path: []const u8, bytes: []const u8) !void {
+        _ = try self.writeArtifactFileOutcome(io, path, bytes);
+    }
+
+    /// `writeArtifactFile`, also reporting whether an existing entry was replaced.
+    pub fn writeArtifactFileOutcome(self: Workspace, io: std.Io, path: []const u8, bytes: []const u8) !WriteOutcome {
         const resolved = try self.resolveArtifactOutput(path);
         defer self.allocator.free(resolved);
         return self.writeResolved(io, resolved, bytes);
     }
 
     /// Writes `bytes` to an already-resolved canonical output path.
-    fn writeResolved(self: Workspace, io: std.Io, resolved: []const u8, bytes: []const u8) !void {
+    fn writeResolved(self: Workspace, io: std.Io, resolved: []const u8, bytes: []const u8) !WriteOutcome {
         // Keep this logic centralized so callers observe one consistent behavior path.
         var contained = try openContainedFinalComponent(io, self.root, resolved, true);
         defer contained.parent.close(io);
@@ -189,7 +237,11 @@ pub const Workspace = struct {
         var writer = atomic.file.writer(io, &buffer);
         try writer.interface.writeAll(bytes);
         try writer.flush();
+        // Sampled just before the rename; a concurrent creator can make this
+        // stale, which only affects the reported flag, never the write.
+        const replaced_existing = entryExists(io, contained.parent, contained.name);
         try atomic.replace(io);
+        return .{ .replaced_existing = replaced_existing };
     }
 
     /// Returns a workspace-relative view when `abs_path` is below the root.
@@ -238,112 +290,120 @@ pub fn broadScope(allocator: std.mem.Allocator, io: std.Io, canonical_root: []co
 
 /// Resolves an existing input path inside root; returned slice is allocator-owned.
 /// Containment is enforced on the canonical path so symlinks that escape the
-/// root are rejected. The caller must free the returned slice.
-fn resolveInsideRoot(allocator: std.mem.Allocator, io: std.Io, root: []const u8, path: []const u8) ![]const u8 {
+/// root are rejected. A final component that does not exist yet resolves to
+/// its canonical parent plus the name, and a genuinely missing file then
+/// surfaces as FileNotFound on open. The caller must free the returned slice.
+fn resolveInsideRoot(allocator: std.mem.Allocator, io: std.Io, root: []const u8, path: []const u8) ResolveError![]const u8 {
+    return resolveCanonical(allocator, io, root, path);
+}
+
+/// Resolves an output path inside root; the final component and any number of
+/// parents need not exist yet. The existing part is canonicalized, so a
+/// symlinked ancestor that escapes the root is rejected, and no missing
+/// component may be a symlink. Returned slice is allocator-owned.
+fn resolveOutputInsideRoot(allocator: std.mem.Allocator, io: std.Io, root: []const u8, path: []const u8) ResolveError![]const u8 {
+    return resolveCanonical(allocator, io, root, path);
+}
+
+/// Canonicalizes `path` against `root`: the returned allocator-owned absolute
+/// path is inside `root` and, when it was resolved, none of its components was
+/// a symlink.
+///
+/// The longest prefix that exists is realpath'd and re-checked against `root`,
+/// so a symlink in it is followed to its target and rejected when the target
+/// is outside. Every component after that prefix must be absent. A symlink
+/// that realpath cannot canonicalize (dangling, or looping) is rejected: it
+/// names no file inside the workspace, and a backend handed that name would
+/// create the link's target, wherever it points.
+///
+/// The walk towards the root is a loop, and `max_path_bytes` bounds both the
+/// path and the number of steps, so no input can exhaust the stack.
+fn resolveCanonical(allocator: std.mem.Allocator, io: std.Io, root: []const u8, path: []const u8) ResolveError![]const u8 {
+    // Keep this logic centralized so callers observe one consistent behavior path.
     if (path.len == 0) return WorkspaceError.EmptyPath;
+    if (!workspace_paths.withinLengthLimit(path)) return WorkspaceError.PathOutsideWorkspace;
+    // Refused here, once, for readers and writers alike: whatever is handed
+    // this path later (a system call, a backend's argv) stops at the NUL and
+    // acts on a shorter path than the one the policy checks looked at.
+    if (workspace_paths.containsNul(path)) return WorkspaceError.PathOutsideWorkspace;
     const resolved = if (std.fs.path.isAbsolute(path))
         try std.fs.path.resolve(allocator, &.{path})
     else
         try std.fs.path.resolve(allocator, &.{ root, path });
     defer allocator.free(resolved);
 
-    if (!isInside(root, resolved)) {
-        return WorkspaceError.PathOutsideWorkspace;
-    }
+    if (!isInside(root, resolved)) return WorkspaceError.PathOutsideWorkspace;
+    if (!workspace_paths.withinLengthLimit(resolved)) return WorkspaceError.PathOutsideWorkspace;
     try checkPlatformPath(root, resolved);
-    const real = realPathFileAbsoluteOwned(allocator, io, resolved) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        // The full path could not be canonicalized (typically a not-yet-existing
-        // final component). Do NOT degrade to the unresolved lexical string:
-        // canonicalize the parent and re-check containment so an
-        // outside-pointing symlink in the parent chain is still rejected.
-        // A genuinely missing file then surfaces as FileNotFound on open,
-        // matching prior behavior, but containment is never lexical-only.
-        else => {
-            const parent = std.fs.path.dirname(resolved) orelse root;
-            const real_parent = try canonicalOutputParent(allocator, io, root, parent);
-            defer allocator.free(real_parent);
-            std.debug.assert(isInside(root, real_parent));
-            const name = std.fs.path.basename(resolved);
-            const real_input = try std.fs.path.join(allocator, &.{ real_parent, name });
-            std.debug.assert(isInside(root, real_input));
-            return real_input;
-        },
-    };
-    if (!isInside(root, real)) {
-        allocator.free(real);
-        return WorkspaceError.PathOutsideWorkspace;
+
+    // `existing_len` shrinks by one component per step until
+    // `resolved[0..existing_len]` canonicalizes. It never drops below the
+    // root, which exists.
+    var existing_len: usize = resolved.len;
+    while (true) {
+        const candidate = resolved[0..existing_len];
+        if (try realPathIfExists(allocator, io, candidate)) |real| {
+            var real_owned = true;
+            defer if (real_owned) allocator.free(real);
+            if (!isInside(root, real)) return WorkspaceError.PathOutsideWorkspace;
+            if (existing_len == resolved.len) {
+                real_owned = false;
+                return real;
+            }
+            // `resolved` is lexically normal, so the missing tail holds no `..`
+            // and the joined path stays below the canonical prefix.
+            const joined = try std.fs.path.join(allocator, &.{ real, resolved[existing_len + 1 ..] });
+            std.debug.assert(isInside(root, joined));
+            return joined;
+        }
+        try requireAbsent(io, candidate);
+        if (existing_len <= root.len) return WorkspaceError.PathOutsideWorkspace;
+        const parent = std.fs.path.dirname(candidate) orelse return WorkspaceError.PathOutsideWorkspace;
+        if (!isInside(root, parent)) return WorkspaceError.PathOutsideWorkspace;
+        existing_len = parent.len;
     }
-    return real;
 }
 
-/// Resolves an output path inside root; the final component need not exist yet.
-/// Parent directories are canonicalized recursively so a symlinked ancestor
-/// that escapes the root is still rejected. Returned slice is allocator-owned.
-fn resolveOutputInsideRoot(allocator: std.mem.Allocator, io: std.Io, root: []const u8, path: []const u8) ![]const u8 {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    if (path.len == 0) return WorkspaceError.EmptyPath;
-    const resolved = if (std.fs.path.isAbsolute(path))
-        try std.fs.path.resolve(allocator, &.{path})
-    else
-        try std.fs.path.resolve(allocator, &.{ root, path });
-    defer allocator.free(resolved);
-
-    if (!isInside(root, resolved)) {
-        return WorkspaceError.PathOutsideWorkspace;
-    }
-    try checkPlatformPath(root, resolved);
-    const existing_output = realPathFileAbsoluteOwned(allocator, io, resolved) catch |err| switch (err) {
+/// Realpath of `absolute_path`, or null when it cannot be canonicalized: it,
+/// or something on the way to it, is missing, unreadable, or a symlink that
+/// leads nowhere. `requireAbsent` then decides whether that is an acceptable
+/// absence.
+fn realPathIfExists(allocator: std.mem.Allocator, io: std.Io, absolute_path: []const u8) std.mem.Allocator.Error!?[]u8 {
+    return realPathFileAbsoluteOwned(allocator, io, absolute_path) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => null,
     };
-    if (existing_output) |real| {
-        if (!isInside(root, real)) {
-            allocator.free(real);
-            return WorkspaceError.PathOutsideWorkspace;
-        }
-        return real;
-    }
-
-    const parent = std.fs.path.dirname(resolved) orelse root;
-    const real_parent = try canonicalOutputParent(allocator, io, root, parent);
-    defer allocator.free(real_parent);
-    std.debug.assert(isInside(root, real_parent));
-
-    const name = std.fs.path.basename(resolved);
-    const real_output = try std.fs.path.join(allocator, &.{ real_parent, name });
-    std.debug.assert(isInside(root, real_output));
-    return real_output;
 }
 
-/// Canonicalizes the parent directory for an output path by walking up the
-/// tree until a real directory is found, then re-checking containment.
-/// Returns PathOutsideWorkspace when no ancestor is inside root.
-fn canonicalOutputParent(allocator: std.mem.Allocator, io: std.Io, root: []const u8, parent: []const u8) ![]u8 {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const real = realPathFileAbsoluteOwned(allocator, io, parent) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => null,
+/// Confirms that nothing a writer could follow exists at `absolute_path`,
+/// which realpath could not canonicalize, so the resolver may treat it as a
+/// component still to be created. An entry that is there but has no canonical
+/// form is refused: in practice a dangling or looping symlink, which a writer
+/// would follow out of the path it was given. The probe is `readlink`, which
+/// never follows the final component.
+fn requireAbsent(io: std.Io, absolute_path: []const u8) WorkspaceError!void {
+    var target: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    _ = std.Io.Dir.readLinkAbsolute(io, absolute_path, &target) catch |err| switch (err) {
+        // Missing, below a non-directory, or a name the file system cannot hold.
+        error.FileNotFound, error.NotDir, error.NameTooLong, error.BadPathName => return,
+        // Below a directory this process may not search. Nothing can be
+        // created or followed there either; the access that comes next
+        // reports the permission error.
+        error.AccessDenied, error.PermissionDenied => return,
+        // Present after all (NotLink: a non-symlink that appeared once
+        // realpath had failed), reached only through a symlink loop, or
+        // impossible to inspect. Unknown is not absent.
+        else => return WorkspaceError.PathOutsideWorkspace,
     };
-    if (real) |resolved_parent| {
-        if (!isInside(root, resolved_parent)) {
-            allocator.free(resolved_parent);
-            return WorkspaceError.PathOutsideWorkspace;
-        }
-        return resolved_parent;
-    }
+    return WorkspaceError.PathOutsideWorkspace;
+}
 
-    if (std.mem.eql(u8, parent, root)) return WorkspaceError.PathOutsideWorkspace;
-    const grandparent = std.fs.path.dirname(parent) orelse return WorkspaceError.PathOutsideWorkspace;
-    const basename = std.fs.path.basename(parent);
-    const real_grandparent = try canonicalOutputParent(allocator, io, root, grandparent);
-    defer allocator.free(real_grandparent);
-    const joined = try std.fs.path.join(allocator, &.{ real_grandparent, basename });
-    var joined_owned = true;
-    defer if (joined_owned) allocator.free(joined);
-    if (!isInside(root, joined)) return WorkspaceError.PathOutsideWorkspace;
-    joined_owned = false;
-    return joined;
+/// True when an entry of any kind, including a symlink, exists at `name` in
+/// `dir`. Never follows a symlink.
+fn entryExists(io: std.Io, dir: std.Io.Dir, name: []const u8) bool {
+    var target: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    _ = dir.readLink(io, name, &target) catch |err| return err == error.NotLink;
+    return true;
 }
 
 /// Returns an allocator-owned canonical path; fails if the path does not exist.
@@ -368,6 +428,12 @@ const ContainedTarget = struct {
     /// Opens the final component relative to the pinned parent without
     /// following a final-component symlink, so a swap to an outside-pointing
     /// symlink after canonicalization is rejected at open time.
+    ///
+    /// The open never blocks and only a regular file is returned. A FIFO with
+    /// no writer would otherwise park the calling thread in `open` for good;
+    /// with O_NONBLOCK it opens at once and the type check on the handle then
+    /// refuses it, together with sockets and device nodes (NotRegularFile)
+    /// and directories (IsDir).
     fn openFileNoFollow(self: ContainedTarget, io: std.Io) !std.Io.File {
         if (builtin.os.tag == .windows) {
             // Zig 0.16's no-follow open on Windows yields a handle whose
@@ -376,17 +442,41 @@ const ContainedTarget = struct {
             // Use the default open there. Windows symlink creation requires
             // elevation or developer mode, and containment is still enforced
             // against the canonical pinned parent directory handle.
-            return self.parent.openFile(io, self.name, .{});
+            const file = try self.parent.openFile(io, self.name, .{ .allow_directory = false });
+            return regularFileOnly(io, file);
         }
-        return self.parent.openFile(io, self.name, .{
-            .follow_symlinks = false,
-            // Belt-and-suspenders on operating systems that enforce it
-            // (e.g. FreeBSD); ignored elsewhere, where `follow_symlinks`
-            // plus the canonical parent provides containment.
-            .resolve_beneath = true,
-        });
+        // std.Io offers no non-blocking open, so this goes to openat directly.
+        // std.posix asserts that a path holds no NUL where std.Io reports
+        // BadPathName; the resolver refuses such paths, and this keeps the
+        // error for a caller that built `resolved` some other way.
+        if (workspace_paths.containsNul(self.name)) return error.BadPathName;
+        var flags: std.posix.O = .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .NONBLOCK = true, .CLOEXEC = true };
+        if (@hasField(std.posix.O, "NOCTTY")) flags.NOCTTY = true;
+        if (@hasField(std.posix.O, "LARGEFILE")) flags.LARGEFILE = true;
+        // Belt-and-suspenders on operating systems that enforce it
+        // (e.g. FreeBSD); elsewhere NOFOLLOW plus the canonical parent
+        // provides containment.
+        if (@hasField(std.posix.O, "RESOLVE_BENEATH")) flags.RESOLVE_BENEATH = true;
+        const fd = try std.posix.openat(self.parent.handle, self.name, flags, 0);
+        // O_NONBLOCK stays set: it has no effect on reads of a regular file,
+        // the only kind returned.
+        return regularFileOnly(io, .{ .handle = fd, .flags = .{ .nonblocking = false } });
     }
 };
+
+/// Returns `file` when it is a regular file. Anything else is closed and
+/// reported: IsDir for a directory, NotRegularFile for the rest. The check is
+/// on the open handle, so it describes what was opened, not what the name
+/// points at by now.
+fn regularFileOnly(io: std.Io, file: std.Io.File) !std.Io.File {
+    errdefer file.close(io);
+    const stat = try file.stat(io);
+    return switch (stat.kind) {
+        .file => file,
+        .directory => error.IsDir,
+        else => error.NotRegularFile,
+    };
+}
 
 /// Opens the canonicalized parent of `resolved` and pins its final component.
 ///
@@ -396,9 +486,9 @@ const ContainedTarget = struct {
 /// components against a TOCTOU swap and rejects a path whose parent escapes the
 /// workspace (for example the workspace root itself, whose parent is outside).
 ///
-/// When `create_parents` is set, the canonical (already inside-verified) parent
-/// chain is created before opening, preserving `make_path` semantics for writes
-/// without ever materializing directories outside the root.
+/// When `create_parents` is set, missing parent directories are created by
+/// `createContainedDirPath`, which never follows a symlink, so `make_path`
+/// semantics for writes cannot materialize a directory outside the root.
 fn openContainedFinalComponent(io: std.Io, root: []const u8, resolved: []const u8, create_parents: bool) !ContainedTarget {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const parent_path = std.fs.path.dirname(resolved) orelse return WorkspaceError.PathOutsideWorkspace;
@@ -406,7 +496,7 @@ fn openContainedFinalComponent(io: std.Io, root: []const u8, resolved: []const u
     const name = std.fs.path.basename(resolved);
     if (name.len == 0) return WorkspaceError.EmptyPath;
     if (create_parents) {
-        try std.Io.Dir.cwd().createDirPath(io, parent_path);
+        return .{ .parent = try createContainedDirPath(io, root, parent_path), .name = name };
     }
     const parent = try std.Io.Dir.openDirAbsolute(io, parent_path, .{
         // See ContainedTarget.openFileNoFollow for the Windows exception.
@@ -415,6 +505,46 @@ fn openContainedFinalComponent(io: std.Io, root: []const u8, resolved: []const u
     errdefer parent.close(io);
     try verifyHandleInside(io, root, parent);
     return .{ .parent = parent, .name = name };
+}
+
+/// Opens the directory `dir_path`, a canonical path equal to or below `root`,
+/// creating whichever of its components are missing. Caller closes the result.
+///
+/// The walk starts from a handle on the root and takes one component at a
+/// time: open it without following a symlink, or create it and then open it.
+/// A component swapped for a symlink after resolution therefore stops the
+/// walk (NotDir or SymLinkLoop) before anything is created through it, which
+/// a `mkdir -p` on the path string would not. The handle reached is checked
+/// against `root` once more before it is returned.
+fn createContainedDirPath(io: std.Io, root: []const u8, dir_path: []const u8) !std.Io.Dir {
+    std.debug.assert(isInside(root, dir_path));
+    var current = try std.Io.Dir.openDirAbsolute(io, root, .{});
+    errdefer current.close(io);
+    try verifyHandleInside(io, root, current);
+    if (dir_path.len > root.len) {
+        const open_options: std.Io.Dir.OpenOptions = .{
+            // See ContainedTarget.openFileNoFollow for the Windows exception.
+            .follow_symlinks = builtin.os.tag == .windows,
+        };
+        var components = std.mem.tokenizeAny(u8, dir_path[root.len + 1 ..], if (builtin.os.tag == .windows) "\\/" else "/");
+        while (components.next()) |component| {
+            const next = current.openDir(io, component, open_options) catch |err| switch (err) {
+                error.FileNotFound => created: {
+                    current.createDir(io, component, .default_dir) catch |create_err| switch (create_err) {
+                        // Another writer created it first; open what is there.
+                        error.PathAlreadyExists => {},
+                        else => |e| return e,
+                    };
+                    break :created try current.openDir(io, component, open_options);
+                },
+                else => |e| return e,
+            };
+            current.close(io);
+            current = next;
+        }
+        try verifyHandleInside(io, root, current);
+    }
+    return current;
 }
 
 /// Re-checks the real path of an opened directory handle against `root`.

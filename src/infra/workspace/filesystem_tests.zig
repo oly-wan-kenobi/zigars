@@ -189,3 +189,117 @@ test "filesystem workspace store existence and scans use contained directory ope
 }
 
 const ports_kind = @import("../../app/ports.zig").WorkspaceEntryKind;
+
+test "filesystem workspace store counts direct children without walking the tree" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    try tmp.dir.createDirPath(io, "root/tree/sub/nested/deeper");
+    try tmp.dir.createDirPath(io, "root/empty");
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/tree/a.txt", .data = "a" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/tree/b.txt", .data = "b" });
+    for ([_][]const u8{ "root/tree/sub/1.txt", "root/tree/sub/2.txt", "root/tree/sub/nested/3.txt", "root/tree/sub/nested/deeper/4.txt" }) |path| {
+        try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "x" });
+    }
+    const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..], "root" });
+    defer allocator.free(base);
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(io, base, allocator);
+    defer allocator.free(root);
+
+    var workspace = try workspace_mod.Workspace.init(allocator, io, root, null);
+    defer workspace.deinit();
+    var store = Store.init(&workspace, io, .{});
+
+    // `tree` has three entries of its own; the four files below `sub` are not
+    // its children. The count needs no memory: a recursive walk allocates a
+    // stack of directories and, given this allocator, reported no count.
+    const tree = try store.port().exists(std.testing.failing_allocator, .{ .path = "tree" });
+    try std.testing.expectEqual(ports_kind.directory, tree.kind.?);
+    try std.testing.expectEqual(@as(?usize, 3), tree.entry_count);
+    const empty = try store.port().exists(std.testing.failing_allocator, .{ .path = "empty" });
+    try std.testing.expectEqual(@as(?usize, 0), empty.entry_count);
+}
+
+test "filesystem workspace store reports replaced writes and creates directories from the root" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    try tmp.dir.createDirPath(io, "root/src");
+    try tmp.dir.createDirPath(io, "outside");
+    const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..], "root" });
+    defer allocator.free(base);
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(io, base, allocator);
+    defer allocator.free(root);
+
+    var workspace = try workspace_mod.Workspace.init(allocator, io, root, null);
+    defer workspace.deinit();
+    var store = Store.init(&workspace, io, .{});
+
+    const first = try store.port().write(.{ .path = "out/report.json", .bytes = "{}" });
+    try std.testing.expect(!first.replaced_existing);
+    const second = try store.port().write(.{ .path = "out/report.json", .bytes = "{\"n\":1}" });
+    try std.testing.expect(second.replaced_existing);
+    try std.testing.expectEqual(@as(usize, 7), second.bytes_written);
+    const source_first = try store.port().write(.{ .path = "src/new.zig", .bytes = "const a = 1;\n", .intent = .source_mutation });
+    try std.testing.expect(!source_first.replaced_existing);
+    const source_second = try store.port().write(.{ .path = "src/new.zig", .bytes = "const a = 2;\n", .intent = .source_mutation });
+    try std.testing.expect(source_second.replaced_existing);
+
+    _ = try store.port().ensureDir(.{ .path = "made/by/store" });
+    _ = try store.port().ensureDir(.{ .path = "made/by/store" });
+    const made = try store.port().exists(allocator, .{ .path = "made/by/store" });
+    try std.testing.expectEqual(ports_kind.directory, made.kind.?);
+    try std.testing.expectEqual(@as(?usize, 0), made.entry_count);
+
+    // A zero-byte read is an existence check, and a directory exists.
+    const directory_probe = try store.port().read(allocator, .{ .path = "src", .max_bytes = 0 });
+    defer directory_probe.deinit(allocator);
+    try std.testing.expectEqualStrings("", directory_probe.bytes);
+    try std.testing.expectError(error.FileNotFound, store.port().read(allocator, .{ .path = "src/missing.zig", .max_bytes = 0 }));
+
+    if (@import("builtin").os.tag == .windows) return;
+    // A dangling link is neither an output nor a directory to create through.
+    try tmp.dir.symLink(io, "../outside/created", "root/dangling", .{});
+    try std.testing.expectError(error.PathOutsideWorkspace, store.port().resolve(allocator, .{ .path = "dangling", .for_output = true }));
+    try std.testing.expectError(error.PathOutsideWorkspace, store.port().resolve(allocator, .{ .path = "dangling" }));
+    try std.testing.expectError(error.PathOutsideWorkspace, store.port().write(.{ .path = "dangling", .bytes = "x" }));
+    try std.testing.expectError(error.PathOutsideWorkspace, store.port().ensureDir(.{ .path = "dangling/sub" }));
+    try std.testing.expect(!(try store.port().exists(allocator, .{ .path = "dangling", .for_output = true })).exists);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "outside/created", .{}));
+}
+
+test "filesystem workspace store answers for a FIFO without opening it for reading" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    try tmp.dir.createDirPath(io, "root/src");
+    const linux = std.os.linux;
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.mknodat(tmp.dir.handle, "root/src/pipe.zig", linux.S.IFIFO | 0o644, 0)));
+    const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..], "root" });
+    defer allocator.free(base);
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(io, base, allocator);
+    defer allocator.free(root);
+
+    var workspace = try workspace_mod.Workspace.init(allocator, io, root, null);
+    defer workspace.deinit();
+    var store = Store.init(&workspace, io, .{});
+
+    // Each of these used to block forever on the FIFO's missing writer.
+    try std.testing.expectError(error.Unavailable, store.port().read(allocator, .{ .path = "src/pipe.zig" }));
+    try std.testing.expectError(error.Unavailable, store.port().read(allocator, .{ .path = "src/pipe.zig", .max_bytes = 0 }));
+    const pipe = try store.port().exists(allocator, .{ .path = "src/pipe.zig" });
+    try std.testing.expect(pipe.exists);
+    try std.testing.expect(pipe.kind == null);
+    // The scan lists regular files only.
+    const scan = try store.port().scanDirectory(allocator, .{ .path = "src", .suffix = ".zig" });
+    defer scan.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 0), scan.entries.len);
+}

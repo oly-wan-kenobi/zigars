@@ -3,6 +3,7 @@
 //! Three retention modes control payload inclusion: metadata (hash+size only),
 //! redacted (secret-like JSON fields masked), and full (raw payloads verbatim).
 const std = @import("std");
+const builtin = @import("builtin");
 const Mutex = @import("../process/sync.zig").Mutex;
 const ports = @import("../../app/ports.zig");
 
@@ -25,7 +26,7 @@ pub const AuditError = error{
     InvalidAuditMode,
     InvalidAuditPath,
     AuditDisabled,
-} || std.mem.Allocator.Error || std.Io.File.OpenError || std.Io.Dir.CreateDirPathError || std.Io.File.WritePositionalError || std.Io.File.LengthError;
+} || std.mem.Allocator.Error || std.Io.File.OpenError || std.Io.Dir.OpenError || std.Io.Dir.CreateDirPathError || std.Io.File.StatError || std.Io.File.WritePositionalError || std.Io.File.LengthError;
 
 /// Correlation snapshot supplied by the MCP adapter through the audit sink port.
 pub const Correlation = ports.AuditCorrelation;
@@ -49,16 +50,19 @@ pub const Writer = struct {
     /// Opens or creates the resolved audit file without truncating existing JSONL.
     /// Allocates and owns a copy of `resolved_path`; caller must call `deinit`
     /// with the same allocator to free it.  Returns `error.InvalidAuditPath` if
-    /// the path is empty or has no parent directory component.
+    /// the path is empty or has no parent directory component, or if its final
+    /// component is a symlink or anything else that is not a regular file: the
+    /// log is never written through a link to wherever it points.
     pub fn init(allocator: std.mem.Allocator, io: std.Io, resolved_path: []const u8, mode: Mode) AuditError!Writer {
         // Capture all required dependencies up front so later calls can stay predictable.
         if (resolved_path.len == 0) return error.InvalidAuditPath;
         const parent = std.fs.path.dirname(resolved_path) orelse return error.InvalidAuditPath;
+        const name = std.fs.path.basename(resolved_path);
+        if (name.len == 0) return error.InvalidAuditPath;
         try std.Io.Dir.cwd().createDirPath(io, parent);
-        const file = try std.Io.Dir.cwd().createFile(io, resolved_path, .{
-            .read = true,
-            .truncate = false,
-        });
+        var parent_dir = try std.Io.Dir.cwd().openDir(io, parent, .{});
+        defer parent_dir.close(io);
+        const file = try openLogFile(io, parent_dir, name);
         errdefer file.close(io);
         const owned_path = try allocator.dupe(u8, resolved_path);
         return .{
@@ -83,8 +87,10 @@ pub const Writer = struct {
         }
     }
 
-    /// Serializes `event` as one JSONL line and appends it atomically by writing
-    /// at the current file length.  The allocator is used only for the temporary
+    /// Serializes `event` as one JSONL line and appends it to the file.  The
+    /// file is open in append mode, so the kernel places every line at the
+    /// end of the file as it is at that moment, also when another process
+    /// writes to the same log.  The allocator is used only for the temporary
     /// line buffer; ownership does not transfer.  Returns `error.AuditDisabled`
     /// when the file handle has not been opened.
     pub fn append(self: *Writer, allocator: std.mem.Allocator, event: Event) !void {
@@ -98,10 +104,15 @@ pub const Writer = struct {
 
         self.mutex.lock();
         defer self.mutex.unlock();
-        // Serialize concurrent appends: read length under lock then write at
-        // that offset so multiple callers never interleave partial lines.
-        const offset = try file.length(self.io);
-        try file.writePositionalAll(self.io, line, offset);
+        // One line at a time, so concurrent callers never interleave partial
+        // lines.
+        if (append_mode_open) {
+            try file.writeStreamingAll(self.io, line);
+        } else {
+            // No append-mode open here: write at the length read under the lock.
+            const offset = try file.length(self.io);
+            try file.writePositionalAll(self.io, line, offset);
+        }
         self.records_written +|= 1;
     }
 
@@ -124,6 +135,41 @@ pub const Writer = struct {
         };
     }
 };
+
+/// Whether `openLogFile` opens the log in the operating system's append mode.
+/// Windows keeps the std open, which has no such mode.
+const append_mode_open = builtin.os.tag != .windows;
+
+/// Opens the audit log `name` in `parent` for appending, creating it when it
+/// is missing and never truncating it.
+///
+/// The final component is not followed when it is a symlink, dangling or not,
+/// and what was opened must be a regular file; otherwise the result is
+/// `error.InvalidAuditPath`. The open does not block, so a FIFO placed at the
+/// path cannot hang startup. std.Io has neither an append nor a non-blocking
+/// open, hence the direct `openat`.
+fn openLogFile(io: std.Io, parent: std.Io.Dir, name: []const u8) AuditError!std.Io.File {
+    if (!append_mode_open) {
+        return parent.createFile(io, name, .{ .read = true, .truncate = false });
+    }
+    // std.posix asserts on a NUL in the path instead of returning an error.
+    if (std.mem.indexOfScalar(u8, name, 0) != null) return error.InvalidAuditPath;
+    var flags: std.posix.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .NOFOLLOW = true, .NONBLOCK = true, .CLOEXEC = true };
+    if (@hasField(std.posix.O, "NOCTTY")) flags.NOCTTY = true;
+    if (@hasField(std.posix.O, "LARGEFILE")) flags.LARGEFILE = true;
+    const fd = std.posix.openat(parent.handle, name, flags, 0o666) catch |err| switch (err) {
+        // A symlink (O_NOFOLLOW), a directory, or a FIFO or device that
+        // nothing is serving.
+        error.SymLinkLoop, error.IsDir, error.NoDevice, error.WouldBlock => return error.InvalidAuditPath,
+        else => |e| return e,
+    };
+    // O_NONBLOCK stays set; it has no effect on writes to a regular file.
+    const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+    errdefer file.close(io);
+    const stat = try file.stat(io);
+    if (stat.kind != .file) return error.InvalidAuditPath;
+    return file;
+}
 
 /// Parses the CLI text for an audit log mode.
 /// Returns null for any value that does not match a known mode label exactly.
@@ -377,4 +423,95 @@ test "audit JSONL modes omit redact or retain payloads intentionally" {
             try std.testing.expect(std.mem.indexOf(u8, line, "Bearer token") != null);
         }
     }
+}
+
+test "audit writer appends after existing content and after other writers" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "audit.jsonl", .data = "{\"earlier\":true}\n" });
+    const path = try tmp.dir.realPathFileAlloc(io, "audit.jsonl", allocator);
+    defer allocator.free(path);
+
+    var writer = try Writer.init(allocator, io, path, .metadata);
+    defer writer.deinit(allocator);
+    const event: Event = .{ .event = "request", .direction = "inbound", .transport = "stdio", .mcp_request_id_type = "null" };
+    try writer.append(allocator, event);
+
+    // The descriptor itself is in append mode, so the kernel picks the end of
+    // the file for every write; reading the length and writing at that offset
+    // leaves a gap in which another process can add a line that is then
+    // overwritten.
+    if (builtin.os.tag == .linux) {
+        const linux = std.os.linux;
+        const status = linux.fcntl(writer.file.?.handle, linux.F.GETFL, 0);
+        try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(status));
+        const open_flags: linux.O = @bitCast(@as(u32, @truncate(status)));
+        try std.testing.expect(open_flags.APPEND);
+    }
+
+    // Another process adds a line through its own descriptor. A writer that
+    // remembered an offset would put its next record on top of that line.
+    {
+        var other = try tmp.dir.openFile(io, "audit.jsonl", .{ .mode = .write_only });
+        defer other.close(io);
+        try other.writePositionalAll(io, "{\"other\":true}\n", try other.length(io));
+    }
+    try writer.append(allocator, event);
+    try std.testing.expectEqual(@as(u64, 2), writer.records_written);
+
+    const bytes = try tmp.dir.readFileAlloc(io, "audit.jsonl", allocator, .limited(64 * 1024));
+    defer allocator.free(bytes);
+    var lines = std.mem.tokenizeScalar(u8, bytes, '\n');
+    try std.testing.expectEqualStrings("{\"earlier\":true}", lines.next().?);
+    try std.testing.expect(std.mem.startsWith(u8, lines.next().?, "{\"schema_version\":1,"));
+    try std.testing.expectEqualStrings("{\"other\":true}", lines.next().?);
+    try std.testing.expect(std.mem.startsWith(u8, lines.next().?, "{\"schema_version\":1,"));
+    try std.testing.expect(lines.next() == null);
+}
+
+test "audit writer refuses a symlink as the log file and writes nothing through it" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "ws");
+    try tmp.dir.createDirPath(io, "outside");
+    try tmp.dir.writeFile(io, .{ .sub_path = "outside/existing.txt", .data = "keep\n" });
+    const base = try tmp.dir.realPathFileAlloc(io, ".", allocator);
+    defer allocator.free(base);
+
+    // A dangling link: the open would create its target outside the workspace.
+    const dangling_target = try std.fs.path.join(allocator, &.{ base, "outside", "created.jsonl" });
+    defer allocator.free(dangling_target);
+    const dangling = try std.fs.path.join(allocator, &.{ base, "ws", "dangling.jsonl" });
+    defer allocator.free(dangling);
+    try std.Io.Dir.symLinkAbsolute(io, dangling_target, dangling, .{});
+    try std.testing.expectError(error.InvalidAuditPath, Writer.init(allocator, io, dangling, .metadata));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "outside/created.jsonl", .{}));
+
+    // A link to a file that exists: the open would append to that file.
+    const existing_target = try std.fs.path.join(allocator, &.{ base, "outside", "existing.txt" });
+    defer allocator.free(existing_target);
+    const live = try std.fs.path.join(allocator, &.{ base, "ws", "live.jsonl" });
+    defer allocator.free(live);
+    try std.Io.Dir.symLinkAbsolute(io, existing_target, live, .{});
+    try std.testing.expectError(error.InvalidAuditPath, Writer.init(allocator, io, live, .metadata));
+    const kept = try tmp.dir.readFileAlloc(io, "outside/existing.txt", allocator, .limited(1024));
+    defer allocator.free(kept);
+    try std.testing.expectEqualStrings("keep\n", kept);
+
+    // A directory is not a log file either.
+    const directory = try std.fs.path.join(allocator, &.{ base, "outside" });
+    defer allocator.free(directory);
+    try std.testing.expectError(error.InvalidAuditPath, Writer.init(allocator, io, directory, .metadata));
+
+    // Nor is a name with a NUL byte, which the open would cut short.
+    const cut_short = try std.fs.path.join(allocator, &.{ base, "ws", "audit.jsonl\x00.zig" });
+    defer allocator.free(cut_short);
+    try std.testing.expectError(error.InvalidAuditPath, Writer.init(allocator, io, cut_short, .metadata));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "ws/audit.jsonl", .{}));
 }

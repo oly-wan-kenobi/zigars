@@ -691,3 +691,266 @@ test "broadScope canonicalizes a symlinked home directory" {
     defer allocator.free(real_parent);
     try std.testing.expectEqual(@as(?BroadWorkspace, .contains_home_directory), try workspace_mod.broadScope(allocator, io, real_parent, missing_home));
 }
+
+test "workspace refuses a dangling symlink as an output, an input, or a parent" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const fx = try sandboxFixture(allocator, io, &tmp);
+    defer allocator.free(fx.base);
+    defer allocator.free(fx.root);
+    defer allocator.free(fx.outside);
+    try tmp.dir.createDirPath(io, "root/src");
+
+    // Links whose targets do not exist. A writer handed any of these names
+    // would create the target: outside the workspace, or as protected source.
+    const links = [_]struct { name: []const u8, target: []const u8 }{
+        .{ .name = "root/out.svg", .target = "../outside/created.svg" },
+        .{ .name = "root/trace.svg", .target = "src/planted.zig" },
+        .{ .name = "root/linkdir", .target = "../outside/newdir" },
+        .{ .name = "root/loop-a", .target = "loop-b" },
+        .{ .name = "root/loop-b", .target = "loop-a" },
+    };
+    for (links) |link| try tmp.dir.symLink(io, link.target, link.name, .{});
+    const absolute_target = try std.fs.path.join(allocator, &.{ fx.outside, "absolute.svg" });
+    defer allocator.free(absolute_target);
+    const absolute_link = try std.fs.path.join(allocator, &.{ fx.root, "abs.svg" });
+    defer allocator.free(absolute_link);
+    try std.Io.Dir.symLinkAbsolute(io, absolute_target, absolute_link, .{});
+
+    var ws = try Workspace.init(allocator, io, fx.root, null);
+    defer ws.deinit();
+
+    for ([_][]const u8{
+        "out.svg",
+        "trace.svg",
+        "abs.svg",
+        "loop-a",
+        // A dangling link in the middle of the path, one and two levels up.
+        "linkdir/out.svg",
+        "linkdir/deeper/out.svg",
+        "./src/../out.svg",
+    }) |path| {
+        try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.resolveOutput(path));
+        try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.resolveArtifactOutput(path));
+        try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.resolve(path));
+        try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.writeFile(io, path, "written through a link\n"));
+        try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.writeArtifactFile(io, path, "written through a link\n"));
+        try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.readFileAlloc(io, path, 1024));
+    }
+    try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.resolveOutput(absolute_link));
+
+    // Nothing was created at any link target.
+    var outside_dir = try tmp.dir.openDir(io, "outside", .{ .iterate = true });
+    defer outside_dir.close(io);
+    var outside_entries = outside_dir.iterate();
+    try std.testing.expect(try outside_entries.next(io) == null);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "root/src/planted.zig", .{}));
+
+    // A name with nothing at it is still an output, at any depth.
+    const fresh = try ws.resolveOutput("reports/2026/out.svg");
+    defer allocator.free(fresh);
+    const expected_fresh = try std.fs.path.join(allocator, &.{ fx.root, "reports", "2026", "out.svg" });
+    defer allocator.free(expected_fresh);
+    try std.testing.expectEqualStrings(expected_fresh, fresh);
+}
+
+test "workspace refuses over-long paths and walks deep ones without recursion" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const fx = try sandboxFixture(allocator, io, &tmp);
+    defer allocator.free(fx.base);
+    defer allocator.free(fx.root);
+    defer allocator.free(fx.outside);
+
+    var ws = try Workspace.init(allocator, io, fx.root, null);
+    defer ws.deinit();
+
+    // 50,000 components that do not exist. Resolving this used to recurse
+    // once per component and overflow the stack; 400,000 did so in release
+    // builds.
+    for ([_]usize{ 50_000, 400_000 }) |components| {
+        var deep: std.ArrayList(u8) = .empty;
+        defer deep.deinit(allocator);
+        for (0..components) |_| try deep.appendSlice(allocator, "a/");
+        try deep.appendSlice(allocator, "x.zig");
+        try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.resolveOutput(deep.items));
+        try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.resolve(deep.items));
+        try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.writeFile(io, deep.items, "x"));
+    }
+
+    // The cap is on bytes, before and after the path is joined to the root.
+    var long: std.ArrayList(u8) = .empty;
+    defer long.deinit(allocator);
+    try long.appendNTimes(allocator, 'a', workspace_mod.max_path_bytes);
+    try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.resolveOutput(long.items));
+    long.shrinkRetainingCapacity(workspace_mod.max_path_bytes - 1);
+    try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.resolveOutput(long.items));
+
+    // As deep as the cap allows still resolves: every missing component is
+    // walked, in a loop.
+    var near: std.ArrayList(u8) = .empty;
+    defer near.deinit(allocator);
+    while (fx.root.len + near.items.len + "a/x.zig".len + 2 < workspace_mod.max_path_bytes) try near.appendSlice(allocator, "a/");
+    try near.appendSlice(allocator, "x.zig");
+    try std.testing.expect(near.items.len > 3000);
+    const resolved = try ws.resolveOutput(near.items);
+    defer allocator.free(resolved);
+    try std.testing.expect(isInside(fx.root, resolved));
+    try std.testing.expect(std.mem.endsWith(u8, resolved, "/a/a/x.zig"));
+
+    // A single component no file system can hold is a missing name, not a crash.
+    var wide: std.ArrayList(u8) = .empty;
+    defer wide.deinit(allocator);
+    try wide.appendNTimes(allocator, 'b', 300);
+    try wide.appendSlice(allocator, ".zig");
+    const wide_resolved = try ws.resolveOutput(wide.items);
+    defer allocator.free(wide_resolved);
+    try std.testing.expect(isInside(fx.root, wide_resolved));
+    if (ws.readFileAlloc(io, wide.items, 1024)) |bytes| {
+        allocator.free(bytes);
+        return error.TestExpectedError;
+    } else |_| {}
+}
+
+test "workspace reads refuse a FIFO and a directory without blocking" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const fx = try sandboxFixture(allocator, io, &tmp);
+    defer allocator.free(fx.base);
+    defer allocator.free(fx.root);
+    defer allocator.free(fx.outside);
+    try tmp.dir.createDirPath(io, "root/src");
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/src/main.zig", .data = "pub fn main() void {}\n" });
+    // A FIFO with no writer: a blocking open of it never returns.
+    const linux = std.os.linux;
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.mknodat(tmp.dir.handle, "root/src/pipe.zig", linux.S.IFIFO | 0o644, 0)));
+
+    var ws = try Workspace.init(allocator, io, fx.root, null);
+    defer ws.deinit();
+
+    const pipe = try ws.resolve("src/pipe.zig");
+    defer allocator.free(pipe);
+    try std.testing.expectError(error.NotRegularFile, ws.openResolvedFile(io, pipe));
+    try std.testing.expectError(error.NotRegularFile, ws.readResolvedAlloc(io, allocator, pipe, 1024));
+    try std.testing.expectError(error.NotRegularFile, ws.readFileAlloc(io, "src/pipe.zig", 1024));
+    try std.testing.expectError(error.IsDir, ws.readFileAlloc(io, "src", 1024));
+
+    // Regular files read as before.
+    const source = try ws.readFileAlloc(io, "src/main.zig", 1024);
+    defer allocator.free(source);
+    try std.testing.expectEqualStrings("pub fn main() void {}\n", source);
+}
+
+test "workspace directory creation does not follow a symlink swapped in after resolve" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const fx = try sandboxFixture(allocator, io, &tmp);
+    defer allocator.free(fx.base);
+    defer allocator.free(fx.root);
+    defer allocator.free(fx.outside);
+
+    var ws = try Workspace.init(allocator, io, fx.root, null);
+    defer ws.deinit();
+
+    // Time of check: nothing exists below `gen`, so the path resolves.
+    const resolved = try ws.resolveOutput("gen/sub/deep");
+    defer allocator.free(resolved);
+
+    // Time of use: `gen` has become a link to a directory outside the root.
+    // Creating the path by its string would make `outside/sub/deep`.
+    const link = try std.fs.path.join(allocator, &.{ fx.root, "gen" });
+    defer allocator.free(link);
+    try std.Io.Dir.symLinkAbsolute(io, fx.outside, link, .{ .is_directory = true });
+    if (ws.ensureResolvedDir(io, resolved)) |_| {
+        return error.TestExpectedError;
+    } else |err| switch (err) {
+        error.NotDir, error.SymLinkLoop, error.PathOutsideWorkspace => {},
+        else => return err,
+    }
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "outside/sub", .{}));
+
+    // Without the link the same call creates every missing directory.
+    try tmp.dir.deleteFile(io, "root/gen");
+    try ws.ensureResolvedDir(io, resolved);
+    try ws.ensureResolvedDir(io, resolved);
+    try std.testing.expectEqual(std.Io.File.Kind.directory, (try tmp.dir.statFile(io, "root/gen/sub/deep", .{})).kind);
+    try ws.ensureResolvedDir(io, ws.root);
+    try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.ensureResolvedDir(io, fx.outside));
+}
+
+test "workspace writes report whether an existing entry was replaced" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const fx = try sandboxFixture(allocator, io, &tmp);
+    defer allocator.free(fx.base);
+    defer allocator.free(fx.root);
+    defer allocator.free(fx.outside);
+
+    var ws = try Workspace.init(allocator, io, fx.root, null);
+    defer ws.deinit();
+
+    try std.testing.expect(!(try ws.writeFileOutcome(io, "out/report.txt", "one\n")).replaced_existing);
+    try std.testing.expect((try ws.writeFileOutcome(io, "out/report.txt", "two\n")).replaced_existing);
+    try std.testing.expect(!(try ws.writeArtifactFileOutcome(io, "out/other.txt", "one\n")).replaced_existing);
+    try std.testing.expect((try ws.writeArtifactFileOutcome(io, "out/other.txt", "two\n")).replaced_existing);
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("two\n", try tmp.dir.readFile(io, "root/out/report.txt", &buf));
+}
+
+test "workspace refuses a path with a NUL byte and never hands one to a system call" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const fx = try sandboxFixture(allocator, io, &tmp);
+    defer allocator.free(fx.base);
+    defer allocator.free(fx.root);
+    defer allocator.free(fx.outside);
+    try tmp.dir.createDirPath(io, "root/src");
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/src/main.zig", .data = "pub fn main() void {}\n" });
+
+    var ws = try Workspace.init(allocator, io, fx.root, null);
+    defer ws.deinit();
+
+    // exec and every system call read a path up to its first NUL, so a
+    // backend given this output would write src/main.zig, while the artifact
+    // policy saw the `.svg` extension and let it through.
+    const truncating = "src/main.zig\x00.svg";
+    try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.resolve(truncating));
+    try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.resolveOutput(truncating));
+    try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.resolveArtifactOutput(truncating));
+    try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.resolveOutput("zig-out/report.svg\x00"));
+    try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.readFileAlloc(io, truncating, 1024));
+    try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.writeArtifactFile(io, truncating, "x"));
+    try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.writeFile(io, truncating, "x"));
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("pub fn main() void {}\n", try tmp.dir.readFile(io, "root/src/main.zig", &buf));
+
+    // A caller that built the path itself gets an error from the open, not a
+    // failed assertion inside std.posix.
+    const hand_built = try std.fs.path.join(allocator, &.{ fx.root, "src", "main.zig\x00.txt" });
+    defer allocator.free(hand_built);
+    try std.testing.expectError(error.BadPathName, ws.openResolvedFile(io, hand_built));
+}
