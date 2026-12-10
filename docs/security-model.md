@@ -382,7 +382,10 @@ Because any local web page can make the browser send requests to a loopback
 port, the HTTP endpoint applies these checks to every method, including the
 GET that opens a session's SSE stream, before it reads a request body:
 
-- `Host` must name a loopback host. This defeats DNS rebinding.
+- Exactly one `Host` header must be present, and it must name a loopback host
+  (`localhost`, `127.0.0.1`, or `[::1]`), optionally followed by `:` and a
+  decimal port, with nothing after it. A missing or repeated `Host`, and a
+  value such as `localhost:evil.example`, get 403. This defeats DNS rebinding.
 - A present `Origin` must be the server's own origin: `http`, a loopback host,
   and the bound port. Pages served from another local port, such as a dev
   server, are rejected with 403. Host and Origin are checked before the token.

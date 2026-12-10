@@ -121,13 +121,17 @@ pub const BlockingHook = struct {
 /// Allocated on the stack by the request handler; the token() projection is passed
 /// to workers. reason_buf is fixed-size to avoid allocation on the cancellation path.
 ///
-/// `requested` is atomic so a flip on one thread (e.g. the message loop reading a
+/// `phase` is atomic so a flip on one thread (e.g. the message loop reading a
 /// `notifications/cancelled` while a tool runs on a worker thread) is observed by
-/// the cooperative poll on the other thread. The reason bytes are written before
-/// the release-store of `requested`; a reader that sees `requested == true` via an
-/// acquire-load therefore also sees the reason, so they need no separate sync.
+/// the cooperative poll on the other thread. Any number of threads may call
+/// `request` at once (a client's cancel notification, a closed stream, a session
+/// DELETE): exactly one of them moves `idle` to `claiming` with a compare-and-swap
+/// and is thereby the only writer of the reason bytes; it then release-stores
+/// `requested`. A reader that sees `requested` via an acquire-load therefore also
+/// sees the complete reason, and the reason never changes afterwards, so the
+/// reason bytes need no separate sync.
 pub const State = struct {
-    requested: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    phase: std.atomic.Value(Phase) = .init(.idle),
     // 160 bytes covers typical MCP cancellation reason strings without heap allocation.
     reason_buf: [160]u8 = @splat(0),
     reason_len: usize = 0,
@@ -152,28 +156,46 @@ pub const State = struct {
         };
     }
 
+    /// Where a token is on its one-way path to cancelled.
+    const Phase = enum(u8) {
+        /// Not cancelled; no reason has been written.
+        idle,
+        /// One caller of `request` owns the reason bytes and is writing them.
+        claiming,
+        /// Cancelled; the reason is complete and never changes again.
+        requested,
+    };
+
     /// Marks the request as cancelled, retaining a bounded reason string.
     /// Excess bytes beyond reason_buf capacity are silently truncated.
     /// Once requested, the flag is never cleared; cancellation is one-way.
+    /// Safe to call from several threads at once: the first caller's reason is
+    /// kept whole and every other call returns without touching it.
     pub fn request(self: *State, value: []const u8) void {
-        // First request wins: a second flip must not rewrite reason bytes a
-        // reader may already be using after observing `requested == true`.
-        if (self.requested.load(.acquire)) return;
+        // First request wins, and it wins atomically: only the caller whose
+        // compare-and-swap takes the token out of `idle` writes the reason. A
+        // check-then-write here would let two callers that both saw "not yet
+        // requested" interleave their bytes, or rewrite a reason a reader is
+        // already using.
+        if (self.phase.cmpxchgStrong(.idle, .claiming, .acquire, .acquire) != null) return;
         const copy_len = @min(value.len, self.reason_buf.len);
         @memcpy(self.reason_buf[0..copy_len], value[0..copy_len]);
         self.reason_len = copy_len;
         // Release so the reason write above is visible to any thread that later
-        // observes `requested == true` with an acquire-load.
-        self.requested.store(true, .release);
+        // observes `requested` with an acquire-load.
+        self.phase.store(.requested, .release);
     }
 
     fn isCancelled(ptr: *anyopaque) bool {
         const self: *State = @ptrCast(@alignCast(ptr));
-        return self.requested.load(.acquire);
+        return self.phase.load(.acquire) == .requested;
     }
 
     fn reason(ptr: *anyopaque) []const u8 {
         const self: *State = @ptrCast(@alignCast(ptr));
+        // The reason is readable only once it is published; while a claim is
+        // in flight its bytes are still being written.
+        if (self.phase.load(.acquire) != .requested) return "";
         return self.reason_buf[0..self.reason_len];
     }
 
@@ -206,6 +228,66 @@ test "cancellation token reports bounded reason" {
     // The first reason sticks; later requests do not rewrite it.
     state.request("second reason");
     try std.testing.expectEqualStrings("client requested cancellation", token_value.reason());
+}
+
+test "concurrent cancellation requests keep exactly one whole reason (E9)" {
+    // Several cancellers race on one token, each with its own reason: a
+    // different letter and a different length. Whichever wins, the reason
+    // must be that caller's bytes and nothing else. With a check-then-write
+    // `request`, two callers could both pass the check and leave one caller's
+    // length over a mix of both callers' bytes.
+    const Canceller = struct {
+        state: *State,
+        start: *std.atomic.Value(bool),
+        letter: u8,
+        len: usize,
+
+        fn run(self: *const @This()) void {
+            var reason_text: [160]u8 = undefined;
+            @memset(reason_text[0..self.len], self.letter);
+            while (!self.start.load(.acquire)) std.atomic.spinLoopHint();
+            self.state.request(reason_text[0..self.len]);
+        }
+    };
+
+    for (0..300) |round| {
+        var state: State = .{};
+        var start: std.atomic.Value(bool) = .init(false);
+        var cancellers: [4]Canceller = undefined;
+        var threads: [cancellers.len]std.Thread = undefined;
+        for (&cancellers, 0..) |*canceller, index| {
+            canceller.* = .{
+                .state = &state,
+                .start = &start,
+                .letter = 'a' + @as(u8, @intCast(index)),
+                .len = 160 - 37 * index - (round % 7),
+            };
+        }
+        for (&threads, &cancellers) |*thread, *canceller| thread.* = try std.Thread.spawn(.{}, Canceller.run, .{canceller});
+        start.store(true, .release);
+        for (threads) |thread| thread.join();
+
+        const token_value = state.token();
+        try std.testing.expect(token_value.isCancelled());
+        const kept = token_value.reason();
+        try std.testing.expect(kept.len > 0);
+        const winner = cancellers[kept[0] - 'a'];
+        try std.testing.expectEqual(winner.len, kept.len);
+        for (kept) |c| try std.testing.expectEqual(winner.letter, c);
+    }
+}
+
+test "a token is cancelled only once its reason is published (E9)" {
+    var state: State = .{};
+    const token_value = state.token();
+    // A claim in flight: the flag is taken, the reason is not yet written.
+    state.phase.store(.claiming, .release);
+    try std.testing.expect(!token_value.isCancelled());
+    try std.testing.expectEqualStrings("", token_value.reason());
+    // A second canceller arriving now loses the claim and writes nothing.
+    state.request("late");
+    try std.testing.expectEqual(@as(usize, 0), state.reason_len);
+    try std.testing.expect(!token_value.isCancelled());
 }
 
 test "blocking hooks run only when the owner installs them" {

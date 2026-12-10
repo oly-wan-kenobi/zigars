@@ -328,6 +328,10 @@ pub fn run(server: anytype, io: std.Io, base_allocator: std.mem.Allocator) !void
         // lands after a check still ends the wait below.
         const observed = inbox.epoch();
         if (try serviceQueues(server, io, allocator)) continue;
+        if (inbox.takeDroppedLine(io)) {
+            try replyLineTooLong(server, io, allocator);
+            continue;
+        }
         if (inbox.tryPop(io)) |frame| {
             try dispatchFrame(server, io, allocator, frame);
             continue;
@@ -357,7 +361,12 @@ fn runSerial(server: anytype, io: std.Io, allocator: std.mem.Allocator) !void {
                 server.state = .shutting_down;
                 break;
             },
-            else => {
+            // The transport already discarded the whole line; see `readerMain`.
+            error.MessageTooLarge => {
+                try replyLineTooLong(server, io, allocator);
+                continue;
+            },
+            error.OutOfMemory => {
                 server.logError(io, "Transport receive error");
                 continue;
             },
@@ -368,6 +377,22 @@ fn runSerial(server: anytype, io: std.Io, allocator: std.mem.Allocator) !void {
         }
         try replayDeferredSerial(server, io, allocator);
     }
+}
+
+/// What the client is told about a stdio line dropped for its length.
+pub const line_too_long_message = std.fmt.comptimePrint(
+    "Invalid Request: a message line longer than {d} bytes was dropped unread",
+    .{mcp.transport.max_stdio_line_len},
+);
+
+/// Answers a line the transport dropped for its length. Nothing of the line
+/// was kept, so the reply cannot name the request it belonged to: it is an
+/// Invalid Request error with a null id.
+fn replyLineTooLong(server: anytype, io: std.Io, allocator: std.mem.Allocator) !void {
+    server.logError(io, "Inbound line over the stdio size limit was dropped");
+    try server.sendResponse(io, allocator, .{
+        .error_response = jsonrpc.createErrorResponse(null, jsonrpc.ErrorCode.INVALID_REQUEST, line_too_long_message, null),
+    });
 }
 
 /// Replays frames buffered by a dispatcher-thread client round trip, in
@@ -399,8 +424,17 @@ fn readerMain(server: anytype, io: std.Io, allocator: std.mem.Allocator, inbox: 
             // A canceled stdin read also lands here (the transport maps it to
             // ReadError), which is how the loop stops a reader blocked on input.
             error.EndOfStream, error.ReadError, error.ConnectionClosed => return,
-            // MessageTooLarge and OutOfMemory consume the offending input.
-            else => {
+            // An over-long stdio line: the transport read and discarded all
+            // of it, through its newline, so the next receive starts at the
+            // next line. The dispatcher sends the error reply (this task
+            // only reads).
+            error.MessageTooLarge => {
+                inbox.noteDroppedLine(io);
+                continue;
+            },
+            // A line that could not be buffered is discarded the same way,
+            // with nothing to spare for a reply.
+            error.OutOfMemory => {
                 server.logError(io, "Transport receive error");
                 continue;
             },

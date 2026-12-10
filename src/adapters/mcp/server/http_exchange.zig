@@ -3,11 +3,13 @@
 //! gate, body framing, session resolution, the reply shape (one JSON body or
 //! an SSE stream), and the JSON-RPC dispatch.
 //!
-//! Gate order: loopback `Host` and same-origin `Origin` (403), the bearer
-//! token (401 with `WWW-Authenticate`, see http_auth.zig), method (405 with
-//! `Allow`), then per method:
+//! Gate order: the line structure of the request head (400), exactly one
+//! loopback `Host` and same-origin `Origin` (403), the bearer token (401 with
+//! `WWW-Authenticate`, see http_auth.zig), method (405 with `Allow`), then per
+//! method:
 //!
-//! - POST: JSON media type (415), body framing and size (411/400/413). A body
+//! - POST: JSON media type (415), body framing and size (411/400/413); a
+//!   chunked body is decoded by http_chunked.zig, never by std. A body
 //!   that is not JSON-RPC is answered with the server's parse error (400). A
 //!   2026-07-28 message (per-request `_meta`, or a 2026-07-28
 //!   `MCP-Protocol-Version`) is served without a session under the header and
@@ -24,7 +26,7 @@
 //!   A listen stream stays open with the acknowledgment and the resource
 //!   updates. A client whose `Accept` does not list `text/event-stream` gets
 //!   the same single JSON bodies as before streams existed.
-//! - GET (`Accept: text/event-stream`, else 406) opens a 2025-era session's
+//! - GET (no body, else 400; `Accept: text/event-stream`, else 406) opens a 2025-era session's
 //!   standalone stream (400/404 for the session as above, 409 when the
 //!   session already has one, 503 when too many streams are open) for
 //!   messages that belong to no request: `notifications/resources/updated`
@@ -53,6 +55,7 @@ const mcp = @import("mcp");
 
 const call_scope = @import("call_scope.zig");
 const dispatch = @import("dispatch.zig");
+const http_chunked = @import("http_chunked.zig");
 const http_modern = @import("http_modern.zig");
 const http_policy = @import("http_policy.zig");
 const http_sessions = @import("http_sessions.zig");
@@ -72,7 +75,10 @@ pub const max_session_post_streams: u32 = 8;
 
 /// JSON-RPC error bodies (no `id`) for transport-level rejections.
 pub const bodies = struct {
-    pub const forbidden = rpcError(-32000, "Forbidden: Host must be a loopback host and Origin, when sent, must be this server's own origin");
+    pub const malformed_head = rpcError(-32000, "Bad Request: malformed request head; every header line must be name: value and end with CRLF");
+    pub const forbidden = rpcError(-32000, "Forbidden: exactly one Host header must name a loopback host and Origin, when sent, must be this server's own origin");
+    pub const get_with_body = rpcError(-32000, "Bad Request: a GET request must not carry a body");
+    pub const malformed_chunk = rpcError(-32000, "Bad Request: malformed chunked request body");
     pub const unauthorized = rpcError(-32000, "Unauthorized: send Authorization: Bearer <token>; zigars prints the path of the file holding the token on stderr at startup");
     pub const method_not_allowed = rpcError(-32000, "Method Not Allowed: POST JSON-RPC messages, GET a session's SSE stream, and DELETE to end a session");
     pub const not_acceptable = rpcError(-32000, "Not Acceptable: a GET stream needs Accept: text/event-stream");
@@ -124,6 +130,11 @@ pub const Reply = struct {
 /// session table, the dispatch lock, the tool gate, the stream registry, and
 /// the connection phase hooks.
 pub fn handle(runner: anytype, slot: anytype, request: *http.Server.Request) bool {
+    // std's head parser reports some heads complete that std's own header
+    // iterator then aborts on, so nothing walks the head before this check.
+    if (!http_policy.headWellFormed(request.head_buffer)) {
+        return send(request, .{ .status = .bad_request, .body = bodies.malformed_head, .keep_alive = false });
+    }
     const headers = http_policy.collect(request, runner.port, &runner.auth);
     if (!headers.host_ok or !headers.origin_ok) {
         return send(request, .{ .status = .forbidden, .body = bodies.forbidden, .keep_alive = false });
@@ -169,16 +180,37 @@ pub fn send(request: *http.Server.Request, reply: Reply) bool {
         extra[count] = .{ .name = "WWW-Authenticate", .value = challenge };
         count += 1;
     }
+    const keep_alive = reply.keep_alive and !bodyUnread(request);
     request.respond(reply.body, .{
         .status = reply.status,
-        .keep_alive = reply.keep_alive,
+        .keep_alive = keep_alive,
         .extra_headers = extra[0..count],
     }) catch return false;
-    return reusable(request, reply.keep_alive);
+    return reusable(request, keep_alive);
 }
 
 fn reusable(request: *http.Server.Request, keep_alive: bool) bool {
     return keep_alive and request.head.keep_alive and request.server.reader.state == .ready;
+}
+
+/// The request head announces a body: any transfer encoding, or a nonzero
+/// `Content-Length`.
+fn declaresBody(request: *const http.Server.Request) bool {
+    return request.head.transfer_encoding != .none or (request.head.content_length orelse 0) > 0;
+}
+
+/// True when the connection still holds request body bytes this exchange did
+/// not read. Such a reply must close the connection. Asked to keep it alive,
+/// std would first read the rest of the body from the socket: in whatever
+/// phase the connection is in (so possibly with no deadline), through its own
+/// chunked reader, and behind an assertion that the read succeeded, which
+/// aborts the process when the peer hangs up instead.
+fn bodyUnread(request: *const http.Server.Request) bool {
+    return switch (request.server.reader.state) {
+        .ready => false,
+        .received_head => declaresBody(request),
+        .body_none, .body_remaining_content_length, .body_remaining_chunk_len, .closing => true,
+    };
 }
 
 fn handlePost(runner: anytype, slot: anytype, request: *http.Server.Request, headers: *const http_policy.RequestHeaders) bool {
@@ -216,6 +248,9 @@ fn handlePost(runner: anytype, slot: anytype, request: *http.Server.Request, hea
 }
 
 fn handleGet(runner: anytype, slot: anytype, request: *http.Server.Request, headers: *const http_policy.RequestHeaders) bool {
+    // A GET has nothing to say in a body, and this exchange has no read phase
+    // for one: refuse it and close, so no later reply waits on those bytes.
+    if (declaresBody(request)) return send(request, .{ .status = .bad_request, .body = bodies.get_with_body, .keep_alive = false });
     if (!headers.accepts_event_stream) return send(request, .{ .status = .not_acceptable, .body = bodies.not_acceptable });
     if (!runner.canHoldStream(slot) or request.head.version != .@"HTTP/1.1") {
         return send(request, .{ .status = .method_not_allowed, .body = bodies.no_get_stream, .allow = true, .keep_alive = false });
@@ -252,7 +287,7 @@ fn handleGet(runner: anytype, slot: anytype, request: *http.Server.Request, head
 }
 
 fn handleDelete(runner: anytype, slot: anytype, request: *http.Server.Request, headers: *const http_policy.RequestHeaders) bool {
-    const has_body = request.head.transfer_encoding != .none or (request.head.content_length orelse 0) > 0;
+    const has_body = declaresBody(request);
     if (!runner.enterPhase(slot, .dispatching)) {
         return send(request, .{ .status = .service_unavailable, .body = bodies.shutting_down, .keep_alive = false });
     }
@@ -276,13 +311,13 @@ fn handleDelete(runner: anytype, slot: anytype, request: *http.Server.Request, h
     return send(request, reply);
 }
 
-const BodyError = error{ LengthRequired, Empty, TooLarge, ReadFailed, ExpectationFailed, OutOfMemory };
+const BodyError = error{ LengthRequired, Empty, TooLarge, MalformedChunk, ReadFailed, ExpectationFailed, OutOfMemory };
 
 /// Reads the whole request body, framed by Content-Length or chunked transfer
 /// encoding and bounded by `http_policy.max_body_size`.
 fn readBody(allocator: std.mem.Allocator, request: *http.Server.Request, transfer_buffer: []u8) BodyError![]u8 {
-    const content_length: ?usize = switch (request.head.transfer_encoding) {
-        .chunked => null,
+    const content_length: usize = switch (request.head.transfer_encoding) {
+        .chunked => return readChunkedBody(allocator, request),
         .none => length: {
             const declared = request.head.content_length orelse return error.LengthRequired;
             if (declared == 0) return error.Empty;
@@ -294,18 +329,40 @@ fn readBody(allocator: std.mem.Allocator, request: *http.Server.Request, transfe
         error.HttpExpectationFailed => error.ExpectationFailed,
         error.WriteFailed => error.ReadFailed,
     };
-    const body = if (content_length) |len|
-        reader.readAlloc(allocator, len) catch |err| return switch (err) {
-            error.OutOfMemory => error.OutOfMemory,
-            error.ReadFailed, error.EndOfStream => error.ReadFailed,
-        }
-    else
-        // Reaching the limit fails, so allow one byte past the maximum body.
-        reader.allocRemaining(allocator, .limited(http_policy.max_body_size + 1)) catch |err| return switch (err) {
-            error.OutOfMemory => error.OutOfMemory,
-            error.StreamTooLong => error.TooLarge,
-            error.ReadFailed => error.ReadFailed,
-        };
+    return reader.readAlloc(allocator, content_length) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.ReadFailed, error.EndOfStream => error.ReadFailed,
+    };
+}
+
+/// Reads a chunked request body with the transport's own bounded decoder
+/// (http_chunked.zig) straight from the connection, never through std's
+/// chunked reader, which aborts the process on an oversized chunk length.
+/// The connection is reusable only when the whole body, through its final
+/// empty line, was consumed, and the head did not also carry Content-Length.
+fn readChunkedBody(allocator: std.mem.Allocator, request: *http.Server.Request) BodyError![]u8 {
+    const grant_continue = request.head.expect != null;
+    request.writeExpectContinue() catch |err| return switch (err) {
+        error.HttpExpectationFailed => error.ExpectationFailed,
+        error.WriteFailed => error.ReadFailed,
+    };
+    if (grant_continue) request.server.out.flush() catch return error.ReadFailed;
+
+    const reader = &request.server.reader;
+    // Until the body is fully decoded the connection cannot carry another
+    // request; every failure below leaves it in this state.
+    reader.state = .closing;
+    const body = http_chunked.readAll(allocator, reader.in, http_policy.max_body_size) catch |err| return switch (err) {
+        error.Malformed => error.MalformedChunk,
+        error.TooLarge => error.TooLarge,
+        error.ReadFailed => error.ReadFailed,
+        error.OutOfMemory => error.OutOfMemory,
+    };
+    // RFC 9112 section 6.3: a request that also declares a Content-Length is
+    // framed by its chunked encoding, and the connection must close after the
+    // reply, since the two framings may disagree on where a next request
+    // would start.
+    reader.state = if (request.head.content_length == null) .ready else .closing;
     if (body.len == 0) {
         allocator.free(body);
         return error.Empty;
@@ -318,6 +375,7 @@ fn bodyErrorReply(err: BodyError) Reply {
         error.LengthRequired => .{ .status = .length_required, .body = bodies.length_required, .keep_alive = false },
         error.Empty => .{ .status = .bad_request, .body = bodies.empty_body, .keep_alive = false },
         error.TooLarge => .{ .status = .payload_too_large, .body = bodies.too_large, .keep_alive = false },
+        error.MalformedChunk => .{ .status = .bad_request, .body = bodies.malformed_chunk, .keep_alive = false },
         error.ExpectationFailed => .{ .status = .expectation_failed, .body = bodies.expectation_failed, .keep_alive = false },
         error.ReadFailed, error.OutOfMemory => .{ .status = .bad_request, .body = bodies.read_failed, .keep_alive = false },
     };
@@ -847,9 +905,11 @@ fn SseWire(comptime RunnerPtr: type, comptime SlotPtr: type) type {
                 extra[3] = .{ .name = session_header, .value = id };
                 count = 4;
             }
+            // As in `send`: std must never be left to read a request body while
+            // it writes this head.
             self.body = request.respondStreaming(&self.buffer, .{ .respond_options = .{
                 .status = .ok,
-                .keep_alive = true,
+                .keep_alive = !bodyUnread(request),
                 .extra_headers = extra[0..count],
             } }) catch return false;
             self.body.flush() catch return false;

@@ -238,19 +238,56 @@ fn payloadObject(writer: *std.Io.Writer, allocator: std.mem.Allocator, mode: Mod
         },
         .redacted => {
             try fieldName(writer, &first, "redacted_json");
-            var parsed = std.json.parseFromSlice(std.json.Value, allocator, payload, .{}) catch {
+            // The payload is whatever a peer or a backend sent. Measure its
+            // nesting on the token stream first: a payload nested past the
+            // limit is never built into a tree, let alone walked.
+            const not_recorded: ?[]const u8 = switch (try payloadNesting(allocator, payload)) {
+                .within_limit => null,
+                .too_deep => "payload_nested_too_deeply_not_recorded",
+                .invalid_json => "invalid_json_payload_not_recorded",
+            };
+            const parsed: ?std.json.Parsed(std.json.Value) = if (not_recorded == null)
+                std.json.parseFromSlice(std.json.Value, allocator, payload, .{}) catch null
+            else
+                null;
+            defer if (parsed) |value| value.deinit();
+            if (parsed) |value| {
+                try writeRedactedValue(writer, value.value, redaction_count, 1);
+            } else {
                 try writer.writeAll("null");
                 redaction_count.* += 1;
                 try fieldName(writer, &first, "redacted_error");
-                try jsonString(writer, "invalid_json_payload_not_recorded");
-                try writer.writeByte('}');
-                return;
-            };
-            defer parsed.deinit();
-            try writeRedactedValue(writer, parsed.value, redaction_count);
+                try jsonString(writer, not_recorded orelse "invalid_json_payload_not_recorded");
+            }
         },
     }
     try writer.writeByte('}');
+}
+
+/// Deepest array/object nesting a redacted payload may have (the payload's
+/// own top-level value is level 1). Deeper payloads are recorded by hash and
+/// size only.
+pub const max_redacted_depth: usize = 256;
+
+const Nesting = enum { within_limit, too_deep, invalid_json };
+
+/// Scans `payload` with std's JSON tokenizer, which keeps one bit per open
+/// container and builds no values, and stops at the first container nested
+/// deeper than `max_redacted_depth`.
+fn payloadNesting(allocator: std.mem.Allocator, payload: []const u8) error{OutOfMemory}!Nesting {
+    var scanner = std.json.Scanner.initCompleteInput(allocator, payload);
+    defer scanner.deinit();
+    while (true) {
+        const token = scanner.next() catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.SyntaxError, error.UnexpectedEndOfInput, error.BufferUnderrun => return .invalid_json,
+        };
+        switch (token) {
+            .object_begin, .array_begin => if (scanner.stackHeight() > max_redacted_depth) return .too_deep,
+            .end_of_document => return .within_limit,
+            else => {},
+        }
+    }
 }
 
 fn correlationObject(writer: *std.Io.Writer, corr: Correlation) !void {
@@ -298,8 +335,19 @@ fn redactionsArray(writer: *std.Io.Writer, mode: Mode, redaction_count: usize) !
     try writer.writeByte(']');
 }
 
-fn writeRedactedValue(writer: *std.Io.Writer, value: std.json.Value, redaction_count: *usize) !void {
+/// Writes `value` with secret-like fields masked. `depth` is the nesting level
+/// of `value` (1 for the payload itself). The recursion is bounded on its own,
+/// whatever the caller checked: a container past `max_redacted_depth` is
+/// written as a marker string instead of being entered.
+fn writeRedactedValue(writer: *std.Io.Writer, value: std.json.Value, redaction_count: *usize, depth: usize) !void {
     // Keep this logic centralized so callers observe one consistent behavior path.
+    switch (value) {
+        .object, .array => if (depth > max_redacted_depth) {
+            redaction_count.* += 1;
+            return jsonString(writer, "[NESTED TOO DEEPLY]");
+        },
+        else => {},
+    }
     switch (value) {
         .object => |object| {
             try writer.writeByte('{');
@@ -311,7 +359,7 @@ fn writeRedactedValue(writer: *std.Io.Writer, value: std.json.Value, redaction_c
                     redaction_count.* += 1;
                     try jsonString(writer, "[REDACTED]");
                 } else {
-                    try writeRedactedValue(writer, entry.value_ptr.*, redaction_count);
+                    try writeRedactedValue(writer, entry.value_ptr.*, redaction_count, depth + 1);
                 }
             }
             try writer.writeByte('}');
@@ -320,7 +368,7 @@ fn writeRedactedValue(writer: *std.Io.Writer, value: std.json.Value, redaction_c
             try writer.writeByte('[');
             for (array.items, 0..) |item, index| {
                 if (index > 0) try writer.writeByte(',');
-                try writeRedactedValue(writer, item, redaction_count);
+                try writeRedactedValue(writer, item, redaction_count, depth + 1);
             }
             try writer.writeByte(']');
         },
@@ -343,35 +391,34 @@ fn jsonString(writer: *std.Io.Writer, value: []const u8) !void {
     try std.json.Stringify.value(value, .{ .whitespace = .minified }, writer);
 }
 
-// Heuristic key classifier for redacted mode.  Both exact matches and
-// substring presence are checked case-insensitively so variant spellings
-// (token, api_token, API-Key, …) are caught without an exhaustive list.
+// Heuristic key classifier for redacted mode.  A key is sensitive when it
+// contains any of these terms, case-insensitively, so variant spellings
+// (api_token, API-Key, sessionCookie, db_passwd, proxy-authorization,
+// client_credentials, ssh_private_key, …) are caught without an exhaustive
+// list.  `auth` covers `authorization` and `authentication`; it also masks
+// innocent keys such as `author`, which is the safe side to err on for a log
+// that promises not to hold secrets.
 fn isSensitiveKey(key: []const u8) bool {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const sensitive = [_][]const u8{
-        "authorization",
-        "proxy-authorization",
+    const sensitive_terms = [_][]const u8{
+        "auth",
         "cookie",
-        "set-cookie",
         "password",
         "passwd",
         "secret",
         "token",
-        "access_token",
-        "refresh_token",
+        "credential",
         "api_key",
         "apikey",
         "api-key",
-        "x-api-key",
+        "private_key",
+        "privatekey",
+        "private-key",
     };
-    for (sensitive) |needle| {
-        if (std.ascii.eqlIgnoreCase(key, needle)) return true;
+    for (sensitive_terms) |term| {
+        if (containsIgnoreCase(key, term)) return true;
     }
-    return containsIgnoreCase(key, "secret") or
-        containsIgnoreCase(key, "token") or
-        containsIgnoreCase(key, "password") or
-        containsIgnoreCase(key, "api_key") or
-        containsIgnoreCase(key, "apikey");
+    return false;
 }
 
 fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
@@ -390,6 +437,107 @@ test "audit mode parser accepts only supported values" {
     try std.testing.expectEqual(Mode.redacted, parseMode("redacted").?);
     try std.testing.expectEqual(Mode.full, parseMode("full").?);
     try std.testing.expect(parseMode("raw") == null);
+}
+
+fn redactedLine(allocator: std.mem.Allocator, payload: []const u8) ![]u8 {
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    errdefer aw.deinit();
+    try writeEvent(&aw.writer, allocator, std.testing.io, .redacted, .{
+        .event = "request",
+        .direction = "inbound",
+        .transport = "stdio",
+        .payload = payload,
+    });
+    return aw.toOwnedSlice();
+}
+
+test "redacted mode survives payloads nested to any depth (B11)" {
+    const allocator = std.testing.allocator;
+
+    // The reproduction: far deeper than any stack could recurse. The payload
+    // is recorded by hash and size, and the line is still one JSON object.
+    for ([_]usize{ max_redacted_depth + 1, 5_000, 300_000 }) |depth| {
+        const payload = try allocator.alloc(u8, depth * 2);
+        defer allocator.free(payload);
+        @memset(payload[0..depth], '[');
+        @memset(payload[depth..], ']');
+        const line = try redactedLine(allocator, payload);
+        defer allocator.free(line);
+        try std.testing.expect(std.mem.indexOf(u8, line, "\"redacted_json\":null") != null);
+        try std.testing.expect(std.mem.indexOf(u8, line, "payload_nested_too_deeply_not_recorded") != null);
+        try std.testing.expect(std.mem.indexOf(u8, line, "[[[") == null);
+        const parsed = try std.json.parseFromSlice(std.json.Value, allocator, line, .{});
+        defer parsed.deinit();
+        try std.testing.expectEqual(@as(i64, @intCast(payload.len)), parsed.value.object.get("payload").?.object.get("size").?.integer);
+    }
+
+    // Nesting at the limit is still recorded and redacted.
+    {
+        const depth = max_redacted_depth - 1;
+        var payload: std.ArrayList(u8) = .empty;
+        defer payload.deinit(allocator);
+        @memset(try payload.addManyAsSlice(allocator, depth), '[');
+        try payload.appendSlice(allocator, "{\"password\":\"hunter2\",\"safe\":1}");
+        @memset(try payload.addManyAsSlice(allocator, depth), ']');
+        const line = try redactedLine(allocator, payload.items);
+        defer allocator.free(line);
+        try std.testing.expect(std.mem.indexOf(u8, line, "hunter2") == null);
+        try std.testing.expect(std.mem.indexOf(u8, line, "{\"password\":\"[REDACTED]\",\"safe\":1}") != null);
+        try std.testing.expect(std.mem.indexOf(u8, line, "not_recorded") == null);
+    }
+
+    // The walk is bounded on its own, whatever its caller checked.
+    {
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        var value: std.json.Value = .{ .string = "leaf" };
+        for (0..max_redacted_depth + 50) |_| {
+            var array = std.json.Array.init(arena.allocator());
+            try array.append(value);
+            value = .{ .array = array };
+        }
+        var aw: std.Io.Writer.Allocating = .init(arena.allocator());
+        var redactions: usize = 0;
+        try writeRedactedValue(&aw.writer, value, &redactions, 1);
+        const text = aw.written();
+        try std.testing.expect(std.mem.indexOf(u8, text, "[NESTED TOO DEEPLY]") != null);
+        try std.testing.expect(std.mem.indexOf(u8, text, "leaf") == null);
+        try std.testing.expectEqual(@as(usize, 1), redactions);
+    }
+}
+
+test "redacted mode masks every key that contains a secret-like term (G2)" {
+    // Each of these used to be matched only as a whole key, or not at all.
+    const masked = [_][]const u8{
+        "cookie",             "sessionCookie",       "Set-Cookie",
+        "passwd",             "db_passwd",           "password",
+        "userPassword",       "api-key",             "X-Api-Key",
+        "my-api-key-2",       "api_key",             "apikey",
+        "authorization",      "Proxy-Authorization", "http_authorization_header",
+        "auth",               "basicAuth",           "credential",
+        "client_credentials", "private_key",         "ssh_private_key_pem",
+        "privateKey",         "secret",              "client_secret",
+        "token",              "access_token",        "refreshToken",
+    };
+    for (masked) |key| {
+        if (!isSensitiveKey(key)) {
+            std.debug.print("expected \"{s}\" to be treated as sensitive\n", .{key});
+            return error.TestUnexpectedResult;
+        }
+    }
+    for ([_][]const u8{ "path", "name", "method", "id", "content", "key", "public_key", "cook", "pass" }) |key| {
+        try std.testing.expect(!isSensitiveKey(key));
+    }
+
+    const line = try redactedLine(std.testing.allocator,
+        \\{"params":{"sessionCookie":"c00kie","db_passwd":"pw","headers":{"X-Api-Key":"k3y","Proxy-Authorization":"Basic abc"},"ssh_private_key":"-----BEGIN","client_credentials":{"id":"i","value":"v"},"safe":"visible"}}
+    );
+    defer std.testing.allocator.free(line);
+    for ([_][]const u8{ "c00kie", "\"pw\"", "k3y", "Basic abc", "-----BEGIN", "\"v\"" }) |secret| {
+        try std.testing.expect(std.mem.indexOf(u8, line, secret) == null);
+    }
+    try std.testing.expect(std.mem.indexOf(u8, line, "\"safe\":\"visible\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, line, "secret_like_json_fields") != null);
 }
 
 test "audit JSONL modes omit redact or retain payloads intentionally" {

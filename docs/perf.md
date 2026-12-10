@@ -17,8 +17,13 @@ for inbound and outbound MCP messages with method, request id, correlation
 metadata, payload size, and payload SHA-256. It does not write raw payload text.
 
 `--audit-log-mode redacted` parses JSON payloads and masks secret-looking fields
-such as tokens, passwords, cookies, and API keys. Invalid JSON payloads are not
-recorded raw in redacted mode.
+such as tokens, passwords, cookies, and API keys. A field is masked when its
+key contains, in any letter case, one of `auth`, `cookie`, `password`,
+`passwd`, `secret`, `token`, `credential`, `api_key`, `apikey`, `api-key`,
+`private_key`, `privatekey`, or `private-key`. Matching is on key names only:
+a secret inside a string value under an unrelated key is not masked. Invalid
+JSON payloads, and payloads nested deeper than 256 levels, are not recorded
+raw in redacted mode; they keep their size and SHA-256.
 
 `--audit-log-mode full` records raw MCP payloads. It requires the explicit flag
 and prints a stderr privacy warning during startup. Use it only for intentional

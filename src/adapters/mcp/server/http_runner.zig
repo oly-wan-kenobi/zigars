@@ -618,7 +618,10 @@ pub const TestAccess = struct {
         return http_policy.hostHeaderIsLoopback(authority);
     }
 
-    pub fn hostWithoutPort(authority: []const u8) []const u8 {
-        return http_policy.hostWithoutPort(authority);
+    /// The host part of a strictly parsed authority, or null when the value
+    /// is not `host[:port]`.
+    pub fn hostWithoutPort(authority: []const u8) ?[]const u8 {
+        const parsed = http_policy.parseAuthority(authority) orelse return null;
+        return parsed.host;
     }
 };

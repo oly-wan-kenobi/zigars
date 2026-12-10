@@ -28,6 +28,84 @@ test "serializeAlloc produces parseable JSON" {
     try std.testing.expect(parsed.value.object.get("ok").?.bool);
 }
 
+/// `levels` arrays around the string "leaf", built in `arena`.
+fn nestedArrays(arena: std.mem.Allocator, levels: usize) !std.json.Value {
+    var value: std.json.Value = .{ .string = "leaf" };
+    for (0..levels) |_| {
+        var array = std.json.Array.init(arena);
+        try array.append(value);
+        value = .{ .array = array };
+    }
+    return value;
+}
+
+test "results nested deeper than max_depth are cut with a placeholder, never recursed into (B14)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    // The reproduction: a backend response 20,000 arrays deep inside a result
+    // object. Serializing or cloning it used to recurse once per level and
+    // take the process down with a stack overflow.
+    var obj = std.json.ObjectMap.empty;
+    try obj.put(arena.allocator(), "backend", .{ .string = "zls" });
+    try obj.put(arena.allocator(), "response", try nestedArrays(arena.allocator(), 20_000));
+    const result = try result_mod.structured(std.testing.allocator, .{ .object = obj });
+    defer result_mod.deinitToolResult(std.testing.allocator, result);
+
+    const text = result.content[0].text.text;
+    try std.testing.expect(text.len < 1024);
+    try std.testing.expect(std.mem.indexOf(u8, text, result_mod.depth_placeholder) != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "leaf") == null);
+    // The text is valid JSON nested exactly to the limit, and structuredContent
+    // carries the same value.
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, text, .{});
+    defer parsed.deinit();
+    const structured_text = try result_mod.serializeAlloc(std.testing.allocator, result.structuredContent.?);
+    defer std.testing.allocator.free(structured_text);
+    try std.testing.expectEqualStrings(text, structured_text);
+    // Level 1 is the object, levels 2..max_depth are arrays, then the placeholder.
+    var cursor = result.structuredContent.?.object.get("response").?;
+    var levels: usize = 1;
+    while (cursor == .array) : (levels += 1) cursor = cursor.array.items[0];
+    try std.testing.expectEqual(result_mod.max_depth, levels);
+    try std.testing.expectEqualStrings(result_mod.depth_placeholder, cursor.string);
+}
+
+test "results nested up to max_depth are untouched (B14)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const value = try nestedArrays(arena.allocator(), result_mod.max_depth);
+    const bytes = try result_mod.serializeAlloc(std.testing.allocator, value);
+    defer std.testing.allocator.free(bytes);
+    try std.testing.expect(std.mem.indexOf(u8, bytes, "\"leaf\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, bytes, "omitted") == null);
+    try std.testing.expectEqual(result_mod.max_depth * 2 + "\"leaf\"".len, bytes.len);
+
+    const cloned = try result_mod.cloneValue(std.testing.allocator, value);
+    defer result_mod.deinitOwnedValue(std.testing.allocator, cloned);
+    const cloned_bytes = try result_mod.serializeAlloc(std.testing.allocator, cloned);
+    defer std.testing.allocator.free(cloned_bytes);
+    try std.testing.expectEqualStrings(bytes, cloned_bytes);
+}
+
+test "a cancelled call is its own kind of tool error, without backend advice (E7)" {
+    const result = try result_mod.cancelled(std.testing.allocator, "zig", "version");
+    defer result_mod.deinitToolResult(std.testing.allocator, result);
+    try std.testing.expect(result.is_error);
+    const content = result.structuredContent.?.object;
+    try std.testing.expectEqualStrings("cancelled", content.get("kind").?.string);
+    try std.testing.expect(!content.get("ok").?.bool);
+    try std.testing.expect(content.get("cancelled").?.bool);
+    try std.testing.expectEqualStrings("zig", content.get("backend").?.string);
+    try std.testing.expectEqualStrings("version", content.get("operation").?.string);
+    try std.testing.expectEqualStrings("Cancelled", content.get("error").?.string);
+    try std.testing.expectEqualStrings("cancelled", content.get("error_kind").?.string);
+    // Nothing about fixing a backend path: nothing is wrong with the backend.
+    const text = result.content[0].text.text;
+    try std.testing.expect(std.mem.indexOf(u8, text, "backend_error") == null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "-path") == null);
+}
+
 test "cloneValue owns nested strings" {
     const allocator = std.testing.allocator;
     var source_obj = std.json.ObjectMap.empty;

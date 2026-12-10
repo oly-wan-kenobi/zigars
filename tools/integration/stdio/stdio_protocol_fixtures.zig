@@ -1,6 +1,7 @@
-//! Stdio smoke fixtures for tools/list contract metadata and dispatcher
-//! liveness. Kept apart from `stdio_fixtures.zig` so the lifecycle module stays
-//! within its line budget; runs over the shared `StdioClient` transport.
+//! Stdio smoke fixtures for tools/list contract metadata, dispatcher
+//! liveness, and the answers to refused frames. Kept apart from
+//! `stdio_fixtures.zig` so the lifecycle module stays within its line budget;
+//! runs over the shared `StdioClient` transport.
 
 const std = @import("std");
 
@@ -60,6 +61,41 @@ pub fn expectEscapedStringIdRoundTrip(client: anytype) !void {
         if (id != .string) continue;
         if (!std.mem.eql(u8, id.string, "q\"x\\\x01\x1b")) return error.AssertionFailed;
         if (parsed.value.object.get("result") == null) return error.AssertionFailed;
+        return;
+    }
+}
+
+/// Sends frames the server must refuse without losing their ids: JSON that is
+/// not JSON-RPC 2.0 (no `jsonrpc` member) and a request nested past the
+/// inbound depth limit both get `-32600` with the frame's own id (not
+/// `-32700` with a null id), and a `tools/call` whose `arguments` is an array
+/// is an `invalid_arguments` tool error instead of a run without arguments.
+pub fn expectRejectedFramesKeepIds(client: anytype) !void {
+    const deep = @as([80]u8, @splat('[')) ++ @as([80]u8, @splat(']'));
+    try client.write("{\"id\":\"no-version\",\"method\":\"ping\"}\n" ++
+        "{\"jsonrpc\":\"2.0\",\"id\":\"too-deep\",\"method\":\"ping\",\"params\":{\"x\":" ++ deep ++ "}}\n");
+    try expectInvalidRequestFor(client, "no-version");
+    try expectInvalidRequestFor(client, "too-deep");
+    client.tool_calls += 1;
+    const frame = try client.requestFrame("tools/call", "{\"name\":\"zigars_backend_catalog\",\"arguments\":[1,2]}");
+    defer client.allocator.free(frame);
+    for ([_][]const u8{ "\"isError\":true", "invalid_arguments" }) |needle| {
+        if (std.mem.indexOf(u8, frame, needle) == null) return error.AssertionFailed;
+    }
+}
+
+/// Reads until the answer to string id `id` and checks it is `-32600`.
+fn expectInvalidRequestFor(client: anytype, id: []const u8) !void {
+    while (true) {
+        const line = try client.readLine();
+        defer client.allocator.free(line);
+        const parsed = try std.json.parseFromSlice(JsonValue, client.allocator, line, .{});
+        defer parsed.deinit();
+        const got = parsed.value.object.get("id") orelse continue;
+        if (got != .string or !std.mem.eql(u8, got.string, id)) continue;
+        const failure = parsed.value.object.get("error") orelse return error.AssertionFailed;
+        const code = failure.object.get("code") orelse return error.AssertionFailed;
+        if (code != .integer or code.integer != -32600) return error.AssertionFailed;
         return;
     }
 }

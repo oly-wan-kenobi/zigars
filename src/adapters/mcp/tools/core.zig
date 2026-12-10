@@ -480,6 +480,8 @@ fn commandErrorValue(allocator: std.mem.Allocator, failure: core_usecase.Command
 
 /// Returns the MCP tool result for backend error.
 fn backendErrorResult(allocator: std.mem.Allocator, backend_name: []const u8, operation: []const u8, err: anyerror, resolution: []const u8) mcp.tools.ToolError!mcp.tools.ToolResult {
+    // A call the client cancelled is not a backend fault: no fixing advice.
+    if (err == error.Cancelled) return mcp_result.cancelled(allocator, backend_name, operation);
     // Keep this logic centralized so callers observe one consistent behavior path.
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();

@@ -586,24 +586,31 @@ pub const Server = struct {
         self.log_send_allocator = null;
     }
 
-    /// Parses one framed JSON-RPC message and routes it by kind. A parse failure
-    /// is answered with a JSON-RPC parse error (and audited) rather than crashing
-    /// the loop, since the transport may still carry further valid frames.
+    /// Parses one framed JSON-RPC message and routes it by kind. A frame that
+    /// cannot be used is answered (and audited) rather than crashing the loop,
+    /// since the transport may still carry further valid frames: `-32700` only
+    /// when it is not JSON; `-32600` when it is JSON but not a JSON-RPC 2.0
+    /// message, or nests deeper than `jsonrpc.max_inbound_depth`, with the
+    /// frame's own id echoed when it carries a usable one.
     pub fn handleMessage(self: *Self, io: std.Io, allocator: std.mem.Allocator, data: []const u8) !void {
         // Translate internal outcomes into protocol-facing responses without leaking internal details.
-        const parsed_message = jsonrpc.parseMessage(allocator, data) catch {
-            var parse_correlation = self.nextCorrelation(correlation.RequestId.absent(), "jsonrpc/parse", null);
-            request_context.logWithCorrelation(self, io, &parse_correlation, "JSON-RPC parse error");
+        const parsed_message = jsonrpc.parseMessage(allocator, data) catch |err| {
+            const rejection = jsonrpc.describeRejection(allocator, data, err);
+            defer rejection.deinit(allocator);
+            const syntax_error = rejection.code == jsonrpc.ErrorCode.PARSE_ERROR;
+            var parse_correlation = self.nextCorrelation(correlation.RequestId.fromOptional(rejection.id), "jsonrpc/parse", null);
+            request_context.logWithCorrelation(self, io, &parse_correlation, if (syntax_error) "JSON-RPC parse error" else "Invalid JSON-RPC message");
             audit.appendAudit(self, allocator, .{
-                .event = "parse_error",
+                .event = if (syntax_error) "parse_error" else "invalid_request",
                 .direction = "inbound",
                 .transport = self.transport_name,
                 .mcp_method = "jsonrpc/parse",
+                .mcp_request_id_type = parse_correlation.request_id.typeName(),
+                .mcp_request_id_value = parse_correlation.request_id.valueString(),
                 .payload = data,
                 .is_error = true,
             });
-            const error_response = jsonrpc.createParseError(null);
-            try self.sendResponse(io, allocator, .{ .error_response = error_response });
+            try self.sendResponse(io, allocator, .{ .error_response = rejection.response() });
             return;
         };
         defer parsed_message.deinit();
@@ -898,7 +905,9 @@ pub const Server = struct {
             };
             self.forgetOutboundRequest(int_id);
         }
-        self.logError(io, err.@"error".message);
+        // The message is the peer's text: log it as one escaped, bounded field.
+        var message_buffer: [256]u8 = undefined;
+        self.logError(io, correlation.logField(&message_buffer, err.@"error".message));
     }
 
     /// Sends a JSON-RPC notification, using the allocator only for serialization.
@@ -1038,7 +1047,7 @@ pub const Server = struct {
         params.put(allocator, "data", .{ .string = utf8Prefix(message, max_forwarded_log_bytes) }) catch return;
         const notification: jsonrpc.Message = .{ .notification = jsonrpc.createNotification("notifications/message", .{ .object = params }) };
         const json = jsonrpc.serializeMessage(allocator, notification) catch return;
-        audit.appendAudit(self, allocator, audit.auditEventForOutboundMessage(self, notification, json));
+        audit.appendOutboundAudit(self, allocator, notification, json);
         if (delivery.forwardLog(self, io, route, level, json)) return;
         self.dispatch.send_mutex.lockUncancelable(io);
         defer self.dispatch.send_mutex.unlock(io);
@@ -1072,7 +1081,7 @@ pub const Server = struct {
                 return;
             };
             defer allocator.free(json);
-            audit.appendAudit(self, allocator, audit.auditEventForOutboundMessage(self, outbound, json));
+            audit.appendOutboundAudit(self, allocator, outbound, json);
             // Flag a worker's own response before it can reach the client, so a
             // cancel the client sends after seeing it is classified as late.
             if (dispatch_mod.currentWorker(self)) |worker| dispatch_mod.noteResponse(worker, message);

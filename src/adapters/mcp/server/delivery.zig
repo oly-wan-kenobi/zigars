@@ -89,7 +89,7 @@ pub fn deliverOn(server: anytype, channel: call_scope.Channel, io: std.Io, alloc
         return;
     };
     defer allocator.free(json);
-    audit.appendAudit(server, allocator, audit.auditEventForOutboundMessage(server, message, json));
+    audit.appendOutboundAudit(server, allocator, message, json);
     channel.deliver(io, json);
 }
 

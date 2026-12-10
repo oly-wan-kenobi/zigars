@@ -294,6 +294,7 @@ pub const StdioClient = struct {
         try stdio_profile_fixtures.expectFullProfileMetaTools(self);
         try stdio_protocol_fixtures.expectPipelinedLiveness(self);
         try stdio_protocol_fixtures.expectEscapedStringIdRoundTrip(self);
+        try stdio_protocol_fixtures.expectRejectedFramesKeepIds(self);
 
         const resources = try self.request("resources/list", null);
         defer self.allocator.free(resources);

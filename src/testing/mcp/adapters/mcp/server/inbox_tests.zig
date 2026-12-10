@@ -108,3 +108,25 @@ test "inbox hands frames from a producer thread to a waiting consumer" {
     }
     try std.testing.expectEqual(@as(usize, 32), received);
 }
+
+test "inbox counts dropped lines, wakes for them, and is not drained until they are taken (E3)" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var inbox = Inbox.init(allocator);
+    defer inbox.deinit();
+
+    try std.testing.expect(!inbox.takeDroppedLine(io));
+    const observed = inbox.epoch();
+    inbox.noteDroppedLine(io);
+    inbox.noteDroppedLine(io);
+    try std.testing.expect(inbox.epoch() != observed);
+
+    // The reader may reach end of input before the dispatcher has answered.
+    inbox.close(io);
+    try std.testing.expect(!inbox.drained(io));
+    try std.testing.expect(inbox.takeDroppedLine(io));
+    try std.testing.expect(!inbox.drained(io));
+    try std.testing.expect(inbox.takeDroppedLine(io));
+    try std.testing.expect(!inbox.takeDroppedLine(io));
+    try std.testing.expect(inbox.drained(io));
+}

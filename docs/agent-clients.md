@@ -97,6 +97,31 @@ support completions can
 use `completion/complete` for workflow names, resource URIs, command names, and
 client names.
 
+## Message Framing And Limits
+
+Over stdio every JSON-RPC message is one line. A line may be at most 4 MiB
+(4,194,304 bytes, not counting the newline). A longer line is dropped whole,
+through its newline, and answered with `-32600` (Invalid Request) and
+`"id": null`: nothing of the line is kept, so its request id is not known.
+Split large inputs across calls or pass file paths instead. The HTTP
+transport caps a request body at the same size (413).
+
+On both transports:
+
+- A message may nest arrays and objects at most 64 levels deep. A deeper one
+  is refused with `-32600`, carrying the request's id when it has one.
+- `-32700` (Parse error) is sent only for bytes that are not JSON. JSON that
+  is not a JSON-RPC 2.0 request, notification, or response (no
+  `"jsonrpc": "2.0"`, a batch array, a fractional id, a request that also
+  carries `result` or `error`) gets `-32600`, with the frame's own id when it
+  is a string or an integer and the frame is not a malformed response.
+- `tools/call` `arguments` must be a JSON object; `null` and a missing member
+  both mean "no arguments". Anything else is an `argument_error` result with
+  code `invalid_arguments`, and the tool does not run.
+- A tool result carries at most 128 levels of nested arrays and objects.
+  Deeper values, which only a backend's own output can produce, are replaced
+  by a placeholder string.
+
 ## Protocol Revisions
 
 One stdio process serves both MCP eras, request by request:
@@ -386,7 +411,16 @@ rejected. Clients should expect the following:
   requests get 404), and gets 503 when every session is busy that way.
 - POST bodies must be `Content-Type: application/json`, framed by
   `Content-Length` or chunked transfer encoding, and at most 4 MiB. A
-  notification or client response gets `202 Accepted` with no body.
+  notification or client response gets `202 Accepted` with no body. A chunked
+  body with malformed framing (a chunk size that is not hexadecimal, a missing
+  CRLF) gets 400, and one whose chunks add up to more than 4 MiB gets 413.
+  A chunked request that also sends `Content-Length` is read by its chunked
+  framing, and the connection closes after the reply.
+- A request head must be well formed: every header line is `name: value` and
+  ends with CRLF, and exactly one `Host` header names the loopback host,
+  optionally followed by `:port`. A malformed head gets 400, a missing,
+  repeated, or non-loopback `Host` 403. A `GET` must not carry a body (400).
+  Each of these answers closes the connection.
 - In a session, `MCP-Protocol-Version`, when sent, must be a supported
   revision (2025-11-25, 2025-06-18, 2025-03-26, or 2024-11-05). Without it,
   2025-03-26 is assumed.

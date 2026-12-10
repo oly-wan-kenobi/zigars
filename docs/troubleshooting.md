@@ -246,14 +246,21 @@ zigars validates MCP tool arguments before running handlers. Invalid calls retur
 an `argument_error` structured result with:
 
 - `code`: `missing_required_argument`, `invalid_type`, `unknown_argument`,
-  `invalid_arguments`, `invalid_enum_value`, `below_minimum`, `above_maximum`,
-  or `invalid_argument` (a value the tool's own checks reject);
-  `zigars_tool_call` adds `unknown_tool` and `retired_tool` for its `name`
-  argument
+  `invalid_arguments`, `arguments_too_deep`, `invalid_enum_value`,
+  `below_minimum`, `above_maximum`, or `invalid_argument` (a value the tool's
+  own checks reject); `zigars_tool_call` adds `unknown_tool` and
+  `retired_tool` for its `name` argument
 - `field`: the relevant argument name (`name[index]` for a bad array
-  element), or `null` for a non-object payload
+  element, `name[index].property` for a missing or mistyped property of an
+  object element), or `null` for a non-object payload
 - `expected` and `actual`: compact JSON type names, or the accepted values or
   bound and the value sent
+
+`invalid_arguments` covers a `tools/call` whose `arguments` is not a JSON
+object (an array, string, number, or boolean; `null` and a missing member both
+mean "no arguments"), and input a tool handler rejected as a whole.
+`arguments_too_deep` means the arguments nest arrays and objects more than 64
+levels deep.
 
 Inspect the `tools/list` `inputSchema` for required fields, enums, defaults, and
 path hints. Call `zigars_capabilities` when you need grouping or discovery

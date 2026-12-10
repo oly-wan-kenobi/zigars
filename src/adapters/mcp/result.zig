@@ -128,9 +128,50 @@ pub fn structuredOwned(allocator: std.mem.Allocator, value: std.json.Value) mcp.
     return structured(allocator, value);
 }
 
+/// The result of a tool call that stopped because the client cancelled its
+/// request while `backend` was running `operation`. It is a tool error
+/// (`isError: true`) of its own kind: nothing is wrong with the backend, so it
+/// carries none of the configuration advice a backend failure does.
+pub fn cancelled(allocator: std.mem.Allocator, backend: []const u8, operation: []const u8) mcp.tools.ToolError!mcp.tools.ToolResult {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    var obj = std.json.ObjectMap.empty;
+    try obj.put(scratch, "kind", .{ .string = "cancelled" });
+    try obj.put(scratch, "ok", .{ .bool = false });
+    try obj.put(scratch, "cancelled", .{ .bool = true });
+    try obj.put(scratch, "backend", .{ .string = backend });
+    try obj.put(scratch, "operation", .{ .string = operation });
+    try obj.put(scratch, "error", .{ .string = "Cancelled" });
+    try obj.put(scratch, "error_kind", .{ .string = "cancelled" });
+    try obj.put(scratch, "resolution", .{ .string = "The client cancelled this request before it finished; nothing needs fixing. Call the tool again to run it." });
+    return structuredError(allocator, .{ .object = obj });
+}
+
+/// Deepest nesting of arrays and objects a tool result carries; the result
+/// value itself is level 1. A container nested deeper is replaced by the
+/// string `depth_placeholder`, in the text content and in `structuredContent`
+/// alike. A result can hold JSON a backend chose (a language server's
+/// response, a build's output), and the walks below recurse once per level, so
+/// without a bound a backend could run the server out of stack.
+pub const max_depth: usize = 128;
+
+/// What stands in for a container nested past `max_depth`.
+pub const depth_placeholder = std.fmt.comptimePrint("[zigars: value nested deeper than {d} levels was omitted]", .{max_depth});
+
+fn pastMaxDepth(value: std.json.Value, depth: usize) bool {
+    return depth > max_depth and (value == .array or value == .object);
+}
+
 /// Deep-clones a JSON value, including object keys and string payloads.
+/// Containers nested past `max_depth` are cloned as `depth_placeholder`.
 pub fn cloneValue(allocator: std.mem.Allocator, value: std.json.Value) !std.json.Value {
+    return cloneValueAt(allocator, value, 1);
+}
+
+fn cloneValueAt(allocator: std.mem.Allocator, value: std.json.Value, depth: usize) std.mem.Allocator.Error!std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
+    if (pastMaxDepth(value, depth)) return .{ .string = try allocator.dupe(u8, depth_placeholder) };
     return switch (value) {
         .null => .null,
         .bool => |b| .{ .bool = b },
@@ -142,7 +183,7 @@ pub fn cloneValue(allocator: std.mem.Allocator, value: std.json.Value) !std.json
             var cloned = std.json.Array.init(allocator);
             errdefer deinitClonedArray(allocator, &cloned);
             for (array.items) |item| {
-                const cloned_item = try cloneValue(allocator, item);
+                const cloned_item = try cloneValueAt(allocator, item, depth + 1);
                 errdefer deinitClonedValue(allocator, cloned_item);
                 try cloned.append(cloned_item);
             }
@@ -155,7 +196,7 @@ pub fn cloneValue(allocator: std.mem.Allocator, value: std.json.Value) !std.json
             while (it.next()) |entry| {
                 const key = try allocator.dupe(u8, entry.key_ptr.*);
                 errdefer allocator.free(key);
-                const cloned_value = try cloneValue(allocator, entry.value_ptr.*);
+                const cloned_value = try cloneValueAt(allocator, entry.value_ptr.*, depth + 1);
                 errdefer deinitClonedValue(allocator, cloned_value);
                 try cloned.put(allocator, key, cloned_value);
             }
@@ -251,9 +292,15 @@ pub fn serializeAlloc(allocator: std.mem.Allocator, value: std.json.Value) ![]u8
     return bytes_list.toOwnedSlice(allocator);
 }
 
-/// Appends compact JSON text without taking ownership of `value`.
+/// Appends compact JSON text without taking ownership of `value`. Containers
+/// nested past `max_depth` are written as `depth_placeholder`.
 pub fn serializeValue(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: std.json.Value) !void {
+    return serializeValueAt(allocator, out, value, 1);
+}
+
+fn serializeValueAt(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: std.json.Value, depth: usize) std.mem.Allocator.Error!void {
     // Keep serialization centralized so output formatting stays consistent across call sites.
+    if (pastMaxDepth(value, depth)) return serializeString(allocator, out, depth_placeholder);
     switch (value) {
         .null => try out.appendSlice(allocator, "null"),
         .bool => |b| try out.appendSlice(allocator, if (b) "true" else "false"),
@@ -265,7 +312,7 @@ pub fn serializeValue(allocator: std.mem.Allocator, out: *std.ArrayList(u8), val
             try out.append(allocator, '[');
             for (array.items, 0..) |item, index| {
                 if (index > 0) try out.append(allocator, ',');
-                try serializeValue(allocator, out, item);
+                try serializeValueAt(allocator, out, item, depth + 1);
             }
             try out.append(allocator, ']');
         },
@@ -278,7 +325,7 @@ pub fn serializeValue(allocator: std.mem.Allocator, out: *std.ArrayList(u8), val
                 first = false;
                 try serializeString(allocator, out, entry.key_ptr.*);
                 try out.append(allocator, ':');
-                try serializeValue(allocator, out, entry.value_ptr.*);
+                try serializeValueAt(allocator, out, entry.value_ptr.*, depth + 1);
             }
             try out.append(allocator, '}');
         },

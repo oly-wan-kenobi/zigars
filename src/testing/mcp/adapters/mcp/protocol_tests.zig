@@ -361,3 +361,208 @@ test "closed stdio transport refuses to send or receive" {
     try std.testing.expectError(error.ConnectionClosed, t.send(std.testing.io, std.testing.allocator, "{}"));
     try std.testing.expectError(error.ConnectionClosed, t.receive(std.testing.io, std.testing.allocator));
 }
+
+/// Byte source for `StdioTransport.receiveFrom` over a fixed input.
+const SliceBytes = struct {
+    bytes: []const u8,
+    index: usize = 0,
+
+    pub fn next(self: *SliceBytes) mcp.transport.Transport.ReceiveError!?u8 {
+        if (self.index >= self.bytes.len) return null;
+        defer self.index += 1;
+        return self.bytes[self.index];
+    }
+};
+
+test "a stdio line over the limit is discarded whole, so its tail is never read as a frame (E3)" {
+    const allocator = std.testing.allocator;
+    var stdio: mcp.transport.StdioTransport = .{ .max_message_size = 16 };
+    defer stdio.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 4 * 1024 * 1024), mcp.transport.max_stdio_line_len);
+
+    // An over-long line whose tail is a complete message, a normal line, a
+    // line of exactly the limit, a blank line, and an over-long last line
+    // with no newline.
+    var source: SliceBytes = .{ .bytes = @as([17]u8, @splat(' ')) ++ "{\"jsonrpc\":\"2.0\",\"id\":\"smuggled\",\"method\":\"ping\"}\n" ++
+        "{\"ok\":1}\n" ++
+        "0123456789abcdef\n" ++
+        "\n" ++
+        @as([40]u8, @splat('x')) };
+
+    try std.testing.expectError(error.MessageTooLarge, stdio.receiveFrom(allocator, &source));
+    const second = (try stdio.receiveFrom(allocator, &source)).?;
+    defer allocator.free(second);
+    try std.testing.expectEqualStrings("{\"ok\":1}", second);
+    const third = (try stdio.receiveFrom(allocator, &source)).?;
+    defer allocator.free(third);
+    try std.testing.expectEqualStrings("0123456789abcdef", third);
+    try std.testing.expect((try stdio.receiveFrom(allocator, &source)) == null);
+    try std.testing.expectError(error.MessageTooLarge, stdio.receiveFrom(allocator, &source));
+    try std.testing.expectError(error.EndOfStream, stdio.receiveFrom(allocator, &source));
+}
+
+test "an error code that does not fit 32 bits is an invalid message, not a cast (B2)" {
+    const allocator = std.testing.allocator;
+    for ([_][]const u8{
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":2147483648,\"message\":\"m\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-2147483649,\"message\":\"m\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":9223372036854775807,\"message\":\"m\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":99999999999999999999999,\"message\":\"m\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":1.5,\"message\":\"m\"}}",
+    }) |frame| {
+        errdefer std.debug.print("frame: {s}\n", .{frame});
+        try std.testing.expectError(error.InvalidMessage, jsonrpc.parseMessage(allocator, frame));
+    }
+
+    const highest = try jsonrpc.parseMessage(allocator, "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":2147483647,\"message\":\"m\"}}");
+    defer highest.deinit();
+    try std.testing.expectEqual(@as(i32, std.math.maxInt(i32)), highest.message.error_response.@"error".code);
+    const lowest = try jsonrpc.parseMessage(allocator, "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-2147483648,\"message\":\"m\"}}");
+    defer lowest.deinit();
+    try std.testing.expectEqual(@as(i32, std.math.minInt(i32)), lowest.message.error_response.@"error".code);
+}
+
+/// `{"jsonrpc":"2.0","id":1,"method":"ping","params":<levels nested arrays>}`.
+fn pingWithNestedParams(allocator: std.mem.Allocator, levels: usize) ![]u8 {
+    var frame: std.ArrayList(u8) = .empty;
+    errdefer frame.deinit(allocator);
+    try frame.appendSlice(allocator, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":");
+    @memset(try frame.addManyAsSlice(allocator, levels), '[');
+    @memset(try frame.addManyAsSlice(allocator, levels), ']');
+    try frame.append(allocator, '}');
+    return frame.toOwnedSlice(allocator);
+}
+
+test "inbound frames nested past max_inbound_depth are refused before a tree is built (B3)" {
+    const allocator = std.testing.allocator;
+    // The frame object is one level, so `max_inbound_depth - 1` arrays fit.
+    const fits = try pingWithNestedParams(allocator, jsonrpc.max_inbound_depth - 1);
+    defer allocator.free(fits);
+    const parsed = try jsonrpc.parseMessage(allocator, fits);
+    parsed.deinit();
+
+    for ([_]usize{ jsonrpc.max_inbound_depth, 300, 2_000_000 }) |levels| {
+        errdefer std.debug.print("levels: {d}\n", .{levels});
+        const frame = try pingWithNestedParams(allocator, levels);
+        defer allocator.free(frame);
+        try std.testing.expectError(error.TooDeep, jsonrpc.parseMessage(allocator, frame));
+
+        // The refusal still names the request, wherever its id sits.
+        const rejection = jsonrpc.describeRejection(allocator, frame, error.TooDeep);
+        defer rejection.deinit(allocator);
+        try std.testing.expectEqual(jsonrpc.ErrorCode.INVALID_REQUEST, rejection.code);
+        try std.testing.expectEqual(@as(i64, 1), rejection.id.?.integer);
+        try std.testing.expect(std.mem.indexOf(u8, rejection.message, "nested deeper than 64 levels") != null);
+    }
+
+    const id_last = "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"params\":" ++ @as([100]u8, @splat('[')) ++ @as([100]u8, @splat(']')) ++ ",\"id\":\"late\"}";
+    try std.testing.expectError(error.TooDeep, jsonrpc.parseMessage(allocator, id_last));
+    const late = jsonrpc.describeRejection(allocator, id_last, error.TooDeep);
+    defer late.deinit(allocator);
+    try std.testing.expectEqualStrings("late", late.id.?.string);
+
+    // Frames the server wrote itself are classified without the inbound limit.
+    const own = try pingWithNestedParams(allocator, 200);
+    defer allocator.free(own);
+    const trusted = try jsonrpc.parseTrustedMessage(allocator, own);
+    trusted.deinit();
+}
+
+test "describeRejection keeps -32700 for bytes that are not JSON and echoes a usable id (E4)" {
+    const allocator = std.testing.allocator;
+    const Case = struct {
+        frame: []const u8,
+        code: i32,
+        id: ?mcp.types.RequestId = null,
+        message: []const u8,
+    };
+    const cases = [_]Case{
+        .{ .frame = "{not json", .code = jsonrpc.ErrorCode.PARSE_ERROR, .message = "Parse error" },
+        .{ .frame = "", .code = jsonrpc.ErrorCode.PARSE_ERROR, .message = "Parse error" },
+        .{ .frame = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"} trailing", .code = jsonrpc.ErrorCode.PARSE_ERROR, .message = "Parse error" },
+        .{ .frame = "[{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}]", .code = jsonrpc.ErrorCode.INVALID_REQUEST, .message = "batches are not supported" },
+        .{ .frame = "42", .code = jsonrpc.ErrorCode.INVALID_REQUEST, .message = "must be a JSON object" },
+        .{ .frame = "{\"id\":2,\"method\":\"ping\"}", .code = jsonrpc.ErrorCode.INVALID_REQUEST, .id = .{ .integer = 2 }, .message = "the jsonrpc member is missing" },
+        .{ .frame = "{\"jsonrpc\":\"1.0\",\"id\":\"abc\",\"method\":\"ping\"}", .code = jsonrpc.ErrorCode.INVALID_REQUEST, .id = .{ .string = "abc" }, .message = "the jsonrpc member must be \"2.0\"" },
+        .{ .frame = "{\"jsonrpc\":\"2.0\",\"id\":\"a\\\"b\\u0041\",\"method\":7}", .code = jsonrpc.ErrorCode.INVALID_REQUEST, .id = .{ .string = "a\"bA" }, .message = "not a JSON-RPC 2.0 request" },
+        .{ .frame = "{\"jsonrpc\":\"2.0\",\"id\":1.5,\"method\":\"ping\"}", .code = jsonrpc.ErrorCode.INVALID_REQUEST, .message = "not a JSON-RPC 2.0 request" },
+        .{ .frame = "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":7}", .code = jsonrpc.ErrorCode.INVALID_REQUEST, .message = "not a JSON-RPC 2.0 request" },
+        .{ .frame = "{\"jsonrpc\":\"2.0\",\"id\":7}", .code = jsonrpc.ErrorCode.INVALID_REQUEST, .id = .{ .integer = 7 }, .message = "not a JSON-RPC 2.0 request" },
+        // A method with an error or result member: refused, and answered.
+        .{ .frame = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\",\"error\":{\"code\":1,\"message\":\"m\"}}", .code = jsonrpc.ErrorCode.INVALID_REQUEST, .id = .{ .integer = 7 }, .message = "not a JSON-RPC 2.0 request" },
+        .{ .frame = "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"ping\",\"result\":{}}", .code = jsonrpc.ErrorCode.INVALID_REQUEST, .id = .{ .integer = 8 }, .message = "not a JSON-RPC 2.0 request" },
+        // A malformed response names one of the server's requests: no echo.
+        .{ .frame = "{\"jsonrpc\":\"2.0\",\"id\":9,\"error\":\"boom\"}", .code = jsonrpc.ErrorCode.INVALID_REQUEST, .message = "not a JSON-RPC 2.0 request" },
+        // A repeated member name is JSON, so not a parse error; the id is
+        // echoed unless it is the member that was repeated.
+        .{ .frame = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\",\"params\":{\"a\":1,\"a\":2}}", .code = jsonrpc.ErrorCode.INVALID_REQUEST, .id = .{ .integer = 3 }, .message = "not a JSON-RPC 2.0 request" },
+        .{ .frame = "{\"jsonrpc\":\"2.0\",\"id\":1,\"id\":\"second\",\"method\":\"ping\"}", .code = jsonrpc.ErrorCode.INVALID_REQUEST, .message = "not a JSON-RPC 2.0 request" },
+        .{ .frame = "{\"jsonrpc\":\"2.0\",\"id\":\"first\",\"id\":[1],\"method\":\"ping\"}", .code = jsonrpc.ErrorCode.INVALID_REQUEST, .message = "not a JSON-RPC 2.0 request" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("frame: {s}\n", .{case.frame});
+        const refusal = if (jsonrpc.parseMessage(allocator, case.frame)) |parsed| {
+            parsed.deinit();
+            return error.TestUnexpectedResult;
+        } else |parse_error| parse_error;
+        const rejection = jsonrpc.describeRejection(allocator, case.frame, refusal);
+        defer rejection.deinit(allocator);
+        try std.testing.expectEqual(case.code, rejection.code);
+        try std.testing.expect(std.mem.indexOf(u8, rejection.message, case.message) != null);
+        if (case.id) |wanted| {
+            switch (wanted) {
+                .integer => |integer| try std.testing.expectEqual(integer, rejection.id.?.integer),
+                .string => |string| try std.testing.expectEqualStrings(string, rejection.id.?.string),
+            }
+        } else {
+            try std.testing.expect(rejection.id == null);
+        }
+        // The reply is itself a valid frame.
+        const bytes = try jsonrpc.serializeMessage(allocator, .{ .error_response = rejection.response() });
+        defer allocator.free(bytes);
+        const reply = try jsonrpc.parseTrustedMessage(allocator, bytes);
+        defer reply.deinit();
+        try std.testing.expectEqual(case.code, reply.message.error_response.@"error".code);
+    }
+
+    const out_of_memory = jsonrpc.describeRejection(allocator, "{}", error.OutOfMemory);
+    defer out_of_memory.deinit(allocator);
+    try std.testing.expectEqual(jsonrpc.ErrorCode.INTERNAL_ERROR, out_of_memory.code);
+
+    // An error whose id is null, the form of these replies, is an error
+    // response like one with no id member, not a frame to refuse in turn.
+    const null_id = try jsonrpc.parseMessage(allocator, "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}");
+    defer null_id.deinit();
+    try std.testing.expect(null_id.message.error_response.id == null);
+}
+
+test "serializeMessage cuts values nested past max_outbound_depth instead of recursing without bound (B14)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var value: std.json.Value = .{ .string = "innermost" };
+    for (0..500_000) |_| {
+        var array = std.json.Array.init(allocator);
+        try array.append(value);
+        value = .{ .array = array };
+    }
+    const bytes = try jsonrpc.serializeMessage(allocator, .{ .response = jsonrpc.createResponse(.{ .integer = 1 }, value) });
+    try std.testing.expect(std.mem.indexOf(u8, bytes, jsonrpc.depth_placeholder) != null);
+    try std.testing.expect(std.mem.indexOf(u8, bytes, "innermost") == null);
+    try std.testing.expect(bytes.len < 4096);
+    // Still one well-formed frame.
+    const reparsed = try jsonrpc.parseTrustedMessage(allocator, bytes);
+    try std.testing.expectEqual(@as(i64, 1), reparsed.message.response.id.integer);
+
+    // A value at the limit is written whole.
+    var kept: std.json.Value = .{ .string = "innermost" };
+    for (0..jsonrpc.max_outbound_depth) |_| {
+        var array = std.json.Array.init(allocator);
+        try array.append(kept);
+        kept = .{ .array = array };
+    }
+    const kept_bytes = try jsonrpc.serializeMessage(allocator, .{ .response = jsonrpc.createResponse(.{ .integer = 2 }, kept) });
+    try std.testing.expect(std.mem.indexOf(u8, kept_bytes, "innermost") != null);
+    try std.testing.expect(std.mem.indexOf(u8, kept_bytes, jsonrpc.depth_placeholder) == null);
+}
