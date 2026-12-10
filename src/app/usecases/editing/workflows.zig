@@ -10,6 +10,8 @@ const ports = @import("../../ports.zig");
 const patch_sessions = @import("patch_sessions.zig");
 const path_policy = @import("../../../domain/editing/path_policy.zig");
 const session_domain = @import("../../../domain/editing/patch_session.zig");
+const source_edits = @import("../../../domain/editing/source_edits.zig");
+const syntax_guard = @import("../../../domain/editing/syntax_guard.zig");
 
 /// Schema version written into this module's structured payloads.
 pub const schema_version = patch_sessions.schema_version;
@@ -45,22 +47,51 @@ pub fn generatedFileTraceValue(allocator: std.mem.Allocator, context: app_contex
     return .{ .object = obj };
 }
 
+/// Policy reported for a path the workspace sandbox refuses to resolve (it
+/// escapes the root, is empty, or is unsafe on this platform). No editing
+/// tool can reach such a path, so it is never editable.
+const unresolvable_policy = path_policy.PathPolicy{
+    .classification = "outside_workspace",
+    .direct_edit_allowed = false,
+    .reason = "path_not_resolvable_in_workspace",
+    .route = "pass a path inside the workspace",
+    .sources = &.{},
+    .commands = &.{},
+    .confidence = "high",
+};
+
 /// Classifies each path against edit policy and reports which are blocked for
-/// direct editing, as an allocator-owned JSON value. `allow_direct_edit` is
-/// true only when every path is editable; mutating tools still require apply=true.
-pub fn editPolicyCheckValue(allocator: std.mem.Allocator, paths: []const []const u8) !std.json.Value {
+/// direct editing, as an allocator-owned JSON value. Each path is resolved
+/// through the workspace sandbox first and the policy is applied to its
+/// canonical workspace-relative form (`canonical_path`), which is what the
+/// editing tools act on: `./vendor/x.zig`, `src/../vendor/x.zig`, and a
+/// symlink into `vendor/` are all reported as the vendored file they reach.
+/// `allow_direct_edit` is true only when every path is editable; mutating
+/// tools still require apply=true.
+pub fn editPolicyCheckValue(allocator: std.mem.Allocator, context: app_context.EditingContext, paths: []const []const u8) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var checked = std.json.Array.init(allocator);
     var blocked = std.json.Array.init(allocator);
     var allow = true;
     for (paths) |path| {
-        const policy = classifyPath(path);
+        var item = std.json.ObjectMap.empty;
+        try item.put(allocator, "path", try ownedString(allocator, path));
+        const policy = if (patch_sessions.canonicalPath(allocator, context, path, "editing.edit_policy_check")) |canonical| policy: {
+            defer allocator.free(canonical);
+            try item.put(allocator, "canonical_path", try ownedString(allocator, canonical));
+            break :policy classifyPath(canonical);
+        } else |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => policy: {
+                try item.put(allocator, "canonical_path", .null);
+                try item.put(allocator, "error", .{ .string = @errorName(err) });
+                break :policy unresolvable_policy;
+            },
+        };
         if (!policy.direct_edit_allowed) {
             allow = false;
             try blocked.append(try ownedString(allocator, path));
         }
-        var item = std.json.ObjectMap.empty;
-        try item.put(allocator, "path", try ownedString(allocator, path));
         try item.put(allocator, "policy", try policyValue(allocator, policy));
         try checked.append(.{ .object = item });
     }
@@ -103,59 +134,84 @@ pub fn generatedRouteValue(allocator: std.mem.Allocator, context: app_context.Ed
 }
 
 /// Serializes organize imports fields into an allocator-owned JSON value; allocation failures propagate.
+/// The file must exist (`FileNotFound` otherwise; nothing is created). Only
+/// complete single-line top-level import declarations move, each with its
+/// doc comments; see `source_edits.organizeImports`.
 pub fn organizeImportsValue(allocator: std.mem.Allocator, context: app_context.EditingContext, file: []const u8, apply: bool) !std.json.Value {
-    const snap = try readSnapshot(allocator, context, file);
+    const snap = try readExistingSource(allocator, context, file);
     defer snap.deinit(allocator);
-    const updated = try organizeImportsText(allocator, snap.bytes);
+    const updated = try source_edits.organizeImports(allocator, snap.bytes);
     defer allocator.free(updated);
-    const replacements = [_]Replacement{.{ .file = snap.file, .content = updated }};
-    return replacementSessionValue(allocator, context, "zig_organize_imports", &replacements, apply, "organize top-level @import declarations", "Only top-level const/pub const @import lines are sorted and deduplicated; scoped imports are left untouched.");
+    const edits = [_]PlannedEdit{snap.edit(updated)};
+    return replacementSessionValue(allocator, context, "zig_organize_imports", &edits, apply, "organize top-level @import declarations", "Only complete single-line top-level `const name = @import(...)` declarations are sorted and deduplicated, each with its doc comments; multi-line, scoped, and computed imports are left in place.");
 }
 
 /// Serializes update imports fields into an allocator-owned JSON value; allocation failures propagate.
 pub fn updateImportsValue(allocator: std.mem.Allocator, context: app_context.EditingContext, files: []const []const u8, old_import: []const u8, new_import: []const u8, apply: bool) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    var replacements = std.ArrayList(Replacement).empty;
-    defer replacements.deinit(allocator);
-    for (files) |file| {
-        const snap = try readSnapshot(allocator, context, file);
-        defer snap.deinit(allocator);
-        try replacements.append(allocator, .{
-            .file = try allocator.dupe(u8, snap.file),
-            .content = try replaceImportText(allocator, snap.bytes, old_import, new_import),
-        });
+    // Every file must exist (`FileNotFound` otherwise); a file named twice,
+    // under any spelling, is edited once. The snapshots stay alive until the
+    // session value is built, because the planned edits borrow their bytes.
+    var snapshots = std.ArrayList(FileSnapshot).empty;
+    defer {
+        for (snapshots.items) |snap| snap.deinit(allocator);
+        snapshots.deinit(allocator);
     }
-    return replacementSessionValue(allocator, context, "zig_update_imports", replacements.items, apply, "update @import paths", "Import updates are exact string replacements inside @import(\"...\") calls; semantic module moves still need validation.");
+    var edits = std.ArrayList(PlannedEdit).empty;
+    defer edits.deinit(allocator);
+    for (files) |file| {
+        const snap = try readExistingSource(allocator, context, file);
+        if (plannedEditIndex(edits.items, snap.file) != null) {
+            snap.deinit(allocator);
+            continue;
+        }
+        {
+            errdefer snap.deinit(allocator);
+            try snapshots.append(allocator, snap);
+        }
+        try edits.append(allocator, snap.edit(try replaceImportText(allocator, snap.bytes, old_import, new_import)));
+    }
+    return replacementSessionValue(allocator, context, "zig_update_imports", edits.items, apply, "update @import paths", "Import updates are exact string replacements inside @import(\"...\") calls; semantic module moves still need validation.");
 }
 
 /// Serializes move decl fields into an allocator-owned JSON value; allocation failures propagate.
+/// The moved text is the named top-level declaration with its own doc
+/// comments and modifiers, taken from the parsed source, and nothing of its
+/// neighbours. Source and target are compared by canonical path, so two
+/// spellings of one file are refused (`SameSourceAndTarget`) before anything
+/// is read. The source must exist (`FileNotFound`); the target may be new.
+/// `DeclarationNotFound` means the source has no such top-level declaration.
 pub fn moveDeclValue(allocator: std.mem.Allocator, context: app_context.EditingContext, source_file: []const u8, target_file: []const u8, name: []const u8, apply: bool) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    if (std.mem.eql(u8, source_file, target_file)) return error.InvalidArguments;
-    const source = try readSnapshot(allocator, context, source_file);
+    const paths = try moveTargets(allocator, context, source_file, target_file);
+    defer paths.deinit(allocator);
+    const source = try readExistingAt(allocator, context, paths.source);
     defer source.deinit(allocator);
-    const target = try readSnapshot(allocator, context, target_file);
+    const target = try readSnapshot(allocator, context, paths.target);
     defer target.deinit(allocator);
-    const range = findDeclarationRange(source.bytes, name) orelse return error.InvalidArguments;
-    const decl_text = std.mem.trim(u8, source.bytes[range.start..range.end], "\n");
-    const source_updated = try concat3(allocator, source.bytes[0..range.start], "", source.bytes[range.end..]);
+    const span = try source_edits.declarationSpan(allocator, source.bytes, name) orelse return error.DeclarationNotFound;
+    const decl_text = std.mem.trim(u8, source.bytes[span.start..span.end], "\r\n");
+    const source_updated = try source_edits.removeSpan(allocator, source.bytes, span);
     defer allocator.free(source_updated);
     const target_updated = try appendDeclText(allocator, target.bytes, decl_text);
     defer allocator.free(target_updated);
-    const replacements = [_]Replacement{
-        .{ .file = source.file, .content = source_updated },
-        .{ .file = target.file, .content = target_updated },
-    };
-    return replacementSessionValue(allocator, context, "zig_move_decl", &replacements, apply, "move a top-level declaration between files", "Declaration boundaries are syntax-heuristic; run semantic impact and compiler validation after applying.");
+    var target_edit = target.edit(target_updated);
+    target_edit.additive = true;
+    const edits = [_]PlannedEdit{ source.edit(source_updated), target_edit };
+    return replacementSessionValue(allocator, context, "zig_move_decl", &edits, apply, "move a top-level declaration between files", "The declaration moves with its own doc comments; references, imports, and visibility are not rewritten, so run semantic impact and compiler validation after applying.");
 }
 
 /// Serializes extract decl fields into an allocator-owned JSON value; allocation failures propagate.
+/// Source and target are compared by canonical path (`SameSourceAndTarget`),
+/// and the source must exist (`FileNotFound`); the target may be new.
 pub fn extractDeclValue(allocator: std.mem.Allocator, context: app_context.EditingContext, file: []const u8, target_file: []const u8, start_line: usize, end_line: usize, apply: bool) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    if (std.mem.eql(u8, file, target_file) or start_line == 0 or end_line < start_line) return error.InvalidArguments;
-    const source = try readSnapshot(allocator, context, file);
+    if (start_line == 0 or end_line < start_line) return error.InvalidArguments;
+    const paths = try moveTargets(allocator, context, file, target_file);
+    defer paths.deinit(allocator);
+    const source = try readExistingAt(allocator, context, paths.source);
     defer source.deinit(allocator);
-    const target = try readSnapshot(allocator, context, target_file);
+    const target = try readSnapshot(allocator, context, paths.target);
     defer target.deinit(allocator);
     const range = lineRange(source.bytes, start_line, end_line) orelse return error.InvalidArguments;
     const extracted = std.mem.trim(u8, source.bytes[range.start..range.end], "\n");
@@ -163,11 +219,35 @@ pub fn extractDeclValue(allocator: std.mem.Allocator, context: app_context.Editi
     defer allocator.free(source_updated);
     const target_updated = try appendDeclText(allocator, target.bytes, extracted);
     defer allocator.free(target_updated);
-    const replacements = [_]Replacement{
-        .{ .file = source.file, .content = source_updated },
-        .{ .file = target.file, .content = target_updated },
-    };
-    return replacementSessionValue(allocator, context, "zig_extract_decl", &replacements, apply, "extract selected lines to a target file", "Extraction is text-range based and does not rewrite call sites or imports automatically.");
+    var target_edit = target.edit(target_updated);
+    target_edit.additive = true;
+    const edits = [_]PlannedEdit{ source.edit(source_updated), target_edit };
+    return replacementSessionValue(allocator, context, "zig_extract_decl", &edits, apply, "extract selected lines to a target file", "Extraction is text-range based and does not rewrite call sites or imports automatically.");
+}
+
+/// Canonical source and target of a move between two files.
+const MoveTargets = struct {
+    source: []const u8,
+    target: []const u8,
+
+    /// Releases both owned paths.
+    fn deinit(self: MoveTargets, allocator: std.mem.Allocator) void {
+        allocator.free(self.source);
+        allocator.free(self.target);
+    }
+};
+
+/// Resolves both ends of a move to canonical workspace-relative paths and
+/// refuses a move onto the same file. Comparing canonical paths catches
+/// `src/a.zig` against `./src/a.zig` or a symlink, which a same-file move
+/// would otherwise turn into a duplicated declaration. Nothing is read.
+fn moveTargets(allocator: std.mem.Allocator, context: app_context.EditingContext, source_file: []const u8, target_file: []const u8) !MoveTargets {
+    const source = try patch_sessions.canonicalPath(allocator, context, source_file, "editing_workflow_resolve");
+    errdefer allocator.free(source);
+    const target = try patch_sessions.canonicalPath(allocator, context, target_file, "editing_workflow_resolve");
+    errdefer allocator.free(target);
+    if (std.mem.eql(u8, source, target)) return error.SameSourceAndTarget;
+    return .{ .source = source, .target = target };
 }
 
 /// Formats `file` (or supplied `content`) and returns the diff as an
@@ -224,10 +304,13 @@ pub fn formatValue(allocator: std.mem.Allocator, context: app_context.CoreComman
     defer formatted.deinit(allocator);
     const diff = try session_domain.unifiedDiff(allocator, rel, source.bytes, formatted.bytes);
     const policy = classifyPath(rel);
+    const syntax = try syntax_guard.checkRewrite(allocator, rel, source.bytes, formatted.bytes);
+    const safe = policy.direct_edit_allowed and syntax.allowsWrite();
     // Apply gate: write the formatted bytes back only when the caller asked to
     // apply AND policy permits direct edits to this path (e.g. not vendored or
-    // generated). Either condition false leaves the live file untouched.
-    const applied = apply and policy.direct_edit_allowed;
+    // generated) AND the formatted text still parses as well as its input.
+    // Any condition false leaves the live file untouched.
+    const applied = apply and safe;
     if (applied) _ = try context.workspace_store.write(.{
         .path = rel,
         .bytes = formatted.bytes,
@@ -240,9 +323,10 @@ pub fn formatValue(allocator: std.mem.Allocator, context: app_context.CoreComman
     defer if (obj_owned) obj.deinit(allocator);
     try obj.put(allocator, "ok", .{ .bool = true });
     try obj.put(allocator, "applied", .{ .bool = applied });
-    try obj.put(allocator, "safe_to_apply", .{ .bool = policy.direct_edit_allowed });
+    try obj.put(allocator, "safe_to_apply", .{ .bool = safe });
     try obj.put(allocator, "file", try ownedString(allocator, rel));
     try obj.put(allocator, "policy", try policyValue(allocator, policy));
+    try obj.put(allocator, "syntax_check", try syntaxCheckValue(allocator, syntax));
     try obj.put(allocator, "input_source", .{ .string = if (content == null) "workspace_file" else "content" });
     try obj.put(allocator, "source_hash", try hashHexValue(allocator, source.bytes));
     try obj.put(allocator, "updated_hash", try hashHexValue(allocator, formatted.bytes));
@@ -310,6 +394,8 @@ pub fn patchPreviewValue(allocator: std.mem.Allocator, context: app_context.Core
     try obj.put(allocator, "requires_apply", .{ .bool = !apply });
     try obj.put(allocator, "file", try ownedString(allocator, rel));
     try obj.put(allocator, "policy", try policyValue(allocator, policy));
+    // Advisory: the content is the caller's own, so parse errors are reported, not refused.
+    try obj.put(allocator, "syntax_check", try syntaxCheckValue(allocator, try syntax_guard.checkRewrite(allocator, rel, source.bytes, content)));
     try obj.put(allocator, "source_hash", try hashHexValue(allocator, source.bytes));
     try obj.put(allocator, "updated_hash", try hashHexValue(allocator, content));
     try obj.put(allocator, "changed", .{ .bool = !std.mem.eql(u8, source.bytes, content) });
@@ -319,36 +405,72 @@ pub fn patchPreviewValue(allocator: std.mem.Allocator, context: app_context.Core
     return .{ .object = obj };
 }
 
-/// Builds the preview/apply result for a multi-file text replacement as an
-/// allocator-owned JSON value. Each file is classified; writes happen only when
-/// `apply` is set and every file is policy-safe (`apply and safe`), so one
-/// blocked path suppresses the whole apply.
-fn replacementSessionValue(allocator: std.mem.Allocator, context: app_context.EditingContext, tool_name: []const u8, replacements: []const Replacement, apply: bool, goal: []const u8, limitation: []const u8) !std.json.Value {
+/// One file rewrite a refactor tool has computed. `before` is the content the
+/// rewrite was derived from; an apply writes only while the file still holds
+/// exactly that.
+const PlannedEdit = struct {
+    /// Canonical workspace-relative path.
+    file: []const u8,
+    before: []const u8,
+    existed: bool,
+    content: []const u8,
+    /// The edit only adds text (the receiving side of a move). Additive edits
+    /// are written first, so an interrupted move leaves the declaration in
+    /// both files rather than in neither.
+    additive: bool = false,
+
+    /// Whether applying the edit changes the file.
+    fn changes(self: PlannedEdit) bool {
+        return !self.existed or !std.mem.eql(u8, self.before, self.content);
+    }
+};
+
+/// Returns the index of the planned edit for canonical path `file`, if any.
+fn plannedEditIndex(edits: []const PlannedEdit, file: []const u8) ?usize {
+    for (edits, 0..) |planned, index| {
+        if (std.mem.eql(u8, planned.file, file)) return index;
+    }
+    return null;
+}
+
+/// Builds the preview/apply result for a set of computed file rewrites as an
+/// allocator-owned JSON value. Each file is classified by its canonical path
+/// and its rewritten text is parsed: a Zig or ZON result with parse errors
+/// its input did not have is never written (`syntax_check`). Writes happen
+/// only when `apply` is set, every file is policy-safe and passes that check,
+/// and every file still holds the bytes its rewrite was computed from, so one
+/// blocked or stale file suppresses the whole apply. If a write fails, the
+/// files already written are restored before the error is returned.
+fn replacementSessionValue(allocator: std.mem.Allocator, context: app_context.EditingContext, tool_name: []const u8, edits: []const PlannedEdit, apply: bool, goal: []const u8, limitation: []const u8) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var files = std.json.Array.init(allocator);
-    var safe = true;
-    for (replacements) |replacement| {
-        const snap = try readSnapshot(allocator, context, replacement.file);
-        defer snap.deinit(allocator);
-        const policy = classifyPath(snap.file);
-        if (!policy.direct_edit_allowed) safe = false;
-        const diff = try session_domain.unifiedDiff(allocator, snap.file, snap.bytes, replacement.content);
+    var blocked_reason: ?[]const u8 = null;
+    for (edits) |planned| {
+        const policy = classifyPath(planned.file);
+        const syntax = try syntax_guard.checkRewrite(allocator, planned.file, planned.before, planned.content);
+        if (!policy.direct_edit_allowed) {
+            blocked_reason = "edit_policy_blocked";
+        } else if (!syntax.allowsWrite() and blocked_reason == null) {
+            blocked_reason = "syntax_check_failed";
+        }
+        const diff = try session_domain.unifiedDiff(allocator, planned.file, planned.before, planned.content);
         var item = std.json.ObjectMap.empty;
-        try item.put(allocator, "file", try ownedString(allocator, snap.file));
-        try item.put(allocator, "changed", .{ .bool = !snap.exists or !std.mem.eql(u8, snap.bytes, replacement.content) });
-        try item.put(allocator, "preimage_identity", try identityValue(allocator, snap.exists, snap.bytes));
-        try item.put(allocator, "updated_identity", try identityValue(allocator, true, replacement.content));
+        try item.put(allocator, "file", try ownedString(allocator, planned.file));
+        try item.put(allocator, "changed", .{ .bool = planned.changes() });
+        try item.put(allocator, "preimage_identity", try identityValue(allocator, planned.existed, planned.before));
+        try item.put(allocator, "updated_identity", try identityValue(allocator, true, planned.content));
         try item.put(allocator, "policy", try policyValue(allocator, policy));
+        try item.put(allocator, "syntax_check", try syntaxCheckValue(allocator, syntax));
         try item.put(allocator, "diff", .{ .string = diff });
         try files.append(.{ .object = item });
     }
-    if (apply and safe) {
-        for (replacements) |replacement| {
-            const snap = try readSnapshot(allocator, context, replacement.file);
-            defer snap.deinit(allocator);
-            if (!snap.exists or !std.mem.eql(u8, snap.bytes, replacement.content)) {
-                _ = try context.workspace_store.write(.{ .path = snap.file, .bytes = replacement.content, .provenance = tool_name, .intent = .source_mutation });
-            }
+    var applied = false;
+    if (apply and blocked_reason == null) {
+        if (try editsAreCurrent(allocator, context, edits)) {
+            try writeEdits(context, tool_name, edits);
+            applied = true;
+        } else {
+            blocked_reason = "file_changed_during_edit";
         }
     }
     var obj = std.json.ObjectMap.empty;
@@ -356,9 +478,13 @@ fn replacementSessionValue(allocator: std.mem.Allocator, context: app_context.Ed
     defer if (obj_owned) obj.deinit(allocator);
     try obj.put(allocator, "kind", try ownedString(allocator, tool_name));
     try obj.put(allocator, "schema_version", .{ .integer = schema_version });
-    try obj.put(allocator, "applied", .{ .bool = apply and safe });
+    try obj.put(allocator, "applied", .{ .bool = applied });
     try obj.put(allocator, "requires_apply", .{ .bool = !apply });
-    try obj.put(allocator, "safe_to_apply", .{ .bool = safe });
+    try obj.put(allocator, "safe_to_apply", .{ .bool = blocked_reason == null });
+    if (blocked_reason) |reason| {
+        try obj.put(allocator, "blocked_reason", .{ .string = reason });
+        try obj.put(allocator, "resolution", .{ .string = blockedResolution(reason) });
+    }
     try obj.put(allocator, "goal", try ownedString(allocator, goal));
     try obj.put(allocator, "files", .{ .array = files });
     try obj.put(allocator, "limitations", try ownedString(allocator, limitation));
@@ -367,20 +493,100 @@ fn replacementSessionValue(allocator: std.mem.Allocator, context: app_context.Ed
     return .{ .object = obj };
 }
 
+/// What a caller can do about a refactor that was not applied.
+fn blockedResolution(reason: []const u8) []const u8 {
+    if (std.mem.eql(u8, reason, "edit_policy_blocked")) return "A target is generated, cached, vendored, or version-control metadata; see each file's policy.route. No file was changed.";
+    if (std.mem.eql(u8, reason, "syntax_check_failed")) return "The rewritten text would not parse (see each file's syntax_check), so no file was changed. Make this edit by hand or with zigars_patch_session_apply.";
+    return "A file changed while the edit was being prepared; no file was changed. Run the tool again.";
+}
+
+/// Re-reads every file an apply is about to change and reports whether each
+/// still holds exactly the bytes its rewrite was computed from.
+fn editsAreCurrent(allocator: std.mem.Allocator, context: app_context.EditingContext, edits: []const PlannedEdit) !bool {
+    for (edits) |planned| {
+        if (!planned.changes()) continue;
+        const fresh = try readSnapshot(allocator, context, planned.file);
+        defer fresh.deinit(allocator);
+        if (fresh.exists != planned.existed or !std.mem.eql(u8, fresh.bytes, planned.before)) return false;
+    }
+    return true;
+}
+
+/// Writes the changed files, additive edits first. When a write fails, the
+/// files already written are restored and the write's error is returned;
+/// `EditPartiallyApplied` means that restore failed too.
+fn writeEdits(context: app_context.EditingContext, tool_name: []const u8, edits: []const PlannedEdit) !void {
+    for ([_]bool{ true, false }) |additive_pass| {
+        for (edits, 0..) |planned, index| {
+            if (planned.additive != additive_pass or !planned.changes()) continue;
+            _ = context.workspace_store.write(.{
+                .path = planned.file,
+                .bytes = planned.content,
+                .provenance = tool_name,
+                .intent = .source_mutation,
+            }) catch |err| {
+                if (!restoreWrittenEdits(context, edits, additive_pass, index)) return error.EditPartiallyApplied;
+                return err;
+            };
+        }
+    }
+}
+
+/// Puts back every file `writeEdits` wrote before the write of `failed_index`
+/// in the `failed_additive_pass` pass failed. Returns false when one could
+/// not be restored.
+fn restoreWrittenEdits(context: app_context.EditingContext, edits: []const PlannedEdit, failed_additive_pass: bool, failed_index: usize) bool {
+    var restored = true;
+    for (edits, 0..) |planned, index| {
+        if (!planned.changes()) continue;
+        const written = if (planned.additive == failed_additive_pass) index < failed_index else planned.additive;
+        if (!written) continue;
+        if (planned.existed) {
+            _ = context.workspace_store.write(.{
+                .path = planned.file,
+                .bytes = planned.before,
+                .provenance = "editing_workflow_rollback",
+                .intent = .source_mutation,
+            }) catch {
+                restored = false;
+            };
+        } else {
+            _ = context.workspace_store.delete(.{
+                .path = planned.file,
+                .missing_ok = true,
+                .provenance = "editing_workflow_rollback",
+            }) catch {
+                restored = false;
+            };
+        }
+    }
+    return restored;
+}
+
 /// Carries file snapshot data across use case and port boundaries.
 const FileSnapshot = struct {
     file: []const u8,
     bytes: []const u8,
     exists: bool,
-    read_result: ?@import("../../ports.zig").WorkspaceReadResult = null,
+    read_result: ?ports.WorkspaceReadResult = null,
+    /// Set when the snapshot owns `file` (a canonical path it resolved itself).
+    owned_file: ?[]const u8 = null,
 
     /// Releases allocations owned by this value; callers must not use owned slices after this returns.
     fn deinit(self: FileSnapshot, allocator: std.mem.Allocator) void {
         if (self.read_result) |result| result.deinit(allocator);
+        if (self.owned_file) |file| allocator.free(file);
+    }
+
+    /// Plans replacing this snapshot's content with `content`. The edit
+    /// borrows the snapshot's path and bytes.
+    fn edit(self: FileSnapshot, content: []const u8) PlannedEdit {
+        return .{ .file = self.file, .before = self.bytes, .existed = self.exists, .content = content };
     }
 };
 
 /// Reads snapshot data from the provided context without taking ownership of inputs.
+/// `path` is used as given; pass a canonical path.
 fn readSnapshot(allocator: std.mem.Allocator, context: app_context.EditingContext, path: []const u8) !FileSnapshot {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const result = context.workspace_store.read(allocator, .{
@@ -392,6 +598,34 @@ fn readSnapshot(allocator: std.mem.Allocator, context: app_context.EditingContex
         else => return err,
     };
     return .{ .file = path, .bytes = result.bytes, .exists = true, .read_result = result };
+}
+
+/// Reads the file at canonical path `path`, which a refactor is about to
+/// rewrite and which therefore must exist: a missing file is `FileNotFound`,
+/// never an empty source that an apply would then create.
+fn readExistingAt(allocator: std.mem.Allocator, context: app_context.EditingContext, path: []const u8) !FileSnapshot {
+    const snap = try readSnapshot(allocator, context, path);
+    if (!snap.exists) return error.FileNotFound;
+    return snap;
+}
+
+/// Resolves a caller path to its canonical workspace-relative form and reads
+/// that file, which must exist (`FileNotFound`). The snapshot owns the path.
+fn readExistingSource(allocator: std.mem.Allocator, context: app_context.EditingContext, path: []const u8) !FileSnapshot {
+    const canonical = try patch_sessions.canonicalPath(allocator, context, path, "editing_workflow_resolve");
+    errdefer allocator.free(canonical);
+    var snap = try readExistingAt(allocator, context, canonical);
+    snap.owned_file = canonical;
+    return snap;
+}
+
+/// Serializes a rewrite's parse verdict into an allocator-owned JSON value.
+fn syntaxCheckValue(allocator: std.mem.Allocator, check: syntax_guard.Check) !std.json.Value {
+    var obj = std.json.ObjectMap.empty;
+    try obj.put(allocator, "status", .{ .string = check.status.text() });
+    try obj.put(allocator, "errors_before", if (check.errors_before) |count| .{ .integer = @intCast(count) } else .null);
+    try obj.put(allocator, "errors_after", if (check.errors_after) |count| .{ .integer = @intCast(count) } else .null);
+    return .{ .object = obj };
 }
 
 /// Thin wrapper that keeps callers from importing path_policy directly.
@@ -425,46 +659,6 @@ fn identityValue(allocator: std.mem.Allocator, exists: bool, bytes: []const u8) 
     return .{ .object = obj };
 }
 
-/// Implements organize imports text workflow logic using caller-owned inputs.
-fn organizeImportsText(allocator: std.mem.Allocator, source: []const u8) ![]const u8 {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var imports = std.ArrayList([]const u8).empty;
-    defer imports.deinit(allocator);
-    var lines = std.mem.splitScalar(u8, source, '\n');
-    while (lines.next()) |line| {
-        if (isTopLevelImportLine(line) and !stringListContains(imports.items, line)) try imports.append(allocator, try allocator.dupe(u8, line));
-    }
-    if (imports.items.len <= 1) return allocator.dupe(u8, source);
-    std.mem.sort([]const u8, imports.items, {}, stringLessThan);
-    var out = std.ArrayList(u8).empty;
-    var inserted = false;
-    lines = std.mem.splitScalar(u8, source, '\n');
-    while (lines.next()) |line| {
-        if (isTopLevelImportLine(line)) {
-            if (!inserted) {
-                for (imports.items) |import_line| {
-                    try out.appendSlice(allocator, import_line);
-                    try out.append(allocator, '\n');
-                }
-                inserted = true;
-            }
-            continue;
-        }
-        const more = lines.index != null;
-        if (line.len == 0 and !more and std.mem.endsWith(u8, source, "\n")) break;
-        try out.appendSlice(allocator, line);
-        if (more or std.mem.endsWith(u8, source, "\n")) try out.append(allocator, '\n');
-    }
-    return out.toOwnedSlice(allocator);
-}
-
-/// Returns true only for non-indented lines that bind a name to an @import
-/// literal. Indented (scoped) imports and non-import declarations return false.
-fn isTopLevelImportLine(line: []const u8) bool {
-    if (line.len == 0 or line[0] == ' ' or line[0] == '\t') return false;
-    return (std.mem.startsWith(u8, line, "const ") or std.mem.startsWith(u8, line, "pub const ")) and std.mem.indexOf(u8, line, "@import(\"") != null;
-}
-
 /// Rewrites every `@import("old_import")` occurrence to `@import("new_import")`
 /// without touching import names that merely contain the needle as a substring.
 fn replaceImportText(allocator: std.mem.Allocator, source: []const u8, old_import: []const u8, new_import: []const u8) ![]const u8 {
@@ -489,62 +683,6 @@ fn replaceAll(allocator: std.mem.Allocator, source: []const u8, needle: []const 
     }
     try out.appendSlice(allocator, source[index..]);
     return out.toOwnedSlice(allocator);
-}
-
-/// Scans `source` line-by-line for a top-level declaration named `name` (const,
-/// var, or fn). Returns the byte range [start, end) covering the declaration
-/// through the line before the next top-level declaration, or null when absent.
-fn findDeclarationRange(source: []const u8, name: []const u8) ?ByteRange {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var lines = std.mem.splitScalar(u8, source, '\n');
-    var offset: usize = 0;
-    var start: ?usize = null;
-    var end: usize = source.len;
-    while (lines.next()) |line| {
-        const line_end = offset + line.len + if (offset + line.len < source.len) @as(usize, 1) else 0;
-        if (start == null and isNamedDeclLine(line, name)) {
-            start = offset;
-        } else if (start != null and offset > start.? and isTopLevelDeclLine(line)) {
-            end = offset;
-            break;
-        }
-        offset = line_end;
-    }
-    if (start) |s| return .{ .start = s, .end = end };
-    return null;
-}
-
-/// Returns true if `line` starts a top-level declaration whose identifier is
-/// exactly `name` (not merely a prefix of a longer name).
-fn isNamedDeclLine(line: []const u8, name: []const u8) bool {
-    if (!isTopLevelDeclLine(line)) return false;
-    inline for (.{ "const ", "var ", "fn " }) |needle| {
-        if (declLineContainsName(line, needle, name)) return true;
-    }
-    return false;
-}
-
-/// Returns true if `line` contains `marker` immediately followed by `name` as a
-/// complete identifier (not a prefix of something longer).
-fn declLineContainsName(line: []const u8, marker: []const u8, name: []const u8) bool {
-    const index = std.mem.indexOf(u8, line, marker) orelse return false;
-    const rest = line[index + marker.len ..];
-    return std.mem.startsWith(u8, rest, name) and (rest.len == name.len or !isIdentChar(rest[name.len]));
-}
-
-/// Returns true for non-indented lines that begin a recognized Zig top-level
-/// declaration keyword (pub/private const, var, fn, export fn, extern fn).
-fn isTopLevelDeclLine(line: []const u8) bool {
-    if (line.len == 0 or line[0] == ' ' or line[0] == '\t') return false;
-    return std.mem.startsWith(u8, line, "pub const ") or std.mem.startsWith(u8, line, "const ") or
-        std.mem.startsWith(u8, line, "pub var ") or std.mem.startsWith(u8, line, "var ") or
-        std.mem.startsWith(u8, line, "pub fn ") or std.mem.startsWith(u8, line, "fn ") or
-        std.mem.startsWith(u8, line, "export fn ") or std.mem.startsWith(u8, line, "extern fn ");
-}
-
-/// Returns true if `ch` can appear inside a Zig identifier (alphanumeric or underscore).
-fn isIdentChar(ch: u8) bool {
-    return std.ascii.isAlphanumeric(ch) or ch == '_';
 }
 
 /// Returns the byte range covering lines `start_line` through `end_line`
@@ -592,17 +730,6 @@ fn concat3(allocator: std.mem.Allocator, a: []const u8, b: []const u8, c: []cons
     try out.appendSlice(allocator, b);
     try out.appendSlice(allocator, c);
     return out.toOwnedSlice(allocator);
-}
-
-/// Returns true if `values` contains a string equal to `needle`.
-fn stringListContains(values: []const []const u8, needle: []const u8) bool {
-    for (values) |value| if (std.mem.eql(u8, value, needle)) return true;
-    return false;
-}
-
-/// Comparator for std.mem.sort: lexicographic order over import line strings.
-fn stringLessThan(_: void, a: []const u8, b: []const u8) bool {
-    return std.mem.lessThan(u8, a, b);
 }
 
 /// Serializes string array fields into an allocator-owned JSON value; allocation failures propagate.
@@ -658,23 +785,12 @@ fn ownedString(allocator: std.mem.Allocator, text: []const u8) !std.json.Value {
     return .{ .string = try allocator.dupe(u8, text) };
 }
 
-/// Strips the workspace root prefix from an already-resolved absolute path so
-/// results and policy classification use a stable workspace-relative form.
-/// Returns `path` unchanged if it is not under `root` (kept for display only;
-/// the workspace store, not this helper, enforces the sandbox boundary).
-/// Returns the workspace-relative form of `path` as an allocator-owned,
-/// `/`-separated logical path. Windows resolved paths carry `\`, which would
-/// miss the `/`-keyed generated-path policy table and leak platform
-/// separators into the public result contract.
+/// Workspace-relative form of a path the workspace store already resolved;
+/// see `patch_sessions.workspaceRelative`. A path that is not under `root` is
+/// an error rather than being passed through, so a result or a policy decision
+/// is never based on a path the sandbox did not vouch for.
 fn workspaceRelative(allocator: std.mem.Allocator, root: []const u8, path: []const u8) ![]u8 {
-    var rel: []const u8 = path;
-    if (std.mem.startsWith(u8, path, root)) {
-        rel = path[root.len..];
-        while (rel.len > 0 and (rel[0] == '/' or rel[0] == '\\')) rel = rel[1..];
-    }
-    const owned = try allocator.dupe(u8, rel);
-    std.mem.replaceScalar(u8, owned, '\\', '/');
-    return owned;
+    return patch_sessions.workspaceRelative(allocator, root, path);
 }
 
 const fakes = @import("../../../testing/fakes/root.zig");
@@ -690,16 +806,379 @@ test "replacement sessions apply safe changed files through workspace store" {
         .clock_and_ids = clock.port(),
     };
 
-    try workspace.expectRead(.{ .path = "src/main.zig", .max_bytes = max_session_file_bytes, .provenance = "editing_workflow_snapshot" }, "const old = true;\n");
+    // The caller read the file to compute the edit; the apply reads it once
+    // more and writes only because it still holds those bytes.
     try workspace.expectRead(.{ .path = "src/main.zig", .max_bytes = max_session_file_bytes, .provenance = "editing_workflow_snapshot" }, "const old = true;\n");
     try workspace.expectWrite(.{ .path = "src/main.zig", .bytes = "const new = true;\n", .provenance = "zig_test_edit", .intent = .source_mutation }, .{ .bytes_written = "const new = true;\n".len });
 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const replacements = [_]Replacement{.{ .file = "src/main.zig", .content = "const new = true;\n" }};
-    const value = try replacementSessionValue(arena.allocator(), context, "zig_test_edit", &replacements, true, "replace fixture", "unit test limitation");
+    const edits = [_]PlannedEdit{.{ .file = "src/main.zig", .before = "const old = true;\n", .existed = true, .content = "const new = true;\n" }};
+    const value = try replacementSessionValue(arena.allocator(), context, "zig_test_edit", &edits, true, "replace fixture", "unit test limitation");
     try std.testing.expect(value.object.get("applied").?.bool);
     try std.testing.expect(value.object.get("safe_to_apply").?.bool);
+    try std.testing.expectEqualStrings("ok", value.object.get("files").?.array.items[0].object.get("syntax_check").?.object.get("status").?.string);
+    try workspace.verify();
+    try clock.verify();
+}
+
+/// Editing context over fake ports rooted at `/workspace`.
+fn testEditingContext(workspace: *fakes.FakeWorkspaceStore, clock: *fakes.FakeClockAndIds) app_context.EditingContext {
+    return .{
+        .workspace = .{ .root = "/workspace", .cache_root = "/workspace/.zigars-cache" },
+        .workspace_store = workspace.port(),
+        .clock_and_ids = clock.port(),
+    };
+}
+
+/// Queues the canonicalization of `path` to `/workspace/<canonical>`.
+fn expectCanonical(workspace: *fakes.FakeWorkspaceStore, path: []const u8, provenance: []const u8, comptime canonical: []const u8) !void {
+    try workspace.expectResolve(.{ .path = path, .for_output = true, .provenance = provenance }, "/workspace/" ++ canonical);
+}
+
+/// Queues one snapshot read of canonical path `path`.
+fn expectSnapshot(workspace: *fakes.FakeWorkspaceStore, path: []const u8, bytes: []const u8) !void {
+    try workspace.expectRead(.{ .path = path, .max_bytes = max_session_file_bytes, .provenance = "editing_workflow_snapshot" }, bytes);
+}
+
+test "replacement sessions refuse a rewrite that adds parse errors" {
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var clock = fakes.FakeClockAndIds.init(std.testing.allocator);
+    defer clock.deinit();
+    const context = testEditingContext(&workspace, &clock);
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const before = "const a = 1;\nconst b = 2;\n";
+    const edits = [_]PlannedEdit{
+        .{ .file = "src/ok.zig", .before = before, .existed = true, .content = "const b = 2;\nconst a = 1;\n" },
+        .{ .file = "src/broken.zig", .before = before, .existed = true, .content = "const a = 1;\n});\nconst b = 2;\n" },
+    };
+    // apply=true, yet nothing is read again and nothing is written: one
+    // broken result holds back the whole edit.
+    const value = try replacementSessionValue(arena.allocator(), context, "zig_test_edit", &edits, true, "replace fixture", "unit test limitation");
+    try std.testing.expect(!value.object.get("applied").?.bool);
+    try std.testing.expect(!value.object.get("safe_to_apply").?.bool);
+    try std.testing.expectEqualStrings("syntax_check_failed", value.object.get("blocked_reason").?.string);
+    const files = value.object.get("files").?.array.items;
+    try std.testing.expectEqualStrings("ok", files[0].object.get("syntax_check").?.object.get("status").?.string);
+    const broken = files[1].object.get("syntax_check").?.object;
+    try std.testing.expectEqualStrings("new_parse_errors", broken.get("status").?.string);
+    try std.testing.expectEqual(@as(i64, 0), broken.get("errors_before").?.integer);
+    try std.testing.expect(broken.get("errors_after").?.integer > 0);
+    try std.testing.expectEqual(@as(usize, 0), workspace.readCalls().len);
+    try std.testing.expectEqual(@as(usize, 0), workspace.writeCalls().len);
+
+    // A file that already failed to parse may be rewritten as long as the
+    // rewrite adds no further errors, and a non-Zig file is not parsed.
+    try expectSnapshot(&workspace, "src/legacy.zig", "const a = ;\nconst b = 2;\n");
+    try expectSnapshot(&workspace, "notes.txt", "(((\n");
+    try workspace.expectWrite(.{ .path = "src/legacy.zig", .bytes = "const b = 2;\nconst a = ;\n", .provenance = "zig_test_edit", .intent = .source_mutation }, .{ .bytes_written = 24 });
+    try workspace.expectWrite(.{ .path = "notes.txt", .bytes = "((((\n", .provenance = "zig_test_edit", .intent = .source_mutation }, .{ .bytes_written = 5 });
+    const tolerated = [_]PlannedEdit{
+        .{ .file = "src/legacy.zig", .before = "const a = ;\nconst b = 2;\n", .existed = true, .content = "const b = 2;\nconst a = ;\n" },
+        .{ .file = "notes.txt", .before = "(((\n", .existed = true, .content = "((((\n" },
+    };
+    const applied = try replacementSessionValue(arena.allocator(), context, "zig_test_edit", &tolerated, true, "replace fixture", "unit test limitation");
+    try std.testing.expect(applied.object.get("applied").?.bool);
+    try std.testing.expectEqualStrings("not_checked", applied.object.get("files").?.array.items[1].object.get("syntax_check").?.object.get("status").?.string);
+    try workspace.verify();
+    try clock.verify();
+}
+
+test "replacement sessions write nothing when a file changed after the edit was computed" {
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var clock = fakes.FakeClockAndIds.init(std.testing.allocator);
+    defer clock.deinit();
+    const context = testEditingContext(&workspace, &clock);
+
+    try expectSnapshot(&workspace, "src/a.zig", "const a = 1;\n");
+    try expectSnapshot(&workspace, "src/b.zig", "const raced = true;\n");
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const edits = [_]PlannedEdit{
+        .{ .file = "src/a.zig", .before = "const a = 1;\n", .existed = true, .content = "const a = 2;\n" },
+        .{ .file = "src/b.zig", .before = "const b = 1;\n", .existed = true, .content = "const b = 2;\n" },
+    };
+    const value = try replacementSessionValue(arena.allocator(), context, "zig_test_edit", &edits, true, "replace fixture", "unit test limitation");
+    try std.testing.expect(!value.object.get("applied").?.bool);
+    try std.testing.expectEqualStrings("file_changed_during_edit", value.object.get("blocked_reason").?.string);
+    try std.testing.expectEqual(@as(usize, 0), workspace.writeCalls().len);
+    try workspace.verify();
+    try clock.verify();
+}
+
+test "replacement sessions restore written files when a later write fails" {
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var clock = fakes.FakeClockAndIds.init(std.testing.allocator);
+    defer clock.deinit();
+    const context = testEditingContext(&workspace, &clock);
+
+    try expectSnapshot(&workspace, "src/from.zig", "const keep = 1;\nconst moved = 2;\n");
+    try workspace.expectReadError(.{ .path = "src/to.zig", .max_bytes = max_session_file_bytes, .provenance = "editing_workflow_snapshot" }, error.FileNotFound);
+    // The additive target is written first; when the source write then
+    // fails, the freshly created target is removed again.
+    try workspace.expectWrite(.{ .path = "src/to.zig", .bytes = "const moved = 2;\n", .provenance = "zig_test_edit", .intent = .source_mutation }, .{ .bytes_written = 17 });
+    try workspace.expectWriteError(.{ .path = "src/from.zig", .bytes = "const keep = 1;\n", .provenance = "zig_test_edit", .intent = .source_mutation }, error.AccessDenied);
+    try workspace.expectDelete(.{ .path = "src/to.zig", .missing_ok = true, .provenance = "editing_workflow_rollback" }, .{ .deleted = true });
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const edits = [_]PlannedEdit{
+        .{ .file = "src/from.zig", .before = "const keep = 1;\nconst moved = 2;\n", .existed = true, .content = "const keep = 1;\n" },
+        .{ .file = "src/to.zig", .before = "", .existed = false, .content = "const moved = 2;\n", .additive = true },
+    };
+    try std.testing.expectError(error.AccessDenied, replacementSessionValue(arena.allocator(), context, "zig_test_edit", &edits, true, "replace fixture", "unit test limitation"));
+    try std.testing.expectEqual(@as(usize, 1), workspace.deleteCalls().len);
+    try workspace.verify();
+    try clock.verify();
+}
+
+test "moveDeclValue moves a declaration with its own doc comment and leaves the neighbour's behind" {
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var clock = fakes.FakeClockAndIds.init(std.testing.allocator);
+    defer clock.deinit();
+    const context = testEditingContext(&workspace, &clock);
+
+    const source =
+        \\const std = @import("std");
+        \\
+        \\/// Adds two numbers.
+        \\pub fn add(a: u32, b: u32) u32 {
+        \\    return a + b;
+        \\}
+        \\
+        \\/// Subtracts two numbers.
+        \\pub fn sub(a: u32, b: u32) u32 {
+        \\    return a - b;
+        \\}
+        \\
+    ;
+    const target = "const t = 1;\n";
+    const source_after =
+        \\const std = @import("std");
+        \\
+        \\/// Subtracts two numbers.
+        \\pub fn sub(a: u32, b: u32) u32 {
+        \\    return a - b;
+        \\}
+        \\
+    ;
+    const target_after =
+        \\const t = 1;
+        \\
+        \\/// Adds two numbers.
+        \\pub fn add(a: u32, b: u32) u32 {
+        \\    return a + b;
+        \\}
+        \\
+    ;
+    try expectCanonical(&workspace, "src/m.zig", "editing_workflow_resolve", "src/m.zig");
+    try expectCanonical(&workspace, "./src/t.zig", "editing_workflow_resolve", "src/t.zig");
+    // Planning reads, then the apply's re-reads. The target is written first.
+    try expectSnapshot(&workspace, "src/m.zig", source);
+    try expectSnapshot(&workspace, "src/t.zig", target);
+    try expectSnapshot(&workspace, "src/m.zig", source);
+    try expectSnapshot(&workspace, "src/t.zig", target);
+    try workspace.expectWrite(.{ .path = "src/t.zig", .bytes = target_after, .provenance = "zig_move_decl", .intent = .source_mutation }, .{ .bytes_written = target_after.len });
+    try workspace.expectWrite(.{ .path = "src/m.zig", .bytes = source_after, .provenance = "zig_move_decl", .intent = .source_mutation }, .{ .bytes_written = source_after.len });
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const value = try moveDeclValue(arena.allocator(), context, "src/m.zig", "./src/t.zig", "add", true);
+    try std.testing.expect(value.object.get("applied").?.bool);
+    const files = value.object.get("files").?.array.items;
+    try std.testing.expectEqualStrings("src/m.zig", files[0].object.get("file").?.string);
+    try std.testing.expectEqualStrings("src/t.zig", files[1].object.get("file").?.string);
+    try workspace.verify();
+    try clock.verify();
+}
+
+test "moveDeclValue reports a missing declaration or source file without creating anything" {
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var clock = fakes.FakeClockAndIds.init(std.testing.allocator);
+    defer clock.deinit();
+    const context = testEditingContext(&workspace, &clock);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    try expectCanonical(&workspace, "src/m.zig", "editing_workflow_resolve", "src/m.zig");
+    try expectCanonical(&workspace, "src/t.zig", "editing_workflow_resolve", "src/t.zig");
+    try expectSnapshot(&workspace, "src/m.zig", "const present = 1;\n");
+    try workspace.expectReadError(.{ .path = "src/t.zig", .max_bytes = max_session_file_bytes, .provenance = "editing_workflow_snapshot" }, error.FileNotFound);
+    try std.testing.expectError(error.DeclarationNotFound, moveDeclValue(arena.allocator(), context, "src/m.zig", "src/t.zig", "absent", true));
+
+    try expectCanonical(&workspace, "src/gone.zig", "editing_workflow_resolve", "src/gone.zig");
+    try expectCanonical(&workspace, "src/t.zig", "editing_workflow_resolve", "src/t.zig");
+    try workspace.expectReadError(.{ .path = "src/gone.zig", .max_bytes = max_session_file_bytes, .provenance = "editing_workflow_snapshot" }, error.FileNotFound);
+    try std.testing.expectError(error.FileNotFound, moveDeclValue(arena.allocator(), context, "src/gone.zig", "src/t.zig", "present", true));
+
+    try std.testing.expectEqual(@as(usize, 0), workspace.writeCalls().len);
+    try workspace.verify();
+    try clock.verify();
+}
+
+test "organizeImportsValue keeps doc comments with their imports and multi-line imports in place" {
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var clock = fakes.FakeClockAndIds.init(std.testing.allocator);
+    defer clock.deinit();
+    const context = testEditingContext(&workspace, &clock);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const documented =
+        \\const std = @import("std");
+        \\
+        \\/// The b module.
+        \\pub const b = @import("b.zig");
+        \\/// The a module.
+        \\pub const a = @import("a.zig");
+        \\
+    ;
+    const documented_after =
+        \\const std = @import("std");
+        \\/// The a module.
+        \\pub const a = @import("a.zig");
+        \\/// The b module.
+        \\pub const b = @import("b.zig");
+        \\
+    ;
+    try expectCanonical(&workspace, "src/root.zig", "editing_workflow_resolve", "src/root.zig");
+    try expectSnapshot(&workspace, "src/root.zig", documented);
+    try expectSnapshot(&workspace, "src/root.zig", documented);
+    try workspace.expectWrite(.{ .path = "src/root.zig", .bytes = documented_after, .provenance = "zig_organize_imports", .intent = .source_mutation }, .{ .bytes_written = documented_after.len });
+    const organized = try organizeImportsValue(arena.allocator(), context, "src/root.zig", true);
+    try std.testing.expect(organized.object.get("applied").?.bool);
+
+    // The import fed through a multi-line call is one statement over three
+    // lines. It is not an import declaration this tool moves: it stays whole
+    // while the two plain imports around it are gathered and sorted.
+    const multi_line =
+        \\const std = @import("std");
+        \\const cfg = @import("cfg.zig").make(.{
+        \\    .x = 1,
+        \\});
+        \\const a = @import("a.zig");
+        \\
+    ;
+    const multi_line_after =
+        \\const a = @import("a.zig");
+        \\const std = @import("std");
+        \\const cfg = @import("cfg.zig").make(.{
+        \\    .x = 1,
+        \\});
+        \\
+    ;
+    try expectCanonical(&workspace, "src/multi.zig", "editing_workflow_resolve", "src/multi.zig");
+    try expectSnapshot(&workspace, "src/multi.zig", multi_line);
+    const preview = try organizeImportsValue(arena.allocator(), context, "src/multi.zig", false);
+    const file = preview.object.get("files").?.array.items[0].object;
+    try std.testing.expectEqualStrings("ok", file.get("syntax_check").?.object.get("status").?.string);
+    var expected_identity = try session_domain.identityFromBytes(arena.allocator(), true, multi_line_after);
+    defer expected_identity.deinit(arena.allocator());
+    try std.testing.expectEqualStrings(expected_identity.sha256.?, file.get("updated_identity").?.object.get("sha256").?.string);
+    try workspace.verify();
+    try clock.verify();
+}
+
+test "organizeImportsValue and updateImportsValue report a missing file instead of creating it" {
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var clock = fakes.FakeClockAndIds.init(std.testing.allocator);
+    defer clock.deinit();
+    const context = testEditingContext(&workspace, &clock);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    try expectCanonical(&workspace, "src/typo_nope.zig", "editing_workflow_resolve", "src/typo_nope.zig");
+    try workspace.expectReadError(.{ .path = "src/typo_nope.zig", .max_bytes = max_session_file_bytes, .provenance = "editing_workflow_snapshot" }, error.FileNotFound);
+    try std.testing.expectError(error.FileNotFound, organizeImportsValue(arena.allocator(), context, "src/typo_nope.zig", true));
+
+    try expectCanonical(&workspace, "src/typo_nope.zig", "editing_workflow_resolve", "src/typo_nope.zig");
+    try workspace.expectReadError(.{ .path = "src/typo_nope.zig", .max_bytes = max_session_file_bytes, .provenance = "editing_workflow_snapshot" }, error.FileNotFound);
+    try std.testing.expectError(error.FileNotFound, updateImportsValue(arena.allocator(), context, &.{"src/typo_nope.zig"}, "a.zig", "b.zig", true));
+
+    try std.testing.expectEqual(@as(usize, 0), workspace.writeCalls().len);
+    try workspace.verify();
+    try clock.verify();
+}
+
+test "refactor tools classify the canonical path, not the caller's spelling" {
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var clock = fakes.FakeClockAndIds.init(std.testing.allocator);
+    defer clock.deinit();
+    const context = testEditingContext(&workspace, &clock);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    // `src/link.zig` is a symlink into vendor/, `./src/a.zig` and `src/a.zig`
+    // are one file: the vendored file is blocked and the source file is
+    // edited once.
+    try expectCanonical(&workspace, "src/link.zig", "editing_workflow_resolve", "vendor/dep.zig");
+    try expectSnapshot(&workspace, "vendor/dep.zig", "const x = @import(\"old.zig\");\n");
+    try expectCanonical(&workspace, "./src/a.zig", "editing_workflow_resolve", "src/a.zig");
+    try expectSnapshot(&workspace, "src/a.zig", "const y = @import(\"old.zig\");\n");
+    try expectCanonical(&workspace, "src/a.zig", "editing_workflow_resolve", "src/a.zig");
+    try expectSnapshot(&workspace, "src/a.zig", "const y = @import(\"old.zig\");\n");
+    const value = try updateImportsValue(arena.allocator(), context, &.{ "src/link.zig", "./src/a.zig", "src/a.zig" }, "old.zig", "new.zig", true);
+    try std.testing.expect(!value.object.get("applied").?.bool);
+    try std.testing.expectEqualStrings("edit_policy_blocked", value.object.get("blocked_reason").?.string);
+    const files = value.object.get("files").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), files.len);
+    try std.testing.expectEqualStrings("vendor/dep.zig", files[0].object.get("file").?.string);
+    try std.testing.expectEqualStrings("vendor", files[0].object.get("policy").?.object.get("classification").?.string);
+    try std.testing.expectEqualStrings("src/a.zig", files[1].object.get("file").?.string);
+    try std.testing.expectEqual(@as(usize, 0), workspace.writeCalls().len);
+    try workspace.verify();
+    try clock.verify();
+}
+
+test "editPolicyCheckValue classifies what each path resolves to" {
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var clock = fakes.FakeClockAndIds.init(std.testing.allocator);
+    defer clock.deinit();
+    const context = testEditingContext(&workspace, &clock);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const provenance = "editing.edit_policy_check";
+    try expectCanonical(&workspace, "src/main.zig", provenance, "src/main.zig");
+    try expectCanonical(&workspace, "src/../vendor/dep.zig", provenance, "vendor/dep.zig");
+    try expectCanonical(&workspace, "src/link.zig", provenance, "vendor/dep.zig");
+    try expectCanonical(&workspace, "docs/../.git/config", provenance, ".git/config");
+    try workspace.expectResolveError(.{ .path = "../outside.zig", .for_output = true, .provenance = provenance }, error.PathOutsideWorkspace);
+
+    const value = try editPolicyCheckValue(arena.allocator(), context, &.{ "src/main.zig", "src/../vendor/dep.zig", "src/link.zig", "docs/../.git/config", "../outside.zig" });
+    try std.testing.expect(!value.object.get("allow_direct_edit").?.bool);
+    const checked = value.object.get("checked").?.array.items;
+    const expected = [_]struct { canonical: ?[]const u8, classification: []const u8 }{
+        .{ .canonical = "src/main.zig", .classification = "source" },
+        .{ .canonical = "vendor/dep.zig", .classification = "vendor" },
+        .{ .canonical = "vendor/dep.zig", .classification = "vendor" },
+        .{ .canonical = ".git/config", .classification = "vcs_metadata" },
+        .{ .canonical = null, .classification = "outside_workspace" },
+    };
+    for (expected, checked) |want, got| {
+        if (want.canonical) |canonical| {
+            try std.testing.expectEqualStrings(canonical, got.object.get("canonical_path").?.string);
+        } else {
+            try std.testing.expect(got.object.get("canonical_path").? == .null);
+        }
+        try std.testing.expectEqualStrings(want.classification, got.object.get("policy").?.object.get("classification").?.string);
+    }
+    // Blocked paths are reported in the caller's own spelling.
+    const blocked = value.object.get("blocked_paths").?.array.items;
+    try std.testing.expectEqual(@as(usize, 4), blocked.len);
+    try std.testing.expectEqualStrings("src/../vendor/dep.zig", blocked[0].string);
     try workspace.verify();
     try clock.verify();
 }
@@ -779,7 +1258,7 @@ test "readSnapshot treats missing files as empty absent snapshots" {
 }
 
 test "editing range helpers return null for absent declarations and out of range lines" {
-    try std.testing.expect(findDeclarationRange("const present = 1;\n", "missing") == null);
+    try std.testing.expect(try source_edits.declarationSpan(std.testing.allocator, "const present = 1;\n", "missing") == null);
     try std.testing.expect(lineRange("one\n", 3, 4) == null);
 }
 
@@ -797,7 +1276,13 @@ test "moveDeclValue rejects identical source and target file before touching the
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     // A same-file move would otherwise duplicate the decl and drop its removal; reject up front.
-    try std.testing.expectError(error.InvalidArguments, moveDeclValue(arena.allocator(), context, "src/main.zig", "src/main.zig", "value", true));
+    // The two spellings differ as strings and are one file once resolved.
+    try expectCanonical(&workspace, "src/main.zig", "editing_workflow_resolve", "src/main.zig");
+    try expectCanonical(&workspace, "./src/main.zig", "editing_workflow_resolve", "src/main.zig");
+    try std.testing.expectError(error.SameSourceAndTarget, moveDeclValue(arena.allocator(), context, "src/main.zig", "./src/main.zig", "value", true));
+    try expectCanonical(&workspace, "src/main.zig", "editing_workflow_resolve", "src/main.zig");
+    try expectCanonical(&workspace, "src/alias.zig", "editing_workflow_resolve", "src/main.zig");
+    try std.testing.expectError(error.SameSourceAndTarget, extractDeclValue(arena.allocator(), context, "src/main.zig", "src/alias.zig", 1, 1, true));
     // No snapshot read or source write should have happened.
     try std.testing.expectEqual(@as(usize, 0), workspace.readCalls().len);
     try std.testing.expectEqual(@as(usize, 0), workspace.writeCalls().len);

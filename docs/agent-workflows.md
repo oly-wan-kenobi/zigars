@@ -204,8 +204,10 @@ the 2026-07-28 client answers by retrying the call with `inputResponses` and
 the returned `requestState`. Declined, cancelled, malformed, or timed-out
 answers block the write. Clients without elicitation support keep the same
 `apply=true` and stale-preimage contract.
-`zigars_patch_session_revert` can roll back an applied session while the current
-file hashes still match the recorded session output.
+`zigars_patch_session_revert` can roll back an applied session, from the
+server-side session history only, while the current file hashes still match the
+recorded session output and the archived preimages still match their recorded
+hashes. Reusing a session id stacks applies; revert undoes them newest first.
 
 Use `zig_generated_file_trace`, `zigars_edit_policy_check`, and
 `zigars_generated_route` when a requested edit touches generated, cache, artifact,

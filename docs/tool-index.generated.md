@@ -485,7 +485,7 @@ Profile: `full`
 - `zigars_patch_session_apply`: required `edits: array`; optional `goal: string`, `session_id: string`, `expected_preimages: array`, `apply: boolean`
 - `zigars_patch_session_create`: optional `goal: string`, `files: array`, `patch: string`, `edits: array`
 - `zigars_patch_session_preview`: required `edits: array`; optional `goal: string`, `session_id: string`
-- `zigars_patch_session_revert`: required `session_id: string`; optional `history: array`, `history_path: string`, `apply: boolean`
+- `zigars_patch_session_revert`: required `session_id: string`; optional `apply: boolean`
 - `zigars_patch_session_validate`: optional `session_id: string`, `changed_files: array`, `diff: string`, `edits: array`, `goal: string`, `mode: string`, `include_semantic: boolean`, `stop_on_failure: boolean`, `apply: boolean`, `output: string`, `timeout_ms: integer`
 - `zigars_profile_bootstrap`: optional `mode: string`
 - `zigars_profile_diff`: optional `content: string`, `path: string`

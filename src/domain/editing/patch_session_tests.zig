@@ -33,6 +33,59 @@ test "session artifact paths are stable and sanitized" {
     try std.testing.expectEqualStrings(".zigars-cache/patch-sessions/session-1234/1-src_main_file.zig.preimage", path);
 }
 
+test "numbered applies archive preimages in their own directory" {
+    const allocator = std.testing.allocator;
+    const first = try patch_session.preimageArchivePath(allocator, "s8", 1, 0, "src/a.zig");
+    defer allocator.free(first);
+    try std.testing.expectEqualStrings(".zigars-cache/patch-sessions/s8/apply-1/0-src_a.zig.preimage", first);
+    const second = try patch_session.preimageArchivePath(allocator, "s8", 2, 0, "src/a.zig");
+    defer allocator.free(second);
+    try std.testing.expectEqualStrings(".zigars-cache/patch-sessions/s8/apply-2/0-src_a.zig.preimage", second);
+
+    // Sequence 0 is a record from before applies were numbered.
+    const legacy = try patch_session.preimageArchivePath(allocator, "s8", 0, 0, "src/a.zig");
+    defer allocator.free(legacy);
+    try std.testing.expectEqualStrings(".zigars-cache/patch-sessions/s8/0-src_a.zig.preimage", legacy);
+
+    // Long paths are shortened so the archive name stays a valid file name.
+    var long_file = std.ArrayList(u8).empty;
+    defer long_file.deinit(allocator);
+    try long_file.appendSlice(allocator, "src/");
+    for (0..200) |_| try long_file.appendSlice(allocator, "d/");
+    try long_file.appendSlice(allocator, "deep.zig");
+    const long = try patch_session.preimageArchivePath(allocator, "s8", 3, 7, long_file.items);
+    defer allocator.free(long);
+    try std.testing.expect(std.fs.path.basename(long).len < 128);
+    try std.testing.expect(std.mem.startsWith(u8, std.fs.path.basename(long), "7-"));
+    try std.testing.expect(std.mem.endsWith(u8, long, "deep.zig.preimage"));
+}
+
+test "session ids are a single safe path component" {
+    const longest: [patch_session.max_session_id_len]u8 = @splat('a');
+    const too_long: [patch_session.max_session_id_len + 1]u8 = @splat('a');
+    const valid = [_][]const u8{ "s8", "session-0123456789abcdef", "fix_1.v2", "A", &longest };
+    for (valid) |id| try std.testing.expect(patch_session.isValidSessionId(id));
+
+    const invalid = [_][]const u8{
+        "",
+        ".",
+        "..",
+        "../../src/planted",
+        "a/b",
+        "a\\b",
+        "a..b",
+        ".hidden",
+        "trailing.",
+        "has space",
+        "nul\x00byte",
+        "colon:stream",
+        "history.jsonl",
+        "History.JSONL",
+        &too_long,
+    };
+    for (invalid) |id| try std.testing.expect(!patch_session.isValidSessionId(id));
+}
+
 test "unified diff preserves existing public line markers" {
     const diff = try patch_session.unifiedDiff(std.testing.allocator, "src/main.zig", "const a = 1;\n", "const a = 2;\n");
     defer std.testing.allocator.free(diff);

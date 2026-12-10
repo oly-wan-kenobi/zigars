@@ -56,10 +56,28 @@ The primary boundary is the configured workspace:
   return `unsafe_windows_path`. Containment compares case-insensitively there.
 - Source writes require `apply=true`.
 - Patch-session writes additionally require matching preimage hashes from the
-  preview. Rollback is limited to recorded session files whose current hash still
-  matches the applied output.
-- Generated, cache, artifact, and vendored paths are classified separately and
-  should be changed through source inputs or regeneration commands.
+  preview. An apply archives its preimages and appends its history record under
+  `.zigars-cache/patch-sessions/` before the first source write, and restores
+  the files it already wrote if a later write fails. Session ids are a single
+  path component (letters, digits, `.`, `_`, `-`; no `..`).
+- Rollback acts only on session records the server wrote to its own history
+  file; the revert tool takes no caller-supplied history. Every recorded file
+  is re-checked before anything is written: its path must still be canonical
+  and editable under the edit policy, its current hash must still match the
+  applied output, and its preimage is read only from the session's own archive
+  directory and must match the recorded size and SHA-256. A file is deleted
+  only when the record shows the session created it.
+- Edit policy is decided on the canonical workspace-relative path after
+  sandbox resolution, so `./`, `..`, and symlink spellings classify as the
+  file they reach. Generated, cache, artifact, and vendored paths are
+  classified separately and should be changed through source inputs or
+  regeneration commands. Version-control metadata (`.git/`, `.hg/`, `.svn/`,
+  `.jj/`, and similar, at any depth) is never editable through an editing
+  tool.
+- Refactor tools (`zig_organize_imports`, `zig_update_imports`,
+  `zig_move_decl`, `zig_extract_decl`) and `zig_format` parse their rewritten
+  Zig or ZON output and refuse to write a result with parse errors its input
+  did not have.
 - Artifact writes never touch source. Zig, ZON, and C-family source files
   (`.zig`, `.zon`, `.c`, `.h`, `.cpp`, `.m`, `.s`, and similar) outside
   `.zigars-cache/` and `zig-out/`, and anything under `.git/`, are written only

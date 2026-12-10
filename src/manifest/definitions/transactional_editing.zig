@@ -82,21 +82,21 @@ pub const zigars_patch_session_validate = tool(.{
     .plan = .{ .dynamic_command = "Delegates to the validation workflow with session-derived changed files when edits are supplied." },
 });
 
-/// Preview or revert only files from a recorded zigars patch session whose current hashes still match the session output.
+/// Preview or revert a patch session recorded in the server-side history, restoring only files whose current hashes still match the session output.
 pub const zigars_patch_session_revert = tool(.{
     .title = "Revert Patch Session",
-    .description = "Preview or revert only files from a recorded zigars patch session whose current hashes still match the session output.",
-    .input_schema = schemaWithHints(&.{ .{ "session_id", "string", true }, .{ "history", "array", false }, .{ "history_path", "string", false }, .{ "apply", "boolean", false } }, &.{
+    .description = "Preview or revert a patch session recorded in the server-side history, restoring only files whose current hashes still match the session output.",
+    // Only the history this server wrote is trusted: there is no argument for
+    // caller-supplied records or for another history file.
+    .input_schema = schemaWithHints(&.{ .{ "session_id", "string", true }, .{ "apply", "boolean", false } }, &.{
         apply_hint,
-        fieldHint("session_id", .{ .description = "Id of the applied patch session to revert, as returned by zigars_patch_session_apply." }),
-        fieldHint("history", .{ .description = "Inline patch-session history records to search instead of reading history_path.", .items = .{ .type = "object" }, .list_encoding = .json_text }),
-        fieldHint("history_path", .{ .description = "Workspace-relative patch-session history JSONL file.", .default_string = ".zigars-cache/patch-sessions/history.jsonl", .path_kind = "input_file" }),
+        fieldHint("session_id", .{ .description = "Id of the applied patch session to revert, as returned by zigars_patch_session_apply. Letters, digits, '.', '_' and '-' only." }),
     }),
     .read_only = false,
     .group = .formatting_and_edits,
     .risk = .{ .writes_source = true, .writes_require_apply = true, .preview_by_default = true },
     .idempotent = true,
-    .plan = .{ .apply_gated_mutation = "Rollback is limited to recorded session files and refuses current-hash mismatches." },
+    .plan = .{ .apply_gated_mutation = "Rollback reads only server-written session records, re-checks edit policy and archived preimage hashes, and refuses current-hash mismatches." },
 });
 
 /// Classify a workspace path as source, generated, cache, artifact, or vendor and explain the evidence.

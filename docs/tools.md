@@ -576,11 +576,22 @@ preimage evidence. `zigars_patch_session_create` records current file identities
 and generated/vendor policy for the requested paths. `zigars_patch_session_preview`
 returns per-file diffs plus `expected_preimages`; `zigars_patch_session_apply`
 writes only with `apply=true`, matching expected preimages, and editable source
-paths. Applied sessions write rollback preimages under
-`.zigars-cache/patch-sessions/` and append a bounded JSONL history record.
-`zigars_patch_session_revert` restores only files whose current hash still matches
-the recorded session output, and `zigars_patch_session_validate` delegates to the
-validation workflow with session or edit-derived changed files.
+paths. Paths are resolved through the workspace sandbox first; edit policy,
+duplicate detection, and results use the canonical workspace-relative path, so
+`./src/a.zig` and a symlink to it are the same file, and version-control
+metadata such as `.git/` is never editable. Before the first source write, an
+applied session archives its preimages under
+`.zigars-cache/patch-sessions/<session_id>/apply-<n>/` and appends a bounded
+JSONL history record; if a later write fails, the files already written are
+restored. Session ids may contain only letters, digits, `.`, `_`, and `-`.
+`zigars_patch_session_revert` reads only that server-side history (it takes no
+inline history), undoes every recorded apply of the session newest first, and
+restores only files whose current hash still matches the recorded session
+output, whose path is still editable, and whose archived preimage matches the
+recorded hash; anything else blocks the revert before a file is written. Each
+file entry reports its `action` and any `blocked_reason`.
+`zigars_patch_session_validate` delegates to the validation workflow with
+session or edit-derived changed files.
 
 Generated and vendor policy tools make non-source paths explicit.
 `zig_generated_file_trace` classifies one path, `zigars_edit_policy_check`
@@ -589,11 +600,18 @@ returns likely source inputs and regeneration commands. These tools are routing
 aids; they do not expand workspace path access or edit generated output.
 
 Refactor helpers are intentionally conservative and diff-first.
-`zig_organize_imports` sorts and deduplicates top-level `@import` declarations,
-`zig_update_imports` performs exact `@import("...")` path replacements,
-`zig_move_decl` moves a heuristic top-level declaration between files, and
-`zig_extract_decl` extracts an explicit line range to another file. Each writes
-only with `apply=true` and returns limitations plus validation guidance.
+`zig_organize_imports` sorts and deduplicates complete single-line top-level
+`@import` declarations together with their doc comments (multi-line and
+computed imports stay in place), `zig_update_imports` performs exact
+`@import("...")` path replacements, `zig_move_decl` moves a parsed top-level
+declaration with its own doc comments between two different files, and
+`zig_extract_decl` extracts an explicit line range to another file. A file
+being rewritten must already exist (a missing one is a `file_not_found` error
+and nothing is created); only the receiving file of a move or extraction may be
+new. Each writes only with
+`apply=true`, refuses a rewrite whose Zig or ZON output has parse errors its
+input did not have (`syntax_check`), and returns limitations plus validation
+guidance.
 Batched code actions are not offered: inspect actions with `zig_code_actions`
 and preview them one at a time with `zig_code_action_preview`, which returns
 the selected action's edits without writing source.

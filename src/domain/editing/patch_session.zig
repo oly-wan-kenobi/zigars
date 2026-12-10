@@ -91,13 +91,54 @@ pub fn sessionId(allocator: std.mem.Allocator, prefix: []const u8, goal: ?[]cons
     return std.fmt.allocPrint(allocator, "session-{s}", .{hash[0..16]});
 }
 
+/// Longest accepted patch-session id.
+pub const max_session_id_len: usize = 128;
+
+/// Directory, relative to the workspace, that holds patch-session history and
+/// preimage archives. Session ids become path components below it.
+pub const sessions_dir = ".zigars-cache/patch-sessions";
+
+/// Reports whether `id` is safe to use as a patch-session id and as a single
+/// directory name under `sessions_dir`: 1 to `max_session_id_len` characters
+/// from letters, digits, `.`, `_`, and `-`; no `..`, no leading or trailing
+/// `.`, so no separators or traversal; and not the history file's own name.
+pub fn isValidSessionId(id: []const u8) bool {
+    if (id.len == 0 or id.len > max_session_id_len) return false;
+    if (id[0] == '.' or id[id.len - 1] == '.') return false;
+    for (id, 0..) |ch, index| {
+        if (!std.ascii.isAlphanumeric(ch) and ch != '.' and ch != '_' and ch != '-') return false;
+        if (ch == '.' and id[index + 1] == '.') return false;
+    }
+    return !std.ascii.eqlIgnoreCase(id, "history.jsonl");
+}
+
 /// Produces the cache artifact path for a persisted file preimage.
 /// Path format: `.zigars-cache/patch-sessions/<session_id>/<index>-<sanitized_file>.preimage`.
+/// This is the layout of history records written before applies were
+/// numbered; `preimageArchivePath` is the current layout.
 /// Caller owns the returned string and must free it.
 pub fn preimageArtifactPath(allocator: std.mem.Allocator, session_id: []const u8, index: usize, file: []const u8) ![]const u8 {
     const safe = try sanitizePath(allocator, file);
     defer allocator.free(safe);
-    return std.fmt.allocPrint(allocator, ".zigars-cache/patch-sessions/{s}/{d}-{s}.preimage", .{ session_id, index, safe });
+    return std.fmt.allocPrint(allocator, sessions_dir ++ "/{s}/{d}-{s}.preimage", .{ session_id, index, safe });
+}
+
+/// Longest sanitized file name kept in an archive file name; the index in
+/// front already makes the name unique within one apply.
+const max_archive_name_len: usize = 96;
+
+/// Produces the archive path for the preimage of file `index` in apply number
+/// `apply_seq` of a session. Every apply gets its own directory
+/// (`<session_id>/apply-<seq>/`), so a later apply under the same session id
+/// never overwrites the preimages an earlier one needs for revert. An
+/// `apply_seq` of 0 denotes a record written before applies were numbered and
+/// maps to the old layout. Caller owns the returned string and must free it.
+pub fn preimageArchivePath(allocator: std.mem.Allocator, session_id: []const u8, apply_seq: u64, index: usize, file: []const u8) ![]const u8 {
+    if (apply_seq == 0) return preimageArtifactPath(allocator, session_id, index, file);
+    const safe = try sanitizePath(allocator, file);
+    defer allocator.free(safe);
+    const name = if (safe.len > max_archive_name_len) safe[safe.len - max_archive_name_len ..] else safe;
+    return std.fmt.allocPrint(allocator, sessions_dir ++ "/{s}/apply-{d}/{d}-{s}.preimage", .{ session_id, apply_seq, index, name });
 }
 
 /// Replaces path separators and shell-hostile characters for cache filenames.

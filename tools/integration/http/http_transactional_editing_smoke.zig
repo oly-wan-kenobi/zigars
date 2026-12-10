@@ -27,14 +27,16 @@ pub fn run(allocator: std.mem.Allocator, io: Io, port: u16, expected: JsonValue,
     // asked to write is the same path checked here.
     try assertBlockedApplyNoWrite(allocator, io, port, 120, "zig-out/blocked.zig", expected, "patch_session_apply_blocked_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 121, "zigars_patch_session_validate", "{\"session_id\":\"fixture\",\"changed_files\":\"notes.txt\",\"mode\":\"quick\",\"apply\":false}", expected, "patch_session_validate_paths", scenario_count);
-    try assertToolPaths(allocator, io, port, 122, "zigars_patch_session_revert", "{\"session_id\":\"fixture\",\"history\":\"{\\\"session_id\\\":\\\"fixture\\\",\\\"files\\\":[]}\",\"apply\":false}", expected, "patch_session_revert_paths", scenario_count);
+    // Revert reads only the server-side history; there is no inline history
+    // argument, and a session this workspace never applied is not_found.
+    try assertToolPaths(allocator, io, port, 122, "zigars_patch_session_revert", "{\"session_id\":\"fixture-never-applied\",\"apply\":false}", expected, "patch_session_revert_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 123, "zig_generated_file_trace", "{\"path\":\"docs/tool-index.generated.md\"}", expected, "generated_file_trace_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 124, "zigars_edit_policy_check", "{\"files\":\"src/main.zig zig-out/generated.zig\"}", expected, "edit_policy_check_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 125, "zigars_generated_route", "{\"path\":\"docs/tool-index.generated.md\",\"goal\":\"update tool docs\"}", expected, "generated_route_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 126, "zig_organize_imports", "{\"file\":\"tests/fixtures/static-analysis/tricky.zig\",\"apply\":false}", expected, "organize_imports_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 127, "zig_update_imports", "{\"file\":\"tests/fixtures/static-analysis/tricky.zig\",\"old_import\":\"math.zig\",\"new_import\":\"math2.zig\",\"apply\":false}", expected, "update_imports_paths", scenario_count);
     try assertToolPaths(allocator, io, port, 128, "zig_move_decl", "{\"source_file\":\"tests/fixtures/static-analysis/tricky.zig\",\"target_file\":\"tests/fixtures/static-analysis/usingnamespace.zig\",\"name\":\"LocalErrors\",\"apply\":false}", expected, "move_decl_paths", scenario_count);
-    try assertToolPaths(allocator, io, port, 129, "zig_extract_decl", "{\"file\":\"tests/fixtures/static-analysis/tricky.zig\",\"target_file\":\"tests/fixtures/static-analysis/usingnamespace.zig\",\"start_line\":25,\"end_line\":27,\"apply\":false}", expected, "extract_decl_paths", scenario_count);
+    try assertToolPaths(allocator, io, port, 129, "zig_extract_decl", "{\"file\":\"tests/fixtures/static-analysis/tricky.zig\",\"target_file\":\"tests/fixtures/static-analysis/usingnamespace.zig\",\"start_line\":27,\"end_line\":27,\"apply\":false}", expected, "extract_decl_paths", scenario_count);
 }
 
 /// Invokes `tool_name` via HTTP JSON-RPC and asserts every JSON path in the

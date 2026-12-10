@@ -88,20 +88,26 @@ pub fn zigarsPatchSessionValidate(allocator: std.mem.Allocator, context: app_con
 /// Handles MCP `zigars_patch_session_revert` requests by delegating to app logic and shaping owned results/errors.
 pub fn zigarsPatchSessionRevert(allocator: std.mem.Allocator, context: app_context.Context, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const session_id = argString(args, "session_id") orelse return mcp_errors.missingArgument(allocator, "zigars_patch_session_revert", "session_id", "recorded patch session id");
+    const tool_name = "zigars_patch_session_revert";
+    const session_id = argString(args, "session_id") orelse return mcp_errors.missingArgument(allocator, tool_name, "session_id", "recorded patch session id");
+    // Revert acts only on records this server wrote. A record supplied by the
+    // caller could name any file, any preimage, and any archive, so the former
+    // `history` and `history_path` inputs are refused outright, never ignored.
+    inline for (.{ "history", "history_path" }) |field| {
+        if (argPresent(args, field)) return mcp_errors.invalidArgument(allocator, tool_name, field, "no caller-supplied session history", "unsupported_argument", "Remove this argument. Revert reads only the server-side history that zigars_patch_session_apply apply=true wrote under " ++ editing.history_path_default ++ ".");
+    }
+    if (!editing.isValidSessionId(session_id)) return invalidSessionId(allocator, tool_name);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    var outcome = editing.revert(scratch, context.editing() catch |err| return transactionalError(allocator, "zigars_patch_session_revert", "build_app_context", err), .{
+    var outcome = editing.revert(scratch, context.editing() catch |err| return transactionalError(allocator, tool_name, "build_app_context", err), .{
         .session_id = session_id,
         .apply = argBool(args, "apply", false),
-        .history = argString(args, "history"),
-        .history_path = argString(args, "history_path") orelse editing.history_path_default,
-    }) catch |err| return transactionalError(allocator, "zigars_patch_session_revert", "revert_session", err);
+    }) catch |err| return transactionalError(allocator, tool_name, "revert_session", err);
     defer outcome.deinit(scratch);
     return switch (outcome) {
         .ok => |result| structuredScratch(allocator, scratch, try patchSessionRevertValue(scratch, result)),
-        .err => sessionNotFound(allocator, session_id),
+        .err => |failure| sessionNotRevertible(allocator, session_id, failure),
     };
 }
 
@@ -115,7 +121,7 @@ pub fn zigGeneratedFileTrace(allocator: std.mem.Allocator, context: app_context.
 }
 
 /// Handles MCP `zigars_edit_policy_check` requests by delegating to app logic and shaping owned results/errors.
-pub fn zigarsEditPolicyCheck(allocator: std.mem.Allocator, _: app_context.Context, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
+pub fn zigarsEditPolicyCheck(allocator: std.mem.Allocator, context: app_context.Context, args: ?std.json.Value) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -124,7 +130,10 @@ pub fn zigarsEditPolicyCheck(allocator: std.mem.Allocator, _: app_context.Contex
     defer paths.deinit(scratch);
     try appendPathTokens(scratch, &paths, argString(args, "files"));
     try appendPatchPaths(scratch, &paths, argString(args, "patch"));
-    return structuredScratch(allocator, scratch, try editing_workflows.editPolicyCheckValue(scratch, paths.items));
+    // Policy is decided on what each path resolves to inside the workspace,
+    // which takes the workspace store.
+    const ctx = context.editing() catch |err| return transactionalError(allocator, "zigars_edit_policy_check", "build_app_context", err);
+    return structuredScratch(allocator, scratch, editing_workflows.editPolicyCheckValue(scratch, ctx, paths.items) catch |err| return transactionalError(allocator, "zigars_edit_policy_check", "run_workflow", err));
 }
 
 /// Handles MCP `zigars_generated_route` requests by delegating to app logic and shaping owned results/errors.
@@ -180,11 +189,20 @@ pub fn zigExtractDecl(allocator: std.mem.Allocator, context: app_context.Context
     const target_file = argString(args, "target_file") orelse return mcp_errors.missingArgument(allocator, "zig_extract_decl", "target_file", "workspace-relative target file");
     const start_line = argInt(args, "start_line", 0);
     const end_line = argInt(args, "end_line", 0);
-    if (start_line <= 0 or end_line < start_line) return mcp_errors.invalidArgument(allocator, "zig_extract_decl", "start_line/end_line", "1-based inclusive line range", "invalid_range", "Provide start_line >= 1 and end_line >= start_line.");
+    const first_line = lineNumber(start_line);
+    const last_line = lineNumber(end_line);
+    if (first_line == null or last_line == null or last_line.? < first_line.?) return mcp_errors.invalidArgument(allocator, "zig_extract_decl", "start_line/end_line", "1-based inclusive line range", "invalid_range", "Provide start_line >= 1 and end_line >= start_line.");
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    return structuredScratch(allocator, scratch, editing_workflows.extractDeclValue(scratch, context.editing() catch |err| return transactionalError(allocator, "zig_extract_decl", "build_app_context", err), file, target_file, @intCast(start_line), @intCast(end_line), argBool(args, "apply", false)) catch |err| return transactionalError(allocator, "zig_extract_decl", "run_workflow", err));
+    return structuredScratch(allocator, scratch, editing_workflows.extractDeclValue(scratch, context.editing() catch |err| return transactionalError(allocator, "zig_extract_decl", "build_app_context", err), file, target_file, first_line.?, last_line.?, argBool(args, "apply", false)) catch |err| return transactionalError(allocator, "zig_extract_decl", "run_workflow", err));
+}
+
+/// Converts a client line number to an index type; null unless it is >= 1 and
+/// representable, so no caller integer reaches an unchecked cast.
+fn lineNumber(value: i64) ?usize {
+    if (value < 1) return null;
+    return std.math.cast(usize, value);
 }
 
 /// Handles patch-session preview/apply requests that share replacement parsing.
@@ -198,9 +216,12 @@ fn patchSessionReplacementTool(allocator: std.mem.Allocator, context: app_contex
     var replacements = std.ArrayList(editing.Replacement).empty;
     defer replacements.deinit(scratch);
     try collectReplacements(scratch, &replacements, parsed.value);
-    const expected = parseExpectedPreimages(scratch, argString(args, "expected_preimages")) catch |err| return transactionalError(allocator, tool_name, "parse_expected_preimages", err);
+    const expected = parseExpectedPreimages(scratch, argString(args, "expected_preimages")) catch |err| return expectedPreimagesError(allocator, tool_name, err);
     const editing_context = context.editing() catch |err| return transactionalError(allocator, tool_name, "build_app_context", err);
     const session_id_value = if (argString(args, "session_id")) |id| id else try sessionId(scratch, tool_name, argString(args, "goal"), null, null, raw_edits);
+    // The id names the session's archive directory; refuse a bad one before
+    // the client is asked to confirm anything.
+    if (!editing.isValidSessionId(session_id_value)) return invalidSessionId(allocator, tool_name);
     var elicitation_response: ?ports.ProtocolResponse = null;
     if (apply) {
         // Ask the client to confirm before any write. Only a positive decision
@@ -285,8 +306,17 @@ fn patchSessionRevertValue(allocator: std.mem.Allocator, result: editing.RevertR
     try obj.put(allocator, "requires_apply", .{ .bool = result.requires_apply });
     try obj.put(allocator, "safe_to_revert", .{ .bool = result.safe_to_revert });
     try obj.put(allocator, "files", .{ .array = files });
-    try obj.put(allocator, "record", try sessionRecordValue(allocator, result.record));
-    try obj.put(allocator, "limitations", .{ .string = "Rollback restores only files whose current hash still equals the recorded session output hash; unrelated edits block the revert." });
+    // `records` lists the applies this result is about, newest first; `record`
+    // stays as the newest of them for callers that read a single record.
+    var records = std.json.Array.init(allocator);
+    for (result.records) |record| try records.append(try sessionRecordValue(allocator, record));
+    try obj.put(allocator, "record", if (result.records.len > 0) try sessionRecordValue(allocator, result.records[0]) else .null);
+    try obj.put(allocator, "records", .{ .array = records });
+    try obj.put(allocator, "remaining_records", countValue(result.remaining_records));
+    try obj.put(allocator, "remaining_reason", try optionalStringValue(allocator, result.remaining_reason));
+    try obj.put(allocator, "remaining_file", try optionalStringValue(allocator, result.remaining_file));
+    try obj.put(allocator, "history_path", .{ .string = editing.history_path_default });
+    try obj.put(allocator, "limitations", .{ .string = "Rollback acts only on applies recorded in the server-side history and restores only files whose current hash still equals the recorded session output hash; unrelated edits, non-editable paths, and missing or altered preimage archives block the revert. A session applied several times is undone newest apply first." });
     return .{ .object = obj };
 }
 
@@ -309,8 +339,19 @@ fn replacementFileValue(allocator: std.mem.Allocator, file: editing.ReplacementF
     try obj.put(allocator, "updated_identity", try identityValue(allocator, file.updated_identity));
     try obj.put(allocator, "policy", try policyValue(allocator, file.policy));
     try obj.put(allocator, "expected_preimage_matched", .{ .bool = file.expected_preimage_matched });
+    // Advisory for caller-authored content: reported, never a reason to refuse.
+    var syntax = std.json.ObjectMap.empty;
+    try syntax.put(allocator, "status", .{ .string = file.syntax.status.text() });
+    try syntax.put(allocator, "errors_before", if (file.syntax.errors_before) |count| countValue(count) else .null);
+    try syntax.put(allocator, "errors_after", if (file.syntax.errors_after) |count| countValue(count) else .null);
+    try obj.put(allocator, "syntax_check", .{ .object = syntax });
     try obj.put(allocator, "diff", try ownedString(allocator, file.diff));
     return .{ .object = obj };
+}
+
+/// JSON integer for a count, saturating at the largest JSON-native integer.
+fn countValue(count: u64) std.json.Value {
+    return .{ .integer = std.math.cast(i64, count) orelse std.math.maxInt(i64) };
 }
 
 /// Returns an allocator-owned JSON value for revert file.
@@ -320,10 +361,12 @@ fn revertFileValue(allocator: std.mem.Allocator, file: editing.RevertFile) !std.
     try obj.put(allocator, "file", try ownedString(allocator, file.file));
     try obj.put(allocator, "safe_to_revert", .{ .bool = file.safe_to_revert });
     try obj.put(allocator, "current_matches_session_output", .{ .bool = file.current_matches_session_output });
-    try obj.put(allocator, "current_identity", try identityValue(allocator, file.current_identity));
+    try obj.put(allocator, "current_identity", if (file.current_identity) |identity| try identityValue(allocator, identity) else .null);
     try obj.put(allocator, "target_preimage_identity", try identityValue(allocator, file.target_preimage_identity));
     try obj.put(allocator, "preimage_content_path", try optionalStringValue(allocator, file.preimage_content_path));
     try obj.put(allocator, "would_delete", .{ .bool = file.would_delete });
+    try obj.put(allocator, "action", .{ .string = file.action.text() });
+    try obj.put(allocator, "blocked_reason", try optionalStringValue(allocator, file.blocked_reason));
     try obj.put(allocator, "diff", try ownedString(allocator, file.diff));
     return .{ .object = obj };
 }
@@ -344,6 +387,7 @@ fn sessionRecordValue(allocator: std.mem.Allocator, record: editing.SessionRecor
     try obj.put(allocator, "kind", .{ .string = "zigars_patch_session_record" });
     try obj.put(allocator, "schema_version", .{ .integer = editing.schema_version });
     try obj.put(allocator, "session_id", try ownedString(allocator, record.session_id));
+    try obj.put(allocator, "apply_seq", countValue(record.apply_seq));
     try obj.put(allocator, "goal", try optionalStringValue(allocator, record.goal));
     try obj.put(allocator, "recorded_unix_ms", .{ .integer = record.recorded_unix_ms });
     try obj.put(allocator, "files", .{ .array = files });
@@ -567,12 +611,17 @@ fn protocolStatusName(status: ports.ProtocolResponseStatus) []const u8 {
 }
 
 /// Parses the caller's expected_preimages JSON (file + identity hash per entry)
-/// used to detect drift before apply. Absent input yields an empty slice;
-/// anything that is not an array of objects is rejected as InvalidArguments.
-fn parseExpectedPreimages(allocator: std.mem.Allocator, raw: ?[]const u8) ![]const editing.ExpectedPreimage {
+/// used to detect drift before apply. Absent input yields an empty slice.
+/// Text that is not JSON, anything that is not an array of objects, and a
+/// `bytes` count that is negative or not representable are all rejected as
+/// InvalidArguments; no caller integer is cast unchecked.
+fn parseExpectedPreimages(allocator: std.mem.Allocator, raw: ?[]const u8) error{ OutOfMemory, InvalidArguments }![]const editing.ExpectedPreimage {
     // Normalize input here so downstream paths can rely on validated shape.
     const text = raw orelse return &.{};
-    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, text, .{});
+    var parsed = std.json.parseFromSlice(std.json.Value, allocator, text, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidArguments,
+    };
     defer parsed.deinit();
     const array = switch (parsed.value) {
         .array => |items| items,
@@ -588,7 +637,7 @@ fn parseExpectedPreimages(allocator: std.mem.Allocator, raw: ?[]const u8) ![]con
             .file = try allocator.dupe(u8, stringField(obj, "file") orelse return error.InvalidArguments),
             .identity = .{
                 .exists = boolField(obj, "exists") orelse false,
-                .bytes = @intCast(integerField(obj, "bytes") orelse 0),
+                .bytes = std.math.cast(usize, integerField(obj, "bytes") orelse 0) orelse return error.InvalidArguments,
                 .sha256 = switch (obj.get("sha256") orelse .null) {
                     .string => |hash| try allocator.dupe(u8, hash),
                     else => null,
@@ -712,15 +761,77 @@ fn transactionalError(allocator: std.mem.Allocator, tool_name: []const u8, phase
     // Preserve a single error-shaping path so callers receive consistent metadata.
     if (err == error.OutOfMemory) return error.OutOfMemory;
     if (err == error.InvalidArguments) return mcp_errors.invalidArgument(allocator, tool_name, null, "valid transactional editing arguments", "invalid", "Inspect the tool inputSchema and retry with supported arguments.");
+    if (err == error.InvalidSessionId) return invalidSessionId(allocator, tool_name);
+    if (err == error.DuplicateEditTarget) return mcp_errors.invalidArgument(allocator, tool_name, "edits", "each workspace file at most once", "duplicate_file", "Two edits resolve to the same workspace file (for example src/a.zig and ./src/a.zig, or a symlink to it). Merge them into one replacement and retry.");
+    if (err == error.SameSourceAndTarget) return mcp_errors.invalidArgument(allocator, tool_name, "target_file", "a file other than the source file", "same_file", "Source and target resolve to the same workspace file; choose a different target_file.");
+    if (err == error.DeclarationNotFound) return mcp_errors.invalidArgument(allocator, tool_name, "name", "name of a top-level declaration in the source file", "not_found", "The source file has no top-level declaration with this name. Check the name with zig_document_symbols and retry.");
     if (err == error.PathOutsideWorkspace or err == error.EmptyPath) return mcp_errors.workspacePath(allocator, tool_name, "", "", err);
+    const known = knownFailure(err);
     return mcp_errors.fromError(allocator, .{
         .tool = tool_name,
         .operation = "transactional_editing",
         .phase = phase,
-        .code = "transactional_editing_failed",
-        .category = "transactional_editing",
-        .resolution = "Inspect structured fields, fix invalid arguments or workspace state, then retry.",
+        .code = known.code,
+        .category = known.category,
+        .resolution = known.resolution,
     }, err);
+}
+
+/// Error code, category, and resolution reported for one failure.
+const FailureShape = struct {
+    code: []const u8 = "transactional_editing_failed",
+    category: []const u8 = "transactional_editing",
+    resolution: []const u8 = "Inspect structured fields, fix invalid arguments or workspace state, then retry.",
+};
+
+/// Shapes the failures callers can act on specifically; everything else keeps
+/// the generic transactional-editing shape.
+fn knownFailure(err: anyerror) FailureShape {
+    return switch (err) {
+        error.FileNotFound, error.NotFound => .{
+            .code = "file_not_found",
+            .category = "filesystem",
+            .resolution = "The file does not exist in the workspace. This tool only rewrites existing files; nothing was created or changed.",
+        },
+        error.SourceTooDeeplyNested => .{
+            .code = "source_too_deeply_nested",
+            .resolution = "The file nests deeper than this tool analyzes safely, so nothing was changed. Edit it manually.",
+        },
+        error.CorruptSessionHistory => .{
+            .code = "patch_session_history_corrupt",
+            .resolution = "A record of this session in " ++ editing.history_path_default ++ " cannot be read, so revert refuses to act on it. Nothing was changed; restore the files manually from the session's preimage archive.",
+        },
+        error.PatchSessionHistoryTooLarge => .{
+            .code = "patch_session_history_too_large",
+            .resolution = "This apply's history record exceeds the history size bound, so nothing was written. Split the edit into smaller sessions.",
+        },
+        error.PatchSessionPartiallyApplied => .{
+            .code = "patch_session_partially_applied",
+            .resolution = "A source write failed and the automatic rollback failed too. The session record and every preimage were saved before the first write: fix the filesystem problem, then run zigars_patch_session_revert with this session_id and apply=true to restore the files that were written.",
+        },
+        error.PatchSessionPartiallyReverted => .{
+            .code = "patch_session_partially_reverted",
+            .resolution = "A revert write failed and undoing the files already reverted failed too. The session records stay open: fix the filesystem problem, then preview zigars_patch_session_revert again to see which files remain.",
+        },
+        error.EditPartiallyApplied => .{
+            .code = "edit_partially_applied",
+            .resolution = "A source write failed and restoring the files already written failed too. Inspect the affected files with your version control before retrying.",
+        },
+        else => .{},
+    };
+}
+
+/// Argument error for a session id that is not a single safe path component.
+fn invalidSessionId(allocator: std.mem.Allocator, tool_name: []const u8) mcp.tools.ToolError!mcp.tools.ToolResult {
+    return mcp_errors.invalidArgument(allocator, tool_name, "session_id", std.fmt.comptimePrint("1-{d} characters from letters, digits, '.', '_' and '-', with no '..' and no path separators", .{editing.max_session_id_len}), "invalid_session_id", "Use the session_id returned by zigars_patch_session_create or preview, or choose one made of the allowed characters.");
+}
+
+/// Argument error for an expected_preimages value that cannot be used.
+fn expectedPreimagesError(allocator: std.mem.Allocator, tool_name: []const u8, err: error{ OutOfMemory, InvalidArguments }) mcp.tools.ToolError!mcp.tools.ToolResult {
+    return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.InvalidArguments => mcp_errors.invalidArgument(allocator, tool_name, "expected_preimages", "JSON array of {file, exists, bytes, sha256} objects with a non-negative bytes count", "invalid_expected_preimages", "Pass the expected_preimages array returned by zigars_patch_session_preview unchanged."),
+    };
 }
 
 /// Returns the MCP tool result for backend unavailable.
@@ -740,16 +851,25 @@ fn backendUnavailableResult(allocator: std.mem.Allocator, backend_name: []const 
     return mcp_result.structured(allocator, .{ .object = obj });
 }
 
-/// Returns a structured not-found response for an unknown patch session id.
-fn sessionNotFound(allocator: std.mem.Allocator, session_id: []const u8) mcp.tools.ToolError!mcp.tools.ToolResult {
+/// Returns a structured response for a session id revert has nothing to do
+/// for: unknown to the server-side history, or already fully reverted.
+fn sessionNotRevertible(allocator: std.mem.Allocator, session_id: []const u8, failure: editing.RevertFailure) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var obj = std.json.ObjectMap.empty;
     defer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = "zigars_patch_session_revert" });
     try obj.put(allocator, "ok", .{ .bool = false });
     try obj.put(allocator, "session_id", .{ .string = session_id });
-    try obj.put(allocator, "error_kind", .{ .string = "not_found" });
-    try obj.put(allocator, "resolution", .{ .string = "Pass history/history_path containing a zigars_patch_session_record emitted by zigars_patch_session_apply apply=true." });
+    try obj.put(allocator, "applied", .{ .bool = false });
+    try obj.put(allocator, "error_kind", .{ .string = switch (failure) {
+        .not_found => "not_found",
+        .already_reverted => "already_reverted",
+    } });
+    try obj.put(allocator, "history_path", .{ .string = editing.history_path_default });
+    try obj.put(allocator, "resolution", .{ .string = switch (failure) {
+        .not_found => "The server-side history has no apply recorded under this session_id. Only sessions written by zigars_patch_session_apply apply=true in this workspace can be reverted.",
+        .already_reverted => "Every apply recorded under this session_id was already reverted or rolled back; there is nothing left to undo.",
+    } });
     return mcp_result.structured(allocator, .{ .object = obj });
 }
 
@@ -831,6 +951,15 @@ fn argString(args: ?std.json.Value, name: []const u8) ?[]const u8 {
     return stringField(obj, name);
 }
 
+/// Reports whether an argument was passed at all, whatever its type.
+fn argPresent(args: ?std.json.Value, name: []const u8) bool {
+    const obj = switch (args orelse return false) {
+        .object => |o| o,
+        else => return false,
+    };
+    return obj.get(name) != null;
+}
+
 /// Reads a bool argument when it is present with the expected type.
 fn argBool(args: ?std.json.Value, name: []const u8, default: bool) bool {
     return argBoolOptional(args, name) orelse default;
@@ -884,6 +1013,8 @@ test "transactional editing adapter covers create validate revert and code actio
     defer clock.deinit();
     const context = transactionalTestContext(&commands, &workspace, &clock);
 
+    try workspace.expectResolve(.{ .path = "src/main.zig", .for_output = true, .provenance = "patch_session_resolve" }, "/repo/src/main.zig");
+    try workspace.expectResolve(.{ .path = "src/denied.zig", .for_output = true, .provenance = "patch_session_resolve" }, "/repo/src/denied.zig");
     try workspace.expectRead(.{
         .path = "src/main.zig",
         .max_bytes = editing.max_session_file_bytes,
@@ -902,10 +1033,15 @@ test "transactional editing adapter covers create validate revert and code actio
     defer mcp_result.deinitToolResult(allocator, created);
     try std.testing.expect(!created.structuredContent.?.object.get("safe_to_edit").?.bool);
 
+    // Revert looks the session up in the server-side history only.
+    try workspace.expectReadError(.{
+        .path = editing.history_path_default,
+        .max_bytes = editing.history_max_bytes,
+        .provenance = "patch_session_history_read",
+    }, error.FileNotFound);
     var revert_args = std.json.ObjectMap.empty;
     defer revert_args.deinit(allocator);
     try revert_args.put(allocator, "session_id", .{ .string = "missing-session" });
-    try revert_args.put(allocator, "history", .{ .string = "" });
     const missing_revert = try zigarsPatchSessionRevert(allocator, context, .{ .object = revert_args });
     defer mcp_result.deinitToolResult(allocator, missing_revert);
     try std.testing.expectEqualStrings("not_found", missing_revert.structuredContent.?.object.get("error_kind").?.string);
@@ -957,12 +1093,25 @@ test "transactional editing adapter helper parsers and errors are explicit" {
     const validation_args = try validationArgsFromSessionArgs(scratch, .{ .object = validation_args_source });
     try std.testing.expectEqualStrings("src/a.zig src/b.zig", validation_args.object.get("changed_files").?.string);
 
+    var commands = fakes.FakeCommandRunner.init(allocator);
+    defer commands.deinit();
+    var workspace = fakes.FakeWorkspaceStore.init(allocator);
+    defer workspace.deinit();
+    var clock = fakes.FakeClockAndIds.init(allocator);
+    defer clock.deinit();
+    // Each path is classified by what it resolves to inside the workspace.
+    try workspace.expectResolve(.{ .path = "src/old.zig", .for_output = true, .provenance = "editing.edit_policy_check" }, "/repo/src/old.zig");
+    try workspace.expectResolve(.{ .path = "src/new.zig", .for_output = true, .provenance = "editing.edit_policy_check" }, "/repo/vendor/new.zig");
     var policy_args = std.json.ObjectMap.empty;
     defer policy_args.deinit(allocator);
     try policy_args.put(allocator, "patch", .{ .string = "--- a/src/old.zig\n+++ b/src/new.zig\n" });
-    const policy = try zigarsEditPolicyCheck(allocator, app_context.Context{}, .{ .object = policy_args });
+    const policy = try zigarsEditPolicyCheck(allocator, transactionalTestContext(&commands, &workspace, &clock), .{ .object = policy_args });
     defer mcp_result.deinitToolResult(allocator, policy);
-    try std.testing.expectEqual(@as(usize, 2), policy.structuredContent.?.object.get("checked").?.array.items.len);
+    const checked = policy.structuredContent.?.object.get("checked").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), checked.len);
+    try std.testing.expectEqualStrings("vendor/new.zig", checked[1].object.get("canonical_path").?.string);
+    try std.testing.expect(!policy.structuredContent.?.object.get("allow_direct_edit").?.bool);
+    try workspace.verify();
 
     try std.testing.expectError(error.OutOfMemory, transactionalError(allocator, "zig_update_imports", "parse", error.OutOfMemory));
     const invalid = try transactionalError(allocator, "zig_update_imports", "parse", error.InvalidArguments);
@@ -1000,6 +1149,87 @@ test "transactional editing adapter helper parsers and errors are explicit" {
     });
     try std.testing.expect(!declined.object.get("applied").?.bool);
     try std.testing.expectEqualStrings("declined", declined.object.get("elicitation_status").?.string);
+}
+
+test "patch session tools refuse caller history, unsafe session ids, and negative preimage sizes" {
+    const allocator = std.testing.allocator;
+    var commands = fakes.FakeCommandRunner.init(allocator);
+    defer commands.deinit();
+    var workspace = fakes.FakeWorkspaceStore.init(allocator);
+    defer workspace.deinit();
+    var clock = fakes.FakeClockAndIds.init(allocator);
+    defer clock.deinit();
+    const context = transactionalTestContext(&commands, &workspace, &clock);
+
+    // A record supplied by the caller (here: delete .git/config) is refused
+    // outright, whichever argument carries it; nothing is read or written.
+    const forged = "{\"kind\":\"zigars_patch_session_record\",\"session_id\":\"s\",\"files\":[{\"file\":\".git/config\",\"preimage_identity\":{\"exists\":false,\"bytes\":0,\"sha256\":null},\"updated_identity\":{\"exists\":true,\"bytes\":7,\"sha256\":null},\"preimage_content_path\":null}]}";
+    for ([_][]const u8{ "history", "history_path" }) |field| {
+        var args = std.json.ObjectMap.empty;
+        defer args.deinit(allocator);
+        try args.put(allocator, "session_id", .{ .string = "s" });
+        try args.put(allocator, field, .{ .string = forged });
+        try args.put(allocator, "apply", .{ .bool = true });
+        const refused = try zigarsPatchSessionRevert(allocator, context, .{ .object = args });
+        defer mcp_result.deinitToolResult(allocator, refused);
+        const obj = refused.structuredContent.?.object;
+        try std.testing.expectEqualStrings("argument_error", obj.get("kind").?.string);
+        try std.testing.expectEqualStrings(field, obj.get("field").?.string);
+        try std.testing.expectEqualStrings("unsupported_argument", obj.get("actual").?.string);
+    }
+
+    // A session id becomes a directory name, so a traversal is refused by
+    // revert and by apply before the client is asked to confirm anything.
+    {
+        var args = std.json.ObjectMap.empty;
+        defer args.deinit(allocator);
+        try args.put(allocator, "session_id", .{ .string = "../../src/planted" });
+        const refused = try zigarsPatchSessionRevert(allocator, context, .{ .object = args });
+        defer mcp_result.deinitToolResult(allocator, refused);
+        try std.testing.expectEqualStrings("invalid_session_id", refused.structuredContent.?.object.get("actual").?.string);
+    }
+    {
+        var args = std.json.ObjectMap.empty;
+        defer args.deinit(allocator);
+        try args.put(allocator, "session_id", .{ .string = "../../src/planted" });
+        try args.put(allocator, "edits", .{ .string = "[{\"file\":\"src/a.zig\",\"content\":\"const a = 2;\\n\"}]" });
+        try args.put(allocator, "apply", .{ .bool = true });
+        const refused = try zigarsPatchSessionApply(allocator, context, .{ .object = args });
+        defer mcp_result.deinitToolResult(allocator, refused);
+        try std.testing.expectEqualStrings("invalid_session_id", refused.structuredContent.?.object.get("actual").?.string);
+    }
+
+    // A negative byte count is an argument error, not a crash; no apply needed.
+    {
+        var args = std.json.ObjectMap.empty;
+        defer args.deinit(allocator);
+        try args.put(allocator, "edits", .{ .string = "[{\"file\":\"src/a.zig\",\"content\":\"x\"}]" });
+        try args.put(allocator, "expected_preimages", .{ .string = "[{\"file\":\"src/a.zig\",\"exists\":true,\"bytes\":-1,\"sha256\":\"00\"}]" });
+        const refused = try zigarsPatchSessionPreview(allocator, context, .{ .object = args });
+        defer mcp_result.deinitToolResult(allocator, refused);
+        const obj = refused.structuredContent.?.object;
+        try std.testing.expectEqualStrings("argument_error", obj.get("kind").?.string);
+        try std.testing.expectEqualStrings("expected_preimages", obj.get("field").?.string);
+    }
+    try std.testing.expectEqual(@as(usize, 0), workspace.resolveCalls().len);
+    try std.testing.expectEqual(@as(usize, 0), workspace.readCalls().len);
+    try std.testing.expectEqual(@as(usize, 0), workspace.writeCalls().len);
+    try workspace.verify();
+
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    try std.testing.expectError(error.InvalidArguments, parseExpectedPreimages(scratch, "[{\"file\":\"a\",\"exists\":true,\"bytes\":-1}]"));
+    try std.testing.expectError(error.InvalidArguments, parseExpectedPreimages(scratch, "[{\"file\":\"a\",\"exists\":true,\"bytes\":-9223372036854775808}]"));
+    try std.testing.expectError(error.InvalidArguments, parseExpectedPreimages(scratch, "not json"));
+    const largest = try parseExpectedPreimages(scratch, "[{\"file\":\"a\",\"exists\":true,\"bytes\":9223372036854775807}]");
+    try std.testing.expectEqual(@as(usize, std.math.maxInt(i64)), largest[0].identity.bytes);
+
+    // Line numbers from the client go through a checked conversion too.
+    try std.testing.expect(lineNumber(0) == null);
+    try std.testing.expect(lineNumber(-1) == null);
+    try std.testing.expect(lineNumber(std.math.minInt(i64)) == null);
+    try std.testing.expectEqual(@as(usize, 3), lineNumber(3).?);
 }
 
 test "apply elicitation params keep vendor fields under _meta and use form mode" {

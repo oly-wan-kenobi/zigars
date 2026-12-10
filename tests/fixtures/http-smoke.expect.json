@@ -821,10 +821,10 @@
   },
   "patch_session_revert_paths": {
     "kind": "zigars_patch_session_revert",
-    "session_id": "fixture",
+    "session_id": "fixture-never-applied",
     "applied": false,
-    "requires_apply": true,
-    "safe_to_revert": true
+    "error_kind": "not_found",
+    "history_path": ".zigars-cache/patch-sessions/history.jsonl"
   },
   "generated_file_trace_paths": {
     "kind": "zig_generated_file_trace",

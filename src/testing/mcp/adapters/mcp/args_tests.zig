@@ -466,7 +466,6 @@ test "list arguments are JSON arrays that still accept their string form" {
     const cases = [_]struct { []const u8, []const u8, tooling.ListEncoding }{
         .{ "zigars_patch_session_preview", "edits", .json_text },
         .{ "zigars_patch_session_apply", "expected_preimages", .json_text },
-        .{ "zigars_patch_session_revert", "history", .json_text },
         .{ "zigars_validation_history", "history", .json_text },
         .{ "zig_lint_gate", "findings", .json_text },
         .{ "zig_lint_compare", "zlint_findings", .json_text },
@@ -488,6 +487,15 @@ test "list arguments are JSON arrays that still accept their string form" {
         try std.testing.expect(try advertisedArgAccepted(case[0], case[1], .{ .array = std.json.Array.init(allocator) }));
         try std.testing.expect(try advertisedArgAccepted(case[0], case[1], .{ .string = "[]" }));
     }
+}
+
+test "patch session revert takes no caller-supplied history" {
+    // Revert trusts only the server-written history; a forged inline record
+    // or another history file must not even reach the handler.
+    for ([_][]const u8{ "history", "history_path" }) |field| {
+        try std.testing.expect(try unknownArgRejected("zigars_patch_session_revert", field, .{ .string = "{}" }));
+    }
+    try std.testing.expect(try advertisedArgAccepted("zigars_patch_session_revert", "session_id", .{ .string = "session-0123" }));
 }
 
 test "real list arguments reach handlers in the string form they parse" {

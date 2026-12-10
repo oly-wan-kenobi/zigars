@@ -29,6 +29,8 @@ test "zig_deps_add preview is apply gated and writes nothing" {
     var fixture = try Fixture.init();
     defer fixture.deinit();
     try fixture.workspace.expectRead(.{ .path = "build.zig.zon", .max_bytes = 2 * 1024 * 1024, .provenance = "zig_deps_add" }, manifest);
+    // Patch sessions resolve each target to its canonical path before reading it.
+    try fixture.workspace.expectResolve(.{ .path = "build.zig.zon", .for_output = true, .provenance = "patch_session_resolve" }, "/workspace/build.zig.zon");
     try fixture.workspace.expectRead(.{ .path = "build.zig.zon", .max_bytes = 10 * 1024 * 1024, .provenance = "patch_session_snapshot" }, manifest);
 
     var args_tree = try std.json.parseFromSlice(std.json.Value, std.testing.allocator,
@@ -124,6 +126,8 @@ test "zig_zon_dep_sync apply takes the bare hash that zig fetch prints" {
     }, .{ .exit_code = 0, .stdout = new_hash ++ "\n" });
     // The pinned preimage does not match, so the patch session blocks the
     // write; the parsed hash and the planned diff are still reported.
+    // Patch sessions resolve each target to its canonical path before reading it.
+    try fixture.workspace.expectResolve(.{ .path = "build.zig.zon", .for_output = true, .provenance = "patch_session_resolve" }, "/workspace/build.zig.zon");
     try fixture.workspace.expectRead(.{ .path = "build.zig.zon", .max_bytes = 10 * 1024 * 1024, .provenance = "patch_session_snapshot" }, manifest);
 
     var args_tree = try std.json.parseFromSlice(std.json.Value, std.testing.allocator,
