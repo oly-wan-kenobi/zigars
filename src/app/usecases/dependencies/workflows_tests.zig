@@ -334,6 +334,8 @@ test "zig_deps_add accepts a sibling path dependency that stays inside the works
     var fixture = try Fixture.init();
     defer fixture.deinit();
     try fixture.workspace.expectRead(.{ .path = "pkg/build.zig.zon", .max_bytes = 2 * 1024 * 1024, .provenance = "zig_deps_add" }, manifest);
+    // Patch sessions resolve each target to its canonical path before reading it.
+    try fixture.workspace.expectResolve(.{ .path = "pkg/build.zig.zon", .for_output = true, .provenance = "patch_session_resolve" }, "/workspace/pkg/build.zig.zon");
     try fixture.workspace.expectRead(.{ .path = "pkg/build.zig.zon", .max_bytes = 10 * 1024 * 1024, .provenance = "patch_session_snapshot" }, manifest);
 
     var args_tree = try std.json.parseFromSlice(std.json.Value, std.testing.allocator,

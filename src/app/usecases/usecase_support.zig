@@ -543,7 +543,10 @@ pub const ToolErrorDetail = struct {
 /// Builds a structured tool error result from an error value.
 pub fn toolErrorFromError(allocator: std.mem.Allocator, spec: ToolErrorSpec, err: anyerror) !Result {
     // Preserve a single error-shaping path so callers receive consistent metadata.
+    // The map only borrows its keys and values; `structuredError` deep-copies
+    // it, so only the map's own storage is freed here.
     var obj = std.json.ObjectMap.empty;
+    defer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = "tool_error" });
     try obj.put(allocator, "ok", .{ .bool = false });
     try obj.put(allocator, "tool", .{ .string = spec.tool });

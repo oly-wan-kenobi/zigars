@@ -5,6 +5,7 @@
 //! tools operate on caller-supplied evidence without invoking backends.
 const types = @import("../types.zig");
 const schemas = @import("diagnostics_schemas.zig");
+const target_schemas = @import("diagnostics_target_schemas.zig");
 
 const schema = types.schema;
 const tool = types.tool;
@@ -44,39 +45,39 @@ pub const zig_valgrind_memcheck = tool(.{ .description = "Preview or run Valgrin
 pub const zig_callgrind_report = tool(.{ .description = "Summarize callgrind output or preview an apply-gated callgrind command.", .input_schema = schemas.callgrind_schema, .read_only = false, .group = group, .risk = backend_run_output_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs valgrind callgrind only with apply=true; supplied report parsing is read-only." } });
 
 /// Plan AFL++ or libFuzzer harness execution, corpus layout, limits, and crash handling.
-pub const zig_fuzz_plan = tool(.{ .description = "Plan AFL++ or libFuzzer harness execution, corpus layout, limits, and crash handling.", .input_schema = schemas.fuzz_plan_schema, .group = group, .plan = .{ .pure_analysis = "Builds a fuzzing plan without running a fuzzer." } });
+pub const zig_fuzz_plan = tool(.{ .description = "Plan AFL++ or libFuzzer harness execution, corpus layout, limits, and crash handling.", .input_schema = target_schemas.fuzz_plan_schema, .group = group, .plan = .{ .pure_analysis = "Builds a fuzzing plan without running a fuzzer." } });
 /// Preview or run AFL++ with caller-provided command and corpus paths.
-pub const zig_afl_run = tool(.{ .description = "Preview or run AFL++ with caller-provided command and corpus paths.", .input_schema = schemas.afl_run_schema, .read_only = false, .group = group, .risk = backend_run_output_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs afl-fuzz and writes fuzz evidence only with apply=true." } });
+pub const zig_afl_run = tool(.{ .description = "Preview or run AFL++ with caller-provided command and corpus paths.", .input_schema = target_schemas.afl_run_schema, .read_only = false, .group = group, .risk = backend_run_output_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs afl-fuzz and writes fuzz evidence only with apply=true." } });
 /// Preview or run a libFuzzer-enabled binary command and normalize result evidence.
-pub const zig_libfuzzer_run = tool(.{ .description = "Preview or run a libFuzzer-enabled binary command and normalize result evidence.", .input_schema = schemas.libfuzzer_run_schema, .read_only = false, .group = group, .risk = command_run_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs the caller-provided libFuzzer command and writes evidence only with apply=true." } });
+pub const zig_libfuzzer_run = tool(.{ .description = "Preview or run a libFuzzer-enabled binary command and normalize result evidence.", .input_schema = target_schemas.libfuzzer_run_schema, .read_only = false, .group = group, .risk = command_run_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs the caller-provided libFuzzer command and writes evidence only with apply=true." } });
 /// Plan deterministic minimization for AFL++ or libFuzzer crash inputs.
-pub const zig_fuzz_crash_minimize = tool(.{ .description = "Plan deterministic minimization for AFL++ or libFuzzer crash inputs.", .input_schema = schemas.fuzz_minimize_schema, .group = group, .plan = .{ .pure_analysis = "Returns minimization argv plans without running minimizers." } });
+pub const zig_fuzz_crash_minimize = tool(.{ .description = "Plan deterministic minimization for AFL++ or libFuzzer crash inputs.", .input_schema = target_schemas.fuzz_minimize_schema, .group = group, .plan = .{ .pure_analysis = "Returns minimization argv plans without running minimizers." } });
 /// Summarize workspace fuzz corpus file count, bytes, and bounded identity metadata.
 pub const zig_fuzz_corpus_summary = tool(.{ .description = "Summarize workspace fuzz corpus file count, bytes, and bounded identity metadata.", .input_schema = schema(&.{ .{ "path", "string", true }, .{ "limit", "integer", false } }), .group = group, .plan = .{ .pure_analysis = "Reads a workspace corpus directory without executing code." } });
 
 /// Report binary artifact size, format sniffing, and identity metadata.
-pub const zig_binary_size = tool(.{ .description = "Report binary artifact size, format sniffing, and identity metadata.", .input_schema = schemas.binary_size_schema, .group = group, .plan = .{ .pure_analysis = "Reads a workspace binary artifact and computes bounded identity metadata." } });
+pub const zig_binary_size = tool(.{ .description = "Report binary artifact size, format sniffing, and identity metadata.", .input_schema = target_schemas.binary_size_schema, .group = group, .plan = .{ .pure_analysis = "Reads a workspace binary artifact and computes bounded identity metadata." } });
 /// Compare two binary artifacts and classify size deltas.
-pub const zig_binary_size_diff = tool(.{ .description = "Compare two binary artifacts and classify size deltas.", .input_schema = schemas.binary_size_diff_schema, .group = group, .plan = .{ .pure_analysis = "Reads two workspace binary artifacts and compares their sizes." } });
+pub const zig_binary_size_diff = tool(.{ .description = "Compare two binary artifacts and classify size deltas.", .input_schema = target_schemas.binary_size_diff_schema, .group = group, .plan = .{ .pure_analysis = "Reads two workspace binary artifacts and compares their sizes." } });
 /// Preview or run llvm-objdump and summarize section and symbol signals.
-pub const zig_objdump_summary = tool(.{ .description = "Preview or run llvm-objdump and summarize section and symbol signals.", .input_schema = schemas.objdump_schema, .read_only = false, .group = group, .risk = backend_apply_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs llvm-objdump only with apply=true." } });
+pub const zig_objdump_summary = tool(.{ .description = "Preview or run llvm-objdump and summarize section and symbol signals.", .input_schema = target_schemas.objdump_schema, .read_only = false, .group = group, .risk = backend_apply_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs llvm-objdump only with apply=true." } });
 /// Preview or run llvm-dwarfdump verification for debug information.
-pub const zig_dwarfdump_check = tool(.{ .description = "Preview or run llvm-dwarfdump verification for debug information.", .input_schema = schemas.dwarfdump_schema, .read_only = false, .group = group, .risk = backend_apply_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs llvm-dwarfdump only with apply=true." } });
+pub const zig_dwarfdump_check = tool(.{ .description = "Preview or run llvm-dwarfdump verification for debug information.", .input_schema = target_schemas.dwarfdump_schema, .read_only = false, .group = group, .risk = backend_apply_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs llvm-dwarfdump only with apply=true." } });
 /// Preview or run llvm-symbolizer for addresses in a workspace binary.
-pub const zig_symbolize = tool(.{ .description = "Preview or run llvm-symbolizer for addresses in a workspace binary.", .input_schema = schemas.symbolize_schema, .read_only = false, .group = group, .risk = backend_apply_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs llvm-symbolizer only with apply=true." } });
+pub const zig_symbolize = tool(.{ .description = "Preview or run llvm-symbolizer for addresses in a workspace binary.", .input_schema = target_schemas.symbolize_schema, .read_only = false, .group = group, .risk = backend_apply_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs llvm-symbolizer only with apply=true." } });
 
 /// Preview or run a QEMU-backed smoke command for a selected target.
-pub const zig_qemu_test = tool(.{ .description = "Preview or run a QEMU-backed smoke command for a selected target.", .input_schema = schemas.qemu_test_schema, .read_only = false, .group = group, .risk = backend_run_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs QEMU only with apply=true." } });
+pub const zig_qemu_test = tool(.{ .description = "Preview or run a QEMU-backed smoke command for a selected target.", .input_schema = target_schemas.qemu_test_schema, .read_only = false, .group = group, .risk = backend_run_risk, .idempotent = false, .plan = .{ .apply_gated_mutation = "Runs QEMU only with apply=true." } });
 /// Plan cross-target smoke execution and emulator coverage for one or more targets.
-pub const zig_cross_smoke = tool(.{ .description = "Plan cross-target smoke execution and emulator coverage for one or more targets.", .input_schema = schemas.cross_plan_schema, .group = group, .plan = .{ .pure_analysis = "Builds a cross-target smoke matrix without executing emulators." } });
+pub const zig_cross_smoke = tool(.{ .description = "Plan cross-target smoke execution and emulator coverage for one or more targets.", .input_schema = target_schemas.cross_plan_schema, .group = group, .plan = .{ .pure_analysis = "Builds a cross-target smoke matrix without executing emulators." } });
 /// Describe runtime expectations, emulator backend, and limitations for a Zig target.
-pub const zig_target_runtime_plan = tool(.{ .description = "Describe runtime expectations, emulator backend, and limitations for a Zig target.", .input_schema = schemas.cross_plan_schema, .group = group, .plan = .{ .pure_analysis = "Maps target triples to runtime and emulator planning guidance." } });
+pub const zig_target_runtime_plan = tool(.{ .description = "Describe runtime expectations, emulator backend, and limitations for a Zig target.", .input_schema = target_schemas.cross_plan_schema, .group = group, .plan = .{ .pure_analysis = "Maps target triples to runtime and emulator planning guidance." } });
 
 /// Detect embedded Zig, MicroZig, board, linker, and flash workflow signals in the workspace.
-pub const zig_embedded_detect = tool(.{ .description = "Detect embedded Zig, MicroZig, board, linker, and flash workflow signals in the workspace.", .input_schema = schemas.embedded_detect_schema, .group = group, .plan = .{ .pure_analysis = "Scans workspace files for embedded-project signals." } });
+pub const zig_embedded_detect = tool(.{ .description = "Detect embedded Zig, MicroZig, board, linker, and flash workflow signals in the workspace.", .input_schema = target_schemas.embedded_detect_schema, .group = group, .plan = .{ .pure_analysis = "Scans workspace files for embedded-project signals." } });
 /// Plan MicroZig build, board, simulator, debug, and flash workflow checks.
-pub const zig_microzig_plan = tool(.{ .description = "Plan MicroZig build, board, simulator, debug, and flash workflow checks.", .input_schema = schemas.board_plan_schema, .group = group, .plan = .{ .pure_analysis = "Builds a MicroZig workflow plan without mutating hardware or source." } });
+pub const zig_microzig_plan = tool(.{ .description = "Plan MicroZig build, board, simulator, debug, and flash workflow checks.", .input_schema = target_schemas.board_plan_schema, .group = group, .plan = .{ .pure_analysis = "Builds a MicroZig workflow plan without mutating hardware or source." } });
 /// Return a structured board profile from known board hints and target metadata.
-pub const zig_board_profile = tool(.{ .description = "Return a structured board profile from known board hints and target metadata.", .input_schema = schemas.board_plan_schema, .group = group, .plan = .{ .pure_analysis = "Builds an advisory board profile from caller input and static workspace signals." } });
+pub const zig_board_profile = tool(.{ .description = "Return a structured board profile from known board hints and target metadata.", .input_schema = target_schemas.board_plan_schema, .group = group, .plan = .{ .pure_analysis = "Builds an advisory board profile from caller input and static workspace signals." } });
 /// Plan firmware flashing commands and optionally probe the selected flash backend.
-pub const zig_flash_plan = tool(.{ .description = "Plan firmware flashing commands and optionally probe the selected flash backend.", .input_schema = schemas.flash_plan_schema, .group = group, .risk = backend_read_risk, .plan = .{ .dynamic_command = "Optionally probes a flash backend with --help; never flashes hardware." } });
+pub const zig_flash_plan = tool(.{ .description = "Plan firmware flashing commands and optionally probe the selected flash backend.", .input_schema = target_schemas.flash_plan_schema, .group = group, .risk = backend_read_risk, .plan = .{ .dynamic_command = "Optionally probes a flash backend with --help; never flashes hardware." } });
