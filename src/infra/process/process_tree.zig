@@ -15,6 +15,7 @@
 //! command still runs and only the direct child is terminated.
 const std = @import("std");
 const builtin = @import("builtin");
+const shutdown = @import("shutdown.zig");
 
 const native_os = builtin.os.tag;
 const is_windows = native_os == .windows;
@@ -50,6 +51,8 @@ pub const ProcessTree = struct {
             };
             return .{ .child = child, .job = job };
         }
+        // Tracked until reaped, so a signal that stops the server stops the group too.
+        shutdown.register(trackedGroup(&child));
         return .{ .child = child };
     }
 
@@ -59,6 +62,7 @@ pub const ProcessTree = struct {
     /// are left alone.
     pub fn wait(self: *ProcessTree, io: std.Io) !std.process.Child.Term {
         defer self.job.close();
+        defer shutdown.unregister(trackedGroup(&self.child));
         return self.child.wait(io);
     }
 
@@ -347,6 +351,7 @@ fn statusToTerm(status: u32) std.process.Child.Term {
 /// Mirrors the bookkeeping std performs after reaping: closes the child's
 /// pipe ends and marks it as no longer running.
 fn releaseReaped(io: std.Io, child: *std.process.Child) void {
+    shutdown.unregister(trackedGroup(child));
     if (child.stdin) |file| file.close(io);
     if (child.stdout) |file| file.close(io);
     if (child.stderr) |file| file.close(io);
@@ -354,6 +359,13 @@ fn releaseReaped(io: std.Io, child: *std.process.Child) void {
     child.stdout = null;
     child.stderr = null;
     child.id = null;
+}
+
+/// The process-group id `shutdown` tracks for `child`: its pid on POSIX, 0
+/// (nothing tracked) on other targets or once it has been reaped.
+fn trackedGroup(child: *const std.process.Child) if (shutdown.supported) std.posix.pid_t else i32 {
+    if (comptime !shutdown.supported) return 0;
+    return child.id orelse 0;
 }
 
 fn monotonicMs(io: std.Io) i64 {

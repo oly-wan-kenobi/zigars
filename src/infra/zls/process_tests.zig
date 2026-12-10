@@ -1,5 +1,6 @@
 //! Tests for ZlsProcess lifecycle: init state, pipe access, kill, detach,
-//! and the max-restart enforcement logic (without spawning real binaries).
+//! the max-restart enforcement logic (without spawning real binaries), and
+//! the bounded stop of a real child process.
 const std = @import("std");
 const process_mod = @import("process.zig");
 
@@ -109,4 +110,62 @@ test "ZlsProcess restart succeeds for a spawnable process" {
     try std.testing.expect(can_restart);
     try std.testing.expect(proc.isAlive());
     try std.testing.expectEqual(@as(u32, 1), proc.restart_count);
+}
+
+/// Milliseconds since `started_ns` on the awake clock.
+fn elapsedMs(io: std.Io, started_ns: i96) i64 {
+    return @intCast(@divTrunc(std.Io.Clock.now(.awake, io).nanoseconds - started_ns, std.time.ns_per_ms));
+}
+
+test "ZlsProcess stop ends a process that ignores its stdin, in bounded time" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "fake-zls", .data = "#!/bin/sh\nexec sleep 30\n", .flags = .{ .permissions = .executable_file } });
+    const dir_path = try tmp.dir.realPathFileAlloc(io, ".", alloc);
+    defer alloc.free(dir_path);
+    const zls_path = try std.fs.path.join(alloc, &.{ dir_path, "fake-zls" });
+    defer alloc.free(zls_path);
+
+    var proc = ZlsProcess.init(alloc, io, dir_path, zls_path);
+    defer proc.deinit();
+    try proc.spawn();
+    try std.testing.expect(proc.isAlive());
+    const pid = proc.tree.?.child.id.?;
+
+    const started_ns = std.Io.Clock.now(.awake, io).nanoseconds;
+    proc.stop(0);
+    try std.testing.expect(elapsedMs(io, started_ns) < 10_000);
+    try std.testing.expect(!proc.isAlive());
+    // Reaped, so the pid no longer names a process.
+    const probe: std.posix.SIG = @fromBackingInt(0);
+    try std.testing.expectError(error.ProcessNotFound, std.posix.kill(pid, probe));
+}
+
+test "ZlsProcess stop returns as soon as the process exits within the grace" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    const cat_path: []const u8 = for ([_][]const u8{ "/bin/cat", "/usr/bin/cat" }) |candidate| {
+        std.Io.Dir.accessAbsolute(io, candidate, .{}) catch continue;
+        break candidate;
+    } else return error.SkipZigTest;
+
+    var proc = ZlsProcess.init(alloc, io, ".", cat_path);
+    defer proc.deinit();
+    try proc.spawn();
+    // `cat` exits by itself once its stdin closes, as ZLS does after `exit`.
+    if (proc.tree) |*tree| {
+        tree.child.stdin.?.close(io);
+        tree.child.stdin = null;
+    }
+
+    const started_ns = std.Io.Clock.now(.awake, io).nanoseconds;
+    proc.stop(20_000);
+    try std.testing.expect(elapsedMs(io, started_ns) < 10_000);
+    try std.testing.expect(!proc.isAlive());
 }

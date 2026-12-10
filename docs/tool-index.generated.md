@@ -587,7 +587,7 @@ Profile: `full`
 - `zig_docs_index_build`: `pure_analysis` read-only analysis
 - `zig_docs_query`: `pure_analysis` read-only analysis
 - `zig_document_change`: `zls_request` `textDocument/didChange`
-- `zig_document_close`: `pure_analysis` read-only analysis
+- `zig_document_close`: `zls_request` `textDocument/didClose`
 - `zig_document_open`: `zls_request` `textDocument/didOpen`
 - `zig_document_status`: `pure_analysis` read-only analysis
 - `zig_document_symbols`: `zls_request` `textDocument/documentSymbol`
@@ -658,12 +658,12 @@ Profile: `full`
 - `zig_samply_summary`: `pure_analysis` read-only analysis
 - `zig_sbom`: `workspace_artifact` explicit workspace artifact
 - `zig_scip_export`: `workspace_artifact` explicit workspace artifact
-- `zig_semantic_callers`: `pure_analysis` read-only analysis
+- `zig_semantic_callers`: `dynamic_command` runtime-dependent backend plan
 - `zig_semantic_decl`: `dynamic_command` runtime-dependent backend plan
 - `zig_semantic_index_build`: `dynamic_command` runtime-dependent backend plan
 - `zig_semantic_index_status`: `pure_analysis` read-only analysis
 - `zig_semantic_query`: `dynamic_command` runtime-dependent backend plan
-- `zig_semantic_refs`: `pure_analysis` read-only analysis
+- `zig_semantic_refs`: `dynamic_command` runtime-dependent backend plan
 - `zig_semver_suggest`: `pure_analysis` read-only analysis
 - `zig_signature_help`: `zls_request` `textDocument/signatureHelp`
 - `zig_snippet_check`: `pure_analysis` read-only analysis

@@ -38,6 +38,7 @@ pub const runtime_field_inventory = [_]RuntimeFieldRecord{
     .{ .name = "analysis_cache", .concern = .cache_state, .migration_note = "static-analysis cache exposed through typed StaticCache ports" },
     .{ .name = "semantic_index_cache", .concern = .cache_state, .migration_note = "semantic-index cache exposed through typed StaticCache ports" },
     .{ .name = "toolchain_version_cache", .concern = .cache_state, .migration_note = "cached project `zig version` exposed through the ToolchainVersionProbe port" },
+    .{ .name = "toolchain_env_cache", .concern = .cache_state, .migration_note = "startup `zig env` snapshot exposed through the ToolchainEnv port; read-only docs tools read it and never run Zig" },
     .{ .name = "observability", .concern = .infra_state, .migration_note = "concrete metrics state; migrated code should use ObservabilitySink" },
     .{ .name = "runtime_ux", .concern = .bootstrap, .migration_note = "server task/job state remains runtime/bootstrap state" },
     .{ .name = "protocol_client", .concern = .bootstrap, .migration_note = "per-call MCP protocol helper port injected by the server adapter and projected into app context" },
@@ -103,6 +104,12 @@ pub fn fromRuntime(runtime: *runtime_mod.App, port_bindings: app_context.PortSet
             .profile = manifest.profiles.profileName(runtime.config.profile),
             .registered_tool_count = manifest.registeredToolCount(runtime.config.profile),
         },
+        // `initialize_response` is borrowed and a ZLS restart frees it. That is
+        // safe because a restart only runs inside a ZLS tool call holding the
+        // runtime lock, and the readers of this field (workspace info, metrics,
+        // the ZLS status resource) take the snapshot and read it under that
+        // same lock without a blocking wait in between, so no restart can run
+        // in the gap. A reader that blocks first must copy the bytes.
         .zls_state = .{
             .status = runtime.zls.status,
             .initialize_response = runtime.zls.initialize_response,

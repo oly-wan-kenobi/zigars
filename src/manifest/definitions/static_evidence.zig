@@ -17,6 +17,10 @@ const tool = types.tool;
 const static_plan = "Evidence-backed static workspace analysis; reads project files and reports source confidence without executing project code.";
 // Used by ZLint-backed tools (backend invocation required).
 const lint_plan = "Backend-backed lint workflow whose exact argv depends on configured optional backend paths and runtime arguments.";
+// Used by the reference and call-site scans: they run the configured ZLint as
+// `zlint --print-ast <file>` on scanned files to confirm matches, so they are
+// not pure analysis even though the scan itself only reads the workspace.
+const zlint_confirmed_scan_plan = "Bounded workspace source scan that runs the configured ZLint executable as `zlint --print-ast <file>` on scanned files to confirm matches, falling back to the heuristic scan when ZLint is unavailable; never runs builds, tests, or project code.";
 // Used by parser-backed semantic index, query, and declaration tools: they
 // also compare the parser and project Zig releases (cached `zig version`) and
 // cross-check syntax with `zig ast-check` on a mismatch.
@@ -50,17 +54,19 @@ pub const zig_semantic_query = tool(.{ .description = "Query the semantic index 
     types.fieldHint("kind", .{ .description = "Restrict matches to one record kind; omit or pass any for every kind.", .enum_values = &.{ "any", "declaration", "import", "test" } }),
 }), .read_only = true, .group = .static_analysis, .risk = .{ .executes_backend = true }, .plan = .{ .dynamic_command = parser_plan }, .static_analysis_tier = .parser_backed });
 /// Find heuristic references to a symbol across workspace Zig files and report parser/source-scan evidence limits.
+/// Runs `zlint --print-ast` per scanned file, so it declares `executes_backend`.
 pub const zig_semantic_refs = tool(.{ .description = "Find heuristic references to a symbol across workspace Zig files and report parser/source-scan evidence limits.", .input_schema = types.schemaWithHints(&.{ .{ "symbol", "string", true }, .{ "limit", "integer", false }, .{ "timeout_ms", "integer", false } }, &.{
     types.fieldHint("symbol", .{ .description = "Declaration name to look up." }),
-}), .read_only = true, .group = .static_analysis, .plan = .{ .pure_analysis = static_plan }, .static_analysis_tier = .advisory_orientation });
+}), .read_only = true, .group = .static_analysis, .risk = .{ .executes_backend = true }, .plan = .{ .dynamic_command = zlint_confirmed_scan_plan }, .static_analysis_tier = .advisory_orientation });
 /// Find semantic-index declarations for a symbol with source locations, signatures, and confidence evidence.
 pub const zig_semantic_decl = tool(.{ .description = "Find semantic-index declarations for a symbol with source locations, signatures, and confidence evidence.", .input_schema = types.schemaWithHints(&.{ .{ "symbol", "string", true }, .{ "limit", "integer", false }, .{ "refresh", "boolean", false } }, &.{
     types.fieldHint("symbol", .{ .description = "Declaration name to look up." }),
 }), .read_only = true, .group = .static_analysis, .risk = .{ .executes_backend = true }, .plan = .{ .dynamic_command = parser_plan }, .static_analysis_tier = .parser_backed });
 /// Find likely call sites for a symbol using workspace source scans with explicit heuristic limitations.
+/// Runs `zlint --print-ast` per scanned file, so it declares `executes_backend`.
 pub const zig_semantic_callers = tool(.{ .description = "Find likely call sites for a symbol using workspace source scans with explicit heuristic limitations.", .input_schema = types.schemaWithHints(&.{ .{ "symbol", "string", true }, .{ "limit", "integer", false }, .{ "timeout_ms", "integer", false } }, &.{
     types.fieldHint("symbol", .{ .description = "Declaration name to look up." }),
-}), .read_only = true, .group = .static_analysis, .plan = .{ .pure_analysis = static_plan }, .static_analysis_tier = .advisory_orientation });
+}), .read_only = true, .group = .static_analysis, .risk = .{ .executes_backend = true }, .plan = .{ .dynamic_command = zlint_confirmed_scan_plan }, .static_analysis_tier = .advisory_orientation });
 /// Fuse semantic-index, source-scan, ZLint, and zwanzig evidence into a confidence-ranked static answer.
 pub const zig_static_fusion = tool(.{ .description = "Fuse semantic-index, source-scan, ZLint, and zwanzig evidence into a confidence-ranked static answer.", .input_schema = types.schemaWithHints(&.{ .{ "query", "string", true }, .{ "zlint_findings", "array", false }, .{ "zwanzig_findings", "array", false }, .{ "limit", "integer", false } }, &.{
     types.fieldHint("query", .{ .description = "Symbol or text to answer from the fused static evidence." }),

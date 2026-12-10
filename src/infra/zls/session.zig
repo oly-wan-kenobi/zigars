@@ -1,6 +1,10 @@
-//! ZLS session management: start, restart, and readiness gating.
+//! ZLS session management: start, stop, restart, and readiness gating.
 //! Owns the lifecycle of ZlsProcess, LspClient, and DocumentState through
 //! caller-provided optional slots so runtime composition retains ownership.
+//! Every teardown is bounded: the client asks ZLS to shut down for a short
+//! time, then the process tree is ended, so a ZLS that hangs during
+//! `initialize` or ignores `shutdown` cannot hold up startup, a restart, or
+//! server exit.
 //! Individual std-library bindings are imported directly by name to avoid
 //! a top-level namespace alias that release hygiene forbids in this file.
 const logging = @import("../observability/logging.zig");
@@ -96,6 +100,36 @@ pub const State = struct {
     }
 };
 
+/// How long ZLS gets to exit by itself after it answered `shutdown` and was
+/// sent `exit`, before its process tree is terminated.
+const exit_grace_ms: i64 = 1000;
+
+/// LspClient terminator: ends the ZLS process tree held in the process slot.
+/// A ZLS that never acknowledged `shutdown` is terminated without the grace.
+fn stopProcess(ptr: *anyopaque, exit_requested: bool) void {
+    const slot: *?ZlsProcess = @ptrCast(@alignCast(ptr));
+    if (slot.*) |*proc| proc.stop(if (exit_requested) exit_grace_ms else 0);
+}
+
+/// Tears down the client and the ZLS process tree in bounded time and clears
+/// both slots. Document state stays in its slot so a later `start` replays it.
+fn teardown(required_slots: RequiredSlots) void {
+    if (required_slots.client.*) |*client| client.deinit();
+    required_slots.client.* = null;
+    if (required_slots.process.*) |*proc| proc.deinit();
+    required_slots.process.* = null;
+}
+
+/// Stops the session for good (server shutdown): joins the client's reader
+/// threads and ends the ZLS process tree, in bounded time. Afterwards nothing
+/// from this session logs or touches the pipes. Idempotent.
+pub fn stop(state: *State, slots: Slots) void {
+    const required_slots = slots.require() catch return;
+    teardown(required_slots);
+    clear(state);
+    state.status = "stopped";
+}
+
 /// Zeros the borrowed process/client/documents pointers without deinitializing them.
 /// Called at the start of `start` to avoid dangling references during slot replacement.
 pub fn clear(state: *State) void {
@@ -135,6 +169,9 @@ pub fn start(state: *State, slots: Slots, config: Config) !void {
 
     required_slots.client.* = LspClient.initWithTimeout(config.allocator, config.io, config.zls_timeout_ms);
     required_slots.client.*.?.setLogger(config.logger);
+    // The client ends the process before it joins its reader threads, so a
+    // failed or timed-out handshake below returns without waiting for ZLS.
+    required_slots.client.*.?.setTerminator(.{ .ptr = required_slots.process, .stop = stopProcess });
     errdefer {
         if (required_slots.client.*) |*client| client.deinit();
         required_slots.client.* = null;
@@ -194,10 +231,7 @@ pub fn restart(state: *State, slots: Slots, config: Config) !void {
         return error.ZlsRestartLimitReached;
     }
 
-    if (required_slots.client.*) |*client| client.deinit();
-    required_slots.client.* = null;
-    if (required_slots.process.*) |*proc| proc.deinit();
-    required_slots.process.* = null;
+    teardown(required_slots);
 
     clear(state);
     state.status = "restarting";

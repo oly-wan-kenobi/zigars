@@ -28,6 +28,7 @@ test {
     _ = @import("testing/mcp/handler_invariants.zig");
     _ = @import("testing/mcp/meta_tools_tests.zig");
     _ = @import("testing/mcp/output_schema_conformance_tests.zig");
+    _ = @import("testing/mcp/pure_analysis_process_tests.zig");
     _ = @import("testing/mcp/merged_tool_tests.zig");
     _ = @import("testing/coverage_imports.zig");
     _ = @import("testing/manifest/static_analysis_contracts.zig");

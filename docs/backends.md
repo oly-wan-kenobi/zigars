@@ -366,6 +366,37 @@ The ZLS status resource and `zigars_metrics` expose aggregate document-sync
 state, including open and dirty document counts, retained byte counts, replay
 summary, limits, eviction count, and oversized-drop count.
 
+zigars tracks the documents it has opened in ZLS:
+
+- A file read from disk is read again before each request. When its content
+  changed, zigars sends the new text (`textDocument/didChange` with the next
+  version), so results follow edits made by zigars tools, an editor, or git.
+  A tracked file that was deleted is closed and the call reports it missing.
+- Text supplied through `zig_document_open`, `zig_document_change`, or a
+  `content` argument is unsaved state: it stays in place, whatever the file on
+  disk holds, until it is replaced or the document is closed.
+- At the open-document limit zigars closes the least recently used document
+  without unsaved text (`textDocument/didClose`) to make room. A request fails
+  with `code: "document_state_limit"` only when every open document holds
+  unsaved text, when a document is over the per-document size limit, or when
+  the retained-text budget is full.
+- `zig_document_close` closes one document, drops its unsaved text, and sends
+  `textDocument/didClose` when ZLS is running; closing a document that is not
+  open succeeds with `was_open: false`. It changes session state, so it is not
+  advertised read-only.
+- `zig_document_status` reports what is tracked for a file (`open`, `version`,
+  `dirty`, `content_hash`, `retained_bytes`, plus `open_documents`,
+  `max_open_documents`, and `zls_running`) without opening or syncing it.
+
+Starting and stopping ZLS is bounded. A ZLS that does not answer `initialize`
+within `--zls-timeout-ms` is terminated and the call returns an error; every
+ZLS tool, including a capability check, first tries to start or restart a
+session that is not running (up to the restart limit) before it reports ZLS as
+unavailable. When the server stops or restarts ZLS it sends `shutdown` and
+`exit`, waits up to 1 second, and then terminates the ZLS process group.
+Requests ZLS sends to the client (for example `workspace/configuration`) are
+answered with `MethodNotFound` and are never mistaken for responses.
+
 When ZLS is unavailable, command-backed tools such as `zig_build`, `zig_test`,
 `zig_check`, `zig_format`, docs search, and static-analysis summaries still work.
 ZLS-backed tools return structured backend/session errors with the configured

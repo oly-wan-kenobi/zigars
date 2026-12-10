@@ -154,6 +154,15 @@ Use `zig_document_status` for a specific file, or `zigars_metrics` for aggregate
 open document count, dirty document count, retained bytes, limits, and last ZLS
 replay summary.
 
+A ZLS tool that fails with `code: "document_state_limit"` could not take one
+more document: every open document holds unsaved text (documents read from
+disk are evicted automatically), the file is over the per-document size limit,
+or the retained-text budget is full. Its `resolution` names the case; close
+documents with `zig_document_close` and retry. If a ZLS result looks stale
+after a file changed on disk, check `zig_document_status`: `dirty: true` means
+unsaved text from `zig_document_open`, `zig_document_change`, or a `content`
+argument is still in place and hides the file until the document is closed.
+
 ## Command Output Is Too Large
 
 Command-backed tools classify timeout, output-limit, executable, and permission

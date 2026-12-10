@@ -228,6 +228,21 @@ The primary boundary is the configured workspace:
   resolved inside the sandbox, with a 10 s cap per file and at most six files
   per call. Neither command runs `build.zig`, tests, or project code. Resource
   reads and snippet checks never spawn either command.
+- Tools whose plan is `pure_analysis` start no process, and no tool with that
+  plan may carry an `executes_*` risk flag; a test calls every such tool and
+  fails when one spawns. The offline docs tools (`zig_builtin_list`,
+  `zig_builtin_doc`, `zig_std_search`, `zig_std_item`, `zig_lang_ref_search`)
+  are among them: they read the toolchain's `lib_dir`, `std_dir`, and `version`
+  from a `zig env` snapshot the server takes once at startup (5 s cap, keyed
+  like the `zig version` cache). When the configured Zig executable changes
+  during a session, the snapshot is taken again after the next command a
+  command-running tool starts. Until then the builtin tools use the bundled
+  catalog, and the stdlib and language-reference tools return an error that
+  says the snapshot is missing instead of running `zig env` themselves.
+- `zig_semantic_refs` and `zig_semantic_callers` run the configured ZLint as
+  `zlint --print-ast <file>` on scanned workspace files to confirm matches.
+  They declare `executes_backend`, so they are advertised without
+  `readOnlyHint` and `zigars_tool_call` refuses them.
 - `zig_build_graph`, `zig_build_targets`, and `zig_build_options` run
   `zig version` and, when it reports Zig 0.17 or newer, exactly
   `zig build --print-configuration` in the workspace root, with no caller
@@ -289,6 +304,21 @@ The primary boundary is the configured workspace:
   example with `setsid` or a daemonizing double fork) is no longer in the
   command's group and is not signalled. If the Windows job cannot be created,
   only the direct child is terminated.
+- A server that is told to stop takes its children with it. On POSIX, SIGTERM,
+  SIGINT, or SIGHUP (stdio and HTTP transport alike; a signal the server was
+  started ignoring stays ignored) makes zigars send SIGTERM to the process
+  group of every running command and of ZLS, wait up to 2 seconds for the
+  commands to exit, send SIGKILL to whatever is left, remove its HTTP token
+  file, and then end from that same signal, so the exit status is the usual
+  128 + signal number. A second signal skips the rest of the wait. On Windows
+  the Job Objects end the children with the server. A server that is killed
+  with SIGKILL or crashes cannot do any of this, and the same limitation as
+  above applies to descendants that left their process group.
+- ZLS runs in its own process group like any other command. A ZLS that does
+  not answer `initialize` within `--zls-timeout-ms` is terminated and the call
+  returns; at shutdown or restart zigars sends `shutdown` and `exit` with a
+  bounded wait, gives ZLS up to 1 second to exit, and then terminates its
+  process group.
 
 Command-backed tools run with the user's privileges. Running `zig build`,
 `zig test`, profilers, or project build scripts can execute local code.
@@ -320,11 +350,11 @@ local processes and other users on the machine cannot drive tools (including
   directory's access control list. A server that cannot bind its port never
   touches another server's token file.
 - stderr names the token file; the token itself is never printed and never
-  reaches stdout. A `shutdown` request, Ctrl-C (SIGINT), or SIGTERM removes
-  the file (on Windows, Ctrl-C, Ctrl-Break, or closing the console), but only
-  while it still holds that run's token; the signal handler then lets the
-  signal end the process as before, and a signal the server was started
-  ignoring stays ignored. A killed or crashed server leaves the file behind;
+  reaches stdout. A `shutdown` request, Ctrl-C (SIGINT), SIGTERM, or SIGHUP
+  removes the file (on Windows, Ctrl-C, Ctrl-Break, or closing the console),
+  but only while it still holds that run's token; zigars first stops its child
+  processes (see above), then lets the signal end the process as before, and a
+  signal the server was started ignoring stays ignored. A killed or crashed server leaves the file behind;
   the next start on that port replaces it. A `--http-token-file` is never
   removed.
 - Clients send `Authorization: Bearer <token>` on every request, including

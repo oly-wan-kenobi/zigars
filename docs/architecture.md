@@ -455,8 +455,11 @@ changes document state, runs inside a ZLS tool call that holds the runtime
 lock. Those calls are cancellable (manifest risk `executes_backend`), so at
 most one runs at a time and never on a side worker; what can run during the
 wait reads only the per-request snapshot of the session (`status`,
-`initialize_response`, the `running` flag) or the diagnostics cache under its
-lock (`zig_diagnostics_workspace`). `src/manifest/invariants_tests.zig` pins
+`initialize_response`, the `running` flag), the diagnostics cache under its
+lock (`zig_diagnostics_workspace`), or the tracked-document map under its lock
+(`zig_document_status`, which never syncs, closes, or restarts).
+`zig_document_close` changes document state, so it is cancellable like the
+other session tools. `src/manifest/invariants_tests.zig` pins
 both rules, and a dispatcher test answers a parked `resources/read` and
 `tasks/list` while a real `LspClient` request waits on a scripted ZLS.
 

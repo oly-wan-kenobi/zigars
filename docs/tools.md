@@ -752,7 +752,9 @@ validation, and conservative fallback commands; they do not prove that
 unselected tests can be skipped.
 `zig_semantic_refs` and `zig_semantic_callers` use ZLint `--print-ast` symbol
 references when the configured backend supports it, then fall back to bounded
-source scans with explicit limits.
+source scans with explicit limits. Because they run that backend, they declare
+`executes_backend`: they carry no `readOnlyHint`, and `zigars_tool_call`
+refuses them.
 
 ZLint-backed tools are optional and separate from zwanzig. `zig_zlint` runs a
 configured ZLint-compatible executable and normalizes diagnostics into findings
@@ -784,14 +786,23 @@ server process and surfaced through `zigars_workspace_info` and `zigars_metrics`
 Docs tools are intentionally split by source, and each source reports
 provenance/completeness. Bundled builtin and language-reference data is keyed
 by Zig release (0.16 and 0.17). The release is chosen from the project's Zig
-version: `zig env` of the configured Zig first, then the cached `zig version`
-or build.zig.zon `minimum_zig_version`, and the newest bundled release when the
-version is unknown. `index_metadata` reports `selected_release`,
-`release_match` (`exact`, `project_older_than_bundled`,
+version: the `zig env` snapshot of the configured Zig first, then the cached
+`zig version` or build.zig.zon `minimum_zig_version`, and the newest bundled
+release when the version is unknown. `index_metadata` reports
+`selected_release`, `release_match` (`exact`, `project_older_than_bundled`,
 `project_newer_than_bundled`, or `project_version_unknown`),
 `project_zig_version`, and `project_version_source`.
 
-`zig_builtin_*` records the active Zig version from `zig env` and lists the
+The docs tools (`zig_builtin_list`, `zig_builtin_doc`, `zig_std_search`,
+`zig_std_item`, `zig_lang_ref_search`) start no process. zigars runs `zig env`
+once at startup and keeps its output as a snapshot; when the configured Zig
+executable changes later, the snapshot is taken again after the next command a
+command-running tool starts (`zig_format_check`, `zig_check`, `zig_build`,
+...). Without a snapshot for the current Zig, the builtin tools use the bundled
+catalog, and `zig_std_search`, `zig_std_item`, and `zig_lang_ref_search` return
+an error whose `resolution` says the snapshot is missing.
+
+`zig_builtin_*` records the active Zig version from that snapshot and lists the
 configured toolchain's own builtin names when its
 `std/zig/BuiltinFn.zig` is readable (source `toolchain_builtin_source`,
 `source_scan`, versioned with the `zig env` version). Otherwise it lists the

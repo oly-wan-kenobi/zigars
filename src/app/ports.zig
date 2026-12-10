@@ -821,11 +821,72 @@ pub const ZlsSyncResult = struct {
     uri: []const u8,
     basis: []const u8 = "",
     owns_uri: bool = false,
+    /// LSP version ZLS holds for the document after the sync (1 after the
+    /// first open, one more per change); 0 when the adapter does not track it.
+    version: i64 = 0,
 
     /// Frees the URI only when ownership was transferred by the port.
     pub fn deinit(self: ZlsSyncResult, allocator: Allocator) void {
         if (self.owns_uri) allocator.free(self.uri);
     }
+};
+
+/// Names one workspace file whose tracked ZLS document is read or closed.
+pub const ZlsDocumentRequest = struct {
+    file: []const u8,
+    provenance: []const u8 = "",
+};
+
+/// Tracked state of one document in the ZLS session; uri is borrowed unless
+/// owns_uri is set.
+pub const ZlsDocumentStatus = struct {
+    uri: []const u8,
+    /// True while the document is open in the ZLS session.
+    open: bool = false,
+    /// LSP version last sent to ZLS; 0 when the document is not open.
+    version: i64 = 0,
+    /// True when the document holds unsaved text a client supplied rather
+    /// than the file's content.
+    dirty: bool = false,
+    /// Hash of the text last sent to ZLS; 0 when the document is not open.
+    content_hash: u64 = 0,
+    /// Bytes of unsaved text retained for this document.
+    retained_bytes: usize = 0,
+    /// Documents currently open in the session and the session's limit.
+    open_documents: usize = 0,
+    max_open_documents: usize = 0,
+    /// Whether the ZLS session is running.
+    session_running: bool = false,
+    owns_uri: bool = false,
+
+    /// Frees the URI only when ownership was transferred by the port.
+    pub fn deinit(self: ZlsDocumentStatus, allocator: Allocator) void {
+        if (self.owns_uri) allocator.free(self.uri);
+    }
+};
+
+/// Outcome of closing a document; uri is borrowed unless owns_uri is set.
+pub const ZlsDocumentCloseResult = struct {
+    uri: []const u8,
+    /// True when the document was open and has now been closed.
+    was_open: bool = false,
+    /// True when ZLS was told (`textDocument/didClose`); false when the
+    /// session was down and the document was only dropped locally.
+    notified: bool = false,
+    owns_uri: bool = false,
+
+    /// Frees the URI only when ownership was transferred by the port.
+    pub fn deinit(self: ZlsDocumentCloseResult, allocator: Allocator) void {
+        if (self.owns_uri) allocator.free(self.uri);
+    }
+};
+
+/// Live ZLS session state; the strings are static or owned by the adapter.
+pub const ZlsSessionStatus = struct {
+    status: []const u8 = "not started",
+    last_failure: ?[]const u8 = null,
+    restart_attempts: usize = 0,
+    running: bool = false,
 };
 
 /// Raw LSP request passed through the ZLS gateway.
@@ -883,6 +944,12 @@ pub const ZlsGateway = struct {
         request: *const fn (*anyopaque, Allocator, ZlsRequest) PortError!ZlsResponse,
         diagnostics: *const fn (*anyopaque, Allocator) PortError!ZlsDiagnosticsSnapshot,
         published_diagnostics: *const fn (*anyopaque, Allocator, ZlsSyncRequest) PortError!ZlsResponse,
+        /// Document tracking is optional: an adapter that keeps none leaves
+        /// these null and the gateway answers `error.Unavailable`.
+        document_status: ?*const fn (*anyopaque, Allocator, ZlsDocumentRequest) PortError!ZlsDocumentStatus = null,
+        close: ?*const fn (*anyopaque, Allocator, ZlsDocumentRequest) PortError!ZlsDocumentCloseResult = null,
+        /// Null when the adapter has no live session to report.
+        session_status: ?*const fn (*anyopaque) ZlsSessionStatus = null,
     };
 
     /// Checks whether a named ZLS capability is available.
@@ -910,6 +977,28 @@ pub const ZlsGateway = struct {
     /// for a ZLS that does not answer pull diagnostics requests.
     pub fn publishedDiagnostics(self: ZlsGateway, allocator: Allocator, sync_request: ZlsSyncRequest) PortError!ZlsResponse {
         return self.vtable.published_diagnostics(self.ptr, allocator, sync_request);
+    }
+
+    /// Reports what the session tracks for one document, without syncing it,
+    /// restarting ZLS, or sending anything to ZLS.
+    pub fn documentStatus(self: ZlsGateway, allocator: Allocator, document: ZlsDocumentRequest) PortError!ZlsDocumentStatus {
+        const call = self.vtable.document_status orelse return error.Unavailable;
+        return call(self.ptr, allocator, document);
+    }
+
+    /// Closes one document: drops its tracked state and any retained unsaved
+    /// text, and tells ZLS when the session is running. Closing a document
+    /// that is not open succeeds with `was_open == false`.
+    pub fn close(self: ZlsGateway, allocator: Allocator, document: ZlsDocumentRequest) PortError!ZlsDocumentCloseResult {
+        const call = self.vtable.close orelse return error.Unavailable;
+        return call(self.ptr, allocator, document);
+    }
+
+    /// Live session state (after any restart this call triggered), or null
+    /// when the adapter cannot report it.
+    pub fn sessionStatus(self: ZlsGateway) ?ZlsSessionStatus {
+        const call = self.vtable.session_status orelse return null;
+        return call(self.ptr);
     }
 };
 

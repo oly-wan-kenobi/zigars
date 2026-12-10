@@ -15,6 +15,8 @@ const runtime_mod = @import("runtime_state.zig");
 const mcp_registration = @import("../adapters/mcp/registration.zig");
 const mcp_prompts = @import("../adapters/mcp/prompts.zig");
 const mcp_resources = @import("../adapters/mcp/resources.zig");
+const process_shutdown = @import("../infra/process/shutdown.zig");
+const token_cleanup = @import("../infra/http/token_cleanup.zig");
 const trust_usecase = @import("../app/usecases/environment/trust.zig");
 const version_cache = @import("../infra/toolchain/version_cache.zig");
 const runtime_ports_mod = @import("runtime_ports.zig");
@@ -72,6 +74,7 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
     defer args_arena_state.deinit();
     const args_arena = args_arena_state.allocator();
     const args = try init.minimal.args.toSlice(args_arena);
+    installStopOnSignal(init.io);
     if (cli_adapter.isInvocation(args)) return runCli(init, args);
 
     var startup = StartupTimeline.init(init.io);
@@ -191,6 +194,12 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
     warnOnZigVersionPreflight(&runtime);
     startup.end("zig_version_preflight", preflight_started);
     runtime.observability.recordStartupPhase("zig_version_preflight", startup.lastStartMs(), startup.lastDurationMs());
+    // One `zig env` run here is what the read-only docs tools answer from;
+    // they never start a process themselves.
+    const env_snapshot_started = startup.begin();
+    snapshotToolchainEnv(&runtime);
+    startup.end("zig_env_snapshot", env_snapshot_started);
+    runtime.observability.recordStartupPhase("zig_env_snapshot", startup.lastStartMs(), startup.lastDurationMs());
     const zls_started = startup.begin();
     zls_session.start(&runtime.zls, runtime.zls_slots, .{
         .allocator = runtime.allocator,
@@ -250,6 +259,10 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
     log_forwarder.attach(log_bridge.target());
     // Runs before `server.deinit` (defers unwind in reverse).
     defer log_forwarder.detach();
+    // Runs before the detach above: ends the ZLS session in bounded time, so
+    // its reader threads, which log through the forwarder, have returned
+    // before the server they forward to is torn down.
+    defer zls_session.stop(&runtime.zls, runtime.zls_slots);
     startup.end("server_ready", capability_started);
     runtime.observability.recordStartupPhase("server_ready", startup.lastStartMs(), startup.lastDurationMs());
 
@@ -268,6 +281,18 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
         },
     }
     return .success;
+}
+
+/// Makes SIGTERM, SIGINT, and SIGHUP stop every child process tree before
+/// they end the server. Commands and ZLS lead their own process groups, so
+/// without this they would outlive a signalled server. The stop path also
+/// removes the HTTP token file, then lets the signal end the process with its
+/// own status. If the handlers cannot be installed the signal still ends the
+/// server at once and only the children are left behind, so that is a warning.
+fn installStopOnSignal(io: std.Io) void {
+    process_shutdown.installSignalHandlers(.{ .before_exit = token_cleanup.removeArmedFile }) catch |err| {
+        stderrPrint(io, "zigars: warning: stop-on-signal handlers not installed ({s}); child processes may outlive a signalled server\n", .{@errorName(err)}) catch {};
+    };
 }
 
 /// Executes explicit CLI mode as a one-shot JSON reporting surface over app use cases.
@@ -591,6 +616,14 @@ fn elapsedMs(start_ns: i128, end_ns: i128) u64 {
     return std.math.cast(u64, milliseconds) orelse std.math.maxInt(u64);
 }
 
+/// Takes the startup `zig env` snapshot of the configured Zig. A Zig that is
+/// missing or fails leaves the snapshot unavailable; the docs tools report
+/// that instead of running Zig themselves.
+fn snapshotToolchainEnv(runtime: *App) void {
+    var runtime_ports = runtime_ports_mod.RuntimePorts.init(runtime, .{});
+    runtime_ports.snapshotToolchainEnv(runtime.allocator);
+}
+
 /// Emits a startup warning when the configured Zig cannot satisfy build.zig.zon.
 fn warnOnZigVersionPreflight(runtime: *App) void {
     // Keep this logic centralized so callers observe one consistent behavior path.
@@ -628,7 +661,7 @@ fn warnOnZigVersionPreflight(runtime: *App) void {
     // Seed the parser/toolchain version cache so parser-backed tools and
     // cache-only readers (workspace info, resources) know the project Zig
     // without running `zig version` again.
-    if (result.succeeded()) version_cache.seed(runtime.allocator, &runtime.toolchain_version_cache, runtime.io, runtime.config.zig_path, runtime.managedPath(), result.stdout) catch {};
+    if (result.succeeded()) version_cache.seed(runtime.allocator, &runtime.toolchain_version_cache, runtime.io, runtime.workspace.root, runtime.config.zig_path, runtime.managedPath(), result.stdout) catch {};
 
     const stderr_reason = std.mem.trim(u8, if (result.stderr.len > 0) result.stderr else termName(result.term), " \t\r\n");
     const preflight = doctor_usecase.zigVersionPreflight(runtime.allocator, .{

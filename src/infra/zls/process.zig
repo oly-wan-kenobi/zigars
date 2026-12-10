@@ -1,12 +1,20 @@
-//! ZLS child process lifecycle: spawn, kill, pipe hand-off, and restart.
+//! ZLS child process lifecycle: spawn, bounded stop, pipe hand-off, and restart.
 //! The process owns its stdin/stdout/stderr pipes until `detachPipes` transfers
 //! them to an LspClient. After detach, `deinit`/`kill` no longer close those handles.
+//!
+//! ZLS runs as the leader of its own process tree (a process group on POSIX, a
+//! Job Object on Windows), so stopping it also stops the `zig` processes it
+//! started, and a hung ZLS can be ended without waiting for it to cooperate.
 const std = @import("std");
 const process_tree = @import("../process/process_tree.zig");
+const shutdown = @import("../process/shutdown.zig");
 
 /// Manages ZLS child process lifecycle: spawn, health check, restart.
 pub const ZlsProcess = struct {
-    child: ?std.process.Child = null,
+    /// Poll interval while `stop` waits for ZLS to exit on its own.
+    const exit_poll_ms: i64 = 10;
+
+    tree: ?process_tree.ProcessTree = null,
     allocator: std.mem.Allocator,
     io: std.Io,
     workspace_path: []const u8,
@@ -31,14 +39,11 @@ pub const ZlsProcess = struct {
     /// After a successful spawn the pipes are owned by this ZlsProcess until `detachPipes`.
     pub fn spawn(self: *ZlsProcess) !void {
         // Keep this logic centralized so callers observe one consistent behavior path.
-        if (self.child != null) {
+        if (self.tree != null) {
             self.kill();
         }
 
-        // Not `std.process.spawn`: when the ZLS executable is missing (the
-        // default when ZLS is not installed) std leaves the forked child as a
-        // zombie and the parent pipe ends open on every start attempt.
-        var child = try process_tree.spawnChild(self.io, .{
+        const tree = try process_tree.ProcessTree.spawn(self.io, .{
             .argv = &.{self.zls_path},
             .cwd = .{ .path = self.workspace_path },
             .environ_map = self.environ_map,
@@ -46,49 +51,66 @@ pub const ZlsProcess = struct {
             .stdout = .pipe,
             .stderr = .pipe,
         });
-        errdefer self.child = null;
-        _ = &child;
-        self.child = child;
+        // No thread waits on ZLS, so a server stop must not wait for it either.
+        if (comptime shutdown.supported) {
+            if (tree.child.id) |pid| shutdown.setReaper(pid, .unattended);
+        }
+        self.tree = tree;
     }
 
     /// Returns the ZLS stdin pipe, or null if not yet spawned or already detached.
     pub fn getStdin(self: *ZlsProcess) ?std.Io.File {
-        const child = self.child orelse return null;
-        return child.stdin;
+        const tree = self.tree orelse return null;
+        return tree.child.stdin;
     }
 
     /// Returns the ZLS stdout pipe, or null if not yet spawned or already detached.
     pub fn getStdout(self: *ZlsProcess) ?std.Io.File {
-        const child = self.child orelse return null;
-        return child.stdout;
+        const tree = self.tree orelse return null;
+        return tree.child.stdout;
     }
 
     /// Returns the ZLS stderr pipe, or null if not yet spawned or already detached.
     pub fn getStderr(self: *ZlsProcess) ?std.Io.File {
-        const child = self.child orelse return null;
-        return child.stderr;
+        const tree = self.tree orelse return null;
+        return tree.child.stderr;
     }
 
     /// Reports whether a child process slot is present (does not probe the OS).
     pub fn isAlive(self: *ZlsProcess) bool {
-        return self.child != null;
+        return self.tree != null;
     }
 
-    /// Kills the ZLS child process and clears the child slot. No-op when not alive.
-    pub fn kill(self: *ZlsProcess) void {
-        if (self.child) |*child| {
-            child.kill(self.io);
-            self.child = null;
+    /// Stops the ZLS process tree and clears the child slot: gives ZLS up to
+    /// `exit_grace_ms` to exit on its own (after an LSP `exit`), then
+    /// terminates the whole tree (SIGTERM, a bounded grace, SIGKILL on POSIX)
+    /// and reaps ZLS. Returns in bounded time even when ZLS hangs. No-op when
+    /// not alive.
+    pub fn stop(self: *ZlsProcess, exit_grace_ms: i64) void {
+        if (self.tree) |*tree| {
+            defer self.tree = null;
+            var waited_ms: i64 = 0;
+            while (waited_ms < exit_grace_ms) : (waited_ms += exit_poll_ms) {
+                const exited = tree.pollExit(self.io) catch break;
+                if (exited != null) return;
+                self.io.sleep(std.Io.Duration.fromMilliseconds(exit_poll_ms), .awake) catch break;
+            }
+            tree.terminate(self.io);
         }
+    }
+
+    /// Kills the ZLS process tree and clears the child slot. No-op when not alive.
+    pub fn kill(self: *ZlsProcess) void {
+        self.stop(0);
     }
 
     /// Transfers pipe handle ownership to an external owner (typically LspClient).
     /// Nulls out stdin/stdout/stderr so kill/deinit no longer close them.
     pub fn detachPipes(self: *ZlsProcess) void {
-        if (self.child) |*child| {
-            child.stdin = null;
-            child.stdout = null;
-            child.stderr = null;
+        if (self.tree) |*tree| {
+            tree.child.stdin = null;
+            tree.child.stdout = null;
+            tree.child.stderr = null;
         }
     }
 

@@ -6,6 +6,7 @@
 //! All errors are propagated to callers or recorded via rememberLastError;
 //! no error is silently discarded.
 const std = @import("std");
+const builtin = @import("builtin");
 const LspTransport = @import("transport.zig").LspTransport;
 const diagnostics_cache = @import("diagnostics_cache.zig");
 const cancellation = @import("cancellation");
@@ -82,6 +83,9 @@ pub const LspClient = struct {
     pub const default_max_diagnostics_bytes: usize = DiagnosticsCache.default_max_bytes;
     /// Default short timeout for graceful shutdown requests.
     pub const default_shutdown_timeout_ms: i64 = 500;
+    /// How long the reader thread waits for an in-progress write before it
+    /// leaves a server request unanswered.
+    const server_reply_wait_ms: i64 = 50;
 
     zls_stdin: ?std.Io.File,
     zls_stdout: ?std.Io.File,
@@ -105,6 +109,20 @@ pub const LspClient = struct {
     stderr_thread: ?std.Thread = null,
     zls_stderr: ?std.Io.File = null,
     logger: logging.Logger = .disabled(),
+    /// Ends the peer process during `disconnect`; null when the peer is not
+    /// a process this client's owner controls (in-process test fakes).
+    terminator: ?Terminator = null,
+
+    /// Hook that stops the process behind the pipes. `disconnect` calls it
+    /// after the bounded `shutdown`/`exit` attempt and before it joins the
+    /// reader threads, which only return once the peer's pipes reach EOF.
+    pub const Terminator = struct {
+        ptr: *anyopaque,
+        /// `exit_requested` is true when the peer answered `shutdown` and was
+        /// sent `exit`, so it may be given a moment to leave on its own. The
+        /// call must return in bounded time with the process gone.
+        stop: *const fn (ptr: *anyopaque, exit_requested: bool) void,
+    };
 
     /// Initializes a disconnected client with the default request timeout.
     pub fn init(allocator: std.mem.Allocator, io: std.Io) LspClient {
@@ -133,6 +151,12 @@ pub const LspClient = struct {
     /// Replaces the logger used by background reader and stderr threads.
     pub fn setLogger(self: *LspClient, logger: logging.Logger) void {
         self.logger = logger;
+    }
+
+    /// Sets the hook `disconnect` uses to end the peer process. The pointer
+    /// must stay valid until `disconnect` has returned.
+    pub fn setTerminator(self: *LspClient, terminator: ?Terminator) void {
+        self.terminator = terminator;
     }
 
     /// Attach ZLS pipe handles and start the background reader (and optional stderr) threads.
@@ -388,7 +412,23 @@ pub const LspClient = struct {
                 else => continue,
             };
 
-            if (obj.get("id")) |id_val| {
+            // JSON-RPC: a message with `method` is a request (with `id`) or a
+            // notification (without); only a message without `method` is a
+            // response. Server and client number their requests independently,
+            // so a server request's id must never be matched against ours.
+            if (obj.get("method")) |method_val| {
+                const method = switch (method_val) {
+                    .string => |s| s,
+                    else => continue,
+                };
+                if (obj.get("id")) |id_val| {
+                    self.replyMethodNotFound(id_val, method);
+                } else if (std.mem.eql(u8, method, "textDocument/publishDiagnostics")) {
+                    self.diagnostics.storeNotification(obj, data) catch |err| {
+                        self.logger.warn("lsp", "failed to store diagnostics: {}", .{err});
+                    };
+                }
+            } else if (obj.get("id")) |id_val| {
                 // Response — find pending request
                 const id: i64 = switch (id_val) {
                     .integer => |i| i,
@@ -398,17 +438,58 @@ pub const LspClient = struct {
                 self.pending_mutex.lock();
                 defer self.pending_mutex.unlock();
                 self.storePendingResponseLocked(id, data);
-            } else if (obj.get("method")) |method_val| {
-                const method = switch (method_val) {
-                    .string => |s| s,
-                    else => continue,
-                };
-                if (std.mem.eql(u8, method, "textDocument/publishDiagnostics")) {
-                    self.diagnostics.storeNotification(obj, data) catch |err| {
-                        self.logger.warn("lsp", "failed to store diagnostics: {}", .{err});
-                    };
-                }
             }
+        }
+    }
+
+    /// Answers a server-to-client request with JSON-RPC MethodNotFound: this
+    /// client implements none (it advertises no such capability), and a
+    /// server that asks anyway would otherwise wait for a reply. Runs on the
+    /// reader thread, which must keep draining ZLS output (a writer blocked
+    /// on a full pipe waits for exactly that), so it never blocks for long:
+    /// the reply is skipped while the client is closing, when another
+    /// thread's write to ZLS does not finish within `server_reply_wait_ms`,
+    /// or when the pipe has no room for it right now.
+    fn replyMethodNotFound(self: *LspClient, id_value: std.json.Value, method: []const u8) void {
+        const id: json_rpc.RequestId = switch (id_value) {
+            .integer => |value| .{ .integer = value },
+            .string => |value| .{ .string = value },
+            else => return,
+        };
+        const msg = json_rpc.writeError(self.allocator, id, json_rpc.ErrorCode.method_not_found, "Method not found") catch |err| {
+            self.logger.debug("lsp", "reply to server request `{s}` not built: {}", .{ method, err });
+            return;
+        };
+        defer self.allocator.free(msg);
+
+        if (!self.lockWriteForServerReply()) {
+            self.logger.debug("lsp", "server request `{s}` left unanswered: a write to ZLS is in progress", .{method});
+            return;
+        }
+        defer self.write_mutex.unlock();
+        if (self.closing.load(.acquire)) return;
+        const stdin = self.zls_stdin orelse return;
+        if (!writableNow(stdin)) {
+            self.logger.debug("lsp", "server request `{s}` left unanswered: ZLS is not reading", .{method});
+            return;
+        }
+        LspTransport.writeMessage(stdin, self.io, msg) catch |err| {
+            self.logger.debug("lsp", "reply to server request `{s}` failed: {}", .{ method, err });
+            return;
+        };
+        self.logger.debug("lsp", "answered server request `{s}` with MethodNotFound", .{method});
+    }
+
+    /// Takes `write_mutex` when it becomes free within `server_reply_wait_ms`.
+    /// A write that is merely finishing gets out of the way in that time; one
+    /// stuck on a full pipe does not, and the reader goes back to draining.
+    fn lockWriteForServerReply(self: *LspClient) bool {
+        var waited_ms: i64 = 0;
+        while (true) {
+            if (self.write_mutex.tryLock()) return true;
+            if (waited_ms >= server_reply_wait_ms or self.closing.load(.acquire)) return false;
+            self.io.sleep(std.Io.Duration.fromMilliseconds(1), .awake) catch return false;
+            waited_ms += 1;
         }
     }
 
@@ -542,28 +623,35 @@ pub const LspClient = struct {
         try LspTransport.writeMessage(stdin, self.io, msg);
     }
 
-    /// Graceful teardown: sends LSP shutdown using shutdown_timeout_ms, closes all
-    /// pipes, and joins reader and stderr threads. Safe to call more than once.
+    /// Teardown in bounded time: sends LSP shutdown using shutdown_timeout_ms,
+    /// closes stdin, has the terminator (when set) end the peer process, joins
+    /// the reader and stderr threads, and closes the remaining pipes. The
+    /// threads return when the peer's pipes reach EOF, which the terminator
+    /// guarantees even for a peer that ignores `shutdown` and a closed stdin;
+    /// without a terminator the peer must exit on its own. Safe to call more
+    /// than once.
     pub fn disconnect(self: *LspClient) void {
         // Keep this logic centralized so callers observe one consistent behavior path.
         self.closing.store(true, .release);
+        const was_running = self.zls_stdin != null and self.running.load(.acquire);
+        var exit_requested = was_running;
         self.shutdownWithTimeout(self.shutdown_timeout_ms) catch |err| {
+            exit_requested = false;
             self.rememberLastError(if (err == error.RequestTimeout) "ShutdownTimeout" else @errorName(err));
         };
         self.running.store(false, .release);
         self.signalAllPending();
-        if (self.zls_stdin) |stdin| {
-            stdin.close(self.io);
-            self.zls_stdin = null;
+        {
+            // Under write_mutex so the reader thread never replies to a server
+            // request on a descriptor that is being closed.
+            self.write_mutex.lock();
+            defer self.write_mutex.unlock();
+            if (self.zls_stdin) |stdin| {
+                stdin.close(self.io);
+                self.zls_stdin = null;
+            }
         }
-        if (self.zls_stdout) |stdout| {
-            stdout.close(self.io);
-            self.zls_stdout = null;
-        }
-        if (self.zls_stderr) |se| {
-            se.close(self.io);
-            self.zls_stderr = null;
-        }
+        if (self.terminator) |terminator| terminator.stop(terminator.ptr, exit_requested);
         if (self.reader_thread) |t| {
             t.join();
             self.reader_thread = null;
@@ -571,6 +659,16 @@ pub const LspClient = struct {
         if (self.stderr_thread) |t| {
             t.join();
             self.stderr_thread = null;
+        }
+        // Closed only after the threads that read them have returned, so a
+        // descriptor number reused by another open is never read by mistake.
+        if (self.zls_stdout) |stdout| {
+            stdout.close(self.io);
+            self.zls_stdout = null;
+        }
+        if (self.zls_stderr) |se| {
+            se.close(self.io);
+            self.zls_stderr = null;
         }
         self.closing.store(false, .release);
     }
@@ -685,4 +783,14 @@ pub const TestAccess = struct {
 
 fn isBenignExitNotificationError(err: anyerror) bool {
     return err == error.BrokenPipe or err == error.EndOfStream or err == error.NotConnected;
+}
+
+/// True when a small message can be written to `file` without blocking. A
+/// pipe reports writable while it has room for at least PIPE_BUF bytes, more
+/// than a MethodNotFound reply needs. Targets without `poll` report true.
+fn writableNow(file: std.Io.File) bool {
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return true;
+    var fds = [_]std.posix.pollfd{.{ .fd = file.handle, .events = std.posix.POLL.OUT, .revents = 0 }};
+    const ready = std.posix.poll(&fds, 0) catch return false;
+    return ready > 0 and (fds[0].revents & std.posix.POLL.OUT) != 0;
 }

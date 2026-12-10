@@ -15,6 +15,8 @@ pub const uri = @import("uri.zig");
 const diagnostics_cache_tests = @import("diagnostics_cache_tests.zig");
 const client_blocking_tests = @import("client_blocking_tests.zig");
 const client_internal_tests = @import("client_internal_tests.zig");
+const client_server_request_tests = @import("client_server_request_tests.zig");
+const documents_sync_tests = @import("documents_sync_tests.zig");
 const gateway_tests = @import("gateway_tests.zig");
 const json_rpc_tests = @import("json_rpc_tests.zig");
 const process_tests = @import("process_tests.zig");
@@ -37,6 +39,8 @@ test {
     _ = uri;
     _ = client_blocking_tests;
     _ = client_internal_tests;
+    _ = client_server_request_tests;
+    _ = documents_sync_tests;
     _ = diagnostics_cache_tests;
     _ = gateway_tests;
     _ = json_rpc_tests;
