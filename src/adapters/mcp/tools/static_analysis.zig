@@ -1003,6 +1003,32 @@ test "semantic adapter metadata preserves public contract fields" {
     try std.testing.expectEqualStrings("zwanzig_backed", zwanzig_obj.get("capability_tier").?.string);
 }
 
+test "metadata lowers confidence once for a scan that skipped files" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const Case = struct { truncated: bool, unreadable: i64, confidence: []const u8, limitations: usize };
+    for ([_]Case{
+        .{ .truncated = false, .unreadable = 0, .confidence = "high", .limitations = 0 },
+        .{ .truncated = true, .unreadable = 0, .confidence = "medium", .limitations = 1 },
+        .{ .truncated = false, .unreadable = 2, .confidence = "medium", .limitations = 1 },
+        .{ .truncated = true, .unreadable = 2, .confidence = "medium", .limitations = 2 },
+    }) |case| {
+        var obj = std.json.ObjectMap.empty;
+        try obj.put(allocator, "scan_truncated", .{ .bool = case.truncated });
+        try obj.put(allocator, "unreadable_dir_count", .{ .integer = case.unreadable });
+        try putMetadata(allocator, &obj, "zig_test_name_resolve");
+        try std.testing.expectEqualStrings(case.confidence, obj.get("confidence").?.string);
+        var added: usize = 0;
+        for (obj.get("limitations").?.array.items) |item| {
+            if (std.mem.eql(u8, item.string, sa_support.scan_truncated_limitation)) added += 1;
+            if (std.mem.eql(u8, item.string, sa_support.unreadable_dirs_limitation)) added += 1;
+        }
+        try std.testing.expectEqual(case.limitations, added);
+    }
+}
+
 test "static analysis adapters exercise scanner and project value wrappers" {
     const backing_allocator = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(backing_allocator);
@@ -1037,7 +1063,7 @@ test "static analysis adapters exercise scanner and project value wrappers" {
     defer mcp_result.deinitToolResult(allocator, graph_json);
     try expectResultHasMetadata(graph_json);
 
-    try scanner.expectScan(.{ .max_files = null, .provenance = "static_analysis.test_map" }, &.{"src/main.zig"});
+    try scanner.expectScan(.{ .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.test_map" }, &.{"src/main.zig"});
     try store.expectRead(.{ .path = "src/main.zig", .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" },
         \\test "alpha" {}
         \\pub fn main() void {}

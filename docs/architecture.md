@@ -580,6 +580,9 @@ compiler-backed, or optional zwanzig-backed evidence. Static-analysis results
 should include `analysis_kind`,
 `capability_tier`, `confidence`, `confidence_class`, `source_coverage`,
 `limitations`, `verify_with`, `recommended_cross_check`, and skipped-file counts
-when unreadable files are omitted. The release hygiene check fails when a
+when unreadable files are omitted. Workspace scans also report their coverage
+(`scan_limit`, `scan_truncated`, `unreadable_dir_count`): a result limit must
+not shrink the file scan, and an unreadable directory is skipped and counted
+rather than failing the scan. The release hygiene check fails when a
 static-analysis product tool is missing a tiered contract or when a
 source-analysis tool stops being source-read-only.

@@ -120,7 +120,16 @@ pub fn scan(source: [:0]const u8) Report {
         // them is still on the parser stack, so their commas reset nothing.
         if (in_payload) {
             switch (tag) {
-                .identifier, .asterisk, .comma => continue,
+                .identifier, .comma => continue,
+                // A `|` after `)` may be a bitwise or rather than a capture
+                // (`(a) | * * u8`), and then each `*` is a pointer type prefix
+                // the parser recurses into, so it is charged either way.
+                .asterisk => {
+                    add(&levels[depth], &total, light_units, false);
+                    if (total > report.peak_units) report.peak_units = total;
+                    if (total > max_units) return tooDeep(report, token.loc.start);
+                    continue;
+                },
                 .pipe => {
                     in_payload = false;
                     continue;

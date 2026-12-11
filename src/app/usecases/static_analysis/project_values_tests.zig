@@ -7,6 +7,7 @@ const std = @import("std");
 
 const app_context = @import("../../context.zig");
 const project_values = @import("project_values.zig");
+const workspace_scans = @import("workspace_scans.zig");
 const command_runner_fake = @import("../../../testing/fakes/command_runner.zig");
 const static_cache_fake = @import("../../../testing/fakes/static_cache.zig");
 const workspace_store_fake = @import("../../../testing/fakes/workspace_store.zig");
@@ -61,7 +62,7 @@ test "typed test map scans and reads through static ports" {
     var scanner_fake = workspace_scanner_fake.FakeWorkspaceScanner.init(std.testing.allocator);
     defer scanner_fake.deinit();
 
-    try scanner_fake.expectScan(.{ .max_files = null, .provenance = "static_analysis.test_map" }, &.{"src/main.zig"});
+    try scanner_fake.expectScan(.{ .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.test_map" }, &.{"src/main.zig"});
     try store_fake.expectRead(.{ .path = "src/main.zig", .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" },
         \\test "Build Graph" {}
     );
@@ -441,7 +442,7 @@ test "typed command backed static plans cover status triage symbols and selectio
     try std.testing.expect(symbols.object.get("matches").?.array.items.len >= 1);
     try std.testing.expect(symbols.object.get("cache").?.object.get("cached").?.bool);
 
-    try scanner_fake.expectScan(.{ .max_files = null, .provenance = "static_analysis.test_map" }, &.{"src/main_test.zig"});
+    try scanner_fake.expectScan(.{ .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.test_map" }, &.{"src/main_test.zig"});
     try store_fake.expectRead(.{ .path = "src/main_test.zig", .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" },
         \\test "Smoke Thing" {}
         \\test namedSmoke {}
@@ -767,7 +768,7 @@ test "typed static project value builders release partial objects on allocation 
             defer store_fake.deinit();
             var scanner_fake = workspace_scanner_fake.FakeWorkspaceScanner.init(std.testing.allocator);
             defer scanner_fake.deinit();
-            try scanner_fake.expectScan(.{ .max_files = null, .provenance = "static_analysis.test_map" }, &.{"src/main_test.zig"});
+            try scanner_fake.expectScan(.{ .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.test_map" }, &.{"src/main_test.zig"});
             try store_fake.expectRead(.{ .path = "src/main_test.zig", .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" },
                 \\test "main smoke" {}
             );
@@ -810,7 +811,7 @@ test "suggested commands quote hostile workspace paths, step names, and filters"
     defer scanner_fake.deinit();
     const context = testContext(&store_fake, &scanner_fake);
 
-    try scanner_fake.expectScan(.{ .max_files = null, .provenance = "static_analysis.test_map" }, &.{ hostile, "src/plain.zig" });
+    try scanner_fake.expectScan(.{ .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.test_map" }, &.{ hostile, "src/plain.zig" });
     try store_fake.expectRead(.{ .path = hostile, .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" }, "test \"it's $(id)\" {}\n");
     try store_fake.expectRead(.{ .path = "src/plain.zig", .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" }, "test \"plain\" {}\n");
     const map = try project_values.testMapValue(allocator, context, 10);
@@ -819,7 +820,7 @@ test "suggested commands quote hostile workspace paths, step names, and filters"
     // A plain path stays byte-identical.
     try std.testing.expectEqualStrings("zig test src/plain.zig", tests[1].object.get("command").?.string);
 
-    try scanner_fake.expectScan(.{ .max_files = null, .provenance = "static_analysis.test_map" }, &.{hostile});
+    try scanner_fake.expectScan(.{ .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.test_map" }, &.{hostile});
     try store_fake.expectRead(.{ .path = hostile, .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" }, "test \"it's $(id)\" {}\n");
     const selected = try project_values.testSelectValue(allocator, context, null, "it's", 10);
     try std.testing.expectEqualStrings("zig test " ++ hostile_word ++ " --test-filter 'it'\\''s'", selected.object.get("commands").?.array.items[0].string);
@@ -847,6 +848,45 @@ test "suggested commands quote hostile workspace paths, step names, and filters"
     const rerun = try project_values.compilerNextCommand(allocator, .{ .severity = "error", .message = "m", .raw = "r" }, &.{ "zig", "build", "test", "-Dtest-filter=a b" });
     try std.testing.expectEqualStrings("zig build test '-Dtest-filter=a b'", rerun.string);
 
+    try scanner_fake.verify();
+    try store_fake.verify();
+}
+
+test "test map and symbol index scans are capped and report what they left out" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var store_fake = workspace_store_fake.FakeWorkspaceStore.init(std.testing.allocator);
+    defer store_fake.deinit();
+    var scanner_fake = workspace_scanner_fake.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner_fake.deinit();
+    const context = testContext(&store_fake, &scanner_fake);
+
+    // The test map used to walk the whole workspace with no cap at all.
+    try scanner_fake.expectTruncatedScan(.{ .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.test_map" }, &.{ "src/a.zig", "src/zz_needle.zig" }, workspace_scans.record_scan_floor + 500);
+    try store_fake.expectRead(.{ .path = "src/a.zig", .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" }, "pub fn a() void {}\n");
+    try store_fake.expectRead(.{ .path = "src/zz_needle.zig", .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" }, "test \"needle\" {}\n");
+    const map = (try project_values.testMapValue(allocator, context, 1)).object;
+    try std.testing.expectEqualStrings("needle", map.get("tests").?.array.items[0].object.get("name").?.string);
+    try std.testing.expect(map.get("scan_truncated").?.bool);
+    try std.testing.expectEqual(@as(i64, 500), map.get("omitted_file_count").?.integer);
+    try std.testing.expect(map.get("partial_result").?.bool);
+    try std.testing.expectEqual(@as(i64, 0), map.get("walk_errors").?.integer);
+
+    try scanner_fake.expectScanWithUnreadableDirs(.{ .max_files = 3, .provenance = "static_analysis.workspace_symbol_cache" }, &.{"src/a.zig"}, &.{"private"}, 2);
+    try store_fake.expectRead(.{ .path = "src/a.zig", .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.workspace_symbol_cache" }, "pub fn a() void {}\n");
+    const index = (try project_values.workspaceSymbolIndexValue(allocator, context, 3)).object;
+    try std.testing.expect(!index.get("scan_truncated").?.bool);
+    try std.testing.expectEqual(@as(i64, 2), index.get("unreadable_dir_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 2), index.get("walk_errors").?.integer);
+    try std.testing.expect(!index.get("result_complete").?.bool);
+
+    try scanner_fake.expectTruncatedScan(.{ .max_files = 1, .provenance = "static_analysis.workspace_symbol_cache" }, &.{"src/a.zig"}, 4);
+    try store_fake.expectRead(.{ .path = "src/a.zig", .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.workspace_symbol_cache" }, "pub fn a() void {}\n");
+    const capped = (try project_values.workspaceSymbolIndexValue(allocator, context, 1)).object;
+    try std.testing.expect(capped.get("scan_truncated").?.bool);
+    try std.testing.expectEqual(@as(i64, 4), capped.get("matched_file_count").?.integer);
+    try std.testing.expect(capped.get("partial_result").?.bool);
     try scanner_fake.verify();
     try store_fake.verify();
 }

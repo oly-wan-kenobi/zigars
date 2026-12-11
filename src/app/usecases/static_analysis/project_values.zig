@@ -10,6 +10,7 @@ const build_flags = @import("../../../domain/zig/build_flags.zig");
 const test_output = @import("../../../domain/zig/test_output.zig");
 const zon_dependencies = @import("../../../domain/zig/zon_dependencies.zig");
 const zig_analysis = @import("../../../domain/zig/analysis.zig");
+const workspace_scans = @import("workspace_scans.zig");
 
 /// Default build read limit used when the caller omits an explicit value.
 pub const default_build_read_limit: usize = 1024 * 1024;
@@ -311,16 +312,9 @@ pub fn dependencyNameFromLine(line: []const u8) ?[]const u8 {
 }
 
 /// Extracts declaration identity data from Zig source text.
+/// Heuristic name hint, not a compiler-backed symbol; see `zig_analysis.declName`.
 pub fn declName(line: []const u8, kind: []const u8) ?[]const u8 {
-    const rest = if (std.mem.startsWith(u8, line, "pub ")) line["pub ".len..] else line;
-    const prefix_len = kind.len + 1;
-    if (rest.len <= prefix_len) return null;
-    var name = std.mem.trim(u8, rest[prefix_len..], " \t");
-    // Stop at declaration syntax rather than parsing Zig fully; callers use the
-    // result as a heuristic name hint, not a compiler-backed symbol.
-    const end = std.mem.indexOfAny(u8, name, " (:=,{") orelse name.len;
-    name = name[0..end];
-    return if (name.len == 0) null else name;
+    return zig_analysis.declName(line, kind);
 }
 
 /// Implements quoted string workflow logic using caller-owned inputs.
@@ -760,17 +754,21 @@ pub fn appendDependencyRecord(allocator: std.mem.Allocator, deps: *std.json.Arra
     }
 }
 
-/// `zig_test_discover` engine=heuristic body: maps every workspace test
-/// declaration to its file, name, likely symbols, and command. Returns an
-/// allocator-owned value; allocation failures propagate.
+/// `zig_test_discover` engine=heuristic body: maps workspace test
+/// declarations to their file, name, likely symbols, and command, up to
+/// `limit` tests. The scan covers `workspace_scans.recordScanLimit(limit)`
+/// files in path order, and the scan coverage fields (`scan_truncated`,
+/// `unreadable_dir_count`, `partial_result`) say whether files were left
+/// out. Returns an allocator-owned value; allocation failures propagate.
 pub fn testMapValue(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, limit: usize) ports.PortError!std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var tests = std.json.Array.init(allocator);
     var files = std.json.Array.init(allocator);
     var commands = std.json.Array.init(allocator);
 
+    const scan_limit = workspace_scans.recordScanLimit(limit);
     var scan = try context.workspace_scanner.scanZigFiles(allocator, .{
-        .max_files = null,
+        .max_files = scan_limit,
         .provenance = "static_analysis.test_map",
     });
     defer scan.deinit(allocator);
@@ -823,7 +821,7 @@ pub fn testMapValue(allocator: std.mem.Allocator, context: app_context.StaticAna
     try obj.put(allocator, "commands", .{ .array = commands });
     try obj.put(allocator, "count", .{ .integer = @intCast(count) });
     try obj.put(allocator, "skipped_files", .{ .integer = @intCast(skipped_files) });
-    try obj.put(allocator, "walk_errors", .{ .integer = 0 });
+    try putScanResultCoverage(allocator, &obj, workspace_scans.ScanCoverage.fromScan(scan_limit, scan), skipped_files);
     return .{ .object = obj };
 }
 
@@ -1126,7 +1124,20 @@ pub fn workspaceSymbolCacheValue(allocator: std.mem.Allocator, context: app_cont
     return .{ .object = obj };
 }
 
-/// Serializes workspace symbol index fields into an allocator-owned JSON value; allocation failures propagate.
+/// Scan coverage, `walk_errors` (directories the walk skipped), and
+/// `partial_result`/`result_complete` for a result built from one scan.
+fn putScanResultCoverage(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, coverage: workspace_scans.ScanCoverage, skipped_files: usize) !void {
+    try workspace_scans.putScanCoverage(allocator, obj, coverage);
+    try obj.put(allocator, "walk_errors", .{ .integer = @intCast(coverage.unreadable_dir_count) });
+    const partial = coverage.incomplete() or skipped_files > 0;
+    try obj.put(allocator, "partial_result", .{ .bool = partial });
+    try obj.put(allocator, "result_complete", .{ .bool = !partial });
+}
+
+/// Heuristic line-scan symbol index over up to `limit` workspace files in
+/// path order; the scan coverage fields say whether the cap or an
+/// unreadable directory left files out. Serializes into an allocator-owned
+/// JSON value; allocation failures propagate.
 pub fn workspaceSymbolIndexValue(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, limit: usize) ports.PortError!std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var files = std.json.Array.init(allocator);
@@ -1192,7 +1203,7 @@ pub fn workspaceSymbolIndexValue(allocator: std.mem.Allocator, context: app_cont
     try obj.put(allocator, "declaration_count", .{ .integer = @intCast(total_decls) });
     try obj.put(allocator, "import_count", .{ .integer = @intCast(total_imports) });
     try obj.put(allocator, "skipped_files", .{ .integer = @intCast(skipped_files) });
-    try obj.put(allocator, "walk_errors", .{ .integer = 0 });
+    try putScanResultCoverage(allocator, &obj, workspace_scans.ScanCoverage.fromScan(limit, scan), skipped_files);
     return .{ .object = obj };
 }
 

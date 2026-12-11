@@ -616,12 +616,14 @@ pub fn apiBaselineValue(allocator: std.mem.Allocator, a: *App, args: ?std.json.V
 pub const max_skipped_file_samples: usize = 32;
 
 /// What a workspace snapshot walk covered: the files it read, the ones it
-/// could not read (too large, unreadable, gone), and whether the file limit
-/// cut the listing.
+/// could not read (too large, unreadable, gone), the directories the scanner
+/// could not list, and whether the file limit cut the listing.
 const WalkCoverage = struct {
     files_read: usize = 0,
     skipped_count: usize = 0,
     skipped: std.json.Array,
+    unreadable_dir_count: usize = 0,
+    unreadable_dirs: std.json.Array,
     files_truncated: bool = false,
     file_limit: usize,
 
@@ -630,9 +632,11 @@ const WalkCoverage = struct {
         try obj.put(allocator, "files_read", .{ .integer = @intCast(self.files_read) });
         try obj.put(allocator, "skipped_file_count", .{ .integer = @intCast(self.skipped_count) });
         try obj.put(allocator, "skipped_files", .{ .array = self.skipped });
+        try obj.put(allocator, "unreadable_dir_count", .{ .integer = @intCast(self.unreadable_dir_count) });
+        try obj.put(allocator, "unreadable_dirs", .{ .array = self.unreadable_dirs });
         try obj.put(allocator, "files_truncated", .{ .bool = self.files_truncated });
         try obj.put(allocator, "file_limit", .{ .integer = @intCast(self.file_limit) });
-        try obj.put(allocator, "complete", .{ .bool = self.skipped_count == 0 and !self.files_truncated });
+        try obj.put(allocator, "complete", .{ .bool = self.skipped_count == 0 and self.unreadable_dir_count == 0 and !self.files_truncated });
         return .{ .object = obj };
     }
 };
@@ -648,7 +652,14 @@ fn collectWorkspacePublicDecls(allocator: std.mem.Allocator, a: *App, declaratio
         .provenance = "release.collect_public_decls",
     });
     defer scan.deinit(allocator);
-    var coverage: WalkCoverage = .{ .skipped = std.json.Array.init(allocator), .files_truncated = scan.truncated, .file_limit = limit };
+    var coverage: WalkCoverage = .{
+        .skipped = std.json.Array.init(allocator),
+        .unreadable_dir_count = scan.unreadable_dir_count,
+        .unreadable_dirs = std.json.Array.init(allocator),
+        .files_truncated = scan.truncated,
+        .file_limit = limit,
+    };
+    for (scan.unreadable_dirs) |dir| try coverage.unreadable_dirs.append(.{ .string = try allocator.dupe(u8, dir) });
     for (scan.files) |entry| {
         if (budget.truncated) break;
         if (!std.mem.endsWith(u8, entry.path, ".zig") or zig_analysis.skipWorkspacePath(entry.path)) continue;

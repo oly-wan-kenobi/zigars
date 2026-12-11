@@ -154,10 +154,7 @@ test "semantic export applies a cache-hit index write through the workspace port
     defer cache_fake.deinit();
 
     const source = "pub fn main() void {}\n";
-    var hasher = std.hash.Wyhash.init(semantic_index.semantic_format_version);
-    hasher.update("src/main.zig");
-    hasher.update(source);
-    try cache_fake.seed(hasher.final(), "null");
+    try cache_fake.seed(signatureOf(&.{.{ "src/main.zig", source }}), "null");
 
     try scanner_fake.expectScan(.{ .max_files = 1, .provenance = "static_analysis.semantic_signature" }, &.{"src/main.zig"});
     try store_fake.expectRead(.{ .path = "src/main.zig", .max_bytes = semantic_index.default_source_read_limit, .provenance = "static_analysis.semantic_signature" }, source);
@@ -199,10 +196,7 @@ test "semantic fusion combines cached parser matches with lint evidence" {
     defer cache_fake.deinit();
 
     const source = "pub const Widget = struct {};\n";
-    var hasher = std.hash.Wyhash.init(semantic_index.semantic_format_version);
-    hasher.update("src/widget.zig");
-    hasher.update(source);
-    try cache_fake.seed(hasher.final(),
+    try cache_fake.seed(signatureOf(&.{.{ "src/widget.zig", source }}),
         \\{"declarations":[{"file":"src/widget.zig","name":"Widget","signature":"pub const Widget = struct {};"}],"imports":[],"tests":[]}
     );
     try scanner_fake.expectScan(.{ .max_files = 3, .provenance = "static_analysis.semantic_signature" }, &.{"src/widget.zig"});
@@ -231,14 +225,48 @@ test "semantic fusion combines cached parser matches with lint evidence" {
     try store_fake.verify();
 }
 
-/// Signature `semanticSignature` computes for `files` (path, then bytes).
+/// Signature `semanticSignature` computes for readable `files`: each path
+/// after its length, a read marker, then the bytes after their length.
 fn signatureOf(files: []const [2][]const u8) u64 {
     var hasher = std.hash.Wyhash.init(semantic_index.semantic_format_version);
     for (files) |file| {
+        hasher.update(std.mem.asBytes(&std.mem.nativeToLittle(u64, file[0].len)));
         hasher.update(file[0]);
+        hasher.update(&.{1});
+        hasher.update(std.mem.asBytes(&std.mem.nativeToLittle(u64, file[1].len)));
         hasher.update(file[1]);
     }
     return hasher.final();
+}
+
+test "semantic signature keeps path and content bytes apart" {
+    var store_fake = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer store_fake.deinit();
+    var scanner_fake = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner_fake.deinit();
+
+    const scan: ports.WorkspaceScanRequest = .{ .max_files = 2, .provenance = "static_analysis.semantic_signature" };
+    // The same bytes split differently between path and contents, and
+    // between two files, used to hash identically.
+    const workspaces = [_][]const [2][]const u8{
+        &.{.{ "ab.zig", "c" }},
+        &.{.{ "ab.zi", "gc" }},
+        &.{ .{ "a.zig", "x" }, .{ "b.zig", "y" } },
+        &.{ .{ "a.zig", "xb" }, .{ ".zig", "y" } },
+    };
+    var signatures: [workspaces.len]u64 = undefined;
+    for (workspaces, &signatures) |files, *signature| {
+        var paths: [2][]const u8 = undefined;
+        for (files, 0..) |file, index| paths[index] = file[0];
+        try scanner_fake.expectScan(scan, paths[0..files.len]);
+        for (files) |file| try store_fake.expectRead(.{ .path = file[0], .max_bytes = semantic_index.default_source_read_limit, .provenance = "static_analysis.semantic_signature" }, file[1]);
+        signature.* = try semantic_index.semanticSignature(std.testing.allocator, testContext(&store_fake, &scanner_fake, null), 2);
+        try std.testing.expectEqual(signatureOf(files), signature.*);
+    }
+    try std.testing.expect(signatures[0] != signatures[1]);
+    try std.testing.expect(signatures[2] != signatures[3]);
+    try scanner_fake.verify();
+    try store_fake.verify();
 }
 
 test "semantic index cache stores no caller kind and each caller gets its own" {
@@ -279,6 +307,30 @@ test "semantic index cache stores no caller kind and each caller gets its own" {
     try std.testing.expectEqual(@as(usize, 1), cache_fake.hits);
     try std.testing.expectEqualStrings("zig_semantic_index_build", second.value.object.get("kind").?.string);
     try std.testing.expectEqual(first.value.object.get("declaration_count").?.integer, second.value.object.get("declaration_count").?.integer);
+    try scanner_fake.verify();
+    try store_fake.verify();
+}
+
+test "semantic index build over a scan that skipped directories is not complete" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var store_fake = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer store_fake.deinit();
+    var scanner_fake = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner_fake.deinit();
+
+    try scanner_fake.expectScanWithUnreadableDirs(.{ .max_files = 5, .provenance = "static_analysis.semantic_index" }, &.{"a.zig"}, &.{"private"}, 1);
+    try store_fake.expectRead(.{ .path = "a.zig", .max_bytes = semantic_index.default_source_read_limit, .provenance = "static_analysis.semantic_index" }, "pub fn a() void {}\n");
+
+    const value = try semantic_index.semanticIndexValue(arena.allocator(), testContext(&store_fake, &scanner_fake, null), 5, "zig_semantic_index_build");
+    const obj = value.object;
+    try std.testing.expect(!obj.get("scan_truncated").?.bool);
+    try std.testing.expect(obj.get("partial_result").?.bool);
+    try std.testing.expect(!obj.get("result_complete").?.bool);
+    try std.testing.expectEqual(@as(i64, 1), obj.get("unreadable_dir_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 1), obj.get("walk_errors").?.integer);
+    try std.testing.expectEqualStrings("private", obj.get("unreadable_dirs").?.array.items[0].string);
     try scanner_fake.verify();
     try store_fake.verify();
 }

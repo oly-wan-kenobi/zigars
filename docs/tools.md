@@ -345,6 +345,9 @@ default), fuses sanitizer and crash logs (`mode: "sanitizer"`), or summarizes
 debugger and symbolized stack frames (`mode: "frames"`); with
 `zig_crash_repro_plan` it extracts frames, returns stable crash identity
 fields, and lists follow-up verification steps without invoking a backend.
+An error return trace has no panic line, so its `panic_message` is the
+`error: ...` line (or the test runner's `... FAIL (...)` line) that heads the
+trace.
 
 Memory and fuzzing tools never install optional backends. `zig_heaptrack_run`,
 `zig_valgrind_memcheck`, `zig_callgrind_report`, `zig_afl_run`, and
@@ -745,6 +748,24 @@ expose `parse_status`, `partial_result`, `result_complete`, and
 an "index truncated" unknown when the index stopped at its `limit` before
 covering every Zig file (`inspected.scan_truncated`), and to `"medium"` when it
 is partial for unreadable files or parse errors.
+
+Workspace-scanning static tools also say how much of the workspace they read.
+Files are taken in sorted path order up to a file cap, reported as
+`scan_limit`; `scan_truncated`, `matched_file_count`, and `omitted_file_count`
+say whether the cap left files out. A directory the scan cannot open or read
+(for example permission denied) is skipped rather than failing the scan, and
+is counted in `unreadable_dir_count` (also `walk_errors`) with the first paths
+in `unreadable_dirs`. On tools whose `limit` caps returned records (tests,
+matches, sites, operations, helpers), `limit` does not shrink the scan: they
+scan at least 2000 files, more when `limit` is larger. `zig_module_surface`
+returns at most `limit` entries in each list and reports the full totals
+(`public_export_count`, `re_export_count`, `consumer_count`,
+`unused_export_count`); `zig_symbol_dossier` does the same for `declarations`
+and `tests` (`declaration_count`, `test_count`). Both set `truncated` when a
+list was cut. When the cap or an
+unreadable directory left files out, `partial_result` is true, `confidence`
+drops one tier, and `limitations` says why, since a missing match is then not
+evidence of absence.
 
 Parser-backed results also name the two Zig releases involved. zigars parses
 with the `std.zig.Ast` compiled into its own binary, while the project builds

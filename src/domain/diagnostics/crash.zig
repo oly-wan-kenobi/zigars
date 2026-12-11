@@ -64,10 +64,12 @@ pub fn classifyFailure(text: []const u8) FailureKind {
 }
 
 /// Extracts the message of a Zig-style crash when present: the text after
-/// `panic:` (bare or on a `thread <id> panic:` line), or the whole fault line
-/// Zig prints for a signal (`Segmentation fault at address 0x0`).
+/// `panic:` (bare or on a `thread <id> panic:` line), the whole fault line
+/// Zig prints for a signal (`Segmentation fault at address 0x0`), or, for an
+/// error return trace, its header line (`error: Whoops` from `main`, or the
+/// test runner's `... FAIL (Boom)` line).
 /// Returns a borrowed slice into `text`; the caller must not free it.
-/// Returns null when neither is found.
+/// Returns null when none is found.
 pub fn panicMessage(text: []const u8) ?[]const u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
     if (panicLine(text)) |message| return message;
@@ -76,7 +78,7 @@ pub fn panicMessage(text: []const u8) ?[]const u8 {
         const line = std.mem.trim(u8, raw, " \t\r");
         if (isFaultLine(line)) return line;
     }
-    return null;
+    return errorReturnHeader(text);
 }
 
 /// Message of the first `panic:` or `thread <id> panic:` line.
@@ -111,18 +113,24 @@ fn hasLeakMarker(text: []const u8) bool {
     return std.mem.indexOf(u8, text[detected_idx..], "leak") != null;
 }
 
-/// True when an `error: Name` line (an error returned from `main`) or a test
-/// runner `FAIL (Name)` line is directly followed by a Zig stack frame.
+/// True when `text` holds an error return trace (see `errorReturnHeader`).
 fn hasErrorReturnTrace(text: []const u8) bool {
-    var after_header = false;
+    return errorReturnHeader(text) != null;
+}
+
+/// The first `error: Name` line (an error returned from `main`) or test
+/// runner `FAIL (Name)` line that is directly followed by a Zig stack frame.
+fn errorReturnHeader(text: []const u8) ?[]const u8 {
+    var header: ?[]const u8 = null;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| {
         const line = std.mem.trim(u8, raw, " \t\r");
         if (line.len == 0) continue;
-        if (after_header and isZigFrameLine(line)) return true;
-        after_header = std.mem.startsWith(u8, line, "error: ") or std.mem.indexOf(u8, line, "FAIL (") != null;
+        if (header) |found| if (isZigFrameLine(line)) return found;
+        const is_header = std.mem.startsWith(u8, line, "error: ") or std.mem.indexOf(u8, line, "FAIL (") != null;
+        header = if (is_header) line else null;
     }
-    return false;
+    return null;
 }
 
 /// True for a line shaped like a Zig stack-trace frame,
@@ -131,14 +139,18 @@ fn hasErrorReturnTrace(text: []const u8) bool {
 /// build compiles `crash.zig` and `stacktrace.zig` as separate modules, and a
 /// file may belong to only one module.
 fn isZigFrameLine(line: []const u8) bool {
+    // The trailing `(module)` is the same for every `: 0x` candidate, so it is
+    // located once per line; that keeps the check linear in the line length.
+    if (!std.mem.endsWith(u8, line, ")")) return false;
+    const module_open = std.mem.lastIndexOf(u8, line, " (") orelse return false;
     var search_from: usize = 0;
-    while (std.mem.indexOfPos(u8, line, search_from, ": 0x")) |idx| {
+    while (std.mem.indexOfPos(u8, line[0..module_open], search_from, ": 0x")) |idx| {
         search_from = idx + 1;
         if (!endsWithLineColumn(line[0..idx])) continue;
         const digits = hexRunLength(line, idx + ": 0x".len);
         if (digits == 0) continue;
-        const rest = line[idx + ": 0x".len + digits ..];
-        if (std.mem.startsWith(u8, rest, " in ") and std.mem.endsWith(u8, rest, ")") and std.mem.indexOf(u8, rest, " (") != null) return true;
+        const rest_start = idx + ": 0x".len + digits;
+        if (std.mem.startsWith(u8, line[rest_start..], " in ") and module_open >= rest_start) return true;
     }
     return false;
 }

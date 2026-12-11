@@ -415,17 +415,24 @@ pub fn putMetadata(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, tool_
 /// Limitation added to a result whose workspace scan stopped at its file cap.
 pub const scan_truncated_limitation = "The workspace scan stopped at its file limit (`scan_limit`): only the first Zig files in path order were read, so a missing match is not evidence of absence. Raise `limit` to cover more files.";
 
+/// Limitation added to a result whose workspace scan skipped directories it
+/// could not open or read.
+pub const unreadable_dirs_limitation = "The workspace scan skipped directories it could not open or read (`unreadable_dir_count`, `unreadable_dirs`), so files under them were not analyzed and a missing match is not evidence of absence. Fix their permissions to cover them.";
+
 /// A use case that could not read every workspace file reports
-/// `scan_truncated: true`. The contract's confidence assumes full coverage, so
-/// such a result is stamped one tier lower and gains the limitation.
+/// `scan_truncated: true` (file cap) or a non-zero `unreadable_dir_count`
+/// (skipped directories). The contract's confidence assumes full coverage, so
+/// such a result is stamped one tier lower and gains the matching limitations.
 fn applyScanTruncation(obj: *std.json.ObjectMap) !void {
     const truncated = if (obj.get("scan_truncated")) |flag| flag == .bool and flag.bool else false;
-    if (!truncated) return;
+    const unreadable = if (obj.get("unreadable_dir_count")) |count| count == .integer and count.integer > 0 else false;
+    if (!truncated and !unreadable) return;
     lowerConfidence(obj);
     if (obj.getPtr("evidence_basis")) |basis| {
         if (basis.* == .object) lowerConfidence(&basis.object);
     }
-    try appendLimitation(obj, .{ .string = scan_truncated_limitation });
+    if (truncated) try appendLimitation(obj, .{ .string = scan_truncated_limitation });
+    if (unreadable) try appendLimitation(obj, .{ .string = unreadable_dirs_limitation });
 }
 
 /// Lowers a string `confidence` field one tier when present.

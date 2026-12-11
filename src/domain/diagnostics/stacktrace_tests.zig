@@ -97,3 +97,38 @@ test "Zig 0.17 frames parse as path:line:col: 0xADDR in SYMBOL (module)" {
     try std.testing.expect(stacktrace.parseZigFrame("src/main.zig:3:5: error: expected type 'u8'") == null);
     try std.testing.expect(stacktrace.parseZigFrame("    return error.Boom;") == null);
 }
+
+/// One line of `count` frame-like `:1:1: 0x1 in x` fragments plus `tail`.
+fn fragmentLine(allocator: std.mem.Allocator, count: usize, tail: []const u8) ![]u8 {
+    var line: std.ArrayList(u8) = .empty;
+    errdefer line.deinit(allocator);
+    for (0..count) |_| try line.appendSlice(allocator, ":1:1: 0x1 in x");
+    try line.appendSlice(allocator, tail);
+    return line.toOwnedSlice(allocator);
+}
+
+test "a long line of frame-like fragments is parsed in linear time" {
+    const allocator = std.testing.allocator;
+    // Every `: 0x` of a 448 KB line is a frame candidate; searching for the
+    // trailing `(module)` once per candidate made one call take 25 s.
+    const io = std.testing.io;
+    const started = std.Io.Clock.Timestamp.now(io, .awake);
+
+    const no_module = try fragmentLine(allocator, 32_000, ")");
+    defer allocator.free(no_module);
+    try std.testing.expect(stacktrace.parseZigFrame(no_module) == null);
+    var frames = try stacktrace.parseFrames(allocator, no_module, 4);
+    defer frames.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 1), frames.count);
+
+    // With a module the first complete candidate is the frame.
+    const with_module = try fragmentLine(allocator, 32_000, " (m)");
+    defer allocator.free(with_module);
+    const frame = stacktrace.parseZigFrame(with_module).?;
+    try std.testing.expectEqualStrings("m", frame.module);
+    try std.testing.expectEqualStrings(":1:1: 0x1 in x:1:1", frame.location);
+    try std.testing.expectEqualStrings("0x1", frame.address);
+
+    const elapsed = started.durationTo(std.Io.Clock.Timestamp.now(io, .awake));
+    try std.testing.expect(elapsed.raw.toSeconds() < 10);
+}

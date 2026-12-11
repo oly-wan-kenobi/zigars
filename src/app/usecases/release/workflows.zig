@@ -749,6 +749,18 @@ test "release workflows exercise workspace backed tools scans and artifact write
     try std.testing.expectEqual(@as(usize, 1), skipped.len);
     try std.testing.expectEqualStrings("src/locked.zig", skipped[0].object.get("path").?.string);
     try std.testing.expectEqualStrings("AccessDenied", skipped[0].object.get("reason").?.string);
+    // A directory the scanner could not list is reported too, and makes the
+    // snapshot incomplete.
+    try scanner.expectScanWithUnreadableDirs(.{
+        .path_prefix = "",
+        .max_files = 500,
+        .provenance = "release.collect_public_decls",
+    }, &.{"src/api.zig"}, &.{"src/locked"}, 1);
+    const locked_baseline = try apiBaselineValue(allocator, &app, null, "workspace_snapshot");
+    const locked_scan = locked_baseline.object.get("scan").?.object;
+    try std.testing.expectEqual(@as(i64, 1), locked_scan.get("unreadable_dir_count").?.integer);
+    try std.testing.expectEqualStrings("src/locked", locked_scan.get("unreadable_dirs").?.array.items[0].string);
+    try std.testing.expect(!locked_scan.get("complete").?.bool);
     // A snapshot of one named file or inline content has no walk to report.
     const content_args = try std.json.parseFromSlice(std.json.Value, allocator,
         \\{"content":"pub fn run() void {}"}

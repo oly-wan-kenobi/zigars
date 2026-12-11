@@ -557,12 +557,25 @@ pub const WorkspaceScanResult = struct {
     /// Matching files found before the cap was applied; null when the adapter
     /// did not count them.
     matched_file_count: ?usize = null,
+    /// Directories the walk could not open or read (for example permission
+    /// denied) and skipped; files under them are missing from `files` and
+    /// from `matched_file_count`. Zero means every directory was read.
+    unreadable_dir_count: usize = 0,
+    /// Paths of the first skipped directories, relative to the scanned
+    /// directory like `files`; at most `max_unreadable_dir_samples`, and a
+    /// directory that could not be named is only counted. Owned like `files`.
+    unreadable_dirs: []const []const u8 = &.{},
+
+    /// Most skipped-directory paths a scanner keeps in `unreadable_dirs`.
+    pub const max_unreadable_dir_samples: usize = 16;
 
     /// Frees file paths and the files slice when owned by the result.
     pub fn deinit(self: WorkspaceScanResult, allocator: Allocator) void {
         if (!self.owns_memory) return;
         for (self.files) |file| allocator.free(file.path);
         allocator.free(self.files);
+        for (self.unreadable_dirs) |dir| allocator.free(dir);
+        allocator.free(self.unreadable_dirs);
     }
 };
 

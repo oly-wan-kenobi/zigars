@@ -147,3 +147,67 @@ test "import graph takes imports from tokens and reports a truncated scan" {
     try fake_scanner.verify();
     try fake_workspace.verify();
 }
+
+test "import graph over a scan that skipped unreadable directories is partial" {
+    var fake_scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer fake_scanner.deinit();
+    var fake_workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer fake_workspace.deinit();
+
+    try fake_scanner.expectScanWithUnreadableDirs(.{
+        .max_files = 10,
+        .provenance = "static_analysis.import_graph",
+    }, &.{"a.zig"}, &.{"private"}, 2);
+    try fake_workspace.expectRead(.{
+        .path = "a.zig",
+        .max_bytes = usecase.default_source_read_limit,
+        .provenance = "static_analysis.import_graph",
+    }, "const b = @import(\"private/b.zig\");\n");
+
+    const ctx = app_context.StaticAnalysisContext{
+        .workspace = .{ .root = "/workspace" },
+        .workspace_store = fake_workspace.port(),
+        .workspace_scanner = fake_scanner.port(),
+    };
+
+    var graph = try usecase.importGraph(std.testing.allocator, ctx, .{ .limit = 10 });
+    defer graph.deinit(std.testing.allocator);
+    try std.testing.expect(!graph.coverage.truncated);
+    try std.testing.expect(graph.partial());
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var obj = std.json.ObjectMap.empty;
+    try graph.putCoverage(arena.allocator(), &obj);
+    try std.testing.expect(!obj.get("scan_truncated").?.bool);
+    try std.testing.expectEqual(@as(i64, 2), obj.get("unreadable_dir_count").?.integer);
+    try std.testing.expectEqualStrings("private", obj.get("unreadable_dirs").?.array.items[0].string);
+    try std.testing.expect(obj.get("partial_result").?.bool);
+    try std.testing.expect(!obj.get("result_complete").?.bool);
+
+    const text = try usecase.importGraphText(std.testing.allocator, graph);
+    defer std.testing.allocator.free(text);
+    try std.testing.expect(std.mem.indexOf(u8, text, "Skipped unreadable directories: 2 (private)") != null);
+}
+
+test "import graph frees its coverage copy when an allocation fails" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, importGraphWithUnreadableDirs, .{});
+}
+
+/// Runs one import graph over a scan with skipped directories on `allocator`.
+fn importGraphWithUnreadableDirs(allocator: std.mem.Allocator) !void {
+    var fake_scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer fake_scanner.deinit();
+    var fake_workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer fake_workspace.deinit();
+    try fake_scanner.expectScanWithUnreadableDirs(.{ .max_files = 10, .provenance = "static_analysis.import_graph" }, &.{"a.zig"}, &.{ "p", "q" }, 2);
+    try fake_workspace.expectRead(.{ .path = "a.zig", .max_bytes = usecase.default_source_read_limit, .provenance = "static_analysis.import_graph" }, "const b = @import(\"b.zig\");\n");
+    const ctx = app_context.StaticAnalysisContext{
+        .workspace = .{ .root = "/workspace" },
+        .workspace_store = fake_workspace.port(),
+        .workspace_scanner = fake_scanner.port(),
+    };
+    var graph = try usecase.importGraph(allocator, ctx, .{ .limit = 10 });
+    defer graph.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 2), graph.coverage.unreadable_dirs.len);
+}

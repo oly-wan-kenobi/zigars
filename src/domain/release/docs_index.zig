@@ -818,12 +818,14 @@ fn visitJsonDocValue(
     switch (value) {
         .object => |obj| {
             if (stringField(obj, "name") != null or stringField(obj, "docs") != null or stringField(obj, "path") != null) {
-                try entries.append(allocator, .{
-                    .name = if (stringField(obj, "name")) |field_value| try allocator.dupe(u8, field_value) else null,
-                    .path = if (stringField(obj, "path")) |field_value| try allocator.dupe(u8, field_value) else null,
-                    .docs = if (stringField(obj, "docs") orelse stringField(obj, "doc")) |field_value| try allocator.dupe(u8, field_value) else null,
-                    .source_family = "autodoc_json",
-                });
+                // Each copy is owned by `entry` as soon as it exists, so a
+                // later failed copy or list grow frees the earlier ones.
+                var entry: AutodocEntry = .{ .source_family = "autodoc_json" };
+                errdefer entry.deinit(allocator);
+                if (stringField(obj, "name")) |field_value| entry.name = try allocator.dupe(u8, field_value);
+                if (stringField(obj, "path")) |field_value| entry.path = try allocator.dupe(u8, field_value);
+                if (stringField(obj, "docs") orelse stringField(obj, "doc")) |field_value| entry.docs = try allocator.dupe(u8, field_value);
+                try entries.append(allocator, entry);
             }
             try pending.append(allocator, .{ .object = obj.iterator() });
         },
@@ -841,9 +843,11 @@ fn appendTextDocEntries(allocator: std.mem.Allocator, entries: *std.ArrayList(Au
         if (entries.items.len >= limit) break;
         const trimmed = std.mem.trim(u8, line, " \t\r\n");
         if (trimmed.len == 0) continue;
+        const docs = try shortString(allocator, trimmed, 240);
+        errdefer allocator.free(docs);
         try entries.append(allocator, .{
             .line = line_no,
-            .docs = try shortString(allocator, trimmed, 240),
+            .docs = docs,
             .source_family = "autodoc_text",
         });
     }
@@ -952,7 +956,9 @@ fn collectFencedZigSnippets(allocator: std.mem.Allocator, text: []const u8, snip
                 if (snippets.items.len < limit) {
                     const label = try std.fmt.allocPrint(allocator, "fence:{d}", .{fence_line});
                     defer allocator.free(label);
-                    try snippets.append(allocator, try snippetCheck(allocator, label, body.items));
+                    const check = try snippetCheck(allocator, label, body.items);
+                    errdefer check.deinit(allocator);
+                    try snippets.append(allocator, check);
                 }
                 in_zig = false;
                 body.clearRetainingCapacity();
@@ -1017,9 +1023,11 @@ pub fn readmeCommandCheck(allocator: std.mem.Allocator, source_kind: []const u8,
         }
         if (!in_shell and !std.mem.startsWith(u8, trimmed, "zig ")) continue;
         if (!std.mem.startsWith(u8, trimmed, "zig ")) continue;
+        const command = try allocator.dupe(u8, trimmed);
+        errdefer allocator.free(command);
         try commands.append(allocator, .{
             .line = line_no,
-            .command = try allocator.dupe(u8, trimmed),
+            .command = command,
             .classification = if (std.mem.indexOf(u8, trimmed, "build") != null or std.mem.indexOf(u8, trimmed, "test") != null) "zig_validation_command" else "zig_command",
         });
     }

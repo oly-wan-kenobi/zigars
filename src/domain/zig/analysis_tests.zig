@@ -201,6 +201,102 @@ test "source summary of many declarations is not quadratic" {
     try std.testing.expectEqual(@as(usize, 3 * count - 1), summary.declarations[3 * count - 2].line);
 }
 
+/// Total bytes of every declaration signature and test declaration text.
+fn evidenceTextBytes(summary: analysis.SourceSummary) usize {
+    var total: usize = 0;
+    for (summary.declarations) |declaration| total += declaration.signature.len;
+    for (summary.tests) |item| total += item.declaration.len;
+    return total;
+}
+
+test "declaration text of a source with a syntax error stays linear on one long line" {
+    // One syntax error makes the whole file an error tree. Each declaration's
+    // text used to run to the end of its line, so N declarations on one line
+    // gave O(N^2) bytes (80 MB of signatures for a 40 KB line).
+    const allocator = std.testing.allocator;
+    const count = 4000;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(allocator);
+    for (0..count) |_| try text.appendSlice(allocator, "const a=1;");
+    for (0..count) |_| try text.appendSlice(allocator, "test{}");
+    try text.appendSlice(allocator, "const = ;");
+
+    const summary = try analysis.parseSourceSummary(allocator, "line.zig", text.items);
+    defer summary.deinit(allocator);
+    try std.testing.expectEqual(analysis.ParseStatus.syntax_errors, summary.parse.status);
+    try std.testing.expect(summary.declarations.len >= 2 * count);
+    try std.testing.expectEqual(@as(usize, count), summary.tests.len);
+    try std.testing.expect(evidenceTextBytes(summary) <= 2 * text.items.len);
+    try std.testing.expectEqualStrings("const a=1;", summary.declarations[0].signature);
+    try std.testing.expectEqualStrings("test{}", summary.tests[0].declaration);
+    for (summary.declarations) |declaration| try std.testing.expect(declaration.signature.len <= analysis.max_error_tree_text);
+}
+
+test "declaration text of an error tree stops at its own end or the byte cap" {
+    const allocator = std.testing.allocator;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(allocator);
+    try text.appendSlice(allocator, "pub fn f() void { if (a) {} else {} } const x = .{}; const y = (1);\ntest \"a");
+    // A long test name and a long run without `;` or `}` are cut at the cap,
+    // never inside the multi-byte character.
+    for (0..300) |_| try text.appendSlice(allocator, "\u{e9}");
+    try text.appendSlice(allocator, "\" {}\nfn g() u8 ");
+    for (0..300) |_| try text.appendSlice(allocator, "a.b ");
+    try text.appendSlice(allocator, "\nconst = ;\n");
+
+    const summary = try analysis.parseSourceSummary(allocator, "ends.zig", text.items);
+    defer summary.deinit(allocator);
+    try std.testing.expectEqual(analysis.ParseStatus.syntax_errors, summary.parse.status);
+    var seen: usize = 0;
+    for (summary.declarations) |declaration| {
+        try std.testing.expect(declaration.signature.len <= analysis.max_error_tree_text);
+        try std.testing.expect(std.unicode.utf8ValidateSlice(declaration.signature));
+        const name = declaration.name orelse continue;
+        if (std.mem.eql(u8, name, "f")) {
+            try std.testing.expectEqualStrings("pub fn f() void { if (a) {} else {} }", declaration.signature);
+            seen += 1;
+        } else if (std.mem.eql(u8, name, "x")) {
+            try std.testing.expectEqualStrings("const x = .{};", declaration.signature);
+            seen += 1;
+        } else if (std.mem.eql(u8, name, "y")) {
+            try std.testing.expectEqualStrings("const y = (1);", declaration.signature);
+            seen += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 3), seen);
+    for (summary.tests) |item| {
+        try std.testing.expect(item.declaration.len <= analysis.max_error_tree_text);
+        try std.testing.expect(std.unicode.utf8ValidateSlice(item.declaration));
+    }
+}
+
+test "token-scan test evidence of a too-deep source is bounded per test" {
+    const allocator = std.testing.allocator;
+    const count = 4000;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(allocator);
+    for (0..count) |_| try text.appendSlice(allocator, "test{}");
+    try text.appendSlice(allocator, "\nconst deep = ");
+    try text.appendNTimes(allocator, '(', 3000);
+    try text.appendSlice(allocator, ";\n");
+
+    const summary = try analysis.parseSourceSummary(allocator, "deep_line.zig", text.items);
+    defer summary.deinit(allocator);
+    try std.testing.expectEqual(analysis.ParseStatus.nesting_too_deep, summary.parse.status);
+    try std.testing.expectEqual(@as(usize, count), summary.tests.len);
+    for (summary.tests) |item| try std.testing.expect(item.declaration.len <= analysis.max_error_tree_text);
+}
+
+test "extern and export lines are named after their declaration keyword" {
+    try std.testing.expectEqualStrings("write", analysis.declName("extern \"c\" fn write(fd: c_int) isize;", "extern").?);
+    try std.testing.expectEqualStrings("foo", analysis.declName("pub extern fn foo() void;", "extern").?);
+    try std.testing.expectEqualStrings("errno", analysis.declName("extern threadlocal var errno: c_int;", "extern").?);
+    try std.testing.expectEqualStrings("entry", analysis.declName("export fn entry() void {}", "export").?);
+    try std.testing.expectEqualStrings("table", analysis.declName("export const table = [_]u8{};", "export").?);
+    try std.testing.expectEqualStrings("c_api", analysis.declName("pub extern c_api", "extern").?);
+    try std.testing.expectEqualStrings("main", analysis.declName("pub fn main() void {}", "fn").?);
+}
+
 test "import targets come from tokens, not from comments or string contents" {
     const source: [:0]const u8 =
         \\// Historical note: this file used to @import("ghost_comment.zig").

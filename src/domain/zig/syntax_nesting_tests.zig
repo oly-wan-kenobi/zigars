@@ -98,6 +98,38 @@ test "prefix operator and keyword chains are rejected" {
     }
 }
 
+test "pointer prefixes after a bitwise or are not hidden as a capture" {
+    const allocator = std.testing.allocator;
+    // `(a) | * * ... u8` reads like the start of a `|*v|` capture, but the
+    // `|` is a bitwise or and the parser recurses once per `*`: 20000 of
+    // them overflow a Debug parser stack, 50000 a ReleaseSafe one.
+    for ([_]usize{ 600, 20_000, 50_000 }) |depth| {
+        const bare = try nested(allocator, "const x = (a) | ", "* ", "u8", "", ";\n", depth);
+        defer allocator.free(bare);
+        try expectTooDeep(bare);
+        const named = try nested(allocator, "const x = (a) | b ", "* ", "u8", "", ";\n", depth);
+        defer allocator.free(named);
+        try expectTooDeep(named);
+    }
+
+    // Real captures, pointer ones included, stay accepted and parse.
+    var loops: std.ArrayList(u8) = .empty;
+    defer loops.deinit(allocator);
+    try loops.appendSlice(allocator, "fn f(items: []u8, m: ?*u8) void {\n");
+    for (0..2000) |_| {
+        try loops.appendSlice(allocator, "    for (items, 0..) |*item, i| item.* +%= @truncate(i);\n");
+        try loops.appendSlice(allocator, "    if (m) |*p| p.*.* = 0 else {}\n");
+        try loops.appendSlice(allocator, "    while (m) |*p| : (p.* = null) {}\n");
+    }
+    try loops.appendSlice(allocator, "}\n");
+    const loops_source = try loops.toOwnedSliceSentinel(allocator, 0);
+    defer allocator.free(loops_source);
+    try expectAccepted(loops_source);
+    var tree = try std.zig.Ast.parse(allocator, loops_source, .{ .mode = .zig });
+    defer tree.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 0), tree.errors.len);
+}
+
 test "moderately nested and long flat sources are accepted and parse" {
     const allocator = std.testing.allocator;
 

@@ -130,28 +130,33 @@ pub const ZigFrame = struct {
 
 /// Splits a Zig stack-trace frame line, or returns null for any other line.
 /// Unknown debug info (`???:?:?: 0x1 in ??? (libc.so.6)`) is accepted.
+/// Linear in the line length: the trailing `(module)` is located once per
+/// line, not once per `: 0x` candidate.
 pub fn parseZigFrame(line: []const u8) ?ZigFrame {
     const marker = ": 0x";
+    if (line.len == 0 or line[line.len - 1] != ')') return null;
+    // Every candidate's module is the line's last ` (`, so only `: 0x`
+    // occurrences before it can start a frame.
+    const module_open = std.mem.lastIndexOf(u8, line, " (") orelse return null;
     var search_from: usize = 0;
-    while (std.mem.indexOfPos(u8, line, search_from, marker)) |idx| {
+    while (std.mem.indexOfPos(u8, line[0..module_open], search_from, marker)) |idx| {
         search_from = idx + 1;
         const location = line[0..idx];
         if (!endsWithLineColumn(location)) continue;
         const address_start = idx + 2;
         var address_end = address_start + 2;
-        while (address_end < line.len and std.ascii.isHex(line[address_end])) address_end += 1;
+        while (address_end < module_open and std.ascii.isHex(line[address_end])) address_end += 1;
         if (address_end == address_start + 2) continue;
-        const rest = line[address_end..];
-        if (!std.mem.startsWith(u8, rest, " in ") or rest[rest.len - 1] != ')') continue;
-        const module_open = std.mem.lastIndexOf(u8, rest, " (") orelse continue;
-        if (module_open < " in ".len) continue;
-        const symbol = std.mem.trim(u8, rest[" in ".len..module_open], " \t");
+        if (!std.mem.startsWith(u8, line[address_end..], " in ")) continue;
+        const symbol_start = address_end + " in ".len;
+        if (module_open < symbol_start) continue;
+        const symbol = std.mem.trim(u8, line[symbol_start..module_open], " \t");
         if (symbol.len == 0) continue;
         return .{
             .location = location,
             .address = line[address_start..address_end],
             .symbol = symbol,
-            .module = rest[module_open + 2 .. rest.len - 1],
+            .module = line[module_open + 2 .. line.len - 1],
         };
     }
     return null;

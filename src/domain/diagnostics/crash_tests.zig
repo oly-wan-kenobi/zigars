@@ -97,8 +97,10 @@ test "failure classifier recognizes Zig 0.17 crash output" {
 
     try std.testing.expectEqual(crash.FailureKind.error_return_trace, crash.classifyFailure(zig_error_return_trace));
     try std.testing.expectEqualStrings("error_return_trace", crash.FailureKind.error_return_trace.name());
-    try std.testing.expect(crash.panicMessage(zig_error_return_trace) == null);
+    // An error return trace has no panic line; its header names the error.
+    try std.testing.expectEqualStrings("error: Whoops", crash.panicMessage(zig_error_return_trace).?);
     try std.testing.expectEqual(crash.FailureKind.error_return_trace, crash.classifyFailure(zig_test_failure));
+    try std.testing.expectEqualStrings("5/6 t1.test.error: fake: name with colon...FAIL (Boom)", crash.panicMessage(zig_test_failure).?);
 
     try std.testing.expectEqual(crash.FailureKind.leak, crash.classifyFailure(zig_test_leak));
     try std.testing.expectEqual(crash.FailureKind.leak, crash.classifyFailure("1 tests leaked memory.\n"));
@@ -113,6 +115,65 @@ test "failure classifier recognizes Zig 0.17 crash output" {
     try std.testing.expectEqual(crash.FailureKind.unknown, crash.classifyFailure("src/main.zig:3:5: error: expected type 'u8'\n"));
     try std.testing.expect(crash.containsAnyIgnoreCase("Segmentation Fault", &.{"segmentation fault"}));
     try std.testing.expect(!crash.containsAnyIgnoreCase("segment", &.{"segmentation fault"}));
+    try std.testing.expect(crash.panicMessage("error: the following test command failed with exit code 1:\n/root/.cache/zig/o/093b/test --seed=0x898892e\n") == null);
+}
+
+test "an error return trace reports its error line as the message" {
+    // `zig run` and `zig test` output of Zig 0.17.1 for an error returned
+    // from `main` and from a test.
+    const from_main =
+        \\error: Whoops
+        \\/work/ert/p2.zig:1:19: 0x11e413c in fail (p2.zig)
+        \\fn fail() !void { return error.Whoops; }
+        \\                  ^
+        \\/work/ert/p2.zig:2:18: 0x11e4197 in mid (p2.zig)
+        \\fn mid() !void { try fail(); }
+        \\                 ^
+        \\/work/ert/p2.zig:4:5: 0x11e4217 in main (p2.zig)
+        \\    try mid();
+        \\    ^
+        \\
+    ;
+    try std.testing.expectEqual(crash.FailureKind.error_return_trace, crash.classifyFailure(from_main));
+    try std.testing.expectEqualStrings("error: Whoops", crash.panicMessage(from_main).?);
+
+    const from_test =
+        \\1/1 t1.test.fails...FAIL (Boom)
+        \\/work/ert/t1.zig:3:5: 0x124ee3c in test.fails (t1.zig)
+        \\    return error.Boom;
+        \\    ^
+        \\0 passed; 0 skipped; 1 failed.
+        \\error: the following test command failed with exit code 1:
+        \\/root/.cache/zig/o/d23d66389ee9e3da519499800a06b47f/test --seed=0x89460044
+        \\
+    ;
+    try std.testing.expectEqual(crash.FailureKind.error_return_trace, crash.classifyFailure(from_test));
+    try std.testing.expectEqualStrings("1/1 t1.test.fails...FAIL (Boom)", crash.panicMessage(from_test).?);
+
+    // A panic still wins over the trace header.
+    try std.testing.expectEqualStrings("boom", crash.panicMessage("error: Whoops\nthread 1 panic: boom\n").?);
+}
+
+test "a long line of frame-like fragments after an error header is checked in linear time" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(allocator);
+    try text.appendSlice(allocator, "error: Boom\n");
+    // 448 KB; every `: 0x` is a frame candidate.
+    for (0..32_000) |_| try text.appendSlice(allocator, ":1:1: 0x1 in x");
+    try text.appendSlice(allocator, ")\n");
+
+    const started = std.Io.Clock.Timestamp.now(io, .awake);
+    try std.testing.expectEqual(crash.FailureKind.unknown, crash.classifyFailure(text.items));
+    try std.testing.expect(crash.panicMessage(text.items) == null);
+    // The same fragments with a trailing module are a frame.
+    text.items.len -= 2;
+    try text.appendSlice(allocator, " (m)\n");
+    try std.testing.expectEqual(crash.FailureKind.error_return_trace, crash.classifyFailure(text.items));
+    try std.testing.expectEqualStrings("error: Boom", crash.panicMessage(text.items).?);
+    const elapsed = started.durationTo(std.Io.Clock.Timestamp.now(io, .awake));
+    try std.testing.expect(elapsed.raw.toSeconds() < 10);
 }
 
 test "volatile run details are normalized out of crash text" {

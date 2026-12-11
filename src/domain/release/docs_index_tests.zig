@@ -628,3 +628,23 @@ test "autodoc ingest walks very deep JSON without native recursion" {
     defer limited.deinit(allocator);
     try std.testing.expectEqual(@as(usize, 2), limited.entries.len);
 }
+
+/// Runs one docs builder over `bytes` and frees its result.
+fn runDocsBuilder(allocator: std.mem.Allocator, builder: enum { autodoc, examples, commands }, bytes: []const u8) !void {
+    switch (builder) {
+        .autodoc => (try docs_index.autodocIngest(allocator, "autodoc", "autodoc.txt", bytes, 8)).deinit(allocator),
+        .examples => (try docs_index.docExampleCheck(allocator, "readme", "README.md", bytes, 8)).deinit(allocator),
+        .commands => (try docs_index.readmeCommandCheck(allocator, "readme", "README.md", bytes, 8)).deinit(allocator),
+    }
+}
+
+test "docs builders free every entry copy when an allocation fails" {
+    // Run against the leak-checking allocator itself (not an arena): an
+    // entry whose later field copy or list grow fails must free the copies
+    // it already made.
+    const allocator = std.testing.allocator;
+    try std.testing.checkAllAllocationFailures(allocator, runDocsBuilder, .{ .autodoc, "[{\"name\":\"A\",\"path\":\"a.zig\",\"docs\":\"x\"},{\"name\":\"B\",\"doc\":\"y\"},{\"path\":\"c.zig\"}]" });
+    try std.testing.checkAllAllocationFailures(allocator, runDocsBuilder, .{ .autodoc, "# A\nline two\nline three\n" });
+    try std.testing.checkAllAllocationFailures(allocator, runDocsBuilder, .{ .examples, "```zig\npub fn ok() void {}\n```\n```zig\npub fn bad( void {}\n```\n```zig\nconst x = 1;\n```\n" });
+    try std.testing.checkAllAllocationFailures(allocator, runDocsBuilder, .{ .commands, "```sh\nzig build test\nzig fmt .\n```\nzig build\n" });
+}

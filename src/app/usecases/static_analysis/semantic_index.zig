@@ -413,7 +413,10 @@ pub fn exportIndex(allocator: std.mem.Allocator, context: app_context.StaticAnal
 
 /// Content hash over the scanned file set (paths and bytes), seeded by the format
 /// version. Identical sources yield an identical signature, which is how the cache
-/// decides a stored index is still valid; unreadable files are skipped, not hashed.
+/// decides a stored index is still valid; an unreadable file hashes its path
+/// and a marker, not bytes. Each path and each file's bytes are hashed after
+/// their length, so moving bytes between a path and its contents (`ab` + `c`
+/// against `a` + `bc`) or between files changes the signature.
 /// A capped scan also hashes the uncapped file count, so the index is rebuilt
 /// when the number of files left out changes.
 pub fn semanticSignature(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, limit: usize) SemanticError!u64 {
@@ -425,14 +428,18 @@ pub fn semanticSignature(allocator: std.mem.Allocator, context: app_context.Stat
     });
     defer scan.deinit(allocator);
     for (scan.files) |file| {
-        hasher.update(file.path);
+        hashLengthPrefixed(&hasher, file.path);
         const read = context.workspace_store.read(allocator, .{
             .path = file.path,
             .max_bytes = default_source_read_limit,
             .provenance = "static_analysis.semantic_signature",
-        }) catch continue;
+        }) catch {
+            hasher.update(&.{0});
+            continue;
+        };
         defer read.deinit(allocator);
-        hasher.update(read.bytes);
+        hasher.update(&.{1});
+        hashLengthPrefixed(&hasher, read.bytes);
     }
     if (scan.truncated) {
         const matched: u64 = scan.matched_file_count orelse 0;
@@ -440,6 +447,13 @@ pub fn semanticSignature(allocator: std.mem.Allocator, context: app_context.Stat
         hasher.update(std.mem.asBytes(&matched));
     }
     return hasher.final();
+}
+
+/// Hashes `bytes` after its length, so adjacent fields cannot run together.
+fn hashLengthPrefixed(hasher: *std.hash.Wyhash, bytes: []const u8) void {
+    const len: u64 = bytes.len;
+    hasher.update(std.mem.asBytes(&std.mem.nativeToLittle(u64, len)));
+    hasher.update(bytes);
 }
 
 /// `buildIndexValue` with `kind` set to `tool_name`: the index object for a
@@ -474,7 +488,7 @@ fn putIndexCoverage(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, inde
         else => return,
     };
     if (root.get("file_count")) |count| try obj.put(allocator, "indexed_file_count", count);
-    for ([_][]const u8{ "scan_limit", "scan_truncated", "matched_file_count", "omitted_file_count", "partial_result", "result_complete" }) |field| {
+    for ([_][]const u8{ "scan_limit", "scan_truncated", "matched_file_count", "omitted_file_count", "unreadable_dir_count", "unreadable_dirs", "partial_result", "result_complete" }) |field| {
         if (root.get(field)) |field_value| try obj.put(allocator, field, field_value);
     }
 }
@@ -485,7 +499,8 @@ fn putIndexCoverage(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, inde
 /// contribute parser-sourced entries; files that fail or only partially parse fall
 /// back to heuristic declarations, and `partial_result`/`parse_error_count` record
 /// that the result is incomplete. Unreadable files are listed under `skipped_files`,
-/// and `scan_truncated` reports files left out by the cap. Returns an
+/// `scan_truncated` reports files left out by the cap, and
+/// `unreadable_dir_count`/`walk_errors` count directories the walk skipped. Returns an
 /// allocator-owned result object.
 fn buildIndexValue(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, limit: usize) SemanticError!std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
@@ -520,7 +535,7 @@ fn buildIndexValue(allocator: std.mem.Allocator, context: app_context.StaticAnal
         partial_result = partial_result or stats.partial_result;
         parse_error_count += stats.parse_error_count;
     }
-    partial_result = partial_result or skipped.items.len > 0 or coverage.truncated;
+    partial_result = partial_result or skipped.items.len > 0 or coverage.incomplete();
 
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "format", .{ .string = "zigars.semantic_index" });
@@ -542,7 +557,7 @@ fn buildIndexValue(allocator: std.mem.Allocator, context: app_context.StaticAnal
     try obj.put(allocator, "skipped_files", .{ .array = skipped });
     try obj.put(allocator, "skipped_file_count", .{ .integer = @intCast(skipped.items.len) });
     try workspace_scans.putScanCoverage(allocator, &obj, coverage);
-    try obj.put(allocator, "walk_errors", .{ .integer = 0 });
+    try obj.put(allocator, "walk_errors", .{ .integer = @intCast(coverage.unreadable_dir_count) });
     return .{ .object = obj };
 }
 

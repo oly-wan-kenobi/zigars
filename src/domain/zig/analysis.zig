@@ -412,16 +412,63 @@ const AstView = struct {
         return self.lines.lineOf(self.tree.tokenStart(token));
     }
 
-    /// Source text of `node`. For a tree with errors this is the rest of the
-    /// line that starts at `first_token`, which never needs the node's end.
+    /// Source text of `node`. For a tree with errors it is read from the
+    /// tokens after `first_token` (see `errorTreeDeclText`), which never needs
+    /// the node's end.
     fn nodeText(self: AstView, node: std.zig.Ast.Node.Index, first_token: std.zig.Ast.TokenIndex) []const u8 {
         if (self.complete) return compactNodeSource(self.tree.getNodeSource(node));
-        const source = self.tree.source;
-        const start = self.tree.tokenStart(first_token);
-        const end = std.mem.indexOfScalarPos(u8, source, start, '\n') orelse source.len;
-        return compactNodeSource(source[start..end]);
+        return compactNodeSource(errorTreeDeclText(self.tree, first_token));
     }
 };
+
+/// Longest declaration text taken from a source that did not parse cleanly.
+/// Each declaration's text is bounded, so a long line holding many
+/// declarations yields output linear in its length, not quadratic.
+pub const max_error_tree_text: usize = 200;
+
+/// Text of the declaration that starts at `first_token` in a tree with errors:
+/// through the `;` or the closing `}` that ends it, else to the end of its
+/// line, and never more than `max_error_tree_text` bytes. Only token starts
+/// and tags are read, which every error tree has.
+fn errorTreeDeclText(tree: *const std.zig.Ast, first_token: std.zig.Ast.TokenIndex) []const u8 {
+    const source = tree.source;
+    const start = tree.tokenStart(first_token);
+    const line = boundedLine(source, start);
+    const bound = start + line.len;
+    var depth: usize = 0;
+    var token = first_token;
+    while (token < tree.tokens.len and tree.tokenStart(token) < bound) : (token += 1) {
+        const at = tree.tokenStart(token);
+        switch (tree.tokenTag(token)) {
+            .l_paren, .l_bracket, .l_brace => depth += 1,
+            // A closer of an enclosing construct ends the declaration before it.
+            .r_paren, .r_bracket => {
+                if (depth == 0) return source[start..at];
+                depth -= 1;
+            },
+            .r_brace => {
+                if (depth == 0) return source[start..at];
+                depth -= 1;
+                if (depth != 0) continue;
+                const next = token + 1;
+                const semicolon = next < tree.tokens.len and tree.tokenTag(next) == .semicolon and tree.tokenStart(next) < bound;
+                return source[start..if (semicolon) tree.tokenStart(next) + 1 else at + 1];
+            },
+            .semicolon => if (depth == 0) return source[start .. at + 1],
+            else => {},
+        }
+    }
+    return line;
+}
+
+/// `source` from `start` to the end of its line, at most
+/// `max_error_tree_text` bytes and never cut inside a UTF-8 sequence.
+fn boundedLine(source: []const u8, start: usize) []const u8 {
+    const limit = @min(source.len, start + max_error_tree_text);
+    var end = std.mem.indexOfScalarPos(u8, source[0..limit], start, '\n') orelse limit;
+    while (end > start and end < source.len and source[end] & 0xC0 == 0x80) end -= 1;
+    return source[start..end];
+}
 
 /// Converts AST diagnostics into summary completeness metadata.
 fn parseMetadata(tree: std.zig.Ast) ParseMetadata {
@@ -632,13 +679,12 @@ fn appendTokenEvidence(
         } else if (current.tag == .keyword_test) {
             const named = token.tag == .string_literal or token.tag == .identifier;
             const name_text: ?[]const u8 = if (named) source[token.loc.start..token.loc.end] else null;
-            const line_end = std.mem.indexOfScalarPos(u8, source, current.loc.start, '\n') orelse source.len;
             try appendOwnedTestDecl(allocator, tests, try testEvidence(
                 allocator,
                 file,
                 lines.lineOf(current.loc.start),
                 name_text,
-                compactNodeSource(source[current.loc.start..line_end]),
+                compactNodeSource(boundedLine(source, current.loc.start)),
             ));
         }
     }
@@ -854,10 +900,32 @@ pub fn declName(line: []const u8, kind: []const u8) ?[]const u8 {
     const prefix_len = kind.len + 1;
     if (rest.len <= prefix_len) return null;
     var name = std.mem.trim(u8, rest[prefix_len..], " \t");
+    // `extern "c" fn write(` and `export const x` name what follows the
+    // library string and the declaration keywords.
+    if (std.mem.eql(u8, kind, "extern") or std.mem.eql(u8, kind, "export")) name = skipDeclModifiers(name);
     // Stop at common declaration separators to keep the extracted token identifier-only.
     const end = std.mem.indexOfAny(u8, name, " (:=,{") orelse name.len;
     name = name[0..end];
     return if (name.len == 0) null else name;
+}
+
+/// `text` without its leading library string (`"c"`) and declaration
+/// keywords (`fn`, `const`, `var`, `threadlocal`, `inline`, `noinline`).
+fn skipDeclModifiers(text: []const u8) []const u8 {
+    var rest = text;
+    while (rest.len > 0) {
+        const word_end = if (rest[0] == '"')
+            (std.mem.indexOfScalarPos(u8, rest, 1, '"') orelse return rest) + 1
+        else
+            std.mem.indexOfAny(u8, rest, " \t") orelse return rest;
+        const word = rest[0..word_end];
+        const modifier = word[0] == '"' or for ([_][]const u8{ "fn", "const", "var", "threadlocal", "inline", "noinline" }) |keyword| {
+            if (std.mem.eql(u8, word, keyword)) break true;
+        } else false;
+        if (!modifier) return rest;
+        rest = std.mem.trimStart(u8, rest[word_end..], " \t");
+    }
+    return rest;
 }
 
 /// Directory names whose contents are generated, cached, vendored or
