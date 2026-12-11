@@ -181,6 +181,13 @@ after a file changed on disk, check `zig_document_status`: `dirty: true` means
 unsaved text from `zig_document_open`, `zig_document_change`, or a `content`
 argument is still in place and hides the file until the document is closed.
 
+A ZLS tool that fails with `code: "zls_document_unreadable"` could not read the
+document itself: `file` names a FIFO, directory, or device rather than a
+regular file, or (while ZLS is running) a file that is missing or that zigars
+may not read. Point `file` at an existing regular Zig source file inside the
+workspace. The same missing or denied error before ZLS has started comes from
+starting ZLS itself and is reported as a ZLS failure.
+
 ## Command Output Is Too Large
 
 Command-backed tools classify timeout, output-limit, executable, and permission

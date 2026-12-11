@@ -411,17 +411,26 @@ fn zlsFailureResult(allocator: std.mem.Allocator, context: app_context.Context, 
 /// Maps ZLS gateway port failures to user-facing MCP tool errors. Sandbox path
 /// rejections are reported through the workspace-path error shape; document
 /// and retention limits get their own `document_state_limit` error (the path
-/// is fine, the session's document budget is not); everything else becomes a
-/// generic zls_request_failed error.
+/// is fine, the session's document budget is not); a document zigars could
+/// not read gets `zls_document_unreadable`; everything else becomes a generic
+/// zls_request_failed error.
 fn zlsPortError(allocator: std.mem.Allocator, context: app_context.Context, tool_name: []const u8, method: []const u8, file: []const u8, err: anyerror) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Preserve a single error-shaping path so callers receive consistent metadata.
     if (err == error.Unavailable) return zlsUnavailable(allocator, context);
-    if (err == error.PathOutsideWorkspace or err == error.PathTooLong or err == error.EmptyPath) {
+    if (err == error.PathOutsideWorkspace or err == error.PathTooLong or err == error.EmptyPath or err == error.UnsafeWindowsPath) {
         return mcp_errors.workspacePath(allocator, tool_name, file, context.workspace.root, err);
     }
     if (err == error.DocumentTooLarge or err == error.OpenDocumentLimitExceeded or err == error.RetainedContentLimitExceeded) {
         return documentLimitError(allocator, tool_name, method, file, err);
     }
+    if (unreadableDocument(err, context.zls_state.running)) return mcp_errors.fromError(allocator, .{
+        .tool = tool_name,
+        .operation = method,
+        .phase = "read_document",
+        .code = "zls_document_unreadable",
+        .category = "zls",
+        .resolution = "Confirm `file` names an existing regular Zig source file inside the workspace that zigars can read, then retry.",
+    }, err);
     return mcp_errors.fromError(allocator, .{
         .tool = tool_name,
         .operation = method,
@@ -430,6 +439,15 @@ fn zlsPortError(allocator: std.mem.Allocator, context: app_context.Context, tool
         .category = "zls",
         .resolution = "Check the ZLS session status and retry; command-backed Zig tools remain available without ZLS.",
     }, err);
+}
+
+/// True when a gateway error says the request's document could not be read:
+/// not a regular file (a FIFO, directory, or device: InvalidRequest), or,
+/// while ZLS was running when the call began, missing or denied. Before
+/// ZLS runs, those same errors come from starting the ZLS binary itself.
+fn unreadableDocument(err: anyerror, zls_running: bool) bool {
+    if (err == error.InvalidRequest) return true;
+    return zls_running and (err == error.FileNotFound or err == error.AccessDenied or err == error.PermissionDenied);
 }
 
 /// Structured error for a document the session cannot take: one over the
@@ -838,6 +856,24 @@ test "zls MCP adapter maps failures malformed payloads and diagnostics summaries
     const error_payload = try lspStructuredTool(allocator, "textDocument/hover", "{\"error\":{\"code\":-1}}");
     defer mcp_result.deinitToolResult(allocator, error_payload);
     try std.testing.expect(!error_payload.structuredContent.?.object.get("ok").?.bool);
+
+    // Errors about the document itself say so; before ZLS runs, a missing or
+    // denied file is ZLS failing to start, so it stays a ZLS failure.
+    const doc_cases = .{
+        .{ error.InvalidRequest, false, "zls_document_unreadable" },
+        .{ error.FileNotFound, true, "zls_document_unreadable" },
+        .{ error.AccessDenied, true, "zls_document_unreadable" },
+        .{ error.FileNotFound, false, "zls_request_failed" },
+        .{ error.UnsafeWindowsPath, true, "unsafe_windows_path" },
+    };
+    inline for (doc_cases) |case| {
+        var case_context = context;
+        case_context.zls_state.running = case[1];
+        const rendered = try zlsPortError(allocator, case_context, "zig_document_status", "document_status", "src/fifo.zig", case[0]);
+        defer mcp_result.deinitToolResult(allocator, rendered);
+        try std.testing.expect(rendered.is_error);
+        try std.testing.expectEqualStrings(case[2], rendered.structuredContent.?.object.get("code").?.string);
+    }
 
     try std.testing.expectError(error.OutOfMemory, workflowError(allocator, "tool", "op", "file.zig", error.OutOfMemory));
     const workflow_path = try workflowError(allocator, "tool", "op", "../escape.zig", error.PathOutsideWorkspace);
