@@ -103,8 +103,12 @@ pub const Cache = struct {
         const entry = self.entry orelse return error.Unavailable;
         if (entry.key != key) return error.Unavailable;
         const output = entry.output orelse return error.Unavailable;
-        const found = fieldValue(output, field) orelse return error.NotFound;
-        const copy = allocator.dupe(u8, found) catch return error.OutOfMemory;
+        const decoded = fieldValueAlloc(allocator, output, field) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            // `zig env` printed a string this parser cannot read.
+            error.InvalidLiteral => error.Unavailable,
+        };
+        const copy = decoded orelse return error.NotFound;
         self.hits += 1;
         return copy;
     }
@@ -121,7 +125,9 @@ pub const Cache = struct {
 };
 
 /// Finds `.field = "value"` in ZON-like `zig env` output and returns the
-/// quoted value, or null when the field is absent.
+/// text between the quotes as written, escape sequences included (see
+/// `fieldValueAlloc` for the decoded value), or null when the field is absent
+/// or its string never ends. An escaped quote (`\"`) does not end the string.
 pub fn fieldValue(output: []const u8, field: []const u8) ?[]const u8 {
     var search_from: usize = 0;
     while (std.mem.indexOfPos(u8, output, search_from, field)) |at| {
@@ -133,8 +139,34 @@ pub fn fieldValue(output: []const u8, field: []const u8) ?[]const u8 {
         const opening = " = \"";
         if (!std.mem.startsWith(u8, rest, opening)) continue;
         const start = at + field.len + opening.len;
-        const end = std.mem.indexOfScalarPos(u8, output, start, '"') orelse return null;
+        const end = closingQuote(output, start) orelse return null;
         return output[start..end];
+    }
+    return null;
+}
+
+/// The value of `field` with its ZON string escapes decoded, so a Windows
+/// path that `zig env` prints as `"C:\\zig\\lib"` reads as `C:\zig\lib`.
+/// Caller owns the result; null when the field is absent.
+/// error.InvalidLiteral for a malformed escape sequence.
+pub fn fieldValueAlloc(allocator: std.mem.Allocator, output: []const u8, field: []const u8) error{ OutOfMemory, InvalidLiteral }!?[]u8 {
+    const raw = fieldValue(output, field) orelse return null;
+    // `raw` lies inside `output`, directly between its two quotes.
+    const start = @intFromPtr(raw.ptr) - @intFromPtr(output.ptr);
+    return try std.zig.string_literal.parseAlloc(allocator, output[start - 1 .. start + raw.len + 1]);
+}
+
+/// Index of the quote that ends the string literal whose contents start at
+/// `start`, skipping escaped bytes. Null when the line or output ends first.
+fn closingQuote(output: []const u8, start: usize) ?usize {
+    var i = start;
+    while (i < output.len) : (i += 1) {
+        switch (output[i]) {
+            '"' => return i,
+            '\n' => return null,
+            '\\' => i += 1,
+            else => {},
+        }
     }
     return null;
 }

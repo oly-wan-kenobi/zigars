@@ -372,6 +372,10 @@ zigars tracks the documents it has opened in ZLS:
   changed, zigars sends the new text (`textDocument/didChange` with the next
   version), so results follow edits made by zigars tools, an editor, or git.
   A tracked file that was deleted is closed and the call reports it missing.
+- Files are read through the workspace sandbox without blocking, and only
+  regular files are read: a directory, FIFO, socket, or device named `*.zig`
+  fails the call at once as an error about that file (`InvalidRequest`), not
+  as an unavailable ZLS, and a tracked document that became one is closed.
 - Text supplied through `zig_document_open`, `zig_document_change`, or a
   `content` argument is unsaved state: it stays in place, whatever the file on
   disk holds, until it is replaced or the document is closed.
@@ -387,13 +391,36 @@ zigars tracks the documents it has opened in ZLS:
 - `zig_document_status` reports what is tracked for a file (`open`, `version`,
   `dirty`, `content_hash`, `retained_bytes`, plus `open_documents`,
   `max_open_documents`, and `zls_running`) without opening or syncing it.
+- When ZLS is restarted, every tracked document is opened again in the new
+  session, with its unsaved text or the file's current text. A document whose
+  replay fails for its own reasons (its file is gone or is not a regular file)
+  is no longer tracked, so the next call opens it afresh; when the replay
+  stops because the new ZLS stopped, every document stays tracked for the next
+  start.
+- Pushed diagnostics count only for the document version zigars last sent: a
+  late `textDocument/publishDiagnostics` that names an older `version` is not
+  returned as the answer for newer text.
 
 Starting and stopping ZLS is bounded. A ZLS that does not answer `initialize`
 within `--zls-timeout-ms` is terminated and the call returns an error; every
 ZLS tool, including a capability check, first tries to start or restart a
 session that is not running (up to the restart limit) before it reports ZLS as
 unavailable. When the server stops or restarts ZLS it sends `shutdown` and
-`exit`, waits up to 1 second, and then terminates the ZLS process group.
+`exit`, waits up to 1 second, and then terminates the ZLS process group. The
+group is ended even when ZLS exits by itself within that second, so `zig`
+processes ZLS started do not outlive it.
+
+Writes to ZLS are bounded too. A request, including the write of its message,
+must finish within `--zls-timeout-ms`; a notification (document sync) waits at
+most that long for ZLS to read its input; the `shutdown`/`exit` handshake uses
+its own short timeout. A ZLS that stops reading its stdin therefore cannot hold
+a call, the runtime lock, or server shutdown. When a request times out, or a
+message could only be written in part, the session is treated as dead: the
+call fails with `RequestTimeout` (or the write error), and the next ZLS call
+restarts ZLS and replays the tracked documents. Cancelling the tool call ends
+a write that is waiting for ZLS. On Windows, writes to ZLS are blocking pipe
+writes: cancellation is checked before each message, but a ZLS that stops
+reading can still hold a write until it is stopped.
 Requests ZLS sends to the client (for example `workspace/configuration`) are
 answered with `MethodNotFound` and are never mistaken for responses.
 

@@ -7,7 +7,8 @@
 //! no error is silently discarded.
 const std = @import("std");
 const builtin = @import("builtin");
-const LspTransport = @import("transport.zig").LspTransport;
+const transport = @import("transport.zig");
+const LspTransport = transport.LspTransport;
 const diagnostics_cache = @import("diagnostics_cache.zig");
 const cancellation = @import("cancellation");
 const json_rpc = @import("json_rpc.zig");
@@ -86,6 +87,12 @@ pub const LspClient = struct {
     /// How long the reader thread waits for an in-progress write before it
     /// leaves a server request unanswered.
     const server_reply_wait_ms: i64 = 50;
+    /// How long a best-effort message (`$/cancelRequest`, a reply to a server
+    /// request) may wait for room in ZLS's input before it is dropped.
+    const best_effort_write_ms: i64 = 50;
+
+    /// Failures of one framed write to ZLS (see `writeFrame`).
+    pub const FrameError = transport.WriteWithinError || error{NotConnected};
 
     zls_stdin: ?std.Io.File,
     zls_stdout: ?std.Io.File,
@@ -106,6 +113,17 @@ pub const LspClient = struct {
     shutdown_timeout_ms: i64 = default_shutdown_timeout_ms,
     running: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     closing: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// Set once ZLS's input can no longer be trusted: a write waited the whole
+    /// timeout for ZLS to read, or stopped partway through a frame, or ZLS did
+    /// not answer a request in time. Writes then fail with NotConnected and
+    /// the client reports not running, so the session replaces ZLS on its
+    /// next call. Cleared by `connect`.
+    unusable: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// Token of the call using the client now. A notification (document
+    /// sync) stops waiting for room in ZLS's input once it fires; requests
+    /// carry their own token. Set per call by the gateway (ZLS calls never
+    /// overlap, see `sendRawRequestWithCancellation`).
+    notification_token: ?cancellation.Token = null,
     stderr_thread: ?std.Thread = null,
     zls_stderr: ?std.Io.File = null,
     logger: logging.Logger = .disabled(),
@@ -159,17 +177,33 @@ pub const LspClient = struct {
         self.terminator = terminator;
     }
 
+    /// Sets the token checked by notification writes (see `notification_token`).
+    pub fn setNotificationToken(self: *LspClient, token: ?cancellation.Token) void {
+        self.notification_token = token;
+    }
+
     /// Attach ZLS pipe handles and start the background reader (and optional stderr) threads.
-    /// The caller transfers ownership of the file handles; disconnect closes them.
+    /// The caller transfers ownership of the file handles, even when this
+    /// fails (a thread could not be started): disconnect closes them, so the
+    /// caller must not close them again.
     pub fn connect(self: *LspClient, stdin: std.Io.File, stdout: std.Io.File, stderr: ?std.Io.File) !void {
         // Keep this logic centralized so callers observe one consistent behavior path.
         self.zls_stdin = stdin;
         self.zls_stdout = stdout;
         self.zls_stderr = stderr;
         self.closing.store(false, .release);
+        self.unusable.store(false, .release);
         self.running.store(true, .release);
+        // A thread that cannot be started leaves the client stopped, still
+        // owning the pipes: `deinit` closes them and joins any thread that did
+        // start, without a shutdown handshake.
+        errdefer self.running.store(false, .release);
 
         self.reader_thread = try std.Thread.spawn(.{}, readerLoop, .{self});
+        if (builtin.is_test and fail_next_connect_for_test) {
+            fail_next_connect_for_test = false;
+            return error.SystemResources;
+        }
 
         if (stderr) |_| {
             self.stderr_thread = try std.Thread.spawn(.{}, stderrLoop, .{self});
@@ -203,18 +237,26 @@ pub const LspClient = struct {
         return self.running.load(.acquire) and self.zls_stdin != null and self.zls_stdout != null;
     }
 
-    /// Send an LSP notification (no response expected).
+    /// Send an LSP notification (no response expected). The write waits for
+    /// room in ZLS's input at most the request timeout and stops early when
+    /// `notification_token` fires; error.RequestTimeout when ZLS did not read
+    /// in time (the client is then unusable, see `unusable`).
     pub fn sendNotification(self: *LspClient, allocator: std.mem.Allocator, method: []const u8, params: anytype) !void {
         const stdin = self.zls_stdin orelse return error.NotConnected;
         const msg = try json_rpc.writeNotification(allocator, method, params);
         defer allocator.free(msg);
-        try self.writeMessage(stdin, msg);
+        try self.writeNotificationFrame(stdin, msg, self.request_timeout_ms);
     }
 
     /// Send a notification with an empty params object `{}`.
     /// Use instead of sendNotification(.{}) when the spec requires an object,
     /// not an empty array, to avoid LSP server parse errors.
     pub fn sendRawNotification(self: *LspClient, allocator: std.mem.Allocator, method: []const u8) !void {
+        return self.sendRawNotificationWithin(allocator, method, self.request_timeout_ms);
+    }
+
+    /// `sendRawNotification` with its own write timeout.
+    fn sendRawNotificationWithin(self: *LspClient, allocator: std.mem.Allocator, method: []const u8, timeout_ms: i64) !void {
         // Keep this logic centralized so callers observe one consistent behavior path.
         const stdin = self.zls_stdin orelse return error.NotConnected;
         var aw: std.Io.Writer.Allocating = .init(allocator);
@@ -224,7 +266,15 @@ pub const LspClient = struct {
         , .{method});
         const msg = try aw.toOwnedSlice();
         defer allocator.free(msg);
-        try self.writeMessage(stdin, msg);
+        try self.writeNotificationFrame(stdin, msg, timeout_ms);
+    }
+
+    /// Writes a notification frame within `timeout_ms`, stopping early when
+    /// `notification_token` fires, and records a failure that leaves ZLS
+    /// unusable.
+    fn writeNotificationFrame(self: *LspClient, stdin: std.Io.File, msg: []const u8, timeout_ms: i64) (FrameError || error{RequestTimeout})!void {
+        var sent: usize = 0;
+        self.writeFrame(stdin, msg, self.deadlineAfter(timeout_ms), self.notification_token, &sent) catch |err| return self.noteWriteFailure(err, sent);
     }
 
     /// Perform the LSP handshake: send `initialize` then `initialized`.
@@ -241,6 +291,7 @@ pub const LspClient = struct {
         defer allocator.free(msg);
 
         const response = try self.sendRawRequest(allocator, id, msg);
+        errdefer allocator.free(response);
 
         // Send initialized notification (must send empty object {}, not [])
         try self.sendRawNotification(allocator, "initialized");
@@ -261,7 +312,11 @@ pub const LspClient = struct {
 
     /// Core send-and-wait: registers a pending slot, writes the message, then polls
     /// the event with 50 ms slices until the response arrives, the deadline passes,
-    /// or the optional cancellation token fires.
+    /// or the optional cancellation token fires. `timeout_ms` bounds the whole
+    /// request, the write included: a ZLS that stops reading its input cannot
+    /// hold the caller in the write. A request that times out (in the write
+    /// or the wait) leaves the client unusable, so the session replaces a hung
+    /// ZLS on its next call instead of queueing more work behind it.
     ///
     /// With a token, the write and the wait run between `token.beginBlocking()`
     /// and `token.endBlocking()`, so the token's owner (the stdio dispatcher)
@@ -292,11 +347,15 @@ pub const LspClient = struct {
 
         errdefer self.removePending(id);
 
-        const outcome = outcome: {
+        const deadline_ns = self.deadlineAfter(timeout_ms);
+        var sent: usize = 0;
+        const waited = waited: {
             if (token) |value| value.beginBlocking();
             defer if (token) |value| value.endBlocking();
-            break :outcome try self.writeAndWait(stdin, msg, pending, timeout_ms, token);
+            break :waited self.writeAndWait(stdin, msg, pending, deadline_ns, token, &sent);
         };
+        // A write failure is recorded only here, after the blocking section.
+        const outcome = waited catch |err| return self.noteWriteFailure(err, sent);
         switch (outcome) {
             .responded => {},
             .cancelled => {
@@ -306,6 +365,7 @@ pub const LspClient = struct {
             },
             .timed_out => {
                 self.rememberLastError(timeout_label);
+                self.markUnusable();
                 self.removePending(id);
                 return error.RequestTimeout;
             },
@@ -326,20 +386,19 @@ pub const LspClient = struct {
     const WaitOutcome = enum { responded, cancelled, timed_out };
 
     /// Writes `msg` and waits in 50 ms slices until `pending` is signalled, the
-    /// token fires, or `timeout_ms` passes. Runs inside the caller's blocking
-    /// section, so it reads only its arguments, the clock, and the token, and
-    /// writes only through `writeMessage` (guarded by `write_mutex`).
-    fn writeAndWait(self: *LspClient, stdin: std.Io.File, msg: []const u8, pending: *PendingRequest, timeout_ms: i64, token: ?cancellation.Token) !WaitOutcome {
-        try self.writeMessage(stdin, msg);
-        const started_ns = std.Io.Clock.now(.awake, self.io).nanoseconds;
+    /// token fires, or `deadline_ns` passes; the write itself waits for room
+    /// in ZLS's input only until the same deadline (see `writeFrame`). Runs
+    /// inside the caller's blocking section, so it reads only its arguments,
+    /// the clock, and the token, and writes only through `writeFrame`
+    /// (guarded by `write_mutex`), which records nothing.
+    fn writeAndWait(self: *LspClient, stdin: std.Io.File, msg: []const u8, pending: *PendingRequest, deadline_ns: i96, token: ?cancellation.Token, sent: *usize) FrameError!WaitOutcome {
+        try self.writeFrame(stdin, msg, deadline_ns, token, sent);
         while (true) {
             if (token) |value| {
                 if (value.isCancelled()) return .cancelled;
             }
-            const now_ns = std.Io.Clock.now(.awake, self.io).nanoseconds;
-            const elapsed_ms: i64 = @intCast(@divTrunc(@max(0, now_ns - started_ns), std.time.ns_per_ms));
-            if (elapsed_ms >= timeout_ms) return .timed_out;
-            const remaining_ms = timeout_ms - elapsed_ms;
+            const remaining_ms = self.remainingMs(deadline_ns);
+            if (remaining_ms <= 0) return .timed_out;
             const wait_ms = @max(1, @min(remaining_ms, 50));
             pending.event.waitTimeout(self.io, .{ .duration = .{ .raw = std.Io.Duration.fromMilliseconds(wait_ms), .clock = .awake } }) catch |err| switch (err) {
                 error.Timeout => continue,
@@ -350,7 +409,9 @@ pub const LspClient = struct {
     }
 
     /// Emit `$/cancelRequest` for an in-flight request.
-    /// Failures are logged at debug level and do not propagate;
+    /// Best effort: it waits at most `best_effort_write_ms` for room in ZLS's
+    /// input, and failures are logged at debug level and do not propagate
+    /// (one that cut the frame short leaves the client unusable);
     /// the caller is responsible for removing the pending slot on cancellation.
     fn sendCancelRequestNotification(self: *LspClient, id: i64) void {
         // Keep this logic centralized so callers observe one consistent behavior path.
@@ -368,7 +429,9 @@ pub const LspClient = struct {
             return;
         };
         defer self.allocator.free(msg);
-        self.writeMessage(stdin, msg) catch |err| {
+        var sent: usize = 0;
+        self.writeFrame(stdin, msg, self.deadlineAfter(best_effort_write_ms), null, &sent) catch |err| {
+            if (sent > 0) self.markUnusable();
             self.logger.debug("lsp", "cancel notification failed: {}", .{err});
         };
     }
@@ -473,7 +536,10 @@ pub const LspClient = struct {
             self.logger.debug("lsp", "server request `{s}` left unanswered: ZLS is not reading", .{method});
             return;
         }
-        LspTransport.writeMessage(stdin, self.io, msg) catch |err| {
+        var sent: usize = 0;
+        LspTransport.writeMessageWithin(stdin, self.io, msg, .{ .deadline_ns = self.deadlineAfter(best_effort_write_ms) }, &sent) catch |err| {
+            // A reply cut short leaves ZLS's input mid-message.
+            if (sent > 0) self.markUnusable();
             self.logger.debug("lsp", "reply to server request `{s}` failed: {}", .{ method, err });
             return;
         };
@@ -506,15 +572,17 @@ pub const LspClient = struct {
 
     /// Waits up to the request timeout for ZLS to publish diagnostics for
     /// `uri` after `after_sequence` (any cached notification when null) and
-    /// returns an allocator-owned copy of that notification. Like a request,
-    /// the wait runs in the token's blocking section and ends on cancellation
-    /// or when the reader stops. error.RequestTimeout when nothing arrives.
-    pub fn waitForDiagnostics(self: *LspClient, allocator: std.mem.Allocator, uri: []const u8, after_sequence: ?u64, token: ?cancellation.Token) ![]const u8 {
+    /// returns an allocator-owned copy of that notification. With
+    /// `min_version`, a notification for an older document version does not
+    /// count (see `DiagnosticsCache.getAfter`). Like a request, the wait runs
+    /// in the token's blocking section and ends on cancellation or when the
+    /// reader stops. error.RequestTimeout when nothing arrives.
+    pub fn waitForDiagnostics(self: *LspClient, allocator: std.mem.Allocator, uri: []const u8, after_sequence: ?u64, min_version: ?i64, token: ?cancellation.Token) ![]const u8 {
         if (token) |value| value.beginBlocking();
         defer if (token) |value| value.endBlocking();
         const started_ns = std.Io.Clock.now(.awake, self.io).nanoseconds;
         while (true) {
-            if (try self.diagnostics.getAfter(allocator, uri, after_sequence)) |payload| return payload;
+            if (try self.diagnostics.getAfter(allocator, uri, after_sequence, min_version)) |payload| return payload;
             if (!self.running.load(.acquire)) return error.NotConnected;
             if (token) |value| {
                 if (value.isCancelled()) return error.Cancelled;
@@ -615,12 +683,54 @@ pub const LspClient = struct {
         }
     }
 
-    /// Write one Content-Length-framed JSON-RPC message under write_mutex.
+    /// Writes one Content-Length-framed JSON-RPC message under write_mutex,
+    /// waiting for room in ZLS's input until `deadline_ns` and stopping early
+    /// when `token` fires (see `LspTransport.writeMessageWithin`); `sent`
+    /// counts the frame bytes written. Records nothing, so it may run inside a
+    /// blocking section: callers hand a failure to `noteWriteFailure` (or
+    /// handle a best-effort one themselves) once they may record state again.
     /// write_mutex is independent of pending_mutex; never hold both simultaneously.
-    fn writeMessage(self: *LspClient, stdin: std.Io.File, msg: []const u8) !void {
+    fn writeFrame(self: *LspClient, stdin: std.Io.File, msg: []const u8, deadline_ns: i96, token: ?cancellation.Token, sent: *usize) FrameError!void {
+        if (self.unusable.load(.acquire)) return error.NotConnected;
         self.write_mutex.lock();
         defer self.write_mutex.unlock();
-        try LspTransport.writeMessage(stdin, self.io, msg);
+        try LspTransport.writeMessageWithin(stdin, self.io, msg, .{ .deadline_ns = deadline_ns, .cancellation = token }, sent);
+    }
+
+    /// Records a failed `writeFrame` and returns the error to report. Only a
+    /// write stopped by its token before any byte went out leaves ZLS's input
+    /// intact. A write that waited the whole timeout for ZLS to read
+    /// (reported as RequestTimeout, recorded as `WriteTimeout`), stopped
+    /// partway through a frame, or failed in the pipe leaves the client
+    /// unusable, so the session replaces ZLS on its next call.
+    fn noteWriteFailure(self: *LspClient, err: FrameError, sent: usize) (FrameError || error{RequestTimeout}) {
+        if (err == error.NotConnected) return err;
+        if (err == error.Cancelled and sent == 0) return err;
+        self.markUnusable();
+        if (err == error.WriteTimeout) {
+            self.rememberLastError("WriteTimeout");
+            return error.RequestTimeout;
+        }
+        return err;
+    }
+
+    /// Marks ZLS's input unusable (see `unusable`). Only stores flags, so it
+    /// is safe on any thread and inside a blocking section.
+    fn markUnusable(self: *LspClient) void {
+        self.unusable.store(true, .release);
+        self.running.store(false, .release);
+    }
+
+    /// Awake-clock time `timeout_ms` milliseconds from now.
+    fn deadlineAfter(self: *LspClient, timeout_ms: i64) i96 {
+        return std.Io.Clock.now(.awake, self.io).nanoseconds + @as(i96, timeout_ms) * std.time.ns_per_ms;
+    }
+
+    /// Milliseconds left until `deadline_ns`, rounded up; 0 once it passed.
+    fn remainingMs(self: *LspClient, deadline_ns: i96) i64 {
+        const left_ns = deadline_ns - std.Io.Clock.now(.awake, self.io).nanoseconds;
+        if (left_ns <= 0) return 0;
+        return @intCast(@min(@divTrunc(left_ns + std.time.ns_per_ms - 1, std.time.ns_per_ms), std.math.maxInt(i64)));
     }
 
     /// Teardown in bounded time: sends LSP shutdown using shutdown_timeout_ms,
@@ -690,7 +800,7 @@ pub const LspClient = struct {
         defer self.allocator.free(msg);
         const response = try self.sendRawRequestWithTimeout(self.allocator, id, msg, timeout_ms, "ShutdownTimeout");
         self.allocator.free(response);
-        self.sendRawNotification(self.allocator, "exit") catch |err| {
+        self.sendRawNotificationWithin(self.allocator, "exit", timeout_ms) catch |err| {
             self.handleExitNotificationError(err);
             return;
         };
@@ -747,6 +857,11 @@ pub const LspClient = struct {
         };
     }
 };
+
+/// Test-only fault injection: the next `connect` fails after the reader
+/// thread started, as when the stderr thread cannot be spawned. Read only in
+/// test builds.
+pub var fail_next_connect_for_test: bool = false;
 
 /// White-box accessors for internal-test files; not part of the public API.
 pub const TestAccess = struct {

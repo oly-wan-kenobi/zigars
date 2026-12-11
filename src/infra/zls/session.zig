@@ -176,8 +176,10 @@ pub fn start(state: *State, slots: Slots, config: Config) !void {
         if (required_slots.client.*) |*client| client.deinit();
         required_slots.client.* = null;
     }
-    try required_slots.client.*.?.connect(stdin, stdout, stderr);
+    // The client owns the pipes from here on, even when `connect` fails, so
+    // the process must not close them a second time.
     required_slots.process.*.?.detachPipes();
+    try required_slots.client.*.?.connect(stdin, stdout, stderr);
 
     const workspace_uri = try uri_util.pathToUri(config.allocator, config.workspace_root);
     defer config.allocator.free(workspace_uri);

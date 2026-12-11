@@ -3,6 +3,8 @@
 pub const client = @import("client.zig");
 pub const diagnostics_cache = @import("diagnostics_cache.zig");
 pub const documents = @import("documents.zig");
+pub const document_disk = @import("document_disk.zig");
+pub const document_reopen = @import("document_reopen.zig");
 pub const document_retained = @import("document_retained.zig");
 pub const gateway = @import("gateway.zig");
 pub const json_rpc = @import("json_rpc.zig");
@@ -16,6 +18,9 @@ const diagnostics_cache_tests = @import("diagnostics_cache_tests.zig");
 const client_blocking_tests = @import("client_blocking_tests.zig");
 const client_internal_tests = @import("client_internal_tests.zig");
 const client_server_request_tests = @import("client_server_request_tests.zig");
+const client_write_deadline_tests = @import("client_write_deadline_tests.zig");
+const document_disk_tests = @import("document_disk_tests.zig");
+const document_reopen_tests = @import("document_reopen_tests.zig");
 const documents_sync_tests = @import("documents_sync_tests.zig");
 const gateway_tests = @import("gateway_tests.zig");
 const json_rpc_tests = @import("json_rpc_tests.zig");
@@ -29,6 +34,8 @@ test {
     _ = client;
     _ = diagnostics_cache;
     _ = documents;
+    _ = document_disk;
+    _ = document_reopen;
     _ = document_retained;
     _ = gateway;
     _ = json_rpc;
@@ -40,6 +47,9 @@ test {
     _ = client_blocking_tests;
     _ = client_internal_tests;
     _ = client_server_request_tests;
+    _ = client_write_deadline_tests;
+    _ = document_disk_tests;
+    _ = document_reopen_tests;
     _ = documents_sync_tests;
     _ = diagnostics_cache_tests;
     _ = gateway_tests;

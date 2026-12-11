@@ -148,6 +148,17 @@ If ZLS requests time out, raise the dedicated timeout:
 zigars --zls-timeout-ms 60000
 ```
 
+A ZLS request that times out (or a message ZLS stopped reading part-way
+through) ends that ZLS session: the next ZLS call starts a new one and opens
+the tracked documents in it again, so expect the first call after a timeout
+to include ZLS startup time. `zigars_metrics` and the ZLS status resource show
+the restart attempts and the last failure (`WriteTimeout` when ZLS stopped
+reading its input).
+
+A ZLS tool that fails with `InvalidRequest` for a file that exists usually
+names a directory, FIFO, socket, or device rather than a regular file; ZLS
+document sync reads regular files only.
+
 If a command-backed tool reports `timeout`, pass a larger per-call `timeout_ms`
 (up to 3600000) or raise the server default with `--timeout-ms`. Long-running
 tools such as `zig_build`, `zig_test`, and `zig_translate_c` already default to

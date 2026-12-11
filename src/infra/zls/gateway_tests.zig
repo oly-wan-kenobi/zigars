@@ -1,12 +1,15 @@
 //! Tests for the ZLS Gateway port facade.
 //! Pins capability probing from the cached initialize response, sync
 //! routing (dirty vs disk-open), raw request forwarding, the restart a
-//! call makes when ZLS is not running, document status and close, and the
-//! Unavailable error path when ZLS cannot be started.
+//! call makes when ZLS is not running, document status and close, the
+//! Unavailable error path when ZLS cannot be started, diagnostics that skip a
+//! notification for an older document version, and non-regular files
+//! reported as the caller's error.
 const std = @import("std");
 const Gateway = @import("gateway.zig").Gateway;
 const zls_session = @import("session.zig");
 const Workspace = @import("../workspace/workspace.zig").Workspace;
+const LspTransport = @import("transport.zig").LspTransport;
 
 /// Creates a temporary workspace and seed document for ZLS gateway tests.
 fn testWorkspace() Workspace {
@@ -248,7 +251,7 @@ test "gateway returns the diagnostics ZLS publishes for a synced document" {
     try std.testing.expectError(error.PathOutsideWorkspace, gateway.port().publishedDiagnostics(allocator, .{ .file = "../escape.zig" }));
 
     // A document ZLS never published for times out.
-    try std.testing.expectError(error.RequestTimeout, client.waitForDiagnostics(allocator, "file:///nowhere.zig", null, null));
+    try std.testing.expectError(error.RequestTimeout, client.waitForDiagnostics(allocator, "file:///nowhere.zig", null, null, null));
 }
 
 /// Fake ZLS for restart tests: waits for the first request line, answers
@@ -507,6 +510,12 @@ test "gateway reports tracked document state and closes documents" {
     // Both operations resolve the file through the workspace sandbox.
     try std.testing.expectError(error.PathOutsideWorkspace, gateway.port().documentStatus(allocator, .{ .file = "../escape.zig" }));
     try std.testing.expectError(error.PathOutsideWorkspace, gateway.port().close(allocator, .{ .file = "../escape.zig" }));
+    // An over-long path is reported as such, not as ZLS being unavailable.
+    var long_path: std.ArrayList(u8) = .empty;
+    defer long_path.deinit(allocator);
+    for (0..2100) |_| try long_path.appendSlice(allocator, "d/");
+    try long_path.appendSlice(allocator, "x.zig");
+    try std.testing.expectError(error.PathTooLong, gateway.port().documentStatus(allocator, .{ .file = long_path.items }));
 
     // With ZLS gone, close still drops the document but cannot tell ZLS.
     const reopened = try gateway.port().sync(allocator, .{ .file = "src/disk.zig", .content = unsaved });
@@ -523,4 +532,147 @@ test "gateway reports tracked document state and closes documents" {
     defer offline_status.deinit(allocator);
     try std.testing.expect(!offline_status.open);
     try std.testing.expect(!offline_status.session_running);
+}
+
+/// Fake ZLS that answers every request (`initialize` with no capabilities,
+/// anything else with null) and, after each didOpen or didChange, publishes
+/// diagnostics carrying the LSP `version` field: for a change, first a late
+/// notification for the previous version ("stale"), then, a moment later, the
+/// one for the synced version ("fresh").
+const StaleFirstZls = struct {
+    io: std.Io,
+    read_end: std.Io.File,
+    write_end: std.Io.File,
+
+    fn run(self: *StaleFirstZls) void {
+        const allocator = std.heap.smp_allocator;
+        defer self.read_end.close(self.io);
+        defer self.write_end.close(self.io);
+        var reader = LspTransport.Reader.init(self.read_end, self.io);
+        while (true) {
+            const msg = (reader.readMessage(allocator) catch return) orelse return;
+            defer allocator.free(msg);
+            const parsed = std.json.parseFromSlice(std.json.Value, allocator, msg, .{}) catch return;
+            defer parsed.deinit();
+            const obj = parsed.value.object;
+            const method = if (obj.get("method")) |value| value.string else "";
+            if (obj.get("id")) |id| {
+                const result = if (std.mem.eql(u8, method, "initialize")) "{\"capabilities\":{}}" else "null";
+                self.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{s}}}", .{ id.integer, result }) catch return;
+            } else if (std.mem.eql(u8, method, "textDocument/didOpen") or std.mem.eql(u8, method, "textDocument/didChange")) {
+                const doc = obj.get("params").?.object.get("textDocument").?.object;
+                const uri = doc.get("uri").?.string;
+                const version = doc.get("version").?.integer;
+                if (version > 1) {
+                    self.publish(uri, version - 1, "stale") catch return;
+                    self.io.sleep(std.Io.Duration.fromMilliseconds(200), .awake) catch return;
+                }
+                self.publish(uri, version, "fresh") catch return;
+            } else if (std.mem.eql(u8, method, "exit")) return;
+        }
+    }
+
+    fn publish(self: *StaleFirstZls, uri: []const u8, version: i64, label: []const u8) !void {
+        try self.send(
+            \\{{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{{"uri":"{s}","version":{d},"diagnostics":[{{"severity":2,"message":"{s} v{d}"}}]}}}}
+        , .{ uri, version, label, version });
+    }
+
+    fn send(self: *StaleFirstZls, comptime fmt: []const u8, args: anytype) !void {
+        var buf: [2048]u8 = undefined;
+        try LspTransport.writeMessage(self.write_end, self.io, try std.fmt.bufPrint(&buf, fmt, args));
+    }
+};
+
+/// A gateway over a live client connected to `StaleFirstZls`, on a temporary
+/// workspace with `src/`. Initialised in place: the gateway points into it.
+const FakeSession = struct {
+    const DocumentState = @import("documents.zig").DocumentState;
+    const LspClient = @import("client.zig").LspClient;
+
+    client_threaded: std.Io.Threaded,
+    fake_threaded: std.Io.Threaded,
+    tmp: std.testing.TmpDir,
+    root: []u8,
+    fake: StaleFirstZls,
+    fake_thread: std.Thread,
+    client: LspClient,
+    docs: DocumentState,
+    workspace: Workspace,
+    state: zls_session.State,
+    gateway: Gateway,
+
+    fn init(self: *FakeSession, allocator: std.mem.Allocator) !void {
+        const support = @import("client_test_support.zig");
+        self.client_threaded = .init(std.heap.smp_allocator, .{});
+        self.fake_threaded = .init(std.heap.smp_allocator, .{});
+        const io = self.client_threaded.io();
+        self.tmp = std.testing.tmpDir(.{});
+        try self.tmp.dir.createDirPath(io, "root/src");
+        self.root = try tmpRoot(allocator, io, self.tmp.sub_path[0..]);
+        const to_server = try support.testPipe();
+        const from_server = try support.testPipe();
+        self.fake = .{ .io = self.fake_threaded.io(), .read_end = to_server.read_end, .write_end = from_server.write_end };
+        self.fake_thread = try std.Thread.spawn(.{}, StaleFirstZls.run, .{&self.fake});
+        self.client = LspClient.initWithTimeout(allocator, io, 5_000);
+        try self.client.connect(to_server.write_end, from_server.read_end, null);
+        const init_response = try self.client.initialize(allocator, "file:///workspace");
+        self.docs = DocumentState.initWithIo(allocator, self.root, io);
+        self.workspace = .{ .allocator = allocator, .io = io, .root = self.root, .cache_root = self.root };
+        self.state = .{ .client = &self.client, .documents = &self.docs, .initialize_response = init_response };
+        self.gateway = Gateway.init(.{ .allocator = allocator, .workspace = &self.workspace, .state = &self.state, .config = testConfig() });
+    }
+
+    fn deinit(self: *FakeSession, allocator: std.mem.Allocator) void {
+        self.client.shutdown() catch |err| std.log.warn("fake ZLS shutdown failed: {}", .{err});
+        self.client.deinit();
+        self.fake_thread.join();
+        self.docs.deinit();
+        self.state.deinit(allocator);
+        allocator.free(self.root);
+        self.tmp.cleanup();
+        self.fake_threaded.deinit();
+        self.client_threaded.deinit();
+    }
+};
+
+test "gateway diagnostics skip a late notification for an older document version" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    var session: FakeSession = undefined;
+    try session.init(allocator);
+    defer session.deinit(allocator);
+    const port = session.gateway.port();
+
+    const opened = try port.publishedDiagnostics(allocator, .{ .file = "src/live.zig", .content = "const a = 1;\n" });
+    defer opened.deinit(allocator);
+    try std.testing.expect(std.mem.indexOf(u8, opened.payload, "fresh v1") != null);
+
+    // ZLS first publishes late for version 1, then for version 2. Before the
+    // fix the version-1 notification was returned as the answer for version 2.
+    const changed = try port.publishedDiagnostics(allocator, .{ .file = "src/live.zig", .content = "const a = 2;\n" });
+    defer changed.deinit(allocator);
+    try std.testing.expect(std.mem.indexOf(u8, changed.payload, "fresh v2") != null);
+    try std.testing.expect(std.mem.indexOf(u8, changed.payload, "stale") == null);
+}
+
+test "gateway reports a FIFO or directory named like a Zig file as the caller's error" {
+    // Linux only: the FIFO is made with mknodat.
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    var session: FakeSession = undefined;
+    try session.init(allocator);
+    defer session.deinit(allocator);
+    const port = session.gateway.port();
+    const linux = std.os.linux;
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.mknodat(session.tmp.dir.handle, "root/src/pipe.zig", linux.S.IFIFO | 0o644, 0)));
+    try session.tmp.dir.createDirPath(std.testing.io, "root/src/dir.zig");
+
+    // Not Unavailable (which tells the user to check --zls-path), and no
+    // blocking open of the FIFO under the runtime lock.
+    try std.testing.expectError(error.InvalidRequest, port.sync(allocator, .{ .file = "src/pipe.zig" }));
+    try std.testing.expectError(error.InvalidRequest, port.publishedDiagnostics(allocator, .{ .file = "src/pipe.zig" }));
+    try std.testing.expectError(error.InvalidRequest, port.sync(allocator, .{ .file = "src/dir.zig" }));
+    // ZLS itself is fine.
+    try std.testing.expect(session.client.isRunning());
 }

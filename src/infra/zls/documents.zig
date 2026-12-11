@@ -23,6 +23,8 @@ const lsp_types = @import("types.zig");
 const uri_util = @import("uri.zig");
 const Mutex = @import("../process/sync.zig").Mutex;
 const retained = @import("document_retained.zig");
+const document_disk = @import("document_disk.zig");
+const document_reopen = @import("document_reopen.zig");
 
 /// Mutable document tracking state for a single ZLS session.
 /// Access to open_docs and retained_content_bytes is guarded by `mutex`.
@@ -135,7 +137,9 @@ pub const DocumentState = struct {
     /// from `syncText`) is left as it is.
     /// `file_path` may be relative (resolved against workspace) or absolute.
     /// Returns an allocator-owned URI; caller must free.
-    /// Errors: OpenDocumentLimitExceeded, DocumentTooLarge, FileNotFound, FileReadError, NotConnected.
+    /// Errors: OpenDocumentLimitExceeded, DocumentTooLarge, FileNotFound,
+    /// NotRegularFile (a directory, FIFO, or device), AccessDenied,
+    /// FileReadError, NotConnected, RequestTimeout (ZLS did not read in time).
     pub fn ensureOpen(self: *DocumentState, lsp_client: *LspClient, file_path: []const u8, ret_allocator: std.mem.Allocator) ![]const u8 {
         const abs_path = try uri_util.resolvePath(self.allocator, self.workspace_path, file_path);
         defer self.allocator.free(abs_path);
@@ -156,9 +160,9 @@ pub const DocumentState = struct {
 
         // Read the file outside the lock (no mutex held during I/O).
         const content = self.readDiskDocument(abs_path) catch |err| {
-            // A tracked file that no longer exists must not keep answering
-            // from the copy ZLS still has.
-            if (tracked == .clean and err == error.FileNotFound) _ = self.close(lsp_client, file_uri);
+            // A tracked file that is gone (or is no longer a regular file)
+            // must not keep answering from the copy ZLS still has.
+            if (tracked == .clean and (err == error.FileNotFound or err == error.NotRegularFile)) _ = self.close(lsp_client, file_uri);
             return err;
         };
         defer self.allocator.free(content);
@@ -488,105 +492,20 @@ pub const DocumentState = struct {
 
     /// Replays all tracked documents into a fresh ZLS session after reconnect.
     /// Dirty (unsaved) documents send their retained content; clean ones re-read from disk.
-    /// Best-effort: individual failures increment the failed counter without aborting others.
+    /// Afterwards the tracked state matches what the new ZLS holds; see
+    /// `document_reopen.zig` for how failed replays are handled.
     pub fn reopenAll(self: *DocumentState, lsp_client: *LspClient) ReopenSummary {
-        const ReopenDoc = struct {
-            uri: []u8,
-            version: i64,
-            content: ?[]u8,
-        };
-        var reopen_summary: ReopenSummary = .{};
-        var docs: std.ArrayList(ReopenDoc) = .empty;
-        defer {
-            for (docs.items) |doc| {
-                self.allocator.free(doc.uri);
-                if (doc.content) |content| self.allocator.free(content);
-            }
-            docs.deinit(self.allocator);
-        }
-
-        self.mutex.lock();
-        // Snapshot document state under lock, then perform LSP sends after
-        // unlocking so reopen work cannot block other cache operations.
-        var it = self.open_docs.iterator();
-        while (it.next()) |entry| {
-            const uri = self.allocator.dupe(u8, entry.key_ptr.*) catch {
-                reopen_summary.skipped += 1;
-                continue;
-            };
-            const content = if (entry.value_ptr.content) |stored|
-                self.allocator.dupe(u8, stored) catch {
-                    self.allocator.free(uri);
-                    reopen_summary.skipped += 1;
-                    continue;
-                }
-            else
-                null;
-            docs.append(self.allocator, .{ .uri = uri, .version = entry.value_ptr.version, .content = content }) catch {
-                self.allocator.free(uri);
-                if (content) |bytes| self.allocator.free(bytes);
-                reopen_summary.skipped += 1;
-                continue;
-            };
-        }
-        self.mutex.unlock();
-
-        for (docs.items) |doc| {
-            reopen_summary.attempted += 1;
-            const path = uri_util.uriToPath(self.allocator, doc.uri) catch {
-                self.logger.warn("docs", "failed to decode {s} for reopen", .{doc.uri});
-                reopen_summary.failed += 1;
-                continue;
-            };
-            defer self.allocator.free(path);
-
-            var disk_content: ?[]u8 = null;
-            defer if (disk_content) |content| self.allocator.free(content);
-            const content = doc.content orelse blk: {
-                disk_content = self.readDiskDocument(path) catch |err| {
-                    self.logger.warn("docs", "failed to re-read {s} for reopen: {}", .{ path, err });
-                    reopen_summary.failed += 1;
-                    continue;
-                };
-                break :blk disk_content.?;
-            };
-
-            var arena = std.heap.ArenaAllocator.init(self.allocator);
-            defer arena.deinit();
-
-            lsp_client.sendNotification(arena.allocator(), "textDocument/didOpen", lsp_types.DidOpenTextDocumentParams{
-                .textDocument = .{
-                    .uri = doc.uri,
-                    .languageId = "zig",
-                    .version = doc.version,
-                    .text = content,
-                },
-            }) catch |err| {
-                self.logger.warn("docs", "failed to reopen {s}: {}", .{ path, err });
-                reopen_summary.failed += 1;
-                continue;
-            };
-            reopen_summary.succeeded += 1;
-        }
-        self.mutex.lock();
-        self.last_reopen = reopen_summary;
-        self.mutex.unlock();
-        return reopen_summary;
+        return document_reopen.reopenAll(self, lsp_client);
     }
 
-    /// Reads a document from disk into allocator-owned memory.
-    /// Normalizes file system errors to FileNotFound, DocumentTooLarge, or FileReadError.
+    /// Reads a document from disk into allocator-owned memory through the
+    /// workspace sandbox (see `document_disk.zig`): a non-blocking,
+    /// no-follow open of regular files only, so a FIFO named `*.zig` fails
+    /// with NotRegularFile instead of blocking. `path` must be canonical.
     /// Errors when `io` is null (state created via init rather than initWithIo).
-    fn readDiskDocument(self: *DocumentState, path: []const u8) ![]u8 {
-        // Keep this logic centralized so callers observe one consistent behavior path.
+    pub fn readDiskDocument(self: *DocumentState, path: []const u8) document_disk.ReadError![]u8 {
         const io = self.io orelse return error.FileReadError;
-        return std.Io.Dir.cwd().readFileAlloc(io, path, self.allocator, std.Io.Limit.limited(self.max_document_bytes)) catch |err| {
-            return switch (err) {
-                error.FileNotFound => error.FileNotFound,
-                error.StreamTooLong => error.DocumentTooLarge,
-                else => error.FileReadError,
-            };
-        };
+        return document_disk.read(io, self.allocator, self.workspace_path, path, self.max_document_bytes);
     }
 
     /// Removes a previously reserved document slot on error rollback.

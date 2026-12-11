@@ -361,7 +361,14 @@ The primary boundary is the configured workspace:
   not answer `initialize` within `--zls-timeout-ms` is terminated and the call
   returns; at shutdown or restart zigars sends `shutdown` and `exit` with a
   bounded wait, gives ZLS up to 1 second to exit, and then terminates its
-  process group.
+  process group, also when ZLS itself has already exited, so processes it
+  started do not outlive it. Writes to ZLS's stdin are bounded by the same
+  timeouts (on POSIX; Windows writes block), so a ZLS that stops reading
+  cannot hold a tool call, the runtime lock, or server shutdown; such a
+  session is ended and replaced on the next ZLS call.
+- ZLS document sync reads files through the same sandbox: contained,
+  without following a final symlink, without blocking, and regular files
+  only.
 
 Command-backed tools run with the user's privileges. Running `zig build`,
 `zig test`, profilers, or project build scripts can execute local code.

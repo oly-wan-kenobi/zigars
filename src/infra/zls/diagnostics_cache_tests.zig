@@ -1,6 +1,7 @@
 //! Tests for DiagnosticsCache retention and eviction policy.
 //! Pins: byte-budget eviction order, oversized-drop without eviction,
-//! snapshot sequence ordering, and allocation-failure cleanup.
+//! snapshot sequence ordering, allocation-failure cleanup, and the
+//! sequence/version filter of `getAfter`.
 const std = @import("std");
 const diagnostics_cache = @import("diagnostics_cache.zig");
 
@@ -154,24 +155,65 @@ test "getAfter returns a payload only when it was stored after the given sequenc
     var cache = DiagnosticsCache.init(allocator, testIo(), DiagnosticsCache.default_max_bytes);
     defer cache.deinit();
     try std.testing.expectEqual(@as(u64, 0), cache.latestSequence());
-    try std.testing.expect((try cache.getAfter(allocator, "file:///tmp/a.zig", null)) == null);
+    try std.testing.expect((try cache.getAfter(allocator, "file:///tmp/a.zig", null, null)) == null);
 
     const parsed_old = try parseObject(allocator, old);
     defer parsed_old.deinit();
     try cache.storeNotification(parsed_old.value.object, old);
     const before_new = cache.latestSequence();
     // Nothing newer than the current sequence yet; any age still finds it.
-    try std.testing.expect((try cache.getAfter(allocator, "file:///tmp/a.zig", before_new)) == null);
-    const any_age = (try cache.getAfter(allocator, "file:///tmp/a.zig", null)).?;
+    try std.testing.expect((try cache.getAfter(allocator, "file:///tmp/a.zig", before_new, null)) == null);
+    const any_age = (try cache.getAfter(allocator, "file:///tmp/a.zig", null, null)).?;
     defer allocator.free(any_age);
     try std.testing.expectEqualStrings(old, any_age);
 
     const parsed_new = try parseObject(allocator, new);
     defer parsed_new.deinit();
     try cache.storeNotification(parsed_new.value.object, new);
-    const fresh = (try cache.getAfter(allocator, "file:///tmp/a.zig", before_new)).?;
+    const fresh = (try cache.getAfter(allocator, "file:///tmp/a.zig", before_new, null)).?;
     defer allocator.free(fresh);
     try std.testing.expectEqualStrings(new, fresh);
     try std.testing.expect(cache.latestSequence() > before_new);
-    try std.testing.expect((try cache.getAfter(allocator, "file:///tmp/b.zig", null)) == null);
+    try std.testing.expect((try cache.getAfter(allocator, "file:///tmp/b.zig", null, null)) == null);
+}
+
+test "getAfter skips a notification for an older document version" {
+    const allocator = std.testing.allocator;
+    const v2 =
+        \\{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/a.zig","version":2,"diagnostics":[{"message":"for v2"}]}}
+    ;
+    const v3 =
+        \\{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/a.zig","version":3,"diagnostics":[]}}
+    ;
+    const unversioned =
+        \\{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/a.zig","diagnostics":[]}}
+    ;
+    var cache = DiagnosticsCache.init(allocator, testIo(), DiagnosticsCache.default_max_bytes);
+    defer cache.deinit();
+
+    // A late notification computed for version 2 arrives after version 3 was
+    // synced: it is not the diagnostics of version 3, however new it is.
+    const before = cache.latestSequence();
+    const parsed_v2 = try parseObject(allocator, v2);
+    defer parsed_v2.deinit();
+    try cache.storeNotification(parsed_v2.value.object, v2);
+    try std.testing.expect((try cache.getAfter(allocator, "file:///tmp/a.zig", before, 3)) == null);
+    try std.testing.expect((try cache.getAfter(allocator, "file:///tmp/a.zig", null, 3)) == null);
+    const same_version = (try cache.getAfter(allocator, "file:///tmp/a.zig", before, 2)).?;
+    allocator.free(same_version);
+
+    const parsed_v3 = try parseObject(allocator, v3);
+    defer parsed_v3.deinit();
+    try cache.storeNotification(parsed_v3.value.object, v3);
+    const current = (try cache.getAfter(allocator, "file:///tmp/a.zig", before, 3)).?;
+    defer allocator.free(current);
+    try std.testing.expectEqualStrings(v3, current);
+
+    // A server that names no version is taken at its word.
+    const parsed_unversioned = try parseObject(allocator, unversioned);
+    defer parsed_unversioned.deinit();
+    try cache.storeNotification(parsed_unversioned.value.object, unversioned);
+    const any_version = (try cache.getAfter(allocator, "file:///tmp/a.zig", null, 9)).?;
+    defer allocator.free(any_version);
+    try std.testing.expectEqualStrings(unversioned, any_version);
 }

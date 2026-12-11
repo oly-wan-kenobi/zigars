@@ -422,3 +422,54 @@ test "stop ends a ZLS that ignores shutdown and a closed stdin, in bounded time"
     session.stop(&state, .{});
     try testing.expectEqualStrings("stopped", state.status);
 }
+
+test "start closes the ZLS pipes once when the client cannot start its threads" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+
+    const allocator = testing.allocator;
+    var threaded: Io.Threaded = .init(heap.smp_allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const cat_path = try findExecutable(io, &.{ "/bin/cat", "/usr/bin/cat" });
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "root");
+    const root = try tmpRoot(allocator, io, tmp.sub_path[0..]);
+    defer allocator.free(root);
+
+    var proc_slot: ?ZlsProcess = null;
+    var client_slot: ?LspClient = null;
+    var docs_slot: ?DocumentState = null;
+    defer {
+        if (docs_slot) |*docs| docs.deinit();
+        if (client_slot) |*client| client.deinit();
+        if (proc_slot) |*proc| proc.deinit();
+    }
+
+    var state = State{};
+    defer state.deinit(allocator);
+    const slots = session.Slots{ .process = &proc_slot, .client = &client_slot, .documents = &docs_slot };
+    const config: Config = .{
+        .allocator = allocator,
+        .io = io,
+        .workspace_root = root,
+        .zls_path = cat_path,
+        .zls_timeout_ms = 1000,
+    };
+    // `connect` fails after it took the pipes and started the reader thread.
+    // The client closes the pipes on the way out; before the fix the process
+    // still held them too and closed each one a second time (a debug build
+    // stops on the EBADF, a release build could close a reused descriptor).
+    const client_mod = @import("client.zig");
+    client_mod.fail_next_connect_for_test = true;
+    defer client_mod.fail_next_connect_for_test = false;
+    try testing.expectError(error.SystemResources, start(&state, slots, config));
+    try testing.expect(proc_slot == null);
+    try testing.expect(client_slot == null);
+    try testing.expect(state.client == null);
+
+    // The session still starts afterwards.
+    try start(&state, slots, config);
+    try testing.expectEqualStrings("connected", state.status);
+}

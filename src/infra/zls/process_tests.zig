@@ -169,3 +169,60 @@ test "ZlsProcess stop returns as soon as the process exits within the grace" {
     try std.testing.expect(elapsedMs(io, started_ns) < 10_000);
     try std.testing.expect(!proc.isAlive());
 }
+
+/// True once `pid` no longer runs: gone, or a zombie waiting for its reaper.
+fn processEnded(io: std.Io, pid: std.posix.pid_t) bool {
+    var path_buf: [64]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buf, "/proc/{d}/stat", .{pid}) catch return false;
+    var stat_buf: [512]u8 = undefined;
+    const stat = std.Io.Dir.cwd().readFile(io, path, &stat_buf) catch return true;
+    // The state letter follows the parenthesised command name.
+    const close_paren = std.mem.lastIndexOfScalar(u8, stat, ')') orelse return false;
+    if (close_paren + 2 >= stat.len) return false;
+    return stat[close_paren + 2] == 'Z' or stat[close_paren + 2] == 'X';
+}
+
+test "ZlsProcess stop ends the process group when ZLS exits by itself within the grace" {
+    // Linux only: the check reads /proc.
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // Like ZLS after `exit`: it leaves while a `zig` child it started still runs.
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "fake-zls",
+        .data = "#!/bin/sh\nsleep 30 >/dev/null 2>&1 &\necho $! > grandchild.pid\nexit 0\n",
+        .flags = .{ .permissions = .executable_file },
+    });
+    const dir_path = try tmp.dir.realPathFileAlloc(io, ".", alloc);
+    defer alloc.free(dir_path);
+    const zls_path = try std.fs.path.join(alloc, &.{ dir_path, "fake-zls" });
+    defer alloc.free(zls_path);
+
+    var proc = ZlsProcess.init(alloc, io, dir_path, zls_path);
+    defer proc.deinit();
+    try proc.spawn();
+
+    const started_ns = std.Io.Clock.now(.awake, io).nanoseconds;
+    proc.stop(20_000);
+    try std.testing.expect(elapsedMs(io, started_ns) < 10_000);
+    try std.testing.expect(!proc.isAlive());
+
+    var pid_buf: [32]u8 = undefined;
+    const pid_text = try tmp.dir.readFile(io, "grandchild.pid", &pid_buf);
+    const grandchild = try std.fmt.parseInt(std.posix.pid_t, std.mem.trim(u8, pid_text, " \r\n"), 10);
+    // SIGKILL is delivered asynchronously; allow it a moment to land.
+    var waited_ms: u32 = 0;
+    while (!processEnded(io, grandchild) and waited_ms < 5_000) : (waited_ms += 20) {
+        try io.sleep(std.Io.Duration.fromMilliseconds(20), .awake);
+    }
+    const ended = processEnded(io, grandchild);
+    if (!ended) {
+        // Do not leave the stray process behind when the assertion fails.
+        const kill_sig: std.posix.SIG = .KILL;
+        std.posix.kill(grandchild, kill_sig) catch |err| std.log.warn("cleanup kill failed: {}", .{err});
+    }
+    try std.testing.expect(ended);
+}

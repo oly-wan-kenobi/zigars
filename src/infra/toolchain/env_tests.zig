@@ -81,6 +81,43 @@ test "fieldValue reads quoted zig env fields" {
     try std.testing.expect(fieldValue(".a = \".version = \"", "version") == null);
 }
 
+test "fieldValue skips escaped quotes and the cache decodes ZON escapes" {
+    const allocator = std.testing.allocator;
+    // `zig env` on Windows prints paths with doubled backslashes.
+    const output =
+        \\.{
+        \\    .lib_dir = "C:\\zig\\lib",
+        \\    .std_dir = "C:\\zig\\lib\\std",
+        \\    .note = "say \"hi\" \x41\u{e9}",
+        \\    .bad = "\q",
+        \\    .open = "never closed
+        \\}
+    ;
+    try std.testing.expectEqualStrings("C:\\\\zig\\\\lib", fieldValue(output, "lib_dir").?);
+    // An escaped quote does not end the value.
+    try std.testing.expectEqualStrings("say \\\"hi\\\" \\x41\\u{e9}", fieldValue(output, "note").?);
+    try std.testing.expect(fieldValue(output, "open") == null);
+
+    const lib_dir = (try env_mod.fieldValueAlloc(allocator, output, "lib_dir")).?;
+    defer allocator.free(lib_dir);
+    try std.testing.expectEqualStrings("C:\\zig\\lib", lib_dir);
+    const note = (try env_mod.fieldValueAlloc(allocator, output, "note")).?;
+    defer allocator.free(note);
+    try std.testing.expectEqualStrings("say \"hi\" A\u{e9}", note);
+    try std.testing.expect((try env_mod.fieldValueAlloc(allocator, output, "missing")) == null);
+    try std.testing.expectError(error.InvalidLiteral, env_mod.fieldValueAlloc(allocator, output, "bad"));
+
+    // The port answers decoded values; a value it cannot read is Unavailable.
+    var cache: Cache = .{};
+    defer cache.deinit(allocator);
+    try cache.store(allocator, 7, output);
+    const std_dir = try cache.value(allocator, 7, "std_dir");
+    defer allocator.free(std_dir);
+    try std.testing.expectEqualStrings("C:\\zig\\lib\\std", std_dir);
+    try std.testing.expectError(error.Unavailable, cache.value(allocator, 7, "bad"));
+    try std.testing.expectError(error.NotFound, cache.value(allocator, 7, "global_cache_dir"));
+}
+
 test "get answers from the snapshot and never runs zig env" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const allocator = std.testing.allocator;
