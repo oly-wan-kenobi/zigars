@@ -733,6 +733,107 @@ test "release workflows exercise workspace backed tools scans and artifact write
     try scanner.verify();
 }
 
+test "dependency impact compares before and after manifests and traces what changed" {
+    const fakes = @import("../../../testing/fakes/root.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var command = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer command.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner.deinit();
+    var workspace = PermissiveReleaseWorkspace{ .read_bytes = "const alpha = @import(\"alpha\");\n" };
+    var app = App.init(releaseWorkflowTestContext(command.port(), workspace.port(), scanner.port()), allocator);
+
+    const before =
+        \\.{
+        \\    .name = .fixture,
+        \\    .dependencies = .{
+        \\        .alpha = .{ .url = "https://example.invalid/alpha-1.tar.gz", .hash = "alpha-1" },
+        \\        .beta = .{ .url = "https://example.invalid/beta.tar.gz", .hash = "beta" },
+        \\        .gone = .{ .path = "vendor/gone" },
+        \\    },
+        \\}
+        \\
+    ;
+    const after =
+        \\.{
+        \\    .name = .fixture,
+        \\    .dependencies = .{
+        \\        .alpha = .{ .url = "https://example.invalid/alpha-2.tar.gz", .hash = "alpha-2" },
+        \\        .beta = .{ .url = "https://example.invalid/beta.tar.gz", .hash = "beta" },
+        \\        .fresh = .{ .path = "vendor/fresh" },
+        \\    },
+        \\}
+        \\
+    ;
+    var args = std.json.ObjectMap.empty;
+    try args.put(allocator, "before", .{ .string = before });
+    try args.put(allocator, "after", .{ .string = after });
+    var files = std.json.Array.init(allocator);
+    try files.append(.{ .string = "build.zig.zon" });
+    try args.put(allocator, "changed_files", .{ .array = files });
+    try scanner.expectScan(.{ .path_prefix = "", .max_files = 200, .provenance = "release.dependency_import_matches" }, &.{ "src/main.zig", "src/other.zig" });
+
+    const result = try zigDependencyImpact(&app, allocator, .{ .object = args });
+    const value = result.value.object;
+    try std.testing.expect(value.get("manifest_compared").?.bool);
+    const changes = value.get("manifest_changes").?.array.items;
+    try std.testing.expectEqual(@as(usize, 3), changes.len);
+    try std.testing.expectEqualStrings("alpha", changes[0].object.get("name").?.string);
+    try std.testing.expectEqualStrings("changed", changes[0].object.get("change").?.string);
+    const fields = changes[0].object.get("changed_fields").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), fields.len);
+    try std.testing.expectEqualStrings("url", fields[0].string);
+    try std.testing.expectEqualStrings("hash", fields[1].string);
+    try std.testing.expectEqualStrings("https://example.invalid/alpha-2.tar.gz", changes[0].object.get("after").?.object.get("url").?.string);
+    try std.testing.expectEqualStrings("gone", changes[1].object.get("name").?.string);
+    try std.testing.expectEqualStrings("removed", changes[1].object.get("change").?.string);
+    try std.testing.expect(changes[1].object.get("after").? == .null);
+    try std.testing.expectEqualStrings("fresh", changes[2].object.get("name").?.string);
+    try std.testing.expectEqualStrings("added", changes[2].object.get("change").?.string);
+    try std.testing.expectEqualStrings("vendor/fresh", changes[2].object.get("after").?.object.get("path").?.string);
+    // Without `dependency`, every changed dependency is traced; both files
+    // mention alpha.
+    const traced = value.get("traced_dependencies").?.array.items;
+    try std.testing.expectEqual(@as(usize, 3), traced.len);
+    const impacted = value.get("impacted_files").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), impacted.len);
+    try std.testing.expectEqualStrings("alpha", impacted[0].object.get("dependency").?.string);
+    try std.testing.expectEqualStrings("build.zig.zon", value.get("changed_files").?.array.items[0].string);
+    try std.testing.expectEqual(@as(usize, 0), value.get("manifest_diagnostics").?.array.items.len);
+    try scanner.verify();
+
+    // `before` alone is compared with the workspace build.zig.zon, and a
+    // string `changed_files` is split into paths.
+    workspace.read_bytes = after;
+    var only_before = std.json.ObjectMap.empty;
+    try only_before.put(allocator, "before", .{ .string = before });
+    try only_before.put(allocator, "dependency", .{ .string = "beta" });
+    try only_before.put(allocator, "changed_files", .{ .string = "build.zig.zon, src/main.zig" });
+    try scanner.expectScan(.{ .path_prefix = "", .max_files = 200, .provenance = "release.dependency_import_matches" }, &.{});
+    const reads_before = workspace.read_count;
+    const compared = (try zigDependencyImpact(&app, allocator, .{ .object = only_before })).value.object;
+    try std.testing.expectEqual(reads_before + 1, workspace.read_count);
+    try std.testing.expectEqual(@as(usize, 3), compared.get("manifest_changes").?.array.items.len);
+    try std.testing.expectEqualStrings("beta", compared.get("traced_dependencies").?.array.items[0].string);
+    const split = compared.get("changed_files").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), split.len);
+    try std.testing.expectEqualStrings("src/main.zig", split[1].string);
+    try scanner.verify();
+
+    // Neither side given: no comparison, the old dependency-only behaviour.
+    var plain = std.json.ObjectMap.empty;
+    try plain.put(allocator, "dependency", .{ .string = "beta" });
+    try scanner.expectScan(.{ .path_prefix = "", .max_files = 200, .provenance = "release.dependency_import_matches" }, &.{});
+    const unchanged = (try zigDependencyImpact(&app, allocator, .{ .object = plain })).value.object;
+    try std.testing.expect(!unchanged.get("manifest_compared").?.bool);
+    try std.testing.expectEqual(@as(usize, 0), unchanged.get("manifest_changes").?.array.items.len);
+    try std.testing.expect(unchanged.get("changed_files").? == .null);
+    try scanner.verify();
+}
+
 test "release workflows cover evidence and workspace error helpers" {
     const fakes = @import("../../../testing/fakes/root.zig");
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

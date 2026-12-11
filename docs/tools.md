@@ -542,7 +542,14 @@ limitations. `zig_build_events` with `command=build` and step names in
 per-step events, compile errors decoded from error bundles, a
 `build_protocol` object, and one progress notification per finished step
 (with `total` set to the steps the build finishes), with stderr parsing as the fallback (see
-[build-server-protocol.md](build-server-protocol.md)).
+[build-server-protocol.md](build-server-protocol.md)). The configuration reads,
+the session, and a fallback stderr run share the one `timeout_ms`: each process
+gets what the earlier ones left, and none starts once it is spent. Test counts
+and durations parsed from output saturate at the largest JSON integer instead
+of failing, and the build runner's per-test reports (`error: '<test>' failed:`,
+`leaked`, `logged`, `terminated with signal`) and run-step failures
+(`error: process exited with code 1`) are test or step events, not compile
+errors. Captured text has no command, so its `rerun_commands` is empty.
 
 `zigars_validation_history` reads supplied history text or workspace-local
 JSONL history and summarizes it as `view: "runs"` (default: last runs and a
@@ -550,9 +557,9 @@ failure summary), `view: "failures"` (recurring failure fingerprints), or
 `view: "flakes"` (flake candidates with a confidence level), with history
 availability. `runs` holds the newest `limit` records (oldest first),
 `last_run` is the newest record in the source, `total_run_count` counts every
-record, and lines that are not a JSON object are skipped and counted in
-`malformed_record_count`. They are workflow memory over observed records, not a
-replacement for CI logs.
+record, and lines that are not a JSON object, or that nest arrays and objects
+more than 64 levels deep, are skipped and counted in `malformed_record_count`.
+They are workflow memory over observed records, not a replacement for CI logs.
 
 `zigars_session_snapshot` packages current goal, changed files, validation
 state, profile state, workspace metadata, a recommended next action, and
@@ -564,7 +571,8 @@ memory file cannot be read (including one over 4 MiB) and rotates the oldest
 lines into an archive file (`memory_rotation`) instead of dropping them.
 `zigars_project_memory` searches every record and returns the newest `limit`
 matches (`matched_count`, `record_count`, and `malformed_record_count` say how
-many there were); it reads those records and, unless
+many there were; a record nested more than 64 levels deep counts as malformed,
+as do session-file records `zig_dependency_migrate` reads); it reads those records and, unless
 `include_builtins: false`, exposes built-in zigars policies such as
 generated-path and apply-gate rules.
 
@@ -692,7 +700,15 @@ Dependency and security tools inspect `build.zig.zon` and supplied scanner
 evidence. `zig_dependency_update_plan`, `zig_dependency_fetch_check`,
 `zig_dependency_lock_audit`, and `zig_dependency_impact` plan updates, fetch
 verification, lock/hash review, and likely source impact without fetching
-packages. `zig_sbom` previews or writes a CycloneDX-style SBOM artifact only
+packages. `zig_dependency_impact` compares the `before` and `after`
+build.zig.zon texts (a side that is not given is the workspace build.zig.zon)
+into `manifest_changes` (added, removed, or changed entries with the
+`changed_fields` among url, hash, and path), then lists the workspace Zig files
+that mention `dependency` or, without it, any dependency that changed.
+`zig_deps_add` writes a dependency named after a Zig keyword as `.@"name"`,
+and checks a `path` dependency against the sandbox-resolved location of the
+manifest, so neither an absolute `manifest_path` nor a symlink lets it point
+out of the workspace. `zig_sbom` previews or writes a CycloneDX-style SBOM artifact only
 with `apply=true`. `zig_zat_scan` and `zig_osv_scan` ingest externally produced
 reports when supplied, otherwise they return explicit unavailable results
 instead of contacting services. `zig_dependency_security_report`,
@@ -724,7 +740,11 @@ returns recommendations unless a stronger dependency model validates them. Use
 `zig_semantic_decl`, `zigars_impact` (`mode: "semantic"`), and
 `zig_test_select` (`mode: "semantic"`) when syntactic precision matters. Parser-backed results
 expose `parse_status`, `partial_result`, `result_complete`, and
-`parse_error_count` so malformed source cannot look complete.
+`parse_error_count` so malformed source cannot look complete. The semantic
+`zigars_impact` and `zig_test_select` results drop to `confidence: "low"` with
+an "index truncated" unknown when the index stopped at its `limit` before
+covering every Zig file (`inspected.scan_truncated`), and to `"medium"` when it
+is partial for unreadable files or parse errors.
 
 Parser-backed results also name the two Zig releases involved. zigars parses
 with the `std.zig.Ast` compiled into its own binary, while the project builds

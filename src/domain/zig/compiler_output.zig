@@ -19,8 +19,12 @@ pub const CompilerLine = struct {
 };
 
 /// Returns the diagnostic on one line of compiler output, or null for lines
-/// that are not diagnostics: build summaries, source echoes, caret lines, and
-/// the compiler's own closing summary lines (see `isSummaryLine`).
+/// that are not diagnostics: build summaries, source echoes, caret lines, the
+/// compiler's own closing summary lines and the build runner's run-step
+/// failures (see `isSummaryLine`), and the build runner's per-test reports
+/// (`error: '<test>' failed:`, `... leaked 1 allocations:`, `... logged 1
+/// errors:`, `... terminated with signal ABRT`; see
+/// `parseBuildTestReport`), which tell of tests that compiled.
 ///
 /// A located diagnostic is `path:line:column: severity: message` starting at
 /// column 0; a global diagnostic is `error: `, `warning: `, or `note: ` at
@@ -31,6 +35,7 @@ pub const CompilerLine = struct {
 pub fn parseCompilerLine(line: []const u8) ?CompilerLine {
     if (parseLocated(line)) |parsed| return parsed;
     if (isSummaryLine(line)) return null;
+    if (parseBuildTestReport(line) != null) return null;
     if (std.mem.startsWith(u8, line, "error: ")) return .{ .severity = "error", .message = line["error: ".len..], .raw = line };
     if (std.mem.startsWith(u8, line, "warning: ")) return .{ .severity = "warning", .message = line["warning: ".len..], .raw = line };
     if (std.mem.startsWith(u8, line, "note: ")) return .{ .severity = "note", .message = line["note: ".len..], .raw = line };
@@ -50,15 +55,98 @@ pub fn parseLocatedCompilerLine(line: []const u8, severity: []const u8) ?Compile
 /// than to report a diagnostic: `error: 3 compilation errors` and
 /// `error: the following command failed with 3 compilation errors:` (also the
 /// `build command`, `test command`, `exited with`, and `terminated` forms).
-/// Counting them would report one compile error as two.
+/// Counting them would report one compile error as two. The Zig 0.17 build
+/// runner's run-step failures are closing lines too, not compile errors:
+/// `error: process exited with code 1 (expected exited with code 0)` (also
+/// `terminated with` and `stopped with`), `error: test process unexpectedly
+/// ...` (also after `unable to write stdin (...); `), and `error: test runner
+/// failed to respond ...`.
 pub fn isSummaryLine(line: []const u8) bool {
     const message = if (std.mem.startsWith(u8, line, "error: ")) line["error: ".len..] else return false;
     if (std.mem.startsWith(u8, message, "the following ") and std.mem.indexOf(u8, message, "command") != null) return true;
+    if (isRunStepFailure(message)) return true;
     var digits: usize = 0;
     while (digits < message.len and std.ascii.isDigit(message[digits])) digits += 1;
     if (digits == 0) return false;
     const rest = message[digits..];
     return std.mem.eql(u8, rest, " compilation errors") or std.mem.eql(u8, rest, " compilation error");
+}
+
+/// What the build runner reports about one test.
+pub const BuildTestReport = struct {
+    pub const Kind = enum { failed, crashed, timed_out, leaked, logged_errors };
+
+    name: []const u8,
+    kind: Kind,
+    /// Allocations leaked or errors logged, for those kinds.
+    count: ?usize = null,
+};
+
+/// Parses the build runner's per-test line: `error: '<name>' failed:`,
+/// `... failed without output`, `... errored`, `... leaked <N> allocations:`,
+/// `... logged <N> errors:`, `... terminated with signal ABRT ...`,
+/// `... exited with ...`, `... timed out after ...`. The name may contain `'`.
+pub fn parseBuildTestReport(line: []const u8) ?BuildTestReport {
+    const prefix = "error: '";
+    if (!std.mem.startsWith(u8, line, prefix)) return null;
+    const body = line[prefix.len..];
+    const Verb = struct { text: []const u8, kind: BuildTestReport.Kind };
+    const verbs = [_]Verb{
+        .{ .text = "' failed:", .kind = .failed },
+        .{ .text = "' failed without output", .kind = .failed },
+        .{ .text = "' errored", .kind = .failed },
+        .{ .text = "' leaked ", .kind = .leaked },
+        .{ .text = "' logged ", .kind = .logged_errors },
+        .{ .text = "' terminated with ", .kind = .crashed },
+        .{ .text = "' exited with ", .kind = .crashed },
+        .{ .text = "' stopped with ", .kind = .crashed },
+        .{ .text = "' timed out", .kind = .timed_out },
+    };
+    var best: ?usize = null;
+    var best_verb: Verb = undefined;
+    for (verbs) |verb| {
+        const at = std.mem.lastIndexOf(u8, body, verb.text) orelse continue;
+        if (best == null or at > best.?) {
+            best = at;
+            best_verb = verb;
+        }
+    }
+    const at = best orelse return null;
+    if (at == 0) return null;
+    var report: BuildTestReport = .{ .name = body[0..at], .kind = best_verb.kind };
+    if (best_verb.kind == .leaked or best_verb.kind == .logged_errors) {
+        var pos = at + best_verb.text.len;
+        report.count = takeReportCount(body, &pos) orelse return null;
+    }
+    return report;
+}
+
+/// The decimal count at `pos.*`, advancing past it; null when there is none.
+/// A count too large for a `usize` saturates, so the line stays a test report
+/// (the output is untrusted, and the count only grades the report).
+fn takeReportCount(text: []const u8, pos: *usize) ?usize {
+    const start = pos.*;
+    var end = start;
+    var value: usize = 0;
+    while (end < text.len and std.ascii.isDigit(text[end])) : (end += 1) {
+        value = (value *| 10) +| (text[end] - '0');
+    }
+    if (end == start) return null;
+    pos.* = end;
+    return value;
+}
+
+/// The message of a run step that failed because its process did (Zig 0.17
+/// `lib/compiler/Maker/Step/Run.zig`).
+fn isRunStepFailure(message: []const u8) bool {
+    if (std.mem.startsWith(u8, message, "test process unexpectedly ")) return true;
+    if (std.mem.startsWith(u8, message, "test runner failed to respond")) return true;
+    if (std.mem.startsWith(u8, message, "unable to write stdin (") and std.mem.indexOf(u8, message, "); test process unexpectedly ") != null) return true;
+    const rest = if (std.mem.startsWith(u8, message, "process ")) message["process ".len..] else return false;
+    for ([_][]const u8{ "exited with ", "terminated with ", "stopped with " }) |term| {
+        if (std.mem.startsWith(u8, rest, term)) return true;
+    }
+    return false;
 }
 
 /// True when `zig ast-check <file>` reports this diagnostic by itself: it comes

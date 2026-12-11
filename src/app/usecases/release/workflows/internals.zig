@@ -16,6 +16,7 @@ const release_intelligence = @import("../release_intelligence.zig");
 const project_values = @import("../../static_analysis/project_values.zig");
 const ci = @import("../ci_evidence.zig");
 const public_api_snapshot = @import("../public_api_snapshot.zig");
+const zon = @import("../../../../domain/zig/zon_dependencies.zig");
 
 /// Aliases the app context wrapper used by this workflow module.
 const App = support.UsecaseApp(app_context.ReleaseWorkflowContext);
@@ -845,28 +846,168 @@ pub fn dependencyLockAuditValue(allocator: std.mem.Allocator, deps: std.json.Val
     return .{ .object = obj };
 }
 
-/// Serializes dependency impact fields into an allocator-owned JSON value; allocation failures propagate.
+/// `zig_dependency_impact`: compares the `before` and `after` build.zig.zon
+/// texts (a side that is not given is the workspace build.zig.zon) into
+/// `manifest_changes`, then lists the workspace Zig files that mention
+/// `dependency` or, without it, any dependency the change touched. Allocation
+/// and workspace read failures propagate.
 pub fn dependencyImpactValue(allocator: std.mem.Allocator, a: *App, args: ?std.json.Value) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    var impacted = std.json.Array.init(allocator);
+    const limit: usize = @intCast(result_limits.clampLimit(support.argInt(args, "limit", 200)));
     const dependency = support.argString(args, "dependency");
-    if (dependency) |dep| try collectDependencyImportMatches(allocator, a, dep, &impacted, @intCast(result_limits.clampLimit(support.argInt(args, "limit", 200))));
+
+    // `before`/`after` are build.zig.zon texts; a side that is not given is
+    // the workspace build.zig.zon, so `before` alone compares an older
+    // manifest with the current one.
+    var changes = std.json.Array.init(allocator);
+    var diagnostics = std.json.Array.init(allocator);
+    var changed_names: std.ArrayList([]const u8) = .empty;
+    defer changed_names.deinit(allocator);
+    const before_arg = support.argString(args, "before");
+    const after_arg = support.argString(args, "after");
+    const compared = before_arg != null or after_arg != null;
+    // The entry names in `changed_names` borrow these texts, so the workspace
+    // manifest lives until the import trace below is done.
+    const workspace_manifest: []u8 = if (compared and (before_arg == null or after_arg == null))
+        try a.workspace.readFileAlloc(a.io, "build.zig.zon", 1024 * 1024)
+    else
+        &.{};
+    defer allocator.free(workspace_manifest);
+    if (compared) {
+        var before = try zon.parse(allocator, before_arg orelse workspace_manifest);
+        defer before.deinit(allocator);
+        var after = try zon.parse(allocator, after_arg orelse workspace_manifest);
+        defer after.deinit(allocator);
+        try appendManifestDiagnostics(allocator, &diagnostics, "before", before);
+        try appendManifestDiagnostics(allocator, &diagnostics, "after", after);
+        try collectManifestChanges(allocator, before, after, &changes, &changed_names);
+    }
+
+    // Trace the named dependency, or else every dependency the manifest
+    // change touched.
+    var impacted = std.json.Array.init(allocator);
+    const traced: []const []const u8 = if (dependency) |dep| &.{dep} else changed_names.items;
+    if (traced.len > 0) try collectDependencyImportMatches(allocator, a, traced, &impacted, limit);
     var commands = std.json.Array.init(allocator);
     try commands.append(.{ .string = "zig build --fetch" });
     try commands.append(.{ .string = "zig build test" });
     var obj = std.json.ObjectMap.empty;
-    try putBase(allocator, &obj, "zig_dependency_impact", "Dependency name/import text impact scan plus validation fallback", "low", &.{
+    try putBase(allocator, &obj, "zig_dependency_impact", if (compared)
+        "build.zig.zon before/after comparison plus dependency name/import text impact scan"
+    else
+        "Dependency name/import text impact scan plus validation fallback", "low", &.{
         "Impact is based on dependency names and source import text; build.zig can hide dynamic dependency wiring.",
+        "manifest_changes compares the url, hash, and path of each entry in the two build.zig.zon texts; it does not fetch either version.",
     });
     try obj.put(allocator, "dependency", if (dependency) |dep| try support.ownedString(allocator, dep) else .null);
+    try obj.put(allocator, "manifest_compared", .{ .bool = compared });
+    try obj.put(allocator, "manifest_changes", .{ .array = changes });
+    try obj.put(allocator, "manifest_diagnostics", .{ .array = diagnostics });
+    try obj.put(allocator, "traced_dependencies", try stringArrayValue(allocator, traced));
     try obj.put(allocator, "impacted_files", .{ .array = impacted });
-    try obj.put(allocator, "changed_files", if (support.argString(args, "changed_files")) |files| try support.ownedString(allocator, files) else .null);
+    try obj.put(allocator, "changed_files", try changedFilesValue(allocator, args));
     try obj.put(allocator, "recommended_checks", .{ .array = commands });
     return .{ .object = obj };
 }
 
-/// Collects dependency import matches data into caller-provided output storage without taking ownership of inputs.
-fn collectDependencyImportMatches(allocator: std.mem.Allocator, a: *App, dependency: []const u8, impacted: *std.json.Array, limit: usize) !void {
+/// One entry per dependency that `after` adds, removes, or changes against
+/// `before`, in `before` order and then the additions; the name of each goes
+/// to `names`. A changed entry lists the fields (`url`, `hash`, `path`) whose
+/// values differ.
+fn collectManifestChanges(allocator: std.mem.Allocator, before: zon.Model, after: zon.Model, changes: *std.json.Array, names: *std.ArrayList([]const u8)) !void {
+    for (before.entries) |old| {
+        const new = after.find(old.name);
+        var fields = std.json.Array.init(allocator);
+        if (new) |current| {
+            for ([_]struct { []const u8, ?zon.Field, ?zon.Field }{
+                .{ "url", old.url, current.url },
+                .{ "hash", old.hash, current.hash },
+                .{ "path", old.path, current.path },
+            }) |field| {
+                if (!sameField(field[1], field[2])) try fields.append(.{ .string = field[0] });
+            }
+            if (fields.items.len == 0) {
+                fields.deinit();
+                continue;
+            }
+        }
+        try changes.append(try manifestChangeValue(allocator, old.name, if (new == null) "removed" else "changed", fields, old, new));
+        try names.append(allocator, old.name);
+    }
+    for (after.entries) |new| {
+        if (before.find(new.name) != null) continue;
+        try changes.append(try manifestChangeValue(allocator, new.name, "added", std.json.Array.init(allocator), null, new));
+        try names.append(allocator, new.name);
+    }
+}
+
+fn sameField(a: ?zon.Field, b: ?zon.Field) bool {
+    if (a == null and b == null) return true;
+    if (a == null or b == null) return false;
+    return std.mem.eql(u8, a.?.value, b.?.value);
+}
+
+fn manifestChangeValue(allocator: std.mem.Allocator, name: []const u8, change: []const u8, fields: std.json.Array, before: ?zon.Dependency, after: ?zon.Dependency) !std.json.Value {
+    var obj = std.json.ObjectMap.empty;
+    try obj.put(allocator, "name", try support.ownedString(allocator, name));
+    try obj.put(allocator, "change", .{ .string = change });
+    try obj.put(allocator, "changed_fields", .{ .array = fields });
+    try obj.put(allocator, "before", try manifestEntryValue(allocator, before));
+    try obj.put(allocator, "after", try manifestEntryValue(allocator, after));
+    return .{ .object = obj };
+}
+
+fn manifestEntryValue(allocator: std.mem.Allocator, entry: ?zon.Dependency) !std.json.Value {
+    const dep = entry orelse return .null;
+    var obj = std.json.ObjectMap.empty;
+    try obj.put(allocator, "kind", .{ .string = dep.kind() });
+    try obj.put(allocator, "line", .{ .integer = @intCast(dep.line) });
+    inline for (.{ "url", "hash", "path" }) |name| {
+        const field = @field(dep, name);
+        try obj.put(allocator, name, if (field) |value| try support.ownedString(allocator, value.value) else .null);
+    }
+    return .{ .object = obj };
+}
+
+/// Diagnostics `zon.parse` reported for one side of the comparison, so a
+/// side without a readable `.dependencies` block is not mistaken for one
+/// without dependencies.
+fn appendManifestDiagnostics(allocator: std.mem.Allocator, out: *std.json.Array, side: []const u8, model: zon.Model) !void {
+    for (model.diagnostics) |diagnostic| {
+        var obj = std.json.ObjectMap.empty;
+        try obj.put(allocator, "side", .{ .string = side });
+        try obj.put(allocator, "code", try support.ownedString(allocator, diagnostic.code));
+        try obj.put(allocator, "message", try support.ownedString(allocator, diagnostic.message));
+        try obj.put(allocator, "line", .{ .integer = @intCast(diagnostic.line) });
+        try out.append(.{ .object = obj });
+    }
+}
+
+/// The `changed_files` argument as an array of strings (null when absent):
+/// an array keeps its string items, a string is split at commas and
+/// whitespace.
+fn changedFilesValue(allocator: std.mem.Allocator, args: ?std.json.Value) !std.json.Value {
+    const object = switch (args orelse return .null) {
+        .object => |o| o,
+        else => return .null,
+    };
+    var files = std.json.Array.init(allocator);
+    switch (object.get("changed_files") orelse return .null) {
+        .array => |array| for (array.items) |item| {
+            if (item == .string) try files.append(try support.ownedString(allocator, item.string));
+        },
+        .string => |text| {
+            var parts = std.mem.tokenizeAny(u8, text, ", \t\r\n");
+            while (parts.next()) |part| try files.append(try support.ownedString(allocator, part));
+        },
+        else => return .null,
+    }
+    return .{ .array = files };
+}
+
+/// Appends one `impacted_files` record per workspace Zig file that mentions
+/// one of `dependencies` (the first one it mentions), up to `limit` records.
+fn collectDependencyImportMatches(allocator: std.mem.Allocator, a: *App, dependencies: []const []const u8, impacted: *std.json.Array, limit: usize) !void {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const scan = try a.context.workspace_scanner.scanZigFiles(allocator, .{
         .path_prefix = "",
@@ -879,8 +1020,14 @@ fn collectDependencyImportMatches(allocator: std.mem.Allocator, a: *App, depende
         if (!std.mem.endsWith(u8, entry.path, ".zig") or zig_analysis.skipWorkspacePath(entry.path)) continue;
         const bytes = a.workspace.readFileAlloc(a.io, entry.path, 512 * 1024) catch continue;
         defer allocator.free(bytes);
-        const hit = std.mem.indexOf(u8, bytes, dependency) orelse continue;
-        try impacted.append(try sourceTextMatchValue(allocator, entry.path, bytes, hit, "source_import_text"));
+        for (dependencies) |dependency| {
+            if (dependency.len == 0) continue;
+            const hit = std.mem.indexOf(u8, bytes, dependency) orelse continue;
+            var match = try sourceTextMatchValue(allocator, entry.path, bytes, hit, "source_import_text");
+            try match.object.put(allocator, "dependency", try support.ownedString(allocator, dependency));
+            try impacted.append(match);
+            break;
+        }
     }
 }
 

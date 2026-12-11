@@ -11,6 +11,7 @@ const app_context = @import("../../../context.zig");
 const app_errors = @import("../../../errors.zig");
 const ports = @import("../../../ports.zig");
 const jsonl_log = @import("../jsonl_log.zig");
+const usecase_support = @import("../../usecase_support.zig");
 
 // Shared validation types extracted to workflows/types.zig.
 const types = @import("types.zig");
@@ -398,11 +399,13 @@ pub fn parseHistoryRuns(allocator: std.mem.Allocator, text: []const u8, limit: u
             .array => |array| array.items,
             else => break :array,
         };
+        // A run nested deeper than `max_record_depth` is skipped and counted
+        // as malformed, as `jsonl_log.scanLines` does for a JSONL line.
         var total: usize = 0;
-        for (items) |item| total += @intFromBool(item == .object);
+        for (items) |item| total += @intFromBool(isHistoryRecord(item));
         var skip = total -| limit;
         for (items) |item| {
-            if (item != .object) continue;
+            if (!isHistoryRecord(item)) continue;
             if (skip > 0) {
                 skip -= 1;
                 continue;
@@ -436,6 +439,12 @@ pub fn parseHistoryRuns(allocator: std.mem.Allocator, text: []const u8, limit: u
 
 /// A syntactically valid record always parses: a repeated key keeps its last value.
 const history_parse_options: std.json.ParseOptions = .{ .duplicate_field_behavior = .use_last };
+
+/// True for an item of a history array that is a run record: a JSON object
+/// nested at most `jsonl_log.max_record_depth` levels deep.
+fn isHistoryRecord(item: std.json.Value) bool {
+    return item == .object and usecase_support.valueDepthWithin(item, jsonl_log.max_record_depth);
+}
 
 /// Builds a HistoryRun from one parsed JSON record, preserving its serialized
 /// form in raw_json and extracting ok plus per-failure fingerprints (falling
@@ -1028,8 +1037,17 @@ pub fn serializeJsonValueAlloc(allocator: std.mem.Allocator, value: std.json.Val
 
 /// Recursively serializes a JSON value into the builder `out`. Object keys are
 /// emitted in iterator order, which is insertion order, keeping output stable.
+/// The recursion is bounded: a container nested past
+/// `usecase_support.max_value_depth` is written as its placeholder string.
 fn serializeJsonValue(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: std.json.Value) !void {
+    return serializeJsonValueAt(allocator, out, value, 0);
+}
+
+fn serializeJsonValueAt(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: std.json.Value, depth: usize) !void {
     // Keep serialization centralized so output formatting stays consistent across call sites.
+    if (depth >= usecase_support.max_value_depth and (value == .array or value == .object)) {
+        return serializeJsonString(allocator, out, usecase_support.depth_placeholder);
+    }
     switch (value) {
         .null => try out.appendSlice(allocator, "null"),
         .bool => |b| try out.appendSlice(allocator, if (b) "true" else "false"),
@@ -1041,7 +1059,7 @@ fn serializeJsonValue(allocator: std.mem.Allocator, out: *std.ArrayList(u8), val
             try out.append(allocator, '[');
             for (array.items, 0..) |item, index| {
                 if (index > 0) try out.append(allocator, ',');
-                try serializeJsonValue(allocator, out, item);
+                try serializeJsonValueAt(allocator, out, item, depth + 1);
             }
             try out.append(allocator, ']');
         },
@@ -1054,7 +1072,7 @@ fn serializeJsonValue(allocator: std.mem.Allocator, out: *std.ArrayList(u8), val
                 first = false;
                 try serializeJsonString(allocator, out, entry.key_ptr.*);
                 try out.append(allocator, ':');
-                try serializeJsonValue(allocator, out, entry.value_ptr.*);
+                try serializeJsonValueAt(allocator, out, entry.value_ptr.*, depth + 1);
             }
             try out.append(allocator, '}');
         },

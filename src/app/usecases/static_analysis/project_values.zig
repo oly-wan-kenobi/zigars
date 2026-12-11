@@ -298,6 +298,13 @@ pub fn buildPathFromLine(line: []const u8) ?[]const u8 {
 pub fn dependencyNameFromLine(line: []const u8) ?[]const u8 {
     if (!std.mem.startsWith(u8, line, ".")) return null;
     const rest = line[1..];
+    // `.@"test" = ...`: a keyword or other non-identifier name, read as
+    // zon_dependencies.parse reads it (the text between the quotes).
+    if (std.mem.startsWith(u8, rest, "@\"")) {
+        const close = std.mem.indexOfScalarPos(u8, rest, 2, '"') orelse return null;
+        if (close == 2) return null;
+        return rest[2..close];
+    }
     const end = std.mem.indexOfAny(u8, rest, " \t=") orelse return null;
     if (end == 0) return null;
     return rest[0..end];
@@ -825,7 +832,8 @@ pub fn testMapValue(allocator: std.mem.Allocator, context: app_context.StaticAna
 /// failed, crashed, or timed out, `leaks` for tests that leaked, panic and
 /// expected/found lines, and a `summary` whose counts come from the runner's
 /// own summary line when it printed one. It also folds in the compiler
-/// diagnostic index and the rerun command. Pure over the supplied text.
+/// diagnostic index and the rerun command (`argv`; empty for captured text,
+/// which then has no rerun command). Pure over the supplied text.
 /// Returns an allocator-owned result object.
 pub fn testFailureTriageValue(allocator: std.mem.Allocator, stderr: []const u8, stdout: []const u8, argv: []const []const u8, ok: bool) !std.json.Value {
     var records: TestOutputRecords = .init(allocator);
@@ -834,8 +842,9 @@ pub fn testFailureTriageValue(allocator: std.mem.Allocator, stderr: []const u8, 
     try collectTestOutput(allocator, &scanner, &records, stdout);
     const report = scanner.report();
     // Only real commands go here: each entry is safe to paste into a shell.
+    // Captured text has no command (`argv` is empty), so it has no rerun.
     var commands = std.json.Array.init(allocator);
-    try commands.append(.{ .string = try commandString(allocator, argv) });
+    if (argv.len > 0) try commands.append(.{ .string = try commandString(allocator, argv) });
 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
@@ -849,7 +858,8 @@ pub fn testFailureTriageValue(allocator: std.mem.Allocator, stderr: []const u8, 
     try obj.put(allocator, "grammar_matched", .{ .bool = report.source != .none });
     try obj.put(allocator, "compile_diagnostics", try compilerErrorIndexValue(allocator, stderr, stdout, argv));
     try obj.put(allocator, "rerun_commands", .{ .array = commands });
-    if (argvContains(argv, "test")) {
+    // Captured test output keeps the hint: it says how to build the command.
+    if (argv.len == 0 or argvContains(argv, "test")) {
         try obj.put(allocator, "rerun_hint", .{ .string = "To rerun one test, add --test-filter <test name> to a zig test command, or the project's own filter option to zig build test." });
     }
     return .{ .object = obj };
@@ -899,7 +909,7 @@ pub fn collectTestOutput(allocator: std.mem.Allocator, scanner: *test_output.Sca
             try record.put(allocator, "line", .{ .integer = @intCast(line_no) });
             try record.put(allocator, "text", try ownedString(allocator, shown));
             try record.put(allocator, "name", try ownedString(allocator, leak.name));
-            try record.put(allocator, "allocations", .{ .integer = @intCast(leak.allocations) });
+            try record.put(allocator, "allocations", countValue(leak.allocations));
             try records.leaks.append(.{ .object = record });
         }
         if (info.panic != null) try appendLineRecord(allocator, &records.panics, line_no, shown);
@@ -916,16 +926,23 @@ pub fn testReportValue(allocator: std.mem.Allocator, report: test_output.Report)
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "source", .{ .string = @tagName(report.source) });
-    try obj.put(allocator, "passed", .{ .integer = @intCast(report.counts.passed) });
-    try obj.put(allocator, "skipped", .{ .integer = @intCast(report.counts.skipped) });
-    try obj.put(allocator, "failed", .{ .integer = @intCast(report.counts.failed) });
-    try obj.put(allocator, "crashed", .{ .integer = @intCast(report.counts.crashed) });
-    try obj.put(allocator, "timed_out", .{ .integer = @intCast(report.counts.timed_out) });
-    try obj.put(allocator, "total", if (report.counts.total) |total| .{ .integer = @intCast(total) } else .null);
-    try obj.put(allocator, "leaked", .{ .integer = @intCast(report.leaked) });
-    try obj.put(allocator, "logged_errors", .{ .integer = @intCast(report.logged_errors) });
-    try obj.put(allocator, "unfinished", .{ .integer = @intCast(report.unfinished) });
+    try obj.put(allocator, "passed", countValue(report.counts.passed));
+    try obj.put(allocator, "skipped", countValue(report.counts.skipped));
+    try obj.put(allocator, "failed", countValue(report.counts.failed));
+    try obj.put(allocator, "crashed", countValue(report.counts.crashed));
+    try obj.put(allocator, "timed_out", countValue(report.counts.timed_out));
+    try obj.put(allocator, "total", if (report.counts.total) |total| countValue(total) else .null);
+    try obj.put(allocator, "leaked", countValue(report.leaked));
+    try obj.put(allocator, "logged_errors", countValue(report.logged_errors));
+    try obj.put(allocator, "unfinished", countValue(report.unfinished));
     return .{ .object = obj };
+}
+
+/// A count parsed from test output as a JSON integer. The text is untrusted
+/// (a test may print `All 9223372036854775808 tests passed.`), so a count past
+/// `maxInt(i64)` saturates instead of failing the narrowing cast.
+pub fn countValue(count: usize) std.json.Value {
+    return .{ .integer = std.math.cast(i64, count) orelse std.math.maxInt(i64) };
 }
 
 /// Returns the first `request.args` token that the shared build-flag policy
@@ -946,7 +963,8 @@ pub fn testFailureTriageArgsRejection(allocator: std.mem.Allocator, request: Tes
 pub fn testFailureTriageFromWorkspaceValue(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, request: TestFailureTriageRequest) StaticProjectError!std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     if (request.text) |raw_text| {
-        return testFailureTriageValue(allocator, raw_text, "", &.{ "zig", "test" }, false);
+        // No command produced this text, so none is offered for a rerun.
+        return testFailureTriageValue(allocator, raw_text, "", &.{}, false);
     }
 
     // `--test-filter` belongs to `zig test <file>`. `zig build test` has no

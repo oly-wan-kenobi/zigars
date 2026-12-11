@@ -300,7 +300,10 @@ pub const zig_dependency_lock_audit = tool(.{
 pub const zig_dependency_impact = tool(.{
     .description = "Map dependency manifest changes to likely build, import, validation, and release impacts.",
     .input_schema = types.schemaWithHints(&.{ .{ "dependency", "string", false }, .{ "before", "string", false }, .{ "after", "string", false }, .{ "changed_files", "array", false }, .{ "limit", "integer", false } }, &.{
-        types.fieldHint("dependency", .{ .description = "Dependency name whose imports to trace through the workspace." }),
+        types.fieldHint("dependency", .{ .description = "Dependency name whose imports to trace through the workspace; without it, every dependency the before/after comparison found changed is traced." }),
+        types.fieldHint("before", .{ .description = "build.zig.zon text before the change; when only after is given, the workspace build.zig.zon is the before side." }),
+        types.fieldHint("after", .{ .description = "build.zig.zon text after the change; when only before is given, the workspace build.zig.zon is the after side." }),
+        types.fieldHint("changed_files", .{ .description = "Changed workspace-relative paths, echoed in the result as an array of strings.", .items = types.tooling.string_items, .list_encoding = .separated_text }),
     }),
     .read_only = true,
     .group = .dependency_security,

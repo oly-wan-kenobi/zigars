@@ -784,16 +784,29 @@ const TableWorkspace = struct {
         return error.AccessDenied;
     }
 
-    /// Lists every `.zig` source except build.zig, like the workspace scanner.
-    fn scanZigFiles(ptr: *anyopaque, allocator: std.mem.Allocator, _: ports.WorkspaceScanRequest) ports.PortError!ports.WorkspaceScanResult {
+    /// Lists every `.zig` source except build.zig, like the workspace scanner,
+    /// up to `max_files`, and reports a cut listing the way it does.
+    fn scanZigFiles(ptr: *anyopaque, allocator: std.mem.Allocator, request: ports.WorkspaceScanRequest) ports.PortError!ports.WorkspaceScanResult {
         const self: *TableWorkspace = @ptrCast(@alignCast(ptr));
         var list = std.ArrayList(ports.WorkspaceScanFile).empty;
-        errdefer list.deinit(allocator);
+        errdefer {
+            for (list.items) |file| allocator.free(file.path);
+            list.deinit(allocator);
+        }
+        var matched: usize = 0;
         for (self.files) |file| {
             if (!std.mem.endsWith(u8, file.path, ".zig") or std.mem.eql(u8, file.path, "build.zig")) continue;
+            matched += 1;
+            if (request.max_files) |max| if (list.items.len >= max) continue;
             try list.append(allocator, .{ .path = try allocator.dupe(u8, file.path) });
         }
-        return .{ .files = try list.toOwnedSlice(allocator), .owns_memory = true };
+        const kept = list.items.len;
+        return .{
+            .files = try list.toOwnedSlice(allocator),
+            .owns_memory = true,
+            .truncated = matched > kept,
+            .matched_file_count = matched,
+        };
     }
 };
 
@@ -924,6 +937,101 @@ test "semantic impact follows imports transitively and reports unresolved named 
     try std.testing.expect(hasCommand(plain.get("recommended_checks").?, "zig test src/util.zig"));
 }
 
+test "semantic impact is low confidence when the index stops at its file limit" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var runtime = StubRuntime{};
+    var workspace = TableWorkspace{ .files = &module_project_files };
+    var context = runtime.context();
+    context.workspace_store = workspace.storePort();
+    context.workspace_scanner = workspace.scannerPort();
+
+    // Two of the seven Zig files are indexed: importers in the other five
+    // cannot be seen, so the list is not evidence that they are unaffected.
+    const leaf = (try project_intelligence.semanticImpactValue(allocator, context, .{ .files = "src/util/leaf.zig", .limit = 2 })).object;
+    try std.testing.expectEqualStrings("low", leaf.get("confidence").?.string);
+    try std.testing.expect(leaf.get("inspected").?.object.get("scan_truncated").?.bool);
+    var truncation: ?[]const u8 = null;
+    for (leaf.get("unknowns").?.array.items) |item| {
+        if (std.mem.startsWith(u8, item.string, "Semantic index truncated")) truncation = item.string;
+    }
+    try std.testing.expect(std.mem.indexOf(u8, truncation.?, "covers 2 of 7 workspace Zig files (limit 2)") != null);
+
+    const selected = (try project_intelligence.testSelectSemanticValue(allocator, context, .{ .files = "src/util/leaf.zig", .limit = 2 })).object;
+    try std.testing.expectEqualStrings("low", selected.get("confidence").?.string);
+
+    // The same request with room for every file keeps its earlier confidence.
+    const whole = (try project_intelligence.semanticImpactValue(allocator, context, .{ .files = "src/util/leaf.zig", .limit = 50 })).object;
+    try std.testing.expectEqualStrings("medium", whole.get("confidence").?.string);
+    try std.testing.expect(!whole.get("inspected").?.object.get("scan_truncated").?.bool);
+}
+
+test "untrusted test counts and durations saturate instead of crashing" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var runtime = StubRuntime{};
+    const context = runtime.context();
+    const max_i64 = std.math.maxInt(i64);
+
+    for ([_][]const u8{
+        "All 9223372036854775808 tests passed.",
+        "18446744073709551615 passed; 1 skipped; 0 failed.",
+    }) |text| {
+        const events = (try project_intelligence.commandEventsValue(allocator, context, "zig_test_events", .{ .text = text, .timeout_ms = 1, .kind = .test_cmd })).object;
+        try std.testing.expectEqual(@as(i64, max_i64), events.get("summary").?.object.get("test_pass_count").?.integer);
+        const summary = events.get("tests").?.object.get("summary").?.object;
+        try std.testing.expectEqual(@as(i64, max_i64), summary.get("passed").?.integer);
+        try std.testing.expectEqual(@as(i64, max_i64), summary.get("total").?.integer);
+    }
+
+    const timing = (try project_intelligence.testTimingValue(allocator, "run test 9999999999s\n+- run test huge 999999999999m\n")).object;
+    const rows = timing.get("timings").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), rows.len);
+    try std.testing.expectEqual(@as(i64, max_i64), rows[0].object.get("duration_ns").?.integer);
+    try std.testing.expectEqual(@as(i64, 9_999_999_999_000), rows[0].object.get("duration_ms").?.integer);
+    try std.testing.expectEqual(@as(i64, max_i64), rows[1].object.get("duration_ns").?.integer);
+    try std.testing.expectEqual(@as(i64, @intCast(std.math.maxInt(u64) / std.time.ns_per_ms)), rows[1].object.get("duration_ms").?.integer);
+}
+
+test "captured test output counts no compile errors and offers no rerun command" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var runtime = StubRuntime{};
+    const context = runtime.context();
+
+    // `zig build test` from Zig 0.17.1 over tests that compile (trimmed): the
+    // build runner's per-test reports and a run step's exit are not compile
+    // errors.
+    const text =
+        \\test
+        \\+- run test 4 pass, 1 skip, 1 fail, 1 crash (7 total); 1 leaks
+        \\error: 'main.test.fails' failed:
+        \\       expected 3, found 4
+        \\error: 'main.test.leaks' leaked 1 allocations:
+        \\error: 'main.test.logs error' logged 1 errors:
+        \\       [default] (err): boom
+        \\error: 'main.test.crashes' terminated with signal ABRT with stderr:
+        \\       thread 32592 panic: index out of bounds: index 5, len 2
+        \\failed command: ./.zig-cache/o/291e/test --cache-dir=./.zig-cache --seed=0x9f7c3d6a --listen=-
+        \\+- run sh failure
+        \\error: process exited with code 3
+        \\
+        \\Build Summary: 1/4 steps succeeded (2 failed); 4/7 tests passed (1 skipped, 1 failed, 1 crashed)
+        \\
+    ;
+    const events = (try project_intelligence.commandEventsValue(allocator, context, "zig_test_events", .{ .text = text, .timeout_ms = 1, .kind = .test_cmd })).object;
+    try std.testing.expectEqual(@as(i64, 0), events.get("summary").?.object.get("compiler_error_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 2), events.get("summary").?.object.get("test_failure_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 0), events.get("compiler").?.object.get("error_count").?.integer);
+    const tests = events.get("tests").?.object;
+    try std.testing.expectEqual(@as(usize, 0), tests.get("rerun_commands").?.array.items.len);
+    try std.testing.expect(tests.get("compile_diagnostics").?.object.get("summary").?.object.get("next_command").? == .null);
+    try std.testing.expect(!events.get("ok").?.bool);
+}
+
 test "import graph resolves relative imports and literal build.zig module roots" {
     const import_graph = @import("project_intelligence/import_graph.zig");
     const allocator = std.testing.allocator;
@@ -999,6 +1107,47 @@ const MemoryStore = struct {
         return .{ .bytes_written = request.bytes.len };
     }
 };
+
+/// `{"title":"deep","n":` followed by `depth - 1` nested arrays around a 0
+/// and the closing brackets: one record nested `depth` levels deep.
+fn deepRecord(allocator: std.mem.Allocator, depth: usize) ![]u8 {
+    const head = "{\"title\":\"deep\",\"decision\":\"d\",\"n\":";
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(allocator, head);
+    try out.appendNTimes(allocator, '[', depth - 1);
+    try out.append(allocator, '0');
+    try out.appendNTimes(allocator, ']', depth - 1);
+    try out.append(allocator, '}');
+    return out.toOwnedSlice(allocator);
+}
+
+test "project memory skips records nested too deep to clone as malformed" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var runtime = StubRuntime{};
+    var store = MemoryStore{ .allocator = allocator };
+    var context = runtime.context();
+    context.workspace_store = store.port();
+
+    const deep = try deepRecord(allocator, 100_000);
+    const at_bound = try deepRecord(allocator, 64);
+    const good = "{\"title\":\"kept\",\"decision\":\"d\"}";
+    const jsonl = try std.mem.join(allocator, "\n", &.{ good, deep, at_bound });
+    const array = try std.mem.concat(allocator, u8, &.{ "[", good, ",", deep, ",", at_bound, "]" });
+    // The same text inline (`content`) and from the memory file.
+    for ([_][]const u8{ jsonl, array }) |text| {
+        for ([_]bool{ true, false }) |inline_content| {
+            store.bytes = text;
+            const memory = (try project_intelligence.projectMemoryValue(allocator, context, .{
+                .content = if (inline_content) text else null,
+                .tool_name = "zigars_project_memory",
+            })).object;
+            try std.testing.expectEqual(@as(i64, 1), memory.get("malformed_record_count").?.integer);
+            try std.testing.expectEqual(@as(usize, 2), memory.get("notes").?.array.items.len);
+        }
+    }
+}
 
 test "decision record never rewrites a memory file it cannot read" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

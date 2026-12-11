@@ -130,18 +130,20 @@ pub const Counts = struct {
     /// Null when the runner did not state a total.
     total: ?usize = null,
 
-    /// Tests that did not pass and were not skipped.
+    /// Tests that did not pass and were not skipped. Counts come from
+    /// untrusted text, so every sum here and below saturates at
+    /// `maxInt(usize)` instead of overflowing.
     pub fn notPassed(self: Counts) usize {
-        return self.failed + self.crashed + self.timed_out;
+        return self.failed +| self.crashed +| self.timed_out;
     }
 
     fn add(self: *Counts, other: Counts) void {
-        self.passed += other.passed;
-        self.skipped += other.skipped;
-        self.failed += other.failed;
-        self.crashed += other.crashed;
-        self.timed_out += other.timed_out;
-        if (other.total) |n| self.total = (self.total orelse 0) + n;
+        self.passed +|= other.passed;
+        self.skipped +|= other.skipped;
+        self.failed +|= other.failed;
+        self.crashed +|= other.crashed;
+        self.timed_out +|= other.timed_out;
+        if (other.total) |n| self.total = (self.total orelse 0) +| n;
     }
 };
 
@@ -161,7 +163,7 @@ pub fn parseRunnerSummary(line: []const u8) ?Counts {
     if (!takeLiteral(line, &pos, " skipped; ")) return null;
     const failed = takeUnsigned(line, &pos) orelse return null;
     if (!std.mem.eql(u8, line[pos..], " failed.")) return null;
-    return .{ .passed = passed, .skipped = skipped, .failed = failed, .total = passed + skipped + failed };
+    return .{ .passed = passed, .skipped = skipped, .failed = failed, .total = passed +| skipped +| failed };
 }
 
 /// Parses `<N> tests leaked memory.`.
@@ -174,54 +176,13 @@ pub fn parseLoggedErrorSummary(line: []const u8) ?usize {
     return parseCountLine(line, " errors were logged.");
 }
 
-/// What the build runner reports about one test.
-pub const BuildTestReport = struct {
-    pub const Kind = enum { failed, crashed, timed_out, leaked, logged_errors };
-
-    name: []const u8,
-    kind: Kind,
-    /// Allocations leaked or errors logged, for those kinds.
-    count: ?usize = null,
-};
-
-/// Parses the build runner's per-test line: `error: '<name>' failed:`,
-/// `... failed without output`, `... errored`, `... leaked <N> allocations:`,
-/// `... logged <N> errors:`, `... terminated with signal ABRT ...`,
-/// `... exited with ...`, `... timed out after ...`. The name may contain `'`.
-pub fn parseBuildTestReport(line: []const u8) ?BuildTestReport {
-    const prefix = "error: '";
-    if (!std.mem.startsWith(u8, line, prefix)) return null;
-    const body = line[prefix.len..];
-    const Verb = struct { text: []const u8, kind: BuildTestReport.Kind };
-    const verbs = [_]Verb{
-        .{ .text = "' failed:", .kind = .failed },
-        .{ .text = "' failed without output", .kind = .failed },
-        .{ .text = "' errored", .kind = .failed },
-        .{ .text = "' leaked ", .kind = .leaked },
-        .{ .text = "' logged ", .kind = .logged_errors },
-        .{ .text = "' terminated with ", .kind = .crashed },
-        .{ .text = "' exited with ", .kind = .crashed },
-        .{ .text = "' stopped with ", .kind = .crashed },
-        .{ .text = "' timed out", .kind = .timed_out },
-    };
-    var best: ?usize = null;
-    var best_verb: Verb = undefined;
-    for (verbs) |verb| {
-        const at = std.mem.lastIndexOf(u8, body, verb.text) orelse continue;
-        if (best == null or at > best.?) {
-            best = at;
-            best_verb = verb;
-        }
-    }
-    const at = best orelse return null;
-    if (at == 0) return null;
-    var report: BuildTestReport = .{ .name = body[0..at], .kind = best_verb.kind };
-    if (best_verb.kind == .leaked or best_verb.kind == .logged_errors) {
-        var pos = at + best_verb.text.len;
-        report.count = takeUnsigned(body, &pos) orelse return null;
-    }
-    return report;
-}
+/// What the build runner reports about one test; see
+/// `compiler_output.BuildTestReport`, which owns the grammar so that compiler
+/// output can tell these lines from compile errors.
+pub const BuildTestReport = compiler_output.BuildTestReport;
+/// Parses the build runner's per-test line; see
+/// `compiler_output.parseBuildTestReport`.
+pub const parseBuildTestReport = compiler_output.parseBuildTestReport;
 
 /// `Build Summary: 1/3 steps succeeded (1 failed); 3/6 tests passed (1 skipped, 2 failed)`.
 pub const BuildSummary = struct {
@@ -369,7 +330,7 @@ pub const Scanner = struct {
         if (parseResultLine(line)) |result| {
             info.grammar = true;
             self.closeOpen();
-            self.result_lines += 1;
+            self.result_lines +|= 1;
             if (result.status) |status| {
                 info.outcome = .{ .name = result.name, .status = status, .error_name = result.error_name };
                 self.tally(status);
@@ -405,9 +366,9 @@ pub const Scanner = struct {
                 .timed_out => info.outcome = .{ .name = test_report.name, .status = .timeout },
                 .leaked => {
                     info.leak = .{ .name = test_report.name, .allocations = test_report.count orelse 0 };
-                    self.reported_leaks += 1;
+                    self.reported_leaks +|= 1;
                 },
-                .logged_errors => self.reported_logged += test_report.count orelse 0,
+                .logged_errors => self.reported_logged +|= test_report.count orelse 0,
             }
             if (info.outcome) |outcome| self.tally(outcome.status);
             return info;
@@ -428,12 +389,12 @@ pub const Scanner = struct {
         }
         if (parseLeakSummary(line)) |count| {
             info.grammar = true;
-            self.runner_leaks += count;
+            self.runner_leaks +|= count;
             return info;
         }
         if (parseLoggedErrorSummary(line)) |count| {
             info.grammar = true;
-            self.runner_logged += count;
+            self.runner_logged +|= count;
             return info;
         }
 
@@ -464,7 +425,7 @@ pub const Scanner = struct {
         var out: Report = .{
             .leaked = @max(self.runner_leaks, self.reported_leaks),
             .logged_errors = @max(self.runner_logged, self.reported_logged),
-            .unfinished = self.unfinished + @intFromBool(self.open != null),
+            .unfinished = self.unfinished +| @intFromBool(self.open != null),
         };
         if (self.build_summary) |counts| {
             out.counts = counts;
@@ -482,16 +443,16 @@ pub const Scanner = struct {
 
     fn tally(self: *Scanner, status: Status) void {
         switch (status) {
-            .pass => self.observed.passed += 1,
-            .skip => self.observed.skipped += 1,
-            .fail => self.observed.failed += 1,
-            .crash => self.observed.crashed += 1,
-            .timeout => self.observed.timed_out += 1,
+            .pass => self.observed.passed +|= 1,
+            .skip => self.observed.skipped +|= 1,
+            .fail => self.observed.failed +|= 1,
+            .crash => self.observed.crashed +|= 1,
+            .timeout => self.observed.timed_out +|= 1,
         }
     }
 
     fn closeOpen(self: *Scanner) void {
-        if (self.open != null) self.unfinished += 1;
+        if (self.open != null) self.unfinished +|= 1;
         self.open = null;
     }
 };

@@ -715,6 +715,43 @@ test "validation history skips and counts malformed lines" {
     try workspace.verify();
 }
 
+test "validation history skips runs nested too deep to serialize as malformed" {
+    var command = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer command.deinit();
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var clock = fakes.FakeClockAndIds.init(std.testing.allocator);
+    defer clock.deinit();
+    const ctx = (TestPorts{ .command = &command, .workspace = workspace.port(), .clock = &clock }).context();
+    const allocator = std.testing.allocator;
+
+    // A run whose `n` holds 100,000 nested arrays: std.json parses it, but
+    // the record serializer would recurse once per level.
+    var deep: std.ArrayList(u8) = .empty;
+    defer deep.deinit(allocator);
+    try deep.appendSlice(allocator, "{\"recorded_unix_ms\":2,\"ok\":true,\"failures\":[],\"n\":");
+    try deep.appendNTimes(allocator, '[', 100_000);
+    try deep.appendNTimes(allocator, ']', 100_000);
+    try deep.append(allocator, '}');
+    const first = "{\"recorded_unix_ms\":1,\"ok\":true,\"failures\":[]}";
+    const last = "{\"recorded_unix_ms\":3,\"ok\":false,\"failures\":[{\"phase\":\"build_test\"}]}";
+    const jsonl = try std.mem.join(allocator, "\n", &.{ first, deep.items, last });
+    defer allocator.free(jsonl);
+    const array = try std.mem.concat(allocator, u8, &.{ "[", first, ",", deep.items, ",", last, "]" });
+    defer allocator.free(array);
+
+    for ([_][]const u8{ jsonl, array }) |text| {
+        var outcome = try validation.history(allocator, ctx, .{ .view = .runs, .history_text = text });
+        defer outcome.deinit(allocator);
+        const result = outcome.ok;
+        try std.testing.expectEqual(@as(usize, 2), result.runs.len);
+        try std.testing.expectEqual(@as(usize, 2), result.total_runs);
+        try std.testing.expectEqual(@as(usize, 1), result.malformed_records);
+        try std.testing.expect(std.mem.indexOf(u8, result.runs[1].raw_json, "\"recorded_unix_ms\":3") != null);
+    }
+    try workspace.verify();
+}
+
 /// The `zig build test` phase a standard plan with no changed files runs.
 fn expectBuildTestRun(command: *fakes.FakeCommandRunner, result: ports.CommandResult) !void {
     try command.expectRun(.{

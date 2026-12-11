@@ -56,6 +56,7 @@ const sha256Hex = support.sha256Hex;
 const importsTarget = support.importsTarget;
 const referencesFileStem = support.referencesFileStem;
 const looksLikeTestFile = support.looksLikeTestFile;
+const saturatingI64 = @import("../workflows/internals.zig").saturatingI64;
 
 pub fn validationRiskValue(allocator: std.mem.Allocator, risk: workflows.Risk) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
@@ -395,10 +396,10 @@ pub fn buildEventsValue(allocator: std.mem.Allocator, tool_name: []const u8, std
     var summary = std.json.ObjectMap.empty;
     try summary.put(allocator, "event_count", .{ .integer = @intCast(events.items.len) });
     try summary.put(allocator, "compiler_error_count", .{ .integer = compiler_error_count });
-    try summary.put(allocator, "test_failure_count", .{ .integer = @intCast(report.counts.notPassed()) });
-    try summary.put(allocator, "test_pass_count", .{ .integer = @intCast(report.counts.passed) });
-    try summary.put(allocator, "test_skip_count", .{ .integer = @intCast(report.counts.skipped) });
-    try summary.put(allocator, "test_leak_count", .{ .integer = @intCast(report.leaked) });
+    try summary.put(allocator, "test_failure_count", project_values.countValue(report.counts.notPassed()));
+    try summary.put(allocator, "test_pass_count", project_values.countValue(report.counts.passed));
+    try summary.put(allocator, "test_skip_count", project_values.countValue(report.counts.skipped));
+    try summary.put(allocator, "test_leak_count", project_values.countValue(report.leaked));
     try summary.put(allocator, "test_count_source", .{ .string = @tagName(report.source) });
     try summary.put(allocator, "timing_count", .{ .integer = @intCast(timings.array.items.len) });
 
@@ -487,9 +488,11 @@ pub fn timingValue(allocator: std.mem.Allocator, text: []const u8) !std.json.Val
         if (parseDurationNs(line)) |ns| {
             var obj = std.json.ObjectMap.empty;
             try obj.put(allocator, "name", try ownedString(allocator, line));
-            try obj.put(allocator, "duration_ms", .{ .integer = @intCast(ns / std.time.ns_per_ms) });
+            // The line is untrusted text: a duration past `maxInt(i64)` ns
+            // (about 292 years) saturates instead of failing the cast.
+            try obj.put(allocator, "duration_ms", .{ .integer = saturatingI64(ns / std.time.ns_per_ms) });
             // Sub-millisecond steps (`12us`, `340ns`) round to 0 ms above.
-            try obj.put(allocator, "duration_ns", .{ .integer = @intCast(ns) });
+            try obj.put(allocator, "duration_ns", .{ .integer = saturatingI64(ns) });
             try obj.put(allocator, "source", .{ .string = "text" });
             try timings.append(.{ .object = obj });
         }
@@ -500,7 +503,7 @@ pub fn timingValue(allocator: std.mem.Allocator, text: []const u8) !std.json.Val
 /// The first duration on the line in whole milliseconds, or null.
 pub fn parseDurationMs(line: []const u8) ?i64 {
     const ns = parseDurationNs(line) orelse return null;
-    return @intCast(ns / std.time.ns_per_ms);
+    return saturatingI64(ns / std.time.ns_per_ms);
 }
 
 /// The first duration token on the line, in nanoseconds, or null. A duration
@@ -1167,8 +1170,9 @@ pub fn loadJsonLines(allocator: std.mem.Allocator, context: app_context.ProjectI
 }
 
 /// Parses JSONL (one record per line) or one JSON array of records. A line or
-/// item that is not a JSON object (a torn write, a stray value) is skipped and
-/// counted instead of failing the whole read. Allocation failures propagate.
+/// item that is not a JSON object (a torn write, a stray value) or that nests
+/// deeper than `support.max_record_depth` is skipped and counted instead of
+/// failing the whole read. Allocation failures propagate.
 pub fn parseJsonLinesOrArray(allocator: std.mem.Allocator, text: []const u8) !LoadedRecords {
     // A syntactically valid record always parses: a repeated key keeps its last value.
     const options: std.json.ParseOptions = .{ .duplicate_field_behavior = .use_last };
@@ -1187,7 +1191,8 @@ pub fn parseJsonLinesOrArray(allocator: std.mem.Allocator, text: []const u8) !Lo
         };
         var malformed: usize = 0;
         for (items) |item| {
-            if (item != .object) {
+            // Too deep to clone safely: skipped like any other bad record.
+            if (item != .object or !support.recordDepthWithin(item)) {
                 malformed += 1;
                 continue;
             }
@@ -1381,7 +1386,7 @@ const semantic_impact_coverage = "Readable workspace Zig files up to the request
 const semantic_impact_limits = &.{
     "Advisory impact and test-selection evidence; it does not prove that unselected tests can be skipped.",
     "Parse errors are reported through parser metadata when available and can make file-level impact evidence partial.",
-    "Import matching uses parser-backed import declarations plus path/basename matching and can miss generated, aliased, or comptime-selected dependencies.",
+    "Importers are the transitive closure of parser-resolved relative @import paths, plus named modules whose root file build.zig states literally; generated, aliased, comptime-selected, or otherwise unresolved imports are missed, and unresolved named modules are listed as unknowns.",
     "Release decisions still require compiler-backed validation such as zig build test or project CI.",
 };
 const semantic_impact_verify_with = &.{ "zig ast-check on impacted files", "zig_test_select", "zigars_validation_plan", "zig build test" };

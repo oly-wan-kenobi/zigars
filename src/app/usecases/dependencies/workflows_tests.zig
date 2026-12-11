@@ -301,24 +301,54 @@ test "zig_deps_add and zig_deps_upgrade refuse the urls zig_zon_dep_sync refuses
     }
 }
 
+const path_check = "dependencies.path_dependency_check";
+
 test "zig_deps_add refuses a path dependency outside the workspace" {
-    const Case = struct { manifest_path: ?[]const u8, path: []const u8 };
+    const Case = struct {
+        manifest_path: ?[]const u8,
+        path: []const u8,
+        /// Where the sandbox resolves the manifest; null when the path is
+        /// refused before the manifest is resolved.
+        manifest_resolves_to: ?[]const u8 = null,
+        /// Set when the joined target is resolved too: the sandbox refuses it.
+        target: ?[]const u8 = null,
+    };
     const rejected = [_]Case{
         .{ .manifest_path = null, .path = "/etc" },
-        .{ .manifest_path = null, .path = "../outside" },
-        .{ .manifest_path = null, .path = "libs/../../outside" },
-        .{ .manifest_path = "pkg/build.zig.zon", .path = "../../outside" },
+        .{ .manifest_path = null, .path = "../outside", .manifest_resolves_to = "/workspace/build.zig.zon" },
+        .{ .manifest_path = null, .path = "libs/../../outside", .manifest_resolves_to = "/workspace/build.zig.zon" },
+        .{ .manifest_path = "pkg/build.zig.zon", .path = "../../outside", .manifest_resolves_to = "/workspace/pkg/build.zig.zon" },
+        // An absolute manifest path lends no depth to '..': the manifest is
+        // at the workspace root, whatever the root's own depth on disk.
+        .{ .manifest_path = "/workspace/build.zig.zon", .path = "../outside", .manifest_resolves_to = "/workspace/build.zig.zon" },
+        .{ .manifest_path = "/workspace/build.zig.zon", .path = "../../../../../../../../etc", .manifest_resolves_to = "/workspace/build.zig.zon" },
+        // A manifest reached through a symlinked directory is checked where
+        // it really is.
+        .{ .manifest_path = "link/build.zig.zon", .path = "../outside", .manifest_resolves_to = "/workspace/build.zig.zon" },
+        // A manifest path the sandbox refuses.
+        .{ .manifest_path = "../elsewhere/build.zig.zon", .path = "vendor" },
+        // A symlink inside the dependency path that leads out.
+        .{ .manifest_path = null, .path = "vendor/escape", .manifest_resolves_to = "/workspace/build.zig.zon", .target = "vendor/escape" },
     };
     for (rejected) |case| {
         var fixture = try Fixture.init();
         defer fixture.deinit();
-        try fixture.workspace.expectRead(.{ .path = case.manifest_path orelse "build.zig.zon", .max_bytes = 2 * 1024 * 1024, .provenance = "zig_deps_add" }, manifest);
+        const manifest_path = case.manifest_path orelse "build.zig.zon";
+        try fixture.workspace.expectRead(.{ .path = manifest_path, .max_bytes = 2 * 1024 * 1024, .provenance = "zig_deps_add" }, manifest);
+        if (case.manifest_resolves_to) |resolved| {
+            try fixture.workspace.expectResolve(.{ .path = manifest_path, .for_output = true, .provenance = path_check }, resolved);
+        } else if (case.path[0] != '/') {
+            try fixture.workspace.expectResolveError(.{ .path = manifest_path, .for_output = true, .provenance = path_check }, error.PathOutsideWorkspace);
+        }
+        if (case.target) |target| {
+            try fixture.workspace.expectResolveError(.{ .path = target, .for_output = true, .provenance = path_check }, error.PathOutsideWorkspace);
+        }
 
         var args = std.json.ObjectMap.empty;
         defer args.deinit(std.testing.allocator);
         try args.put(std.testing.allocator, "dependency", .{ .string = "local" });
         try args.put(std.testing.allocator, "path", .{ .string = case.path });
-        if (case.manifest_path) |manifest_path| try args.put(std.testing.allocator, "manifest_path", .{ .string = manifest_path });
+        if (case.manifest_path) |path| try args.put(std.testing.allocator, "manifest_path", .{ .string = path });
 
         var app = workflows.App.init(fixture.context(), std.testing.allocator);
         const result = try workflows.zigDepsAdd(&app, std.testing.allocator, .{ .object = args });
@@ -331,24 +361,36 @@ test "zig_deps_add refuses a path dependency outside the workspace" {
 }
 
 test "zig_deps_add accepts a sibling path dependency that stays inside the workspace" {
-    var fixture = try Fixture.init();
-    defer fixture.deinit();
-    try fixture.workspace.expectRead(.{ .path = "pkg/build.zig.zon", .max_bytes = 2 * 1024 * 1024, .provenance = "zig_deps_add" }, manifest);
-    // Patch sessions resolve each target to its canonical path before reading it.
-    try fixture.workspace.expectResolve(.{ .path = "pkg/build.zig.zon", .for_output = true, .provenance = "patch_session_resolve" }, "/workspace/pkg/build.zig.zon");
-    try fixture.workspace.expectRead(.{ .path = "pkg/build.zig.zon", .max_bytes = 10 * 1024 * 1024, .provenance = "patch_session_snapshot" }, manifest);
+    const Case = struct { manifest_path: []const u8, path: []const u8, manifest_resolves_to: []const u8, target: []const u8, target_resolves_to: []const u8 };
+    const accepted = [_]Case{
+        .{ .manifest_path = "pkg/build.zig.zon", .path = "../shared", .manifest_resolves_to = "/workspace/pkg/build.zig.zon", .target = "pkg/../shared", .target_resolves_to = "/workspace/shared" },
+        // An absolute manifest path inside the workspace is fine.
+        .{ .manifest_path = "/workspace/pkg/build.zig.zon", .path = "../shared", .manifest_resolves_to = "/workspace/pkg/build.zig.zon", .target = "/workspace/pkg/../shared", .target_resolves_to = "/workspace/shared" },
+    };
+    for (accepted) |case| {
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        try fixture.workspace.expectRead(.{ .path = case.manifest_path, .max_bytes = 2 * 1024 * 1024, .provenance = "zig_deps_add" }, manifest);
+        try fixture.workspace.expectResolve(.{ .path = case.manifest_path, .for_output = true, .provenance = path_check }, case.manifest_resolves_to);
+        try fixture.workspace.expectResolve(.{ .path = case.target, .for_output = true, .provenance = path_check }, case.target_resolves_to);
+        // Patch sessions resolve each target to its canonical path before reading it.
+        try fixture.workspace.expectResolve(.{ .path = case.manifest_path, .for_output = true, .provenance = "patch_session_resolve" }, case.manifest_resolves_to);
+        // The snapshot reads the canonical workspace-relative path.
+        try fixture.workspace.expectRead(.{ .path = "pkg/build.zig.zon", .max_bytes = 10 * 1024 * 1024, .provenance = "patch_session_snapshot" }, manifest);
 
-    var args_tree = try std.json.parseFromSlice(std.json.Value, std.testing.allocator,
-        \\{"dependency":"shared","path":"../shared","manifest_path":"pkg/build.zig.zon"}
-    , .{});
-    defer args_tree.deinit();
+        var args = std.json.ObjectMap.empty;
+        defer args.deinit(std.testing.allocator);
+        try args.put(std.testing.allocator, "dependency", .{ .string = "shared" });
+        try args.put(std.testing.allocator, "path", .{ .string = case.path });
+        try args.put(std.testing.allocator, "manifest_path", .{ .string = case.manifest_path });
 
-    var app = workflows.App.init(fixture.context(), std.testing.allocator);
-    const result = try workflows.zigDepsAdd(&app, std.testing.allocator, args_tree.value);
-    defer deinitResult(std.testing.allocator, result);
-    try std.testing.expect(!result.is_error);
-    try std.testing.expectEqual(false, result.value.object.get("applied").?.bool);
-    try fixture.workspace.verify();
+        var app = workflows.App.init(fixture.context(), std.testing.allocator);
+        const result = try workflows.zigDepsAdd(&app, std.testing.allocator, .{ .object = args });
+        defer deinitResult(std.testing.allocator, result);
+        try std.testing.expect(!result.is_error);
+        try std.testing.expectEqual(false, result.value.object.get("applied").?.bool);
+        try fixture.workspace.verify();
+    }
 }
 
 const Fixture = struct {

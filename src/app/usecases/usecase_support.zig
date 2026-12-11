@@ -1052,9 +1052,66 @@ pub fn serializeAlloc(allocator: std.mem.Allocator, value: std.json.Value) ![]u8
     return try out.toOwnedSlice();
 }
 
-/// Appends JSON serialization to an existing byte list.
+/// Most levels of nested arrays and objects in one JSON record that a tool
+/// reads from a workspace file (project memory, validation history, session
+/// files) or parses out of a string argument. A deeper record is skipped and
+/// counted as malformed: std.json parses any depth, but the clone and
+/// serialize helpers below recurse once per level.
+pub const max_record_depth: usize = 64;
+
+/// Deepest container `cloneValue` and `serializeValue` descend into. One
+/// nested deeper is replaced by `depth_placeholder`, so no value, whatever its
+/// origin, can exhaust the stack. Records held to `max_record_depth` never
+/// reach this bound.
+pub const max_value_depth: usize = 128;
+
+/// What `cloneValue` and `serializeValue` put in place of a container nested
+/// past `max_value_depth`.
+pub const depth_placeholder = std.fmt.comptimePrint("[zigars: value nested deeper than {d} levels was omitted]", .{max_value_depth});
+
+/// Reports whether `value` nests arrays and objects at most `max_depth`
+/// levels deep: a scalar is depth 0, `[]` and `{}` are depth 1. The walk is a
+/// loop over a fixed-size stack, so it is safe on a value of any depth and
+/// allocates nothing.
+pub fn valueDepthWithin(value: std.json.Value, comptime max_depth: usize) bool {
+    const Frame = struct { items: []const std.json.Value, next: usize = 0 };
+    // One slot even for a bound of 0, which no container passes.
+    var stack: [@max(max_depth, 1)]Frame = undefined;
+    var height: usize = 0;
+    var current = value;
+    while (true) {
+        const children: ?[]const std.json.Value = switch (current) {
+            .array => |array| array.items,
+            .object => |object| object.values(),
+            else => null,
+        };
+        if (children) |items| {
+            if (height == max_depth) return false;
+            stack[height] = .{ .items = items };
+            height += 1;
+        }
+        // Move to the next unvisited child, popping finished containers.
+        while (height > 0) {
+            const top = &stack[height - 1];
+            if (top.next < top.items.len) {
+                current = top.items[top.next];
+                top.next += 1;
+                break;
+            }
+            height -= 1;
+        } else return true;
+    }
+}
+
+/// Appends JSON serialization to an existing byte list. A container nested
+/// past `max_value_depth` is written as the string `depth_placeholder`.
 pub fn serializeValue(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: std.json.Value) !void {
+    return serializeValueAt(allocator, out, value, 0);
+}
+
+fn serializeValueAt(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: std.json.Value, depth: usize) !void {
     // Keep serialization centralized so output formatting stays consistent across call sites.
+    if (depth >= max_value_depth and (value == .array or value == .object)) return serializeString(allocator, out, depth_placeholder);
     switch (value) {
         .null => try out.appendSlice(allocator, "null"),
         .bool => |b| try out.appendSlice(allocator, if (b) "true" else "false"),
@@ -1066,7 +1123,7 @@ pub fn serializeValue(allocator: std.mem.Allocator, out: *std.ArrayList(u8), val
             try out.append(allocator, '[');
             for (array.items, 0..) |item, index| {
                 if (index > 0) try out.append(allocator, ',');
-                try serializeValue(allocator, out, item);
+                try serializeValueAt(allocator, out, item, depth + 1);
             }
             try out.append(allocator, ']');
         },
@@ -1079,7 +1136,7 @@ pub fn serializeValue(allocator: std.mem.Allocator, out: *std.ArrayList(u8), val
                 first = false;
                 try serializeString(allocator, out, entry.key_ptr.*);
                 try out.append(allocator, ':');
-                try serializeValue(allocator, out, entry.value_ptr.*);
+                try serializeValueAt(allocator, out, entry.value_ptr.*, depth + 1);
             }
             try out.append(allocator, '}');
         },
@@ -1111,9 +1168,15 @@ pub fn serializeString(allocator: std.mem.Allocator, out: *std.ArrayList(u8), va
     try out.append(allocator, '"');
 }
 
-/// Deep-clones a JSON value into allocator-owned storage.
+/// Deep-clones a JSON value into allocator-owned storage. A container nested
+/// past `max_value_depth` is cloned as the string `depth_placeholder`.
 pub fn cloneValue(allocator: std.mem.Allocator, value: std.json.Value) !std.json.Value {
+    return cloneValueAt(allocator, value, 0);
+}
+
+fn cloneValueAt(allocator: std.mem.Allocator, value: std.json.Value, depth: usize) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
+    if (depth >= max_value_depth and (value == .array or value == .object)) return .{ .string = try allocator.dupe(u8, depth_placeholder) };
     return switch (value) {
         .null => .null,
         .bool => |b| .{ .bool = b },
@@ -1123,7 +1186,7 @@ pub fn cloneValue(allocator: std.mem.Allocator, value: std.json.Value) !std.json
         .string => |s| .{ .string = try allocator.dupe(u8, s) },
         .array => |array| blk: {
             var cloned = std.json.Array.init(allocator);
-            for (array.items) |item| try cloned.append(try cloneValue(allocator, item));
+            for (array.items) |item| try cloned.append(try cloneValueAt(allocator, item, depth + 1));
             break :blk .{ .array = cloned };
         },
         .object => |object| blk: {
@@ -1132,7 +1195,7 @@ pub fn cloneValue(allocator: std.mem.Allocator, value: std.json.Value) !std.json
             while (it.next()) |entry| {
                 const key = try allocator.dupe(u8, entry.key_ptr.*);
                 errdefer allocator.free(key);
-                try cloned.put(allocator, key, try cloneValue(allocator, entry.value_ptr.*));
+                try cloned.put(allocator, key, try cloneValueAt(allocator, entry.value_ptr.*, depth + 1));
             }
             break :blk .{ .object = cloned };
         },
@@ -1756,4 +1819,38 @@ test "workflow support serialization and owned JSON teardown cover scalar varian
     const owned_key = try std.testing.allocator.dupe(u8, "items");
     try owned_obj.put(std.testing.allocator, owned_key, .{ .array = array });
     deinitOwnedValue(std.testing.allocator, .{ .object = owned_obj });
+}
+
+test "workflow support depth checks, clones, and serializes values of any depth" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const depth = 100_000;
+    var text: std.ArrayList(u8) = .empty;
+    try text.appendNTimes(allocator, '[', depth);
+    try text.appendNTimes(allocator, ']', depth);
+    // std.json parses iteratively, so building the value is safe.
+    const deep = try std.json.parseFromSliceLeaky(std.json.Value, allocator, text.items, .{});
+
+    try std.testing.expect(!valueDepthWithin(deep, max_record_depth));
+    try std.testing.expect(valueDepthWithin(.null, 0));
+    try std.testing.expect(!valueDepthWithin(.{ .array = std.json.Array.init(allocator) }, 0));
+    const bounded = try std.json.parseFromSliceLeaky(std.json.Value, allocator, "{\"a\":[1,{\"b\":[]}],\"c\":2}", .{});
+    try std.testing.expect(valueDepthWithin(bounded, 4));
+    try std.testing.expect(!valueDepthWithin(bounded, 3));
+
+    // Past `max_value_depth` the clone and the serialization hold the
+    // placeholder instead of recursing further.
+    const cloned = try cloneValue(allocator, deep);
+    var levels: usize = 0;
+    var cursor = cloned;
+    while (cursor == .array) : (levels += 1) cursor = cursor.array.items[0];
+    try std.testing.expectEqual(max_value_depth, levels);
+    try std.testing.expectEqualStrings(depth_placeholder, cursor.string);
+
+    var out: std.ArrayList(u8) = .empty;
+    try serializeValue(allocator, &out, deep);
+    const placeholder_json = "\"" ++ depth_placeholder ++ "\"";
+    try std.testing.expectEqual(2 * max_value_depth + placeholder_json.len, out.items.len);
+    try std.testing.expect(std.mem.indexOf(u8, out.items, placeholder_json) != null);
 }

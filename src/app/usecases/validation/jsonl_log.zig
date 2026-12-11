@@ -7,6 +7,10 @@
 const std = @import("std");
 
 const ports = @import("../../ports.zig");
+const usecase_support = @import("../usecase_support.zig");
+
+/// Most nesting levels of one record; see `usecase_support.max_record_depth`.
+pub const max_record_depth = usecase_support.max_record_depth;
 
 /// Size bounds of one JSONL file.
 pub const Limits = struct {
@@ -192,7 +196,13 @@ fn writeArchive(
     _ = try store.write(.{ .path = archive_path, .bytes = terminated, .provenance = provenance });
 }
 
-/// Returns an allocator-owned archive path that no file occupies yet.
+/// Returns an allocator-owned archive path that no file occupies yet. A
+/// candidate that answers the probe with anything but "not found" is taken:
+/// an archive from the same millisecond, or a file that is there but too
+/// large or not readable. The next name is tried instead, so a collision
+/// does not fail the rotation. Errors about the path itself (outside the
+/// workspace, refused by the platform) would repeat for every name and are
+/// returned at once.
 fn unusedArchivePath(
     allocator: std.mem.Allocator,
     store: ports.WorkspaceStore,
@@ -202,18 +212,20 @@ fn unusedArchivePath(
     var attempt: usize = 0;
     while (attempt < archive_name_attempts) : (attempt += 1) {
         const candidate = try archivePath(allocator, path, stamp_ms, attempt);
-        const probe = store.read(allocator, .{
+        if (store.read(allocator, .{
             .path = candidate,
             .max_bytes = 0,
             .provenance = "jsonl log archive probe",
-        }) catch |err| switch (err) {
+        })) |probe| {
+            probe.deinit(allocator);
+        } else |err| switch (err) {
             error.FileNotFound, error.NotFound => return candidate,
-            else => {
+            error.OutOfMemory, error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath, error.ProtectedSourcePath => {
                 allocator.free(candidate);
                 return err;
             },
-        };
-        probe.deinit(allocator);
+            else => {},
+        }
         allocator.free(candidate);
     }
     return error.AlreadyExists;
@@ -237,7 +249,7 @@ pub fn archivePath(allocator: std.mem.Allocator, path: []const u8, stamp_ms: i64
 pub const Lines = struct {
     /// Lines that parse as a JSON object, in file order; slices of the text.
     records: []const []const u8,
-    /// Non-empty lines that are not a JSON object.
+    /// Non-empty lines that are not a JSON object within `max_record_depth`.
     malformed: usize,
 
     /// Frees the record list (not the text it points into).
@@ -253,8 +265,9 @@ pub const Lines = struct {
     }
 };
 
-/// Splits JSONL `text` into its records. A torn or foreign line is skipped
-/// and counted, so one bad line does not hide the rest of the file.
+/// Splits JSONL `text` into its records. A torn or foreign line, or one
+/// nested deeper than `max_record_depth`, is skipped and counted, so one bad
+/// line does not hide the rest of the file.
 pub fn scanLines(allocator: std.mem.Allocator, text: []const u8) error{OutOfMemory}!Lines {
     var records: std.ArrayList([]const u8) = .empty;
     errdefer records.deinit(allocator);
@@ -272,8 +285,24 @@ pub fn scanLines(allocator: std.mem.Allocator, text: []const u8) error{OutOfMemo
     return .{ .records = try records.toOwnedSlice(allocator), .malformed = malformed };
 }
 
-/// Reports whether `line` is one complete JSON object.
+/// Reports whether `line` is one complete JSON object nested at most
+/// `max_record_depth` levels deep. A deeper line is malformed: std.json would
+/// parse it, but the helpers that clone and serialize records recurse once
+/// per level. The check walks tokens (one bit per open container) and builds
+/// nothing, so it is safe on a line of any depth.
 fn isJsonObject(allocator: std.mem.Allocator, line: []const u8) error{OutOfMemory}!bool {
     if (line[0] != '{') return false;
-    return std.json.validate(allocator, line);
+    var scanner = std.json.Scanner.initCompleteInput(allocator, line);
+    defer scanner.deinit();
+    while (true) {
+        const token = scanner.next() catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return false,
+        };
+        switch (token) {
+            .object_begin, .array_begin => if (scanner.stackHeight() > max_record_depth) return false,
+            .end_of_document => return true,
+            else => {},
+        }
+    }
 }

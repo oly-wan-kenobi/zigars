@@ -574,7 +574,23 @@ pub fn semanticImpactValue(
         defer allocator.free(message);
         try unknowns.append(try ownedString(allocator, message));
     }
-    const confidence: []const u8 = if (unresolved_count > 0) "medium" else "high";
+    // An index cut off at its file limit cannot see importers or tests in the
+    // files it left out, so nothing it did not list is known to be unaffected.
+    const index_truncated = boolField(root, "scan_truncated") orelse false;
+    const index_partial = boolField(root, "partial_result") orelse true;
+    if (index_truncated) {
+        const limit = integerField(root, "scan_limit") orelse 0;
+        const omitted = "importers and tests in the omitted files are not listed. Raise limit to index the whole workspace.";
+        const message = if (integerField(root, "matched_file_count")) |matched|
+            try std.fmt.allocPrint(allocator, "Semantic index truncated: it covers {d} of {d} workspace Zig files (limit {d}); {s}", .{ integerField(root, "file_count") orelse 0, matched, limit, omitted })
+        else
+            try std.fmt.allocPrint(allocator, "Semantic index truncated at its limit of {d} Zig files; {s}", .{ limit, omitted });
+        defer allocator.free(message);
+        try unknowns.append(try ownedString(allocator, message));
+    } else if (index_partial) {
+        try unknowns.append(try ownedString(allocator, "Semantic index is partial (unreadable files or parse errors; see inspected.parse_status); imports in those files may be missing from affected_importers."));
+    }
+    const confidence: []const u8 = if (index_truncated) "low" else if (unresolved_count > 0 or index_partial) "medium" else "high";
 
     try inferred.append(try ownedString(allocator, "Importers are the transitive closure over parser-resolved relative @import paths; named modules are followed only where build.zig states the module's root file literally."));
     try inferred.append(try ownedString(allocator, "Affected tests are selected from parser-backed test declarations and file/symbol name matches."));
@@ -587,6 +603,7 @@ pub fn semanticImpactValue(
     try inspected.put(allocator, "import_count", root.get("import_count") orelse .{ .integer = 0 });
     try inspected.put(allocator, "test_count", root.get("test_count") orelse .{ .integer = 0 });
     try inspected.put(allocator, "partial_result", root.get("partial_result") orelse .{ .bool = true });
+    try inspected.put(allocator, "scan_truncated", .{ .bool = index_truncated });
     try inspected.put(allocator, "parse_status", root.get("parse_status") orelse .{ .string = "unknown" });
 
     var skipped = std.json.Array.init(allocator);
@@ -804,21 +821,26 @@ pub fn commandEventsValue(
     // Keep this logic centralized so callers observe one consistent behavior path.
     if (request.text) |text| return buildEventsValue(allocator, tool_name, text, "", &.{}, false, "captured_text");
     var protocol_section: ?std.json.Value = null;
+    // One deadline for the protocol run and a stderr run after its fallback.
+    var timeout_ms: u64 = @intCast(@max(1, request.timeout_ms));
     if (build_protocol_events.applies(request)) {
-        const outcome = try build_protocol_events.run(allocator, context, tool_name, request);
+        const budget = build_protocol_events.Budget.start(context.clock_and_ids, request.timeout_ms);
+        const outcome = try build_protocol_events.run(allocator, context, tool_name, request, budget);
         if (outcome.value) |value| return value;
         protocol_section = outcome.section;
+        timeout_ms = budget.remaining();
     }
     var argv = try buildEventArgv(allocator, context, request);
     defer argv.deinit(allocator);
-    var result = context.command_runner.run(allocator, .{
+    const run_result: ports.PortError!ports.CommandResult = if (timeout_ms == 0) error.Timeout else context.command_runner.run(allocator, .{
         .argv = argv.items,
         .cwd = context.workspace.root,
-        .timeout_ms = @intCast(@max(1, request.timeout_ms)),
+        .timeout_ms = timeout_ms,
         .max_stdout_bytes = workflows.command_output_limit,
         .max_stderr_bytes = workflows.command_output_limit,
         .provenance = tool_name,
-    }) catch |err| {
+    });
+    var result = run_result catch |err| {
         var failed = try commandErrorEventsValue(allocator, tool_name, argv.items, context.workspace.root, request.timeout_ms, err);
         if (protocol_section) |section| try failed.object.put(allocator, "build_protocol", section);
         return failed;

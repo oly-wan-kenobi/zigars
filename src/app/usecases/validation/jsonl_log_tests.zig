@@ -201,3 +201,49 @@ test "scanLines skips and counts lines that are not JSON objects" {
     try std.testing.expectEqualStrings("{\"n\":2}", lines.newest(1)[0]);
     try std.testing.expectEqual(@as(usize, 2), lines.newest(10).len);
 }
+
+test "append tries the next archive name when a candidate answers the probe with an error" {
+    var store = MemoryStore{};
+    defer store.deinit();
+    const full = "{\"n\":001}\n{\"n\":002}\n{\"n\":003}\n{\"n\":004}\n";
+    try store.put("log.jsonl", full);
+
+    // Something sits at the first name but cannot be read (a directory, a
+    // file without permission): it is occupied, not a reason to fail.
+    store.unreadable = "log.9.jsonl";
+    var rotation = (try appendForTest(&store, "{\"n\":005}", 9)).?;
+    defer rotation.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("log.9-1.jsonl", rotation.archive_path);
+    try std.testing.expect(store.find("log.9.jsonl") == null);
+    try std.testing.expectEqualStrings("{\"n\":001}\n{\"n\":002}\n{\"n\":003}\n", store.find("log.9-1.jsonl").?.bytes);
+    try std.testing.expectEqualStrings("{\"n\":004}\n{\"n\":005}\n", store.find("log.jsonl").?.bytes);
+}
+
+/// Builds `{"a":` repeated `depth` times, an innermost `0`, and the closing
+/// braces: one object nested `depth` levels deep.
+fn nestedObjectLine(allocator: std.mem.Allocator, depth: usize) ![]u8 {
+    const open = "{\"a\":";
+    const line = try allocator.alloc(u8, depth * open.len + 1 + depth);
+    for (0..depth) |level| @memcpy(line[level * open.len ..][0..open.len], open);
+    line[depth * open.len] = '0';
+    @memset(line[depth * open.len + 1 ..], '}');
+    return line;
+}
+
+test "scanLines counts a line nested deeper than the record bound as malformed" {
+    const allocator = std.testing.allocator;
+    const deep = try nestedObjectLine(allocator, 100_000);
+    defer allocator.free(deep);
+    const at_bound = try nestedObjectLine(allocator, jsonl_log.max_record_depth);
+    defer allocator.free(at_bound);
+    const past_bound = try nestedObjectLine(allocator, jsonl_log.max_record_depth + 1);
+    defer allocator.free(past_bound);
+
+    const text = try std.mem.join(allocator, "\n", &.{ "{\"n\":1}", deep, at_bound, past_bound, "{\"n\":2}" });
+    defer allocator.free(text);
+    var lines = try scanLines(allocator, text);
+    defer lines.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 3), lines.records.len);
+    try std.testing.expectEqual(@as(usize, 2), lines.malformed);
+    try std.testing.expectEqualStrings(at_bound, lines.records[1]);
+}

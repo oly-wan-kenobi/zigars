@@ -102,3 +102,63 @@ test "astCheckReproduces accepts parser and AstGen messages only" {
     try std.testing.expect(!compiler_output.astCheckReproduces("too big: u64"));
     try std.testing.expect(!compiler_output.astCheckReproduces("expected 2 argument(s), found 1"));
 }
+
+// `zig build test` from Zig 0.17.1 over tests that compile: one fails, one
+// leaks, one logs an error, and one crashes (paths shortened, stack traces
+// trimmed), followed by a run step whose process exits with a nonzero code.
+const test_failures_build_output =
+    \\test
+    \\+- run test 4 pass, 1 skip, 1 fail, 1 crash (7 total); 1 leaks
+    \\error: 'main.test.fails' failed:
+    \\       expected 3, found 4
+    \\       /opt/zig/lib/std/testing.zig:93:17: 0x12503d4 in expectEqualInner__func_967 (std.zig)
+    \\                       return error.TestExpectedEqual;
+    \\                       ^
+    \\error: 'main.test.leaks' leaked 1 allocations:
+    \\       [SafeAllocator] (err): leaked [addr: 7f9e27aa8010, len: 4 (0x4) align: 1] allocated at:
+    \\       /work/src/main.zig:4:57: 0x1250316 in test.leaks (main.zig)
+    \\error: 'main.test.logs error' logged 1 errors:
+    \\       [default] (err): boom
+    \\error: 'main.test.crashes' terminated with signal ABRT with stderr:
+    \\       thread 32592 panic: index out of bounds: index 5, len 2
+    \\       /work/src/main.zig:7:68: 0x124ff45 in test.crashes (main.zig)
+    \\failed command: ./.zig-cache/o/291e0abecccf8c72e94ad04652fde5f8/test --cache-dir=./.zig-cache --seed=0x9f7c3d6a --listen=-
+    \\
+    \\+- run sh failure
+    \\error: process exited with code 3
+    \\failed command: sh -c "echo codegen failed >&2; exit 3"
+    \\
+    \\Build Summary: 1/4 steps succeeded (2 failed); 4/7 tests passed (1 skipped, 1 failed, 1 crashed)
+    \\test transitive failure
+    \\+- run test 4 pass, 1 skip, 1 fail, 1 crash (7 total); 1 leaks
+;
+
+test "build runner test reports and run-step failures are not compile errors" {
+    var lines = std.mem.splitScalar(u8, test_failures_build_output, '\n');
+    while (lines.next()) |line| {
+        const raw: ?[]const u8 = if (compiler_output.parseCompilerLine(line)) |parsed| parsed.raw else null;
+        try std.testing.expectEqual(@as(?[]const u8, null), raw);
+    }
+    for ([_][]const u8{
+        "error: process exited with code 3",
+        "error: process exited with code 1 (expected exited with code 0)",
+        "error: process terminated with signal ABRT (expected exited with code 0)",
+        "error: process stopped with signal STOP (expected exited with any code)",
+        "error: test process unexpectedly terminated with signal SEGV",
+        "error: unable to write stdin (BrokenPipe); test process unexpectedly exited with code 1",
+        "error: test runner failed to respond for 1.000s",
+    }) |line| {
+        try std.testing.expect(compiler_output.isSummaryLine(line));
+        try std.testing.expect(compiler_output.parseCompilerLine(line) == null);
+    }
+    // Global diagnostics that merely mention a process are still diagnostics.
+    try std.testing.expect(compiler_output.parseCompilerLine("error: process_name is not declared") != null);
+    try std.testing.expect(compiler_output.parseCompilerLine("error: unable to write stdin (BrokenPipe)") != null);
+    // A count too large for a usize does not turn a test report into a
+    // compile error.
+    const huge = "error: 'a.test.x' leaked 99999999999999999999999 allocations:";
+    try std.testing.expect(compiler_output.parseCompilerLine(huge) == null);
+    try std.testing.expectEqual(@as(?usize, std.math.maxInt(usize)), compiler_output.parseBuildTestReport(huge).?.count);
+    // A located compile error whose message looks like a test report stays one.
+    try std.testing.expect(compiler_output.parseCompilerLine("src/a.zig:1:1: error: 'x' failed:") != null);
+}

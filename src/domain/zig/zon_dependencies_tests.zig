@@ -599,3 +599,108 @@ test "zon dependency parse numbers lines in one pass over a large manifest" {
     try std.testing.expectEqual(@as(usize, 3 + entry_count - 1), model.entries[entry_count - 1].line);
     try std.testing.expectEqualStrings("dep19999", model.entries[entry_count - 1].name);
 }
+
+test "zon dependency add quotes a keyword name so the manifest still parses" {
+    for ([_][]const u8{ "test", "error", "fn", "anytype" }) |name| {
+        const url_edit = try applyEdit(manifest, .{ .add_url = .{ .name = name, .url = "https://example.invalid/k.tar.gz", .hash = "khash" } });
+        defer std.testing.allocator.free(url_edit);
+        const path_edit = try applyEdit(manifest, .{ .add_path = .{ .name = name, .path = "vendor/k" } });
+        defer std.testing.allocator.free(path_edit);
+        for ([_][]const u8{ url_edit, path_edit }) |edited| {
+            const quoted = try std.fmt.allocPrint(std.testing.allocator, ".@\"{s}\" = .{{", .{name});
+            defer std.testing.allocator.free(quoted);
+            try std.testing.expect(std.mem.indexOf(u8, edited, quoted) != null);
+            try expectZigFmtClean(edited);
+
+            // Read back under its own name, and removable by it.
+            var model = try zon.parse(std.testing.allocator, edited);
+            defer model.deinit(std.testing.allocator);
+            try std.testing.expect(model.find(name) != null);
+            const removed = try zon.removeDependency(std.testing.allocator, model, name);
+            defer std.testing.allocator.free(removed);
+            try std.testing.expectEqualStrings(manifest, removed);
+        }
+    }
+    // Plain names and primitive type names are valid field names as they are.
+    for ([_][]const u8{ "delta", "u8", "_", "type" }) |name| {
+        const edited = try applyEdit(manifest, .{ .add_path = .{ .name = name, .path = "vendor/p" } });
+        defer std.testing.allocator.free(edited);
+        const plain = try std.fmt.allocPrint(std.testing.allocator, "        .{s} = .{{ .path = \"vendor/p\" }},\n", .{name});
+        defer std.testing.allocator.free(plain);
+        try std.testing.expect(std.mem.indexOf(u8, edited, plain) != null);
+        try expectZigFmtClean(edited);
+    }
+}
+
+/// A manifest whose first field is a `\\` multiline string holding a
+/// `.dependencies` lookalike, and whose real dependency is `alpha`.
+const multiline_manifest =
+    \\.{
+    \\    .name = .fixture,
+    \\    .notes =
+    \\    \\ .dependencies = .{ .ghost = .{ .path = "ghost" } },
+    \\    \\ } "
+    \\    ,
+    \\    .quote = '"',
+    \\    .dependencies = .{
+    \\        .alpha = .{ .path = "vendor/alpha" },
+    \\    },
+    \\}
+    \\
+;
+
+test "zon dependency edits skip multiline strings and character literals" {
+    try expectZigFmtClean(multiline_manifest);
+    var model = try zon.parse(std.testing.allocator, multiline_manifest);
+    defer model.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 1), model.entries.len);
+    try std.testing.expect(model.find("ghost") == null);
+    try std.testing.expectEqualStrings("vendor/alpha", model.find("alpha").?.path.?.value);
+
+    try expectEdit(multiline_manifest, .{ .add_path = .{ .name = "beta", .path = "vendor/beta" } },
+        \\.{
+        \\    .name = .fixture,
+        \\    .notes =
+        \\    \\ .dependencies = .{ .ghost = .{ .path = "ghost" } },
+        \\    \\ } "
+        \\    ,
+        \\    .quote = '"',
+        \\    .dependencies = .{
+        \\        .alpha = .{ .path = "vendor/alpha" },
+        \\        .beta = .{ .path = "vendor/beta" },
+        \\    },
+        \\}
+        \\
+    );
+    try expectEdit(multiline_manifest, .{ .remove = "alpha" },
+        \\.{
+        \\    .name = .fixture,
+        \\    .notes =
+        \\    \\ .dependencies = .{ .ghost = .{ .path = "ghost" } },
+        \\    \\ } "
+        \\    ,
+        \\    .quote = '"',
+        \\    .dependencies = .{},
+        \\}
+        \\
+    );
+    try std.testing.expectError(error.DependencyNotFound, applyEdit(multiline_manifest, .{ .remove = "ghost" }));
+
+    // A multiline string inside the block is a value, not an entry.
+    const inside =
+        \\.{
+        \\    .name = .fixture,
+        \\    .dependencies = .{
+        \\        .alpha = .{ .path = "vendor/alpha" },
+        \\        .doc =
+        \\        \\ .ghost = .{ .path = "ghost" },
+        \\        ,
+        \\    },
+        \\}
+        \\
+    ;
+    var inside_model = try zon.parse(std.testing.allocator, inside);
+    defer inside_model.deinit(std.testing.allocator);
+    try std.testing.expect(inside_model.find("ghost") == null);
+    try std.testing.expect(inside_model.find("alpha") != null);
+}

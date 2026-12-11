@@ -122,6 +122,13 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8) !Model {
     while (cursor < block.close_brace) {
         cursor = skipSpaceAndComments(text, cursor, block.close_brace);
         if (cursor >= block.close_brace) break;
+        // A string between entries (a value this parser does not model) is
+        // skipped whole, so text inside it never reads as an entry.
+        const skipped = skipStringOrComment(text, cursor);
+        if (skipped != cursor) {
+            cursor = skipped;
+            continue;
+        }
         if (text[cursor] != '.') {
             cursor += 1;
             continue;
@@ -212,7 +219,8 @@ pub fn replaceHash(allocator: std.mem.Allocator, model: Model, name: []const u8,
 /// Inserts a new dependency entry into the `.dependencies` block.
 ///
 /// Exactly one of `url` or `path` must be non-null; supplying both or neither
-/// returns `error.UnsupportedDependencyShape`. `name` must match `[A-Za-z_][A-Za-z0-9_]*`.
+/// returns `error.UnsupportedDependencyShape`. `name` must match `[A-Za-z_][A-Za-z0-9_]*`;
+/// a Zig keyword is written in `@"..."` form.
 /// All string values are validated against injection characters before insertion.
 /// A URL must pass `checkFetchUrl`, the policy `zig fetch` callers apply, and a
 /// path must be relative; either failure is `error.InvalidDependencyField`.
@@ -245,10 +253,13 @@ pub fn addDependency(
             if (rejection != .escapes_workspace) return error.InvalidDependencyField;
         }
     }
+    // A keyword (`test`, `error`, `fn`) is a valid package name but not a
+    // field name: it is written `.@"test"`, which `parse` reads back as `test`.
+    const field = std.zig.fmtIdPU(name);
     const item = if (url) |dep_url|
-        try std.fmt.allocPrint(allocator, ".{s} = .{{ .url = \"{s}\", .hash = \"{s}\" }}", .{ name, dep_url, hash orelse "" })
+        try std.fmt.allocPrint(allocator, ".{f} = .{{ .url = \"{s}\", .hash = \"{s}\" }}", .{ field, dep_url, hash orelse "" })
     else
-        try std.fmt.allocPrint(allocator, ".{s} = .{{ .path = \"{s}\" }}", .{ name, path.? });
+        try std.fmt.allocPrint(allocator, ".{f} = .{{ .path = \"{s}\" }}", .{ field, path.? });
     defer allocator.free(item);
     return insertLiteralItem(allocator, model.text, block_open, block_close, item);
 }
@@ -468,7 +479,9 @@ pub const DependencyPathRejection = enum {
     /// The path is absolute. Zig itself refuses these ("expected path relative
     /// to build root; found absolute path").
     absolute,
-    /// The path climbs out of the workspace with `..` components.
+    /// The path climbs out of the workspace with `..` components (or, as the
+    /// dependency workflow finds through the sandbox, through a symlink or
+    /// from a manifest that is not in the workspace).
     escapes_workspace,
 
     /// Stable snake_case code for structured results.
@@ -481,7 +494,7 @@ pub const DependencyPathRejection = enum {
         return switch (self) {
             .empty => "The dependency path is empty.",
             .absolute => "The dependency path is absolute; a .path dependency is relative to the directory of build.zig.zon, and Zig refuses an absolute one.",
-            .escapes_workspace => "The dependency path leaves the workspace through '..' components; a .path dependency must stay inside the workspace.",
+            .escapes_workspace => "The dependency path leaves the workspace (through '..' components, from a manifest outside it, or through a symlink); a .path dependency must stay inside the workspace.",
         };
     }
 };
@@ -676,9 +689,29 @@ fn findMatchingBrace(text: []const u8, open: usize) ?usize {
     return null;
 }
 
+/// Returns the offset just past the string, character literal, or comment
+/// that starts at `cursor`, or `cursor` itself when none starts there. A `\\`
+/// multiline string line runs to the end of its line, like a `//` comment:
+/// text inside it, `.dependencies = .{` included, is never manifest syntax.
 fn skipStringOrComment(text: []const u8, cursor: usize) usize {
     if (cursor >= text.len) return cursor;
     const c = text[cursor];
+    if (c == '\\' and cursor + 1 < text.len and text[cursor + 1] == '\\') {
+        return std.mem.indexOfScalarPos(u8, text, cursor + 2, '\n') orelse text.len;
+    }
+    if (c == '\'') {
+        // A character literal (`'"'`, `'\\''`) ends at its closing quote or,
+        // when malformed, at the end of the line.
+        var i = cursor + 1;
+        while (i < text.len and text[i] != '\n') : (i += 1) {
+            if (text[i] == '\\') {
+                i += 1;
+                continue;
+            }
+            if (text[i] == '\'') return i + 1;
+        }
+        return @min(i, text.len);
+    }
     if (c == '"') {
         var i = cursor + 1;
         var escaping = false;
@@ -726,6 +759,7 @@ fn skipSpaceAndComments(text: []const u8, start: usize, end: usize) usize {
 
 // Rejects names that do not match `[A-Za-z_][A-Za-z0-9_]*` to prevent the
 // generated `.name = .{ ... }` literal from being syntactically malformed.
+// Keywords match this shape; `addDependency` quotes them as `.@"name"`.
 fn requireSafeDependencyName(name: []const u8) EditError!void {
     if (name.len == 0) return error.InvalidDependencyField;
     if (!std.ascii.isAlphabetic(name[0]) and name[0] != '_') return error.InvalidDependencyField;
@@ -792,8 +826,13 @@ fn literalTail(text: []const u8, open: usize, close: usize) LiteralTail {
     while (cursor < close) {
         const skipped = @min(skipStringOrComment(text, cursor), close);
         if (skipped != cursor) {
-            // A comment is not a member; a string is.
-            if (text[cursor] == '"') tail = .{ .last_token_end = skipped, .last_token = '"' };
+            // A comment is not a member; a string or character literal is.
+            // A `\\` line string is recorded as `\\`: it runs to the end of
+            // its line, so nothing can follow it there.
+            switch (text[cursor]) {
+                '"', '\'', '\\' => tail = .{ .last_token_end = skipped, .last_token = text[cursor] },
+                else => {},
+            }
             cursor = skipped;
             continue;
         }
@@ -814,6 +853,8 @@ fn literalTail(text: []const u8, open: usize, close: usize) LiteralTail {
 /// - one line with members: the item joins the line after a `, `.
 fn insertLiteralItem(allocator: std.mem.Allocator, text: []const u8, open: usize, close: usize, item: []const u8) EditError![]u8 {
     const tail = literalTail(text, open, close);
+    // A comma after a `\\` line string would land inside the string.
+    if (tail.last_token == '\\') return error.UnsupportedDependencyShape;
     const close_line = lineStart(text, close);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);

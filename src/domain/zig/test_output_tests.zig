@@ -283,3 +283,44 @@ test "output without test grammar has no counts and no source" {
     try std.testing.expectEqual(test_output.LineKind.output, test_output.classifyLine("    const x: u8 = \"status: error: bad\";"));
     try std.testing.expectEqual(test_output.LineKind.build_step, test_output.classifyLine("Step 1/1 check"));
 }
+
+test "counts from untrusted output saturate instead of overflowing" {
+    const max = std.math.maxInt(usize);
+    // The terminal runner's summary: the total is a sum of three counts.
+    const summary = test_output.parseRunnerSummary("18446744073709551615 passed; 1 skipped; 1 failed.").?;
+    try std.testing.expectEqual(@as(usize, max), summary.passed);
+    try std.testing.expectEqual(@as(usize, max), summary.total.?);
+
+    // Two summaries (two streams) add up, and so do the leak, logged-error,
+    // and per-test report counts.
+    const text =
+        \\18446744073709551615 passed; 18446744073709551615 skipped; 18446744073709551615 failed.
+        \\18446744073709551615 tests leaked memory.
+        \\18446744073709551615 errors were logged.
+        \\error: 'a.test.x' logged 18446744073709551615 errors:
+        \\error: 'a.test.y' logged 18446744073709551615 errors:
+        \\
+    ;
+    const report = test_output.scan(&.{ text, text });
+    try std.testing.expectEqual(test_output.CountSource.runner_summary, report.source);
+    try std.testing.expectEqual(@as(usize, max), report.counts.passed);
+    try std.testing.expectEqual(@as(usize, max), report.counts.failed);
+    try std.testing.expectEqual(@as(usize, max), report.counts.total.?);
+    try std.testing.expectEqual(@as(usize, max), report.counts.notPassed());
+    try std.testing.expectEqual(@as(usize, max), report.leaked);
+    try std.testing.expectEqual(@as(usize, max), report.logged_errors);
+    try std.testing.expect(report.hasFailure());
+
+    // The build runner's summary states each count; notPassed sums them.
+    const build = test_output.scan(&.{
+        "Build Summary: 1/3 steps succeeded (1 failed); 9223372036854775808/18446744073709551615 tests passed (18446744073709551615 failed, 18446744073709551615 crashed, 18446744073709551615 timed out)\n" ++
+            "Build Summary: 1/3 steps succeeded (1 failed); 18446744073709551615/18446744073709551615 tests passed\n",
+    });
+    try std.testing.expectEqual(test_output.CountSource.build_summary, build.source);
+    try std.testing.expectEqual(@as(usize, max), build.counts.passed);
+    try std.testing.expectEqual(@as(usize, max), build.counts.total.?);
+    try std.testing.expectEqual(@as(usize, max), build.counts.notPassed());
+
+    // classifyLine parses the same lines on their own.
+    try std.testing.expectEqual(test_output.LineKind.test_summary, test_output.classifyLine("18446744073709551615 passed; 1 skipped; 0 failed."));
+}
