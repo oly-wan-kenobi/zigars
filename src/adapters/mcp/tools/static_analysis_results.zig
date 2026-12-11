@@ -283,7 +283,7 @@ pub fn staticPathError(
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Preserve a single error-shaping path so callers receive consistent metadata.
     return switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => mcp_errors.workspacePath(allocator, tool_name, path, context.workspace.root, err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => mcp_errors.workspacePath(allocator, tool_name, path, context.workspace.root, err),
         else => staticToolError(allocator, tool_name, "resolve_workspace_path", "workspace_path", err),
     };
 }
@@ -293,7 +293,7 @@ pub fn staticErrorCode(err: anyerror) []const u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (err) {
         error.MissingCommandRunner => "missing_command_runner",
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
         error.FileNotFound, error.NotFound => "file_not_found",
         error.Timeout, error.RequestTimeout => "timeout",
         error.OutputLimitExceeded, error.StreamTooLong => "output_limit",
@@ -306,7 +306,7 @@ pub fn staticErrorCategory(err: anyerror) []const u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (err) {
         error.MissingCommandRunner => "configuration",
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
         error.FileNotFound, error.NotFound => "filesystem",
         error.Timeout, error.RequestTimeout => "timeout",
         error.OutputLimitExceeded, error.StreamTooLong => "output_limit",
@@ -327,7 +327,7 @@ pub fn staticErrorResolution(err: anyerror) []const u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (err) {
         error.MissingCommandRunner => "Run this tool through a runtime that supplies the command runner port.",
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "Retry with a non-empty workspace-relative path inside the configured workspace.",
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => "Retry with a non-empty workspace-relative path inside the configured workspace.",
         error.FileNotFound, error.NotFound => "Create the expected build or source file, or call a nullable project summary tool first.",
         error.Timeout, error.RequestTimeout => "Retry with a smaller scope or a larger timeout_ms value.",
         else => "Retry with a smaller limit or inspect unreadable workspace files.",
@@ -646,7 +646,7 @@ pub fn lintToolError(
     // Preserve a single error-shaping path so callers receive consistent metadata.
     if (err == error.OutOfMemory) return error.OutOfMemory;
     return switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath, error.ProtectedSourcePath, error.UnsafeWindowsPath => mcp_errors.workspacePath(allocator, tool_name, path, context.workspace.root, err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.ProtectedSourcePath, error.UnsafeWindowsPath => mcp_errors.workspacePath(allocator, tool_name, path, context.workspace.root, err),
         error.InvalidRequest => mcp_errors.invalidArgument(
             allocator,
             tool_name,
@@ -706,7 +706,7 @@ pub fn lintErrorCode(err: anyerror) []const u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (err) {
         error.MissingCommandRunner => "missing_command_runner",
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
         error.InvalidRequest => "invalid_request",
         error.FileNotFound, error.NotFound => "file_not_found",
         error.Timeout, error.RequestTimeout => "timeout",
@@ -720,7 +720,7 @@ pub fn lintErrorCategory(err: anyerror) []const u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (err) {
         error.MissingCommandRunner => "configuration",
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
         error.InvalidRequest => "argument",
         error.FileNotFound, error.NotFound => "filesystem",
         error.Timeout, error.RequestTimeout => "timeout",
@@ -742,7 +742,7 @@ pub fn lintErrorResolution(err: anyerror) []const u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (err) {
         error.MissingCommandRunner => "Run this tool through a runtime that supplies the command runner port.",
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "Retry with a non-empty workspace-relative path inside the configured workspace.",
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => "Retry with a non-empty workspace-relative path inside the configured workspace.",
         error.InvalidRequest => "Inspect the tools/list inputSchema and retry with valid arguments.",
         error.Timeout, error.RequestTimeout => "Retry with a smaller scope or a larger timeout_ms value.",
         error.OutputLimitExceeded, error.StreamTooLong => "Retry with narrower lint output, a smaller path scope, or backend flags that reduce output.",
@@ -761,7 +761,7 @@ pub fn exportError(
     // Preserve a single error-shaping path so callers receive consistent metadata.
     if (err == error.OutOfMemory) return error.OutOfMemory;
     return switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => mcp_errors.workspacePath(allocator, tool_name, output, context.workspace.root, err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => mcp_errors.workspacePath(allocator, tool_name, output, context.workspace.root, err),
         else => semanticToolError(allocator, tool_name, "export_index", "export_index", err),
     };
 }

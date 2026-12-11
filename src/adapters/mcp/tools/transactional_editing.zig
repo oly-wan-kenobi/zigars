@@ -765,7 +765,7 @@ fn transactionalError(allocator: std.mem.Allocator, tool_name: []const u8, phase
     if (err == error.DuplicateEditTarget) return mcp_errors.invalidArgument(allocator, tool_name, "edits", "each workspace file at most once", "duplicate_file", "Two edits resolve to the same workspace file (for example src/a.zig and ./src/a.zig, or a symlink to it). Merge them into one replacement and retry.");
     if (err == error.SameSourceAndTarget) return mcp_errors.invalidArgument(allocator, tool_name, "target_file", "a file other than the source file", "same_file", "Source and target resolve to the same workspace file; choose a different target_file.");
     if (err == error.DeclarationNotFound) return mcp_errors.invalidArgument(allocator, tool_name, "name", "name of a top-level declaration in the source file", "not_found", "The source file has no top-level declaration with this name. Check the name with zig_document_symbols and retry.");
-    if (err == error.PathOutsideWorkspace or err == error.EmptyPath) return mcp_errors.workspacePath(allocator, tool_name, "", "", err);
+    if (err == error.PathOutsideWorkspace or err == error.PathTooLong or err == error.EmptyPath) return mcp_errors.workspacePath(allocator, tool_name, "", "", err);
     const known = knownFailure(err);
     return mcp_errors.fromError(allocator, .{
         .tool = tool_name,

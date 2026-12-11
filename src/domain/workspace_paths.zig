@@ -9,7 +9,9 @@
 //! - reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`,
 //!   `LPT1`-`LPT9`, the superscript `COM¹`-`COM³` and `LPT¹`-`LPT³`, `CONIN$`,
 //!   `CONOUT$`) open a device in every directory, with or without an extension
-//!   and regardless of trailing dots or spaces.
+//!   and regardless of trailing dots or spaces;
+//! - a trailing `.` or space is stripped from every component, so a name that
+//!   looks like `new.zig.` to every check is created as `new.zig`.
 //!
 //! Containment compares ASCII case-insensitively on Windows, where the file
 //! system is case-insensitive, and exactly elsewhere.
@@ -50,6 +52,10 @@ pub const WindowsPathProblem = enum {
     alternate_data_stream,
     /// A component is a reserved device name.
     reserved_device_name,
+    /// A component ends in `.` or a space. Win32 path normalization strips
+    /// those, so `src\new.zig.` opens or creates `src\new.zig` while every
+    /// check before the open read a name without a source extension.
+    trailing_dot_or_space,
 
     /// Stable snake_case code for structured results.
     pub fn code(self: WindowsPathProblem) []const u8 {
@@ -68,8 +74,19 @@ pub fn checkWindowsRelative(rel: []const u8) ?WindowsPathProblem {
         while (index < rel.len and !isSeparator(rel[index])) index += 1;
         const component = rel[start..index];
         if (component.len > 0 and isWindowsDeviceName(component)) return .reserved_device_name;
+        if (endsInDotOrSpace(component)) return .trailing_dot_or_space;
     }
     return null;
+}
+
+/// True for a component Windows would rename by stripping a trailing `.` or
+/// space. The `.` and `..` components are left alone: callers pass
+/// normalized paths, which hold neither, and they strip to nothing anyway.
+fn endsInDotOrSpace(component: []const u8) bool {
+    if (component.len == 0) return false;
+    if (std.mem.eql(u8, component, ".") or std.mem.eql(u8, component, "..")) return false;
+    const last = component[component.len - 1];
+    return last == '.' or last == ' ';
 }
 
 /// Length cap, in bytes, on a path the sandbox resolves: a path must be shorter

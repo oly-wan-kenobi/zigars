@@ -200,6 +200,7 @@ pub fn mapPortError(err: anyerror) ports.PortError {
         error.BrokenPipe => error.BrokenPipe,
         error.Cancelled => error.Cancelled,
         error.PathOutsideWorkspace => error.PathOutsideWorkspace,
+        error.PathTooLong => error.PathTooLong,
         error.EmptyPath => error.EmptyPath,
         error.UnsafeWindowsPath => error.UnsafeWindowsPath,
         error.StreamTooLong => error.StreamTooLong,

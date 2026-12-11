@@ -172,7 +172,7 @@ fn runJobTool(allocator: std.mem.Allocator, context: app_context.RuntimeUxContex
     const value = runtime_ux.runJobValue(arena.allocator(), context, request) catch |err| switch (err) {
         error.InvalidArguments => return mcp_errors.invalidArgument(allocator, tool_name, "command", "one of build, build-test, test, check, fmt-check", command_name, "Choose an allow-listed command; zigars does not accept arbitrary shell commands here."),
         error.MissingFile => return mcp_errors.missingArgument(allocator, tool_name, "file", "workspace-relative Zig file for test, check, or fmt-check"),
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return mcp_errors.workspacePath(allocator, tool_name, argString(args, "file") orelse "", context.workspace.root, err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => return mcp_errors.workspacePath(allocator, tool_name, argString(args, "file") orelse "", context.workspace.root, err),
         else => return runtimeError(allocator, context, tool_name, "run_job", "execution", command_name, err),
     };
     return mcp_result.structured(allocator, value);
@@ -219,7 +219,7 @@ fn workspaceMapThunk(allocator: std.mem.Allocator, context: app_context.RuntimeU
 fn resourceQueryError(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, uri: []const u8, err: anyerror) mcp.tools.ToolError!mcp.tools.ToolResult {
     switch (err) {
         error.InvalidArguments => return mcp_errors.invalidArgument(allocator, "zigars_resource_query", "uri", "registered zigars URI or zigars://file/{+path}/{symbols|diagnostics|imports}", uri, "Use resources/list, resources/templates/list, or zigars_workspace_map to discover supported URIs."),
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return mcp_errors.workspacePath(allocator, "zigars_resource_query", filePathFromUri(uri) orelse uri, context.workspace.root, err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => return mcp_errors.workspacePath(allocator, "zigars_resource_query", filePathFromUri(uri) orelse uri, context.workspace.root, err),
         error.FileNotFound, error.AccessDenied, error.PermissionDenied => return mcp_errors.fromError(allocator, .{
             .tool = "zigars_resource_query",
             .operation = "read_dynamic_file_resource",
@@ -240,7 +240,7 @@ fn runtimeError(allocator: std.mem.Allocator, context: app_context.RuntimeUxCont
     if (err == error.NotFound and std.mem.indexOf(u8, tool_name, "job") != null) return jobNotFound(allocator, tool_name, actual);
     if (err == error.NotFound and std.mem.eql(u8, tool_name, "zigars_cancel_status")) return jobNotFound(allocator, tool_name, actual);
     if (err == error.InvalidArguments) return mcp_errors.invalidArgument(allocator, tool_name, null, "valid runtime UX request", actual, "Inspect the tool inputSchema and retry with supported values.");
-    if (err == error.PathOutsideWorkspace or err == error.EmptyPath) return mcp_errors.workspacePath(allocator, tool_name, actual, context.workspace.root, err);
+    if (err == error.PathOutsideWorkspace or err == error.PathTooLong or err == error.EmptyPath) return mcp_errors.workspacePath(allocator, tool_name, actual, context.workspace.root, err);
     return mcp_errors.fromError(allocator, .{
         .tool = tool_name,
         .operation = operation,

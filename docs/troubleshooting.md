@@ -52,6 +52,13 @@ output parent before accepting a path. Symlinks are allowed only when the real
 target stays inside the workspace. Paths such as `linked-dir/new/file.zig` are
 rejected when `linked-dir` is a symlink outside the workspace.
 
+The error `code` says why a path was refused: `path_outside_workspace` (it
+leaves the workspace, goes through a dangling or looping symlink, or holds a
+NUL byte), `path_too_long` (4096 bytes or more as given or once joined to the
+workspace root, or a single name longer than the file system allows),
+`empty_path`, `protected_source_path` (an artifact output that would overwrite
+source or `.git/`), and on Windows `unsafe_windows_path`.
+
 ## ZLS Tools Are Unavailable
 
 Run `zigars_doctor` and `zig_version`. Confirm `zls_path` points to a ZLS build

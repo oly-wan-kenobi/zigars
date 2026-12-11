@@ -128,11 +128,9 @@ pub fn Workspace(comptime Context: type) type {
                 .for_output = true,
                 .provenance = "arch110-workflow-resolve-output",
             });
-            if (artifact_paths.workspaceRelative(self.root, resolved.path)) |relative| {
-                if (artifact_paths.isProtectedSource(relative)) {
-                    resolved.deinit(self.allocator);
-                    return error.ProtectedSourcePath;
-                }
+            if (artifact_paths.isProtectedResolved(self.root, resolved.path)) {
+                resolved.deinit(self.allocator);
+                return error.ProtectedSourcePath;
             }
             return @constCast(resolved.path);
         }
@@ -509,6 +507,9 @@ pub fn workspacePathErrorMessage(allocator: std.mem.Allocator, tool_name: []cons
     if (err == error.ProtectedSourcePath) {
         return std.fmt.allocPrint(allocator, "{s}: refused to write `{s}` because it is source.\n\n{s}", .{ tool_name, path, artifact_paths.protected_source_resolution });
     }
+    if (err == error.PathTooLong) {
+        return std.fmt.allocPrint(allocator, "{s}: rejected a path because it is too long.\n\n{s}", .{ tool_name, artifact_paths.pathErrorShape("PathTooLong").resolution });
+    }
     if (err == error.EmptyPath) {
         return std.fmt.allocPrint(
             allocator,
@@ -634,7 +635,7 @@ fn kindForError(err: anyerror) []const u8 {
         error.FileNotFound => "not_found",
         error.AccessDenied, error.PermissionDenied => "permission",
         error.StreamTooLong => "output_limit",
-        error.PathOutsideWorkspace, error.EmptyPath, error.ProtectedSourcePath, error.UnsafeWindowsPath => "workspace_path",
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.ProtectedSourcePath, error.UnsafeWindowsPath => "workspace_path",
         error.InvalidArguments => "invalid_data",
         else => "execution_failed",
     };
@@ -1564,6 +1565,12 @@ test "workflow support backend and workspace error helpers expose stable fields"
     try std.testing.expect(path_error.is_error);
     try std.testing.expectEqualStrings("workspace_path_error", path_error.value.object.get("kind").?.string);
     try std.testing.expectEqualStrings("path_outside_workspace", path_error.value.object.get("code").?.string);
+    // An over-long path is not reported as outside the workspace.
+    const long_error = try workspacePathErrorResult(app, allocator, "zig_tool", "a/a/a", error.PathTooLong);
+    try std.testing.expectEqualStrings("path_too_long", long_error.value.object.get("code").?.string);
+    try std.testing.expectEqualStrings("validate_path", long_error.value.object.get("phase").?.string);
+    const long_message = try workspacePathErrorMessage(allocator, "zig_tool", "a/a/a", "/workspace", error.PathTooLong);
+    try std.testing.expect(std.mem.indexOf(u8, long_message, "outside") == null);
 
     const backend_error = try backendErrorResult(allocator, "tool", "run", error.FileNotFound, "install tool");
     try std.testing.expect(!backend_error.is_error);

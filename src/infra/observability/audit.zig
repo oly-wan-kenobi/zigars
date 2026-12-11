@@ -47,24 +47,22 @@ pub const Writer = struct {
     mutex: Mutex = .{},
     records_written: u64 = 0,
 
-    /// Opens or creates the resolved audit file without truncating existing JSONL.
-    /// Allocates and owns a copy of `resolved_path`; caller must call `deinit`
-    /// with the same allocator to free it.  Returns `error.InvalidAuditPath` if
-    /// the path is empty or has no parent directory component, or if its final
-    /// component is a symlink or anything else that is not a regular file: the
-    /// log is never written through a link to wherever it points.
-    pub fn init(allocator: std.mem.Allocator, io: std.Io, resolved_path: []const u8, mode: Mode) AuditError!Writer {
+    /// Opens or creates the audit log `name` in `parent` without truncating
+    /// existing JSONL. `parent` is a directory handle the caller opened
+    /// through the workspace sandbox (bootstrap uses
+    /// `Workspace.openResolvedParent`), so no path string is walked here and
+    /// a directory swapped for a symlink after resolution is never followed;
+    /// the caller keeps and closes it. `path` is the canonical path shown in
+    /// diagnostics: the writer owns a copy, so call `deinit` with the same
+    /// allocator. Returns `error.InvalidAuditPath` if `name` is empty or the
+    /// entry at it is a symlink or anything else that is not a regular file:
+    /// the log is never written through a link to wherever it points.
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, parent: std.Io.Dir, name: []const u8, path: []const u8, mode: Mode) AuditError!Writer {
         // Capture all required dependencies up front so later calls can stay predictable.
-        if (resolved_path.len == 0) return error.InvalidAuditPath;
-        const parent = std.fs.path.dirname(resolved_path) orelse return error.InvalidAuditPath;
-        const name = std.fs.path.basename(resolved_path);
-        if (name.len == 0) return error.InvalidAuditPath;
-        try std.Io.Dir.cwd().createDirPath(io, parent);
-        var parent_dir = try std.Io.Dir.cwd().openDir(io, parent, .{});
-        defer parent_dir.close(io);
-        const file = try openLogFile(io, parent_dir, name);
+        if (name.len == 0 or std.mem.indexOfScalar(u8, name, '/') != null) return error.InvalidAuditPath;
+        const file = try openLogFile(io, parent, name);
         errdefer file.close(io);
-        const owned_path = try allocator.dupe(u8, resolved_path);
+        const owned_path = try allocator.dupe(u8, path);
         return .{
             .io = io,
             .file = file,
@@ -582,7 +580,7 @@ test "audit writer appends after existing content and after other writers" {
     const path = try tmp.dir.realPathFileAlloc(io, "audit.jsonl", allocator);
     defer allocator.free(path);
 
-    var writer = try Writer.init(allocator, io, path, .metadata);
+    var writer = try Writer.init(allocator, io, tmp.dir, "audit.jsonl", path, .metadata);
     defer writer.deinit(allocator);
     const event: Event = .{ .event = "request", .direction = "inbound", .transport = "stdio", .mcp_request_id_type = "null" };
     try writer.append(allocator, event);
@@ -631,6 +629,8 @@ test "audit writer refuses a symlink as the log file and writes nothing through 
     try tmp.dir.writeFile(io, .{ .sub_path = "outside/existing.txt", .data = "keep\n" });
     const base = try tmp.dir.realPathFileAlloc(io, ".", allocator);
     defer allocator.free(base);
+    var ws = try tmp.dir.openDir(io, "ws", .{});
+    defer ws.close(io);
 
     // A dangling link: the open would create its target outside the workspace.
     const dangling_target = try std.fs.path.join(allocator, &.{ base, "outside", "created.jsonl" });
@@ -638,7 +638,7 @@ test "audit writer refuses a symlink as the log file and writes nothing through 
     const dangling = try std.fs.path.join(allocator, &.{ base, "ws", "dangling.jsonl" });
     defer allocator.free(dangling);
     try std.Io.Dir.symLinkAbsolute(io, dangling_target, dangling, .{});
-    try std.testing.expectError(error.InvalidAuditPath, Writer.init(allocator, io, dangling, .metadata));
+    try std.testing.expectError(error.InvalidAuditPath, Writer.init(allocator, io, ws, "dangling.jsonl", dangling, .metadata));
     try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "outside/created.jsonl", .{}));
 
     // A link to a file that exists: the open would append to that file.
@@ -647,19 +647,18 @@ test "audit writer refuses a symlink as the log file and writes nothing through 
     const live = try std.fs.path.join(allocator, &.{ base, "ws", "live.jsonl" });
     defer allocator.free(live);
     try std.Io.Dir.symLinkAbsolute(io, existing_target, live, .{});
-    try std.testing.expectError(error.InvalidAuditPath, Writer.init(allocator, io, live, .metadata));
+    try std.testing.expectError(error.InvalidAuditPath, Writer.init(allocator, io, ws, "live.jsonl", live, .metadata));
     const kept = try tmp.dir.readFileAlloc(io, "outside/existing.txt", allocator, .limited(1024));
     defer allocator.free(kept);
     try std.testing.expectEqualStrings("keep\n", kept);
 
     // A directory is not a log file either.
-    const directory = try std.fs.path.join(allocator, &.{ base, "outside" });
-    defer allocator.free(directory);
-    try std.testing.expectError(error.InvalidAuditPath, Writer.init(allocator, io, directory, .metadata));
+    try std.testing.expectError(error.InvalidAuditPath, Writer.init(allocator, io, tmp.dir, "outside", base, .metadata));
 
-    // Nor is a name with a NUL byte, which the open would cut short.
-    const cut_short = try std.fs.path.join(allocator, &.{ base, "ws", "audit.jsonl\x00.zig" });
-    defer allocator.free(cut_short);
-    try std.testing.expectError(error.InvalidAuditPath, Writer.init(allocator, io, cut_short, .metadata));
+    // Nor is a name with a NUL byte, which the open would cut short, or a
+    // name that is a path rather than one component.
+    try std.testing.expectError(error.InvalidAuditPath, Writer.init(allocator, io, ws, "audit.jsonl\x00.zig", base, .metadata));
+    try std.testing.expectError(error.InvalidAuditPath, Writer.init(allocator, io, tmp.dir, "ws/audit.jsonl", base, .metadata));
+    try std.testing.expectError(error.InvalidAuditPath, Writer.init(allocator, io, ws, "", base, .metadata));
     try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "ws/audit.jsonl", .{}));
 }

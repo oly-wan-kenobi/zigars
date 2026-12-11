@@ -65,9 +65,9 @@ pub const Store = struct {
         const identity = artifacts.identityFromBytes(allocator, rel_path, abs_owned, request.bytes) catch |err| return mapPortError(err);
         defer allocator.free(identity.sha256);
 
-        const registry_abs = self.workspace.resolveOutput(artifacts.default_registry_path) catch |err| return mapPortError(err);
-        defer self.workspace.allocator.free(registry_abs);
-        var registry = artifacts.loadRegistry(allocator, self.io, registry_abs) catch |err| return mapPortError(err);
+        // The registry goes through the artifact policy, and its own name is
+        // never followed: see artifacts.loadRegistry and writeRegistry.
+        var registry = artifacts.loadRegistry(allocator, self.io, self.workspace) catch |err| return mapPortError(err);
         defer registry.deinit(allocator);
         artifacts.upsert(&registry, allocator, .{
             .identity = identity,
@@ -79,7 +79,7 @@ pub const Store = struct {
             },
             .indexed_at_unix_ms = unixMs(self.io),
         }) catch |err| return mapPortError(err);
-        artifacts.writeRegistry(allocator, self.io, registry_abs, registry) catch |err| return mapPortError(err);
+        artifacts.writeRegistry(allocator, self.io, self.workspace, registry) catch |err| return mapPortError(err);
 
         const id = allocator.dupe(u8, rel_path) catch return error.OutOfMemory;
         var id_owned = true;
@@ -158,9 +158,9 @@ pub const Store = struct {
         var sha_owned_guard = true;
         defer if (sha_owned_guard) allocator.free(identity.sha256);
 
-        const registry_abs = self.workspace.resolveOutput(artifacts.default_registry_path) catch |err| return mapPortError(err);
-        defer self.workspace.allocator.free(registry_abs);
-        var registry = artifacts.loadRegistry(allocator, self.io, registry_abs) catch |err| return mapPortError(err);
+        // The registry goes through the artifact policy, and its own name is
+        // never followed: see artifacts.loadRegistry and writeRegistry.
+        var registry = artifacts.loadRegistry(allocator, self.io, self.workspace) catch |err| return mapPortError(err);
         defer registry.deinit(allocator);
         artifacts.upsert(&registry, allocator, .{
             .identity = identity,
@@ -182,7 +182,7 @@ pub const Store = struct {
             },
             .indexed_at_unix_ms = if (request.indexed_at_unix_ms != 0) request.indexed_at_unix_ms else unixMs(self.io),
         }) catch |err| return mapPortError(err);
-        artifacts.writeRegistry(allocator, self.io, registry_abs, registry) catch |err| return mapPortError(err);
+        artifacts.writeRegistry(allocator, self.io, self.workspace, registry) catch |err| return mapPortError(err);
 
         path_owned_guard = false;
         abs_owned_guard = false;
@@ -284,6 +284,7 @@ pub fn mapPortError(err: anyerror) ports.PortError {
         error.EndOfStream => error.EndOfStream,
         error.BrokenPipe => error.BrokenPipe,
         error.PathOutsideWorkspace => error.PathOutsideWorkspace,
+        error.PathTooLong, error.NameTooLong => error.PathTooLong,
         error.EmptyPath => error.EmptyPath,
         error.ProtectedSourcePath => error.ProtectedSourcePath,
         error.UnsafeWindowsPath => error.UnsafeWindowsPath,

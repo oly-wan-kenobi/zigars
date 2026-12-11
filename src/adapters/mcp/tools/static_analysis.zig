@@ -530,7 +530,7 @@ pub fn zigTestFailureTriage(
     const value = project_values.testFailureTriageFromWorkspaceValue(scratch, context, request) catch |err| switch (err) {
         error.InvalidArguments => return splitToolArgsError(allocator, "zig_test_failure_triage", "args", argString(args, "args") orelse "", err),
         error.FilterNeedsTestFile => return mcp_errors.invalidArgument(allocator, "zig_test_failure_triage", "filter", "a filter only together with file", request.filter orelse "", "filter is passed to zig test <file> as --test-filter. Without file the tool runs zig build test, which has no standard filter option: drop filter, add file, or pass the project's own build option in args."),
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return staticPathError(allocator, context, "zig_test_failure_triage", argString(args, "file") orelse "", err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => return staticPathError(allocator, context, "zig_test_failure_triage", argString(args, "file") orelse "", err),
         else => return staticToolError(allocator, "zig_test_failure_triage", "run_tests", "static_analysis", err),
     };
     return staticStructuredValue(allocator, scratch, "zig_test_failure_triage", value);

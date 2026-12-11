@@ -142,7 +142,7 @@ fn evidencePreimage(a: *App, allocator: std.mem.Allocator, path: []const u8) !st
 /// read or write.
 fn isSandboxRefusal(err: anyerror) bool {
     return switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath, error.ProtectedSourcePath => true,
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath, error.ProtectedSourcePath => true,
         else => false,
     };
 }

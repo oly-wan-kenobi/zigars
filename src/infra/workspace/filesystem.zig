@@ -139,7 +139,9 @@ pub const Store = struct {
         // Keep this logic centralized so callers observe one consistent behavior path.
         const self: *Self = @ptrCast(@alignCast(ptr));
         if (self.isCancelled()) return error.Cancelled;
-        const resolved = self.workspace.resolve(request.path) catch |err| return mapPortError(err);
+        // The entry itself, not where a symlink there points: a link is
+        // removed, and its target is left alone.
+        const resolved = self.workspace.resolveEntry(request.path) catch |err| return mapPortError(err);
         defer self.workspace.allocator.free(resolved);
         self.workspace.deleteResolvedFile(self.io, resolved) catch |err| switch (err) {
             error.FileNotFound => {
@@ -222,7 +224,7 @@ pub const Store = struct {
         var dir = self.workspace.openResolvedDir(self.io, resolved, true) catch |err| return mapPortError(err);
         defer dir.close(self.io);
         var walker = dir.walk(allocator) catch |err| return mapPortError(err);
-        defer walker.deinit();
+        defer closeWalker(self.io, &walker);
         var entries: std.ArrayList(ports.WorkspaceDirectoryEntry) = .empty;
         var entries_owned = true;
         defer if (entries_owned) {
@@ -249,6 +251,16 @@ pub const Store = struct {
     }
 };
 
+/// Releases a `std.Io.Dir.Walker` that may have stopped early. `deinit` frees
+/// the walker's memory only; the directories it still has open below the
+/// root (one per level it had entered) are closed here first. Without this,
+/// every walk cut short by a file limit or an error leaks those descriptors
+/// until the process runs out of them. The root directory is the caller's.
+pub fn closeWalker(io: std.Io, walker: *std.Io.Dir.Walker) void {
+    while (walker.inner.stack.items.len > 0) walker.leave(io);
+    walker.deinit();
+}
+
 /// Maps filesystem and workspace safety failures to WorkspaceStore port errors.
 /// Unrecognized errors collapse to Unavailable so callers see a stable surface.
 pub fn mapPortError(err: anyerror) ports.PortError {
@@ -264,6 +276,7 @@ pub fn mapPortError(err: anyerror) ports.PortError {
         error.BrokenPipe => error.BrokenPipe,
         error.Cancelled => error.Cancelled,
         error.PathOutsideWorkspace => error.PathOutsideWorkspace,
+        error.PathTooLong, error.NameTooLong => error.PathTooLong,
         error.EmptyPath => error.EmptyPath,
         error.ProtectedSourcePath => error.ProtectedSourcePath,
         error.UnsafeWindowsPath => error.UnsafeWindowsPath,

@@ -179,7 +179,11 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
         if (runtime.config.audit_log_mode == .full) {
             try stderrPrint(init.io, "zigars: WARNING: --audit-log-mode full records raw MCP payloads, including user prompts and tool arguments. Use only for intentional local forensic debugging.\n", .{});
         }
-        audit_writer = audit.Writer.init(allocator, init.io, resolved_audit_path, runtime.config.audit_log_mode) catch |err| {
+        // The directory is opened (and created) from the workspace root
+        // handle without following a symlink, then the log is opened
+        // relative to that handle: a parent swapped for a link after the
+        // resolve above cannot carry the log out of the workspace.
+        audit_writer = openAuditLog(allocator, init.io, runtime.workspace, resolved_audit_path, runtime.config.audit_log_mode) catch |err| {
             if (err == error.OutOfMemory) return err;
             try stderrPrint(init.io, "zigars: cannot open --audit-log `{s}` for writing: {s}. --audit-log takes a file path inside the workspace whose directory exists.\n", .{ audit_path, startupPathReason(err) });
             return .invalid_args;
@@ -436,14 +440,28 @@ fn workspaceProblem(io: std.Io, path: []const u8) ?[]const u8 {
     return null;
 }
 
+/// Opens the `--audit-log` file at `resolved`, a canonical path from
+/// `resolveArtifactOutput`. Its directory is opened, and created when
+/// missing, from a handle on the workspace root one component at a time
+/// without following a symlink, and the log is opened relative to that
+/// handle (see `Workspace.openResolvedParent`). Re-walking the path string
+/// instead would follow a directory swapped for a symlink after the resolve.
+fn openAuditLog(allocator: std.mem.Allocator, io: std.Io, workspace: workspace_mod.Workspace, resolved: []const u8, mode: audit.Mode) !audit.Writer {
+    const parent = try workspace.openResolvedParent(io, resolved);
+    defer parent.dir.close(io);
+    return audit.Writer.init(allocator, io, parent.dir, parent.name, resolved, mode);
+}
+
 /// Plain-language reason for a startup path failure, falling back to the
 /// error name for anything unexpected.
 fn startupPathReason(err: anyerror) []const u8 {
     return switch (err) {
         error.PathOutsideWorkspace => "the path is outside the workspace",
+        error.PathTooLong, error.NameTooLong => "the path is too long",
         error.EmptyPath => "the path is empty",
         error.IsDir => "the path is a directory",
         error.NotDir => "part of the path is not a directory",
+        error.SymLinkLoop => "part of the path is a symbolic link",
         error.FileNotFound => "the path, or the directory it is in, does not exist",
         error.AccessDenied, error.PermissionDenied => "permission denied",
         error.ProtectedSourcePath => "the path is a protected source or repository file",
@@ -628,7 +646,7 @@ fn snapshotToolchainEnv(runtime: *App) void {
 fn warnOnZigVersionPreflight(runtime: *App) void {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const build_zon = runtime.workspace.readFileAlloc(runtime.io, "build.zig.zon", 256 * 1024) catch |err| switch (err) {
-        error.FileNotFound, error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return,
+        error.FileNotFound, error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => return,
         else => {
             runtime.logger.warn("main", "zig_version_preflight unavailable: could not read build.zig.zon ({s})", .{@errorName(err)});
             return;
@@ -936,8 +954,51 @@ test "bootstrap home lookup falls back to the user database when HOME is unusabl
     try std.testing.expectEqual(@as(?[]u8, null), try passwdHomeFor(allocator, passwd, 4242));
 }
 
+test "audit log opens its directory from the workspace root and never follows a swapped-in symlink" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "root");
+    try tmp.dir.createDirPath(io, "outside");
+    const base = try tmp.dir.realPathFileAlloc(io, ".", allocator);
+    defer allocator.free(base);
+    const root = try std.fs.path.join(allocator, &.{ base, "root" });
+    defer allocator.free(root);
+    var ws = try workspace_mod.Workspace.init(allocator, io, root, null);
+    defer ws.deinit();
+
+    // Time of check: `logs` does not exist yet, so the path resolves.
+    const resolved = try ws.resolveArtifactOutput("logs/audit.jsonl");
+    defer allocator.free(resolved);
+    // Time of use: `logs` has become a link to a directory outside the root.
+    // Creating and opening the directory by its path string would put the
+    // log at `outside/audit.jsonl`.
+    try tmp.dir.symLink(io, "../outside", "root/logs", .{ .is_directory = true });
+    if (openAuditLog(allocator, io, ws, resolved, .metadata)) |opened| {
+        var writer = opened;
+        writer.deinit(allocator);
+        return error.TestExpectedError;
+    } else |err| switch (err) {
+        error.NotDir, error.SymLinkLoop, error.PathOutsideWorkspace => {},
+        else => return err,
+    }
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "outside/audit.jsonl", .{}));
+
+    // Without the link the same call creates the directory and the log.
+    try tmp.dir.deleteFile(io, "root/logs");
+    var writer = try openAuditLog(allocator, io, ws, resolved, .metadata);
+    defer writer.deinit(allocator);
+    try writer.append(allocator, .{ .event = "request", .direction = "inbound", .transport = "stdio", .mcp_request_id_type = "null" });
+    try std.testing.expectEqualStrings(resolved, writer.path);
+    try std.testing.expectEqual(std.Io.File.Kind.file, (try tmp.dir.statFile(io, "root/logs/audit.jsonl", .{})).kind);
+}
+
 test "bootstrap startup path failures have a plain reason and an exit code" {
     try std.testing.expectEqualStrings("the path is outside the workspace", startupPathReason(error.PathOutsideWorkspace));
+    try std.testing.expectEqualStrings("the path is too long", startupPathReason(error.PathTooLong));
     try std.testing.expectEqualStrings("the path is a directory", startupPathReason(error.IsDir));
     try std.testing.expectEqualStrings("the path, or the directory it is in, does not exist", startupPathReason(error.FileNotFound));
     try std.testing.expectEqualStrings("Unexpected", startupPathReason(error.Unexpected));

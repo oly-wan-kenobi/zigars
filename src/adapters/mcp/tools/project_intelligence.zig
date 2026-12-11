@@ -185,7 +185,7 @@ pub fn zigarsValidationRun(allocator: std.mem.Allocator, context: app_context.Pr
 
 /// True for errors that reject the path itself, before any file is touched.
 fn isPathPolicyError(err: anyerror) bool {
-    return err == error.PathOutsideWorkspace or err == error.EmptyPath or err == error.UnsafeWindowsPath or err == error.ProtectedSourcePath;
+    return err == error.PathOutsideWorkspace or err == error.PathTooLong or err == error.EmptyPath or err == error.UnsafeWindowsPath or err == error.ProtectedSourcePath;
 }
 
 /// Handles MCP `zig_build_events` requests by delegating to app logic and shaping owned results/errors.
@@ -421,7 +421,7 @@ fn workflowError(allocator: std.mem.Allocator, tool_name: []const u8, phase: []c
     if (err == error.FilterNeedsTestFile) return mcp_errors.invalidArgument(allocator, tool_name, "filter", "a filter only with command=test and a file", "filter without command=test", "filter is passed to zig test <file> as --test-filter. zig build test has no standard filter option: drop filter, or name a file with command=test, or pass the project's own build option in args.");
     if (err == error.InvalidArguments) return mcp_errors.invalidArgument(allocator, tool_name, null, "valid tool arguments", "invalid", "Inspect the tool inputSchema and retry with supported values.");
     if (err == error.UnsafeBuildFlag) return mcp_errors.invalidArgument(allocator, tool_name, "args", "zig arguments allowed by the zigars build-flag policy", "rejected", "Drop flags that redirect zig output, caches, toolchain, build logic, or system roots, and keep path operands workspace-relative.");
-    if (err == error.PathOutsideWorkspace or err == error.EmptyPath) return mcp_errors.workspacePath(allocator, tool_name, "", "", err);
+    if (err == error.PathOutsideWorkspace or err == error.PathTooLong or err == error.EmptyPath) return mcp_errors.workspacePath(allocator, tool_name, "", "", err);
     return mcp_errors.fromError(allocator, .{
         .tool = tool_name,
         .operation = "validation_workflow",

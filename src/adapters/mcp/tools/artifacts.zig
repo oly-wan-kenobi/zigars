@@ -33,11 +33,11 @@ pub fn zigarsArtifactIndex(
     const scratch = arena.allocator();
 
     const registry = artifact_registry.readRegistrySnapshot(scratch, context) catch |err| switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_index", artifact_registry.default_registry_path, err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_index", artifact_registry.default_registry_path, err),
         else => return artifactError(allocator, "zigars_artifact_index", "load_registry", artifact_registry.default_registry_path, err, "Confirm zigars can read .zigars-cache artifact registry metadata, then retry."),
     };
     const scan = artifact_registry.scanArtifacts(scratch, context, root_arg, limit, include_hashes) catch |err| switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_index", root_arg orelse artifact_registry.default_registry_path, err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_index", root_arg orelse artifact_registry.default_registry_path, err),
         else => return artifactError(allocator, "zigars_artifact_index", "scan_artifacts", root_arg orelse artifact_registry.default_registry_path, err, "Confirm zigars can scan workspace artifact directories, then retry."),
     };
 
@@ -82,7 +82,7 @@ pub fn zigarsArtifactRead(
     const scratch = arena.allocator();
 
     const artifact = artifact_registry.readArtifact(scratch, context, path, max_bytes) catch |err| switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_read", path, err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_read", path, err),
         else => return artifactError(allocator, "zigars_artifact_read", "read_artifact", path, err, "Confirm the artifact exists inside the workspace, or raise max_bytes for bounded text reads."),
     };
     var omitted = std.json.Array.init(scratch);
@@ -150,11 +150,11 @@ pub fn zigarsArtifactPrune(
     const scratch = arena.allocator();
 
     const preimage = artifact_registry.preimageIdentity(scratch, context) catch |err| switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_prune", artifact_registry.default_registry_path, err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_prune", artifact_registry.default_registry_path, err),
         else => return artifactError(allocator, "zigars_artifact_prune", "read_preimage", artifact_registry.default_registry_path, err, "Confirm zigars can inspect the artifact registry preimage before pruning."),
     };
     const registry = artifact_registry.readRegistrySnapshot(scratch, context) catch |err| switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_prune", artifact_registry.default_registry_path, err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_prune", artifact_registry.default_registry_path, err),
         else => return artifactError(allocator, "zigars_artifact_prune", "load_registry", artifact_registry.default_registry_path, err, "Confirm zigars can read the artifact registry before pruning."),
     };
     const before_count = registry.entries.len;
@@ -165,7 +165,7 @@ pub fn zigarsArtifactPrune(
     // registry untouched so a caller can confirm the preimage identity first.
     if (apply) {
         artifact_registry.persistRegistrySnapshot(scratch, context, pruned.entries) catch |err| switch (err) {
-            error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_prune", artifact_registry.default_registry_path, err),
+            error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_prune", artifact_registry.default_registry_path, err),
             else => return artifactError(allocator, "zigars_artifact_prune", "write_registry", artifact_registry.default_registry_path, err, "Confirm zigars can write .zigars-cache/artifacts before applying prune."),
         };
     }

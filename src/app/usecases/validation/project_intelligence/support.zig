@@ -83,7 +83,7 @@ pub fn commandErrorKind(err: anyerror) []const u8 {
         error.FileNotFound, error.NotFound => "executable_not_found",
         error.AccessDenied, error.PermissionDenied => "permission",
         error.EndOfStream, error.BrokenPipe, error.Unavailable, error.NoResponse => "unavailable",
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
         else => "execution",
     };
 }

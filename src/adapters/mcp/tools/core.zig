@@ -374,7 +374,7 @@ fn explainFailureResult(
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (failure) {
         .command_run => |command_failure| backendErrorResult(allocator, "zig", operation, command_failure.err, resolution),
-        .workspace_path => |workspace_failure| mcp_errors.workspacePath(allocator, tool_name, workspace_failure.path, context.workspace.root, error.PathOutsideWorkspace),
+        .workspace_path => |workspace_failure| mcp_errors.workspacePath(allocator, tool_name, workspace_failure.path, context.workspace.root, workspace_failure.err),
         else => commandFailureResult(allocator, context, tool_name, failure),
     };
 }
@@ -1076,6 +1076,13 @@ test "core adapter private helpers cover compiler diagnostics and argument parsi
     } });
     defer mcp_result.deinitToolResult(allocator, version_workspace);
     try std.testing.expectEqualStrings("workspace_path_error", version_workspace.structuredContent.?.object.get("kind").?.string);
+    const version_too_long = try versionFailureResult(allocator, .{ .workspace_path = .{
+        .error_info = app_errors.workspacePathRejected("a/a", "/workspace", "path_resolution_failed", "PathTooLong", "use a shorter path"),
+        .err = error.PathTooLong,
+        .path = "a/a",
+    } });
+    defer mcp_result.deinitToolResult(allocator, version_too_long);
+    try std.testing.expectEqualStrings("path_too_long", version_too_long.structuredContent.?.object.get("code").?.string);
 
     try std.testing.expectEqualStrings("execution", backendErrorKind(error.UnexpectedCall));
 }

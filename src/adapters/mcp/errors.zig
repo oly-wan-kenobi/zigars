@@ -254,7 +254,7 @@ pub fn kindForError(err: anyerror) []const u8 {
         error.FileNotFound, error.ResourceNotFound => "not_found",
         error.AccessDenied, error.PermissionDenied => "permission",
         error.StreamTooLong => "output_limit",
-        error.PathOutsideWorkspace, error.EmptyPath, error.ProtectedSourcePath, error.UnsafeWindowsPath => "workspace_path",
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.ProtectedSourcePath, error.UnsafeWindowsPath => "workspace_path",
         error.DocumentTooLarge, error.OpenDocumentLimitExceeded, error.RetainedContentLimitExceeded => "document_state_limit",
         error.InvalidArguments, error.InvalidTextEdit => "invalid_data",
         else => "execution_failed",

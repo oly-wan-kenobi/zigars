@@ -609,6 +609,13 @@ test "workspace Windows path rules reject alternate data streams and device name
     try std.testing.expectError(WorkspaceError.UnsafeWindowsPath, workspace_mod.checkWindowsBelowRoot("/ws", "/ws/NUL"));
     try std.testing.expectError(WorkspaceError.UnsafeWindowsPath, workspace_mod.checkWindowsBelowRoot("/ws", "/ws/logs/com1.txt"));
     try std.testing.expectError(WorkspaceError.UnsafeWindowsPath, workspace_mod.checkWindowsBelowRoot("C:\\ws", "C:\\ws\\src\\Aux.zig"));
+    // Win32 strips a trailing dot or space, so `src\new.zig.` would reach a
+    // backend as a name without a source extension and be created as
+    // `src\new.zig`. The root's own spelling is not checked.
+    try std.testing.expectError(WorkspaceError.UnsafeWindowsPath, workspace_mod.checkWindowsBelowRoot("C:\\ws", "C:\\ws\\src\\new.zig."));
+    try std.testing.expectError(WorkspaceError.UnsafeWindowsPath, workspace_mod.checkWindowsBelowRoot("C:\\ws", "C:\\ws\\src \\new.zig"));
+    try std.testing.expectError(WorkspaceError.UnsafeWindowsPath, workspace_mod.checkWindowsBelowRoot("/ws", "/ws/src/new.zig "));
+    try checkWindowsBelowRootOk("C:\\ws.", "C:\\ws.\\src\\new.zig");
 }
 
 /// Asserts that `checkWindowsBelowRoot` accepts `resolved`.
@@ -781,18 +788,24 @@ test "workspace refuses over-long paths and walks deep ones without recursion" {
         defer deep.deinit(allocator);
         for (0..components) |_| try deep.appendSlice(allocator, "a/");
         try deep.appendSlice(allocator, "x.zig");
-        try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.resolveOutput(deep.items));
-        try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.resolve(deep.items));
-        try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.writeFile(io, deep.items, "x"));
+        try std.testing.expectError(WorkspaceError.PathTooLong, ws.resolveOutput(deep.items));
+        try std.testing.expectError(WorkspaceError.PathTooLong, ws.resolve(deep.items));
+        try std.testing.expectError(WorkspaceError.PathTooLong, ws.resolveEntry(deep.items));
+        try std.testing.expectError(WorkspaceError.PathTooLong, ws.writeFile(io, deep.items, "x"));
     }
 
     // The cap is on bytes, before and after the path is joined to the root.
+    // An over-long path has its own error, not PathOutsideWorkspace: it may
+    // well be inside the workspace.
     var long: std.ArrayList(u8) = .empty;
     defer long.deinit(allocator);
     try long.appendNTimes(allocator, 'a', workspace_mod.max_path_bytes);
-    try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.resolveOutput(long.items));
+    try std.testing.expectError(WorkspaceError.PathTooLong, ws.resolveOutput(long.items));
+    try std.testing.expectError(WorkspaceError.PathTooLong, ws.resolveArtifactOutput(long.items));
     long.shrinkRetainingCapacity(workspace_mod.max_path_bytes - 1);
-    try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.resolveOutput(long.items));
+    try std.testing.expectError(WorkspaceError.PathTooLong, ws.resolveOutput(long.items));
+    try std.testing.expectError(WorkspaceError.PathTooLong, ws.resolve(long.items));
+    try std.testing.expectError(WorkspaceError.PathTooLong, ws.resolveEntry(long.items));
 
     // As deep as the cap allows still resolves: every missing component is
     // walked, in a loop.
@@ -915,6 +928,106 @@ test "workspace writes report whether an existing entry was replaced" {
     try std.testing.expect((try ws.writeArtifactFileOutcome(io, "out/other.txt", "two\n")).replaced_existing);
     var buf: [16]u8 = undefined;
     try std.testing.expectEqualStrings("two\n", try tmp.dir.readFile(io, "root/out/report.txt", &buf));
+}
+
+test "workspace entries name a symlink itself and artifact entries are written over it, not through it" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const fx = try sandboxFixture(allocator, io, &tmp);
+    defer allocator.free(fx.base);
+    defer allocator.free(fx.root);
+    defer allocator.free(fx.outside);
+    const source = "pub fn main() void {}\n";
+    try tmp.dir.createDirPath(io, "root/src");
+    try tmp.dir.createDirPath(io, "root/.zigars-cache/artifacts");
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/src/main.zig", .data = source });
+    // A planted registry: a link from a name zigars rewrites to source.
+    try tmp.dir.symLink(io, "../../src/main.zig", "root/.zigars-cache/artifacts/registry.jsonl", .{});
+    try tmp.dir.symLink(io, "src", "root/srclink", .{ .is_directory = true });
+    try tmp.dir.symLink(io, "../outside", "root/out", .{ .is_directory = true });
+
+    var ws = try Workspace.init(allocator, io, fx.root, null);
+    defer ws.deinit();
+
+    const registry = ".zigars-cache/artifacts/registry.jsonl";
+    const expected_entry = try std.fs.path.join(allocator, &.{ fx.root, ".zigars-cache", "artifacts", "registry.jsonl" });
+    defer allocator.free(expected_entry);
+    const entry = try ws.resolveArtifactEntry(registry);
+    defer allocator.free(entry);
+    try std.testing.expectEqualStrings(expected_entry, entry);
+    // `resolve` follows the link to the source file it names.
+    const followed = try ws.resolve(registry);
+    defer allocator.free(followed);
+    try std.testing.expect(std.mem.endsWith(u8, followed, "/src/main.zig"));
+
+    // Reads refuse the link; the write replaces it and leaves the source alone.
+    try std.testing.expectError(error.SymLinkLoop, ws.readResolvedAlloc(io, allocator, entry, 1024));
+    try std.testing.expect((try ws.writeResolvedArtifact(io, entry, "{}\n")).replaced_existing);
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings(source, try tmp.dir.readFile(io, "root/src/main.zig", &buf));
+    try std.testing.expectEqualStrings("{}\n", try tmp.dir.readFile(io, "root/" ++ registry, &buf));
+    try std.testing.expectEqual(std.Io.File.Kind.file, (try tmp.dir.statFile(io, "root/" ++ registry, .{ .follow_symlinks = false })).kind);
+
+    // The directory holding the entry is canonicalized: an in-workspace link
+    // is followed and the result held to the artifact policy, an outside one
+    // is refused.
+    const via_link = try ws.resolveEntry("srclink/notes.txt");
+    defer allocator.free(via_link);
+    try std.testing.expect(std.mem.endsWith(u8, via_link, "/src/notes.txt"));
+    try std.testing.expectError(WorkspaceError.ProtectedSourcePath, ws.resolveArtifactEntry("srclink/new.zig"));
+    try std.testing.expectError(WorkspaceError.ProtectedSourcePath, ws.resolveArtifactEntry("src/main.zig"));
+    try std.testing.expectError(WorkspaceError.ProtectedSourcePath, ws.resolveArtifactEntry(".git/config"));
+    try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.resolveEntry("out/report.txt"));
+    try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.resolveEntry("../outside/report.txt"));
+    try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.resolveEntry("."));
+    try std.testing.expectError(WorkspaceError.EmptyPath, ws.resolveEntry(""));
+    try std.testing.expectError(WorkspaceError.ProtectedSourcePath, ws.writeResolvedArtifact(io, followed, "x"));
+    const outside_file = try std.fs.path.join(allocator, &.{ fx.outside, "report.txt" });
+    defer allocator.free(outside_file);
+    try std.testing.expectError(WorkspaceError.PathOutsideWorkspace, ws.writeResolvedArtifact(io, outside_file, "x"));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "outside/report.txt", .{}));
+}
+
+test "workspace opens a resolved parent from the root handle without following a swapped-in symlink" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const fx = try sandboxFixture(allocator, io, &tmp);
+    defer allocator.free(fx.base);
+    defer allocator.free(fx.root);
+    defer allocator.free(fx.outside);
+
+    var ws = try Workspace.init(allocator, io, fx.root, null);
+    defer ws.deinit();
+
+    const resolved = try ws.resolveOutput("logs/zigars/audit.jsonl");
+    defer allocator.free(resolved);
+    // After resolution `logs` becomes a link to a directory outside.
+    try tmp.dir.symLink(io, "../outside", "root/logs", .{ .is_directory = true });
+    if (ws.openResolvedParent(io, resolved)) |parent| {
+        parent.dir.close(io);
+        return error.TestExpectedError;
+    } else |err| switch (err) {
+        error.NotDir, error.SymLinkLoop, error.PathOutsideWorkspace => {},
+        else => return err,
+    }
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "outside/zigars", .{}));
+
+    // Without the link the parents are created and the name is returned.
+    try tmp.dir.deleteFile(io, "root/logs");
+    const parent = try ws.openResolvedParent(io, resolved);
+    defer parent.dir.close(io);
+    try std.testing.expectEqualStrings("audit.jsonl", parent.name);
+    try parent.dir.writeFile(io, .{ .sub_path = parent.name, .data = "{}\n" });
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("{}\n", try tmp.dir.readFile(io, "root/logs/zigars/audit.jsonl", &buf));
 }
 
 test "workspace refuses a path with a NUL byte and never hands one to a system call" {

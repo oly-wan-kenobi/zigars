@@ -175,7 +175,7 @@ fn fallbackReason(failure: code_intel.Failure, zls_running: bool) ?[]const u8 {
 /// rejections and document/retention limits) or by memory exhaustion rather
 /// than by ZLS itself.
 fn callerPortError(err: anyerror) bool {
-    return err == error.OutOfMemory or err == error.PathOutsideWorkspace or err == error.EmptyPath or err == error.UnsafeWindowsPath or
+    return err == error.OutOfMemory or err == error.PathOutsideWorkspace or err == error.PathTooLong or err == error.EmptyPath or err == error.UnsafeWindowsPath or
         err == error.DocumentTooLarge or err == error.OpenDocumentLimitExceeded or err == error.RetainedContentLimitExceeded;
 }
 
@@ -415,7 +415,7 @@ fn zlsFailureResult(allocator: std.mem.Allocator, context: app_context.Context, 
 fn zlsPortError(allocator: std.mem.Allocator, context: app_context.Context, tool_name: []const u8, method: []const u8, file: []const u8, err: anyerror) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Preserve a single error-shaping path so callers receive consistent metadata.
     if (err == error.Unavailable) return zlsUnavailable(allocator, context);
-    if (err == error.PathOutsideWorkspace or err == error.EmptyPath) {
+    if (err == error.PathOutsideWorkspace or err == error.PathTooLong or err == error.EmptyPath) {
         return mcp_errors.workspacePath(allocator, tool_name, file, context.workspace.root, err);
     }
     if (err == error.DocumentTooLarge or err == error.OpenDocumentLimitExceeded or err == error.RetainedContentLimitExceeded) {
@@ -571,7 +571,7 @@ fn structuredText(allocator: std.mem.Allocator, kind: []const u8, text: []const 
 fn workflowError(allocator: std.mem.Allocator, tool_name: []const u8, operation: []const u8, path: []const u8, err: anyerror) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Preserve a single error-shaping path so callers receive consistent metadata.
     if (err == error.OutOfMemory) return error.OutOfMemory;
-    if (err == error.PathOutsideWorkspace or err == error.EmptyPath) return mcp_errors.workspacePath(allocator, tool_name, path, "", err);
+    if (err == error.PathOutsideWorkspace or err == error.PathTooLong or err == error.EmptyPath) return mcp_errors.workspacePath(allocator, tool_name, path, "", err);
     return mcp_errors.fromError(allocator, .{
         .tool = tool_name,
         .operation = operation,
@@ -586,7 +586,7 @@ fn workflowError(allocator: std.mem.Allocator, tool_name: []const u8, operation:
 fn formatError(allocator: std.mem.Allocator, file: []const u8, err: anyerror) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Preserve a single error-shaping path so callers receive consistent metadata.
     if (err == error.OutOfMemory) return error.OutOfMemory;
-    if (err == error.PathOutsideWorkspace or err == error.EmptyPath) return mcp_errors.workspacePath(allocator, "zig_format", file, "", err);
+    if (err == error.PathOutsideWorkspace or err == error.PathTooLong or err == error.EmptyPath) return mcp_errors.workspacePath(allocator, "zig_format", file, "", err);
     return mcp_errors.fromError(allocator, .{
         .tool = "zig_format",
         .operation = "format_preview",

@@ -33,6 +33,9 @@ pub const PortError = error{
     BrokenPipe,
     Cancelled,
     PathOutsideWorkspace,
+    /// A workspace path was 4096 bytes or longer (as given or joined to the
+    /// root), or named a component longer than the file system allows.
+    PathTooLong,
     EmptyPath,
     /// An artifact write targeted protected source (see WorkspaceWriteIntent).
     ProtectedSourcePath,

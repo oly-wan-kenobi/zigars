@@ -301,7 +301,7 @@ fn profileWriteResult(a: *App, allocator: std.mem.Allocator, args: ?std.json.Val
         if (!valid) return invalidArgumentResult(allocator, tool_name, "content", "valid profile v2 JSON", "invalid_profile", "Fix validation.findings before applying the profile.");
         a.workspace.putFile(profile_path, serialized.items) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath, error.AccessDenied, error.PermissionDenied => return workspacePathErrorResult(a, allocator, tool_name, profile_path, err),
+            error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath, error.AccessDenied, error.PermissionDenied => return workspacePathErrorResult(a, allocator, tool_name, profile_path, err),
             else => return toolErrorFromError(allocator, .{
                 .tool = tool_name,
                 .operation = "write_profile",

@@ -3,7 +3,8 @@
 //! Symlinks are resolved through realpath; a path whose canonical form escapes
 //! the root is rejected with PathOutsideWorkspace at resolution time, and so is
 //! a symlink that cannot be canonicalized (dangling or looping), because a
-//! backend handed that name would write through it.
+//! backend handed that name would write through it. A path of
+//! `max_path_bytes` or more is rejected with PathTooLong.
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -13,17 +14,20 @@ const workspace_scope = @import("../../domain/workspace_scope.zig");
 
 /// Errors raised when workspace-relative paths cannot be made safe.
 pub const WorkspaceError = error{
-    /// The path is outside the workspace, is longer than `max_path_bytes`,
-    /// holds a NUL byte, or goes through a symlink whose target cannot be
-    /// canonicalized.
+    /// The path is outside the workspace, holds a NUL byte, or goes through a
+    /// symlink whose target cannot be canonicalized.
     PathOutsideWorkspace,
+    /// The path is `max_path_bytes` or longer, as given or once joined to the
+    /// root and normalized.
+    PathTooLong,
     EmptyPath,
     /// An artifact output resolved to protected source (see
     /// domain/artifact_paths.zig): a Zig, ZON, or C-family source file outside
     /// the artifact roots, or anything under `.git/`.
     ProtectedSourcePath,
     /// On Windows, a path below the root names an NTFS alternate data stream
-    /// (contains `:`) or a reserved device such as `NUL` or `COM1`.
+    /// (contains `:`) or a reserved device such as `NUL` or `COM1`, or has a
+    /// component ending in a dot or a space, which Windows strips.
     UnsafeWindowsPath,
 };
 
@@ -44,6 +48,15 @@ pub const max_path_bytes = workspace_paths.max_path_bytes;
 pub const WriteOutcome = struct {
     replaced_existing: bool,
 };
+
+/// An opened, contained directory and the final name of a path inside it.
+pub const ResolvedParent = struct {
+    dir: std.Io.Dir,
+    name: []const u8,
+};
+
+/// The host's path syntax, for the pure path policies in src/domain.
+const path_platform: artifact_paths.Platform = if (builtin.os.tag == .windows) .windows else .posix;
 
 /// Owns canonical workspace roots and resolves all file access through them.
 pub const Workspace = struct {
@@ -111,10 +124,43 @@ pub const Workspace = struct {
         return resolved;
     }
 
+    /// Resolves `path` to the directory entry it names without following that
+    /// entry. The directory holding it is canonicalized like an output parent
+    /// (it may be missing, and an in-workspace symlink in it is followed and
+    /// re-checked); the final name is appended as spelled once the path is
+    /// lexically normalized. A symlink at the name is therefore the entry
+    /// itself, never its target: `deleteResolvedFile` removes the link, and
+    /// the no-follow opens refuse it. The root itself names no entry and
+    /// fails with PathOutsideWorkspace. Returned slice is allocator-owned.
+    pub fn resolveEntry(self: Workspace, path: []const u8) ResolveError![]const u8 {
+        const lexical = try lexicalInsideRoot(self.allocator, self.root, path);
+        defer self.allocator.free(lexical);
+        if (lexical.len <= self.root.len) return WorkspaceError.PathOutsideWorkspace;
+        const parent = std.fs.path.dirname(lexical) orelse return WorkspaceError.PathOutsideWorkspace;
+        const canonical_parent = try resolveCanonical(self.allocator, self.io, self.root, parent);
+        defer self.allocator.free(canonical_parent);
+        const joined = try std.fs.path.join(self.allocator, &.{ canonical_parent, std.fs.path.basename(lexical) });
+        errdefer self.allocator.free(joined);
+        if (!workspace_paths.withinLengthLimit(joined)) return WorkspaceError.PathTooLong;
+        return joined;
+    }
+
+    /// `resolveEntry` held to the artifact policy: a result that is protected
+    /// source fails with ProtectedSourcePath. For a file zigars owns and
+    /// rewrites in place, such as the artifact registry, so a symlink or a
+    /// FIFO planted at its name is neither followed nor written through. Read
+    /// it with `readResolvedAlloc` and write it with `writeResolvedArtifact`.
+    pub fn resolveArtifactEntry(self: Workspace, path: []const u8) ResolveError![]const u8 {
+        const resolved = try self.resolveEntry(path);
+        errdefer self.allocator.free(resolved);
+        if (self.isProtectedSource(resolved)) return WorkspaceError.ProtectedSourcePath;
+        return resolved;
+    }
+
     /// True when the canonical absolute `resolved` path is protected source
     /// relative to this workspace root.
     pub fn isProtectedSource(self: Workspace, resolved: []const u8) bool {
-        return artifact_paths.isProtectedSource(self.relative(resolved));
+        return artifact_paths.isProtectedSource(self.relative(resolved), path_platform);
     }
 
     /// Reads a workspace-relative file with a caller-supplied byte limit.
@@ -154,10 +200,11 @@ pub const Workspace = struct {
         };
     }
 
-    /// Deletes the file at a canonical path returned by `resolve`. The unlink
+    /// Deletes the entry at a path returned by `resolveEntry`. The unlink
     /// runs relative to the contained parent handle, so a parent directory
     /// swapped for an outside-pointing symlink is never followed; a symlink
-    /// as the final component is removed itself, never its target.
+    /// as the final component is removed itself, never its target. (A path
+    /// from `resolve` has already followed a final symlink to its target.)
     pub fn deleteResolvedFile(self: Workspace, io: std.Io, resolved: []const u8) !void {
         var contained = try openContainedFinalComponent(io, self.root, resolved, false);
         defer contained.parent.close(io);
@@ -187,6 +234,30 @@ pub const Workspace = struct {
         if (!isInside(self.root, resolved)) return WorkspaceError.PathOutsideWorkspace;
         var dir = try createContainedDirPath(io, self.root, resolved);
         dir.close(io);
+    }
+
+    /// Opens the directory that holds the canonical path `resolved` (from
+    /// `resolveOutput` or `resolveArtifactOutput`), creating it and its
+    /// missing parents as `ensureResolvedDir` does: from a handle on the
+    /// root, one component at a time, never following a symlink. For a file
+    /// opened once and kept, such as the audit log, so no path string is
+    /// walked again after resolution. Caller closes `dir`; `name` borrows
+    /// the final component from `resolved`.
+    pub fn openResolvedParent(self: Workspace, io: std.Io, resolved: []const u8) !ResolvedParent {
+        const contained = try openContainedFinalComponent(io, self.root, resolved, true);
+        return .{ .dir = contained.parent, .name = contained.name };
+    }
+
+    /// Atomically writes generated bytes to `resolved`, a path from
+    /// `resolveArtifactEntry` or `resolveArtifactOutput`, refusing protected
+    /// source as `writeArtifactFile` does. The write goes through the
+    /// contained parent handle, and the closing rename replaces whatever
+    /// entry is at the name: a symlink there is replaced, never written
+    /// through.
+    pub fn writeResolvedArtifact(self: Workspace, io: std.Io, resolved: []const u8, bytes: []const u8) !WriteOutcome {
+        if (!isInside(self.root, resolved)) return WorkspaceError.PathOutsideWorkspace;
+        if (self.isProtectedSource(resolved)) return WorkspaceError.ProtectedSourcePath;
+        return self.writeResolved(io, resolved, bytes);
     }
 
     /// Atomically writes a workspace-relative output file, creating parents as needed.
@@ -320,21 +391,8 @@ fn resolveOutputInsideRoot(allocator: std.mem.Allocator, io: std.Io, root: []con
 /// path and the number of steps, so no input can exhaust the stack.
 fn resolveCanonical(allocator: std.mem.Allocator, io: std.Io, root: []const u8, path: []const u8) ResolveError![]const u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    if (path.len == 0) return WorkspaceError.EmptyPath;
-    if (!workspace_paths.withinLengthLimit(path)) return WorkspaceError.PathOutsideWorkspace;
-    // Refused here, once, for readers and writers alike: whatever is handed
-    // this path later (a system call, a backend's argv) stops at the NUL and
-    // acts on a shorter path than the one the policy checks looked at.
-    if (workspace_paths.containsNul(path)) return WorkspaceError.PathOutsideWorkspace;
-    const resolved = if (std.fs.path.isAbsolute(path))
-        try std.fs.path.resolve(allocator, &.{path})
-    else
-        try std.fs.path.resolve(allocator, &.{ root, path });
+    const resolved = try lexicalInsideRoot(allocator, root, path);
     defer allocator.free(resolved);
-
-    if (!isInside(root, resolved)) return WorkspaceError.PathOutsideWorkspace;
-    if (!workspace_paths.withinLengthLimit(resolved)) return WorkspaceError.PathOutsideWorkspace;
-    try checkPlatformPath(root, resolved);
 
     // `existing_len` shrinks by one component per step until
     // `resolved[0..existing_len]` canonicalizes. It never drops below the
@@ -362,6 +420,30 @@ fn resolveCanonical(allocator: std.mem.Allocator, io: std.Io, root: []const u8, 
         if (!isInside(root, parent)) return WorkspaceError.PathOutsideWorkspace;
         existing_len = parent.len;
     }
+}
+
+/// The lexical checks every resolution starts with. `path` must be non-empty,
+/// shorter than `max_path_bytes`, and free of NUL bytes; joined to `root` and
+/// normalized, it must stay inside `root`, below the length cap, and within
+/// the platform's name rules. Returns the normalized absolute path,
+/// allocator-owned; nothing on disk is consulted.
+fn lexicalInsideRoot(allocator: std.mem.Allocator, root: []const u8, path: []const u8) ResolveError![]u8 {
+    if (path.len == 0) return WorkspaceError.EmptyPath;
+    if (!workspace_paths.withinLengthLimit(path)) return WorkspaceError.PathTooLong;
+    // Refused here, once, for readers and writers alike: whatever is handed
+    // this path later (a system call, a backend's argv) stops at the NUL and
+    // acts on a shorter path than the one the policy checks looked at.
+    if (workspace_paths.containsNul(path)) return WorkspaceError.PathOutsideWorkspace;
+    const resolved = if (std.fs.path.isAbsolute(path))
+        try std.fs.path.resolve(allocator, &.{path})
+    else
+        try std.fs.path.resolve(allocator, &.{ root, path });
+    errdefer allocator.free(resolved);
+
+    if (!isInside(root, resolved)) return WorkspaceError.PathOutsideWorkspace;
+    if (!workspace_paths.withinLengthLimit(resolved)) return WorkspaceError.PathTooLong;
+    try checkPlatformPath(root, resolved);
+    return resolved;
 }
 
 /// Realpath of `absolute_path`, or null when it cannot be canonicalized: it,
@@ -564,8 +646,9 @@ fn verifyHandleInside(io: std.Io, root: []const u8, dir: std.Io.Dir) !void {
 }
 
 /// Applies the platform's path-name rules to a lexically resolved path that
-/// is already inside `root`. On Windows, rejects alternate data streams and
-/// reserved device names below the root; elsewhere those are ordinary names.
+/// is already inside `root`. On Windows, rejects alternate data streams,
+/// reserved device names, and names ending in a dot or a space below the
+/// root; elsewhere those are ordinary names.
 fn checkPlatformPath(root: []const u8, resolved: []const u8) WorkspaceError!void {
     if (builtin.os.tag != .windows) return;
     return checkWindowsBelowRoot(root, resolved);

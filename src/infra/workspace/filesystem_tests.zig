@@ -303,3 +303,131 @@ test "filesystem workspace store answers for a FIFO without opening it for readi
     defer scan.deinit(allocator);
     try std.testing.expectEqual(@as(usize, 0), scan.entries.len);
 }
+
+test "filesystem workspace store deletes a symlink itself, never the file it points at" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const source = "pub fn main() void {}\n";
+    try tmp.dir.createDirPath(io, "root/src");
+    try tmp.dir.createDirPath(io, "root/zig-out");
+    try tmp.dir.createDirPath(io, "outside");
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/src/main.zig", .data = source });
+    try tmp.dir.writeFile(io, .{ .sub_path = "outside/secret.txt", .data = "secret\n" });
+    // Links a tool may be asked to clean up: to source, to a directory, out
+    // of the workspace, and to nothing.
+    try tmp.dir.symLink(io, "../src/main.zig", "root/zig-out/report.txt", .{});
+    try tmp.dir.symLink(io, "../src", "root/zig-out/srcdir", .{ .is_directory = true });
+    try tmp.dir.symLink(io, "../../outside/secret.txt", "root/zig-out/escape.txt", .{});
+    try tmp.dir.symLink(io, "missing.txt", "root/zig-out/dangling.txt", .{});
+    const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..], "root" });
+    defer allocator.free(base);
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(io, base, allocator);
+    defer allocator.free(root);
+
+    var workspace = try workspace_mod.Workspace.init(allocator, io, root, null);
+    defer workspace.deinit();
+    var store = Store.init(&workspace, io, .{});
+
+    for ([_][]const u8{ "zig-out/report.txt", "zig-out/srcdir", "zig-out/escape.txt", "zig-out/dangling.txt" }) |path| {
+        const result = try store.port().delete(.{ .path = path, .missing_ok = false });
+        try std.testing.expect(result.deleted);
+        const link = try std.fs.path.join(allocator, &.{ "root", path });
+        defer allocator.free(link);
+        try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, link, .{ .follow_symlinks = false }));
+    }
+    // Every target is where it was. Deleting `zig-out/report.txt` used to
+    // follow the link and remove src/main.zig.
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings(source, try tmp.dir.readFile(io, "root/src/main.zig", &buf));
+    try std.testing.expectEqualStrings("secret\n", try tmp.dir.readFile(io, "outside/secret.txt", &buf));
+    try std.testing.expectEqual(std.Io.File.Kind.directory, (try tmp.dir.statFile(io, "root/src", .{})).kind);
+
+    // A path that leaves the workspace, or names the root, deletes nothing.
+    try std.testing.expectError(error.PathOutsideWorkspace, store.port().delete(.{ .path = "../outside/secret.txt", .missing_ok = false }));
+    try std.testing.expectError(error.PathOutsideWorkspace, store.port().delete(.{ .path = ".", .missing_ok = false }));
+    try std.testing.expectEqualStrings("secret\n", try tmp.dir.readFile(io, "outside/secret.txt", &buf));
+}
+
+test "filesystem workspace store reports an over-long path as PathTooLong" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    try tmp.dir.createDirPath(io, "root");
+    const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..], "root" });
+    defer allocator.free(base);
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(io, base, allocator);
+    defer allocator.free(root);
+
+    var workspace = try workspace_mod.Workspace.init(allocator, io, root, null);
+    defer workspace.deinit();
+    var store = Store.init(&workspace, io, .{});
+
+    // Inside the workspace, so not PathOutsideWorkspace: too long to use.
+    var long: std.ArrayList(u8) = .empty;
+    defer long.deinit(allocator);
+    for (0..workspace_mod.max_path_bytes / 2) |_| try long.appendSlice(allocator, "a/");
+    try std.testing.expectError(error.PathTooLong, store.port().resolve(allocator, .{ .path = long.items }));
+    try std.testing.expectError(error.PathTooLong, store.port().read(allocator, .{ .path = long.items, .max_bytes = 16 }));
+    try std.testing.expectError(error.PathTooLong, store.port().write(.{ .path = long.items, .bytes = "x" }));
+    try std.testing.expectError(error.PathTooLong, store.port().delete(.{ .path = long.items, .missing_ok = true }));
+    // A single name longer than the file system holds is too long as well.
+    var wide: std.ArrayList(u8) = .empty;
+    defer wide.deinit(allocator);
+    try wide.appendNTimes(allocator, 'b', 300);
+    try std.testing.expectError(error.PathTooLong, store.port().read(allocator, .{ .path = wide.items, .max_bytes = 16 }));
+}
+
+/// Number of descriptors this process has open, counted in /proc/self/fd.
+fn openDescriptorCount(io: std.Io) !usize {
+    var dir = try std.Io.Dir.openDirAbsolute(io, "/proc/self/fd", .{ .iterate = true });
+    defer dir.close(io);
+    var count: usize = 0;
+    var entries = dir.iterate();
+    while (try entries.next(io)) |_| count += 1;
+    return count;
+}
+
+test "filesystem workspace store scans cut short by max_files close every directory they opened" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    // One chain of directories, so the walk is four levels down when it
+    // reaches the files, and stops there.
+    try tmp.dir.createDirPath(io, "root/scan/a/b/c/d");
+    for ([_][]const u8{ "root/scan/a/b/c/d/1.zig", "root/scan/a/b/c/d/2.zig", "root/scan/a/b/c/d/3.zig" }) |path| {
+        try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "x" });
+    }
+    const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..], "root" });
+    defer allocator.free(base);
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(io, base, allocator);
+    defer allocator.free(root);
+
+    var workspace = try workspace_mod.Workspace.init(allocator, io, root, null);
+    defer workspace.deinit();
+    var store = Store.init(&workspace, io, .{});
+
+    const request: @import("../../app/ports.zig").WorkspaceDirectoryScanRequest = .{ .path = "scan", .suffix = ".zig", .max_files = 1 };
+    const warm_up = try store.port().scanDirectory(allocator, request);
+    warm_up.deinit(allocator);
+    const before = try openDescriptorCount(io);
+    for (0..16) |_| {
+        const scan = try store.port().scanDirectory(allocator, request);
+        defer scan.deinit(allocator);
+        try std.testing.expectEqual(@as(usize, 1), scan.entries.len);
+    }
+    // Each scan used to leave a, b, c and d open: 64 descriptors here.
+    try std.testing.expectEqual(before, try openDescriptorCount(io));
+}

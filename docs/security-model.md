@@ -36,9 +36,11 @@ The primary boundary is the configured workspace:
   inside the workspace; symlink escapes are rejected even when the final output
   directory does not exist yet. A symlink that cannot be resolved (dangling or
   looping) is refused wherever it appears in an input or output path, so a
-  backend is never handed a name that would create the link's target. Paths of
-  4096 bytes or more and paths that hold a NUL byte are refused too. All of
-  these return `path_outside_workspace`.
+  backend is never handed a name that would create the link's target. Paths
+  that hold a NUL byte are refused too. All of these return
+  `path_outside_workspace`. A path of 4096 bytes or more, as given or once
+  joined to the workspace root, returns `path_too_long`, and so does a name
+  longer than the file system allows (usually 255 bytes).
 - Reads open without blocking and accept regular files only: a FIFO, socket,
   or device node inside the workspace fails the call at once instead of
   hanging it.
@@ -48,12 +50,23 @@ The primary boundary is the configured workspace:
   handle's own path is checked against the workspace. A file or directory
   swapped for an outside-pointing symlink after the check is refused, not
   followed. Writes create a temporary file in that parent and rename it into
-  place, so a final-component symlink is replaced, never written through. The
-  artifact registry reads artifacts the same way.
+  place, so a final-component symlink is replaced, never written through. A
+  delete removes the entry at the name: a symlink there is removed itself,
+  never its target. The artifact registry reads artifacts the same way.
+- The artifact registry file (`.zigars-cache/artifacts/registry.jsonl`) is
+  never followed: a symlink, FIFO, or other non-regular file at its name
+  fails the call that records an artifact, a registry directory that resolves
+  to source or into `.git/` returns `protected_source_path`, and the rewrite
+  replaces the entry rather than writing through it.
 - On Windows, paths below the workspace may not contain `:` (NTFS alternate
-  data streams) or reserved device names (`CON`, `PRN`, `AUX`, `NUL`,
-  `COM1`-`COM9`, `LPT1`-`LPT9`, with or without an extension); such paths
-  return `unsafe_windows_path`. Containment compares case-insensitively there.
+  data streams), reserved device names (`CON`, `PRN`, `AUX`, `NUL`,
+  `COM1`-`COM9`, `LPT1`-`LPT9`, with or without an extension), or a name that
+  ends in a dot or a space, which Windows strips (`src\new.zig.` would create
+  `src\new.zig`); such paths return `unsafe_windows_path`. Containment
+  compares case-insensitively there.
+- The artifact-root rule below reads a path with the host's separators: on
+  Linux and macOS `\` is part of a file name, so `zig-out\flame.svg` is a file
+  at the workspace root, not one under `zig-out/`.
 - Source writes require `apply=true`.
 - Patch-session writes additionally require matching preimage hashes from the
   preview. An apply archives its preimages and appends its history record under
@@ -108,8 +121,12 @@ The primary boundary is the configured workspace:
   resolved like any artifact output: it may not be protected source or lie
   under `.git/`, and a symlink that is dangling or leaves the workspace is
   refused. The server does not start unless the resolved path is a regular
-  file or can be created as one, and the final component is opened without
-  following a symlink. Records are appended with `O_APPEND` on POSIX.
+  file or can be created as one. Its directory is opened, and created when
+  missing, from a handle on the workspace root one component at a time
+  without following a symlink, and the log is opened relative to that handle
+  with the final component not followed either, so a directory swapped for a
+  symlink after the check cannot move the log. Records are appended with
+  `O_APPEND` on POSIX.
 - Tool arguments are validated against typed metadata before handlers run.
 - Free-form `args` are split into argv vectors and are not passed through a
   shell.
