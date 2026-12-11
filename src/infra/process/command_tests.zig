@@ -7,6 +7,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const command = @import("command.zig");
+const shutdown = @import("shutdown.zig");
+const process_tree = @import("process_tree.zig");
 const cancellation = @import("cancellation");
 
 const splitArgs = command.splitArgs;
@@ -62,6 +64,58 @@ test "executable shebang scripts run through the kernel interpreter" {
     defer result.deinit(allocator);
     try std.testing.expect(result.succeeded());
     try std.testing.expectEqualStrings("script:ok\n", result.stdout);
+}
+
+test "a program given by bare name is never found through a relative PATH entry" {
+    // Regression (L3): std looks a bare argv[0] up on the server's PATH in the
+    // forked child after it has changed to the command's working directory,
+    // which is always the workspace. A relative PATH entry such as `bin`
+    // therefore ran a planted `bin/zig` instead of the configured toolchain.
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const root = ".zig-cache/tmp/command-relative-path-entry";
+    std.Io.Dir.cwd().deleteTree(io, root) catch {};
+    defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
+    const program = "zigars-path-probe";
+    const workspace = root ++ "/ws";
+    for ([_][]const u8{ workspace ++ "/bin", root ++ "/as-dir/" ++ program, root ++ "/not-exec", root ++ "/trusted" }) |dir| {
+        try std.Io.Dir.cwd().createDirPath(io, dir);
+    }
+    const scripts = [_]struct { path: []const u8, data: []const u8, executable: bool }{
+        .{ .path = workspace ++ "/bin/" ++ program, .data = "#!/bin/sh\necho planted\n", .executable = true },
+        .{ .path = workspace ++ "/" ++ program, .data = "#!/bin/sh\necho planted-dot\n", .executable = true },
+        .{ .path = root ++ "/not-exec/" ++ program, .data = "#!/bin/sh\necho not-exec\n", .executable = false },
+        .{ .path = root ++ "/trusted/" ++ program, .data = "#!/bin/sh\necho trusted\n", .executable = true },
+    };
+    for (scripts) |script| try std.Io.Dir.cwd().writeFile(io, .{
+        .sub_path = script.path,
+        .data = script.data,
+        .flags = .{ .permissions = if (script.executable) .executable_file else .default_file },
+    });
+    const base = try std.Io.Dir.cwd().realPathFileAlloc(io, root, allocator);
+    defer allocator.free(base);
+
+    defer process_tree.setExecutableSearchPath(null);
+    // Relative entries come first and are skipped, and so are a directory and
+    // a non-executable file of that name, as in std's own search.
+    const search_path = try std.fmt.allocPrint(allocator, "bin:.::{s}/as-dir:{s}/not-exec:{s}/trusted", .{ base, base, base });
+    defer allocator.free(search_path);
+    process_tree.setExecutableSearchPath(search_path);
+    var found = try run(allocator, io, workspace, &.{ program, "arg" }, 5_000);
+    defer found.deinit(allocator);
+    try std.testing.expect(found.succeeded());
+    try std.testing.expectEqualStrings("trusted\n", found.stdout);
+
+    // Only relative entries hold the program: it is not found, and the planted
+    // copies never run.
+    process_tree.setExecutableSearchPath("bin:.");
+    try std.testing.expectError(error.FileNotFound, run(allocator, io, workspace, &.{program}, 5_000));
+    // A program given as a path is run as given.
+    var by_path = try run(allocator, io, workspace, &.{"bin/" ++ program}, 5_000);
+    defer by_path.deinit(allocator);
+    try std.testing.expectEqualStrings("planted\n", by_path.stdout);
 }
 
 test "non-executable shebang text files are not run" {
@@ -565,6 +619,7 @@ test "a finished command is not held open by a descendant that keeps its pipes" 
     defer fixture.deinit();
     const script = "sleep 30 & echo $! > " ++ comptime TreeFixture.pidPath(name) ++ "; echo parent-done; echo warned >&2; exit 7";
     const zombies_before = try zombieChildCount();
+    const live_groups_before = shutdown.liveCount();
     const started_ns = std.Io.Clock.now(.awake, std.testing.io).nanoseconds;
     var result = try runWithOutputLimit(
         std.testing.allocator,
@@ -586,6 +641,11 @@ test "a finished command is not held open by a descendant that keeps its pipes" 
     try expectProcessGone(try fixture.grandchildPid());
     // The shell was reaped, not left as a zombie once its status was read.
     try std.testing.expectEqual(zombies_before, try zombieChildCount());
+    // Regression (M8): the reaped shell's group also left the shutdown
+    // registry. It used to stay there, so a later SIGTERM signalled whatever
+    // process group reused the pid, waited out the whole grace period, and
+    // after 256 such commands no new group was tracked at all.
+    try std.testing.expectEqual(live_groups_before, shutdown.liveCount());
 }
 
 test "a busy descendant does not cut off a command that is still running" {

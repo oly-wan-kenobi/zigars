@@ -512,10 +512,15 @@ refused token returns an `argument_error` naming the field, the token, and a
   `dangerous`.
 - `response_file`: a token or inline value that starts with `@`.
 - `wrapper_owned_flag`: flags zigars sets itself or exposes as a checked
-  argument (`--format`, `--config`, `--rules`, `--do`, `--skip`, `--stdin`,
-  `--output`/`-o`, and every `--dump-*` graph flag).
-- `outside_path`: an operand or inline value that is absolute, starts with
-  `~`, contains `..`, or resolves outside the workspace through a symlink.
+  argument (`--format`/`-f`, `--config`, `--rules`, `--do`, `--skip`,
+  `--stdin`/`-S`, `--output`/`-o`, and every `--dump-*` graph flag), in every
+  spelling: `--flag=value`, a short flag with its value glued on (`-fjson`,
+  `-o/tmp/out`), and a short flag inside a cluster of single-letter switches
+  (`-vo`). A single-dash word whose leading letters include `f`, `S`, or `o`
+  is therefore refused too.
+- `outside_path`: an operand, an inline value, or a value glued onto a short
+  flag (`-I/usr/include`) that is absolute, starts with `~`, contains `..`,
+  or resolves outside the workspace through a symlink.
 - `rule_list`: a `rules`, `rules_do`, or `rules_skip` value that is not a
   comma-separated list of rule names (letters, digits, `_`, `-`, `.`, `:`).
 

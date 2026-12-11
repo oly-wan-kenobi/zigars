@@ -384,6 +384,21 @@ test "lint backend argument policy refuses fix flags, response files, owned flag
         .{ .arg = "--dump-path-trace=/tmp/out", .reason = .wrapper_owned_flag },
         .{ .arg = "--output", .reason = .wrapper_owned_flag },
         .{ .arg = "-o", .reason = .wrapper_owned_flag },
+        // Owned short flags with the value glued on, or inside a cluster of
+        // short switches, used to pass because only the bare flag matched.
+        .{ .arg = "-o/tmp/escape.json", .reason = .wrapper_owned_flag },
+        .{ .arg = "-oreport.json", .reason = .wrapper_owned_flag },
+        .{ .arg = "-fjson", .reason = .wrapper_owned_flag },
+        .{ .arg = "-fsarif", .reason = .wrapper_owned_flag },
+        .{ .arg = "-Sx", .reason = .wrapper_owned_flag },
+        .{ .arg = "-vo", .reason = .wrapper_owned_flag },
+        .{ .arg = "-vo/tmp/escape", .reason = .wrapper_owned_flag },
+        .{ .arg = "-Vf", .reason = .wrapper_owned_flag },
+        .{ .arg = "-o=report.json", .reason = .wrapper_owned_flag },
+        // A path glued onto any other short flag is held to the workspace.
+        .{ .arg = "-I/usr/include", .reason = .outside_path },
+        .{ .arg = "-x../outside", .reason = .outside_path },
+        .{ .arg = "-V@args", .reason = .response_file },
         // Path operands that leave the workspace.
         .{ .arg = "/etc/passwd", .reason = .outside_path },
         .{ .arg = "../sibling/src", .reason = .outside_path },
@@ -407,7 +422,8 @@ test "lint backend argument policy refuses fix flags, response files, owned flag
     try std.testing.expectEqual(@as(?lint_intelligence.ArgRejection, null), lint_intelligence.checkExtraArgs(&.{
         "--verbose",   "--deny-warnings", "--no-color",  "--max-warnings=10", "--threads", "4",
         "--print-ast", "src/main.zig",    "src/lib.zig", "--ignore=vendor",   "-V",        "",
-        "--explain",   "--json-lines",    "--trace",     "--extra",
+        "--explain",   "--json-lines",    "--trace",     "--extra",           "-V3",       "-Isrc",
+        "-v",          "-q",
     }));
 
     // A rule list is rule names, never a flag or a path.

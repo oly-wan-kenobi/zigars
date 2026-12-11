@@ -246,6 +246,36 @@ const wrapper_owned_flags = [_][]const u8{
     "--outfile",
 };
 
+/// The single-letter flags among `wrapper_owned_flags` (`-f`, `-S`, `-o`).
+const wrapper_owned_short_letters = "fSo";
+
+/// True when a single-dash token (`-x...`, the part before any `=`) spells a
+/// wrapper-owned short flag in a form other than the bare flag: with its
+/// value glued on (`-fjson`, `-o/abs/path`, `-Sx`), or inside the leading run
+/// of letters that argument parsers read as a cluster of short switches
+/// (`-vo out.json`, `-vo/abs/path`). Matching only the bare spelling let
+/// these through unchecked.
+fn spellsWrapperOwnedShortFlag(name: []const u8) bool {
+    if (name.len <= 2 or name[0] != '-' or name[1] == '-') return false;
+    for (name[1..]) |byte| {
+        if (!std.ascii.isAlphabetic(byte)) return false;
+        if (std.mem.indexOfScalar(u8, wrapper_owned_short_letters, byte) != null) return true;
+    }
+    return false;
+}
+
+/// The value glued onto a single-dash token (`-I/usr/include` gives
+/// `/usr/include`, `-vx../out` gives `../out`): what follows its leading run
+/// of letters, or null when nothing does or the token is not a single-dash
+/// short-flag spelling. `name` is the part before any `=`.
+fn gluedShortValue(name: []const u8) ?[]const u8 {
+    if (name.len <= 2 or name[0] != '-' or name[1] == '-') return null;
+    for (name[1..], 1..) |byte, index| {
+        if (!std.ascii.isAlphabetic(byte)) return name[index..];
+    }
+    return null;
+}
+
 /// Checks the free-form `args` tokens for a lint backend without touching the
 /// filesystem. Returns the first token that may not be forwarded, or null.
 pub fn checkExtraArgs(extra: []const []const u8) ?ArgRejection {
@@ -267,6 +297,11 @@ pub fn checkExtraArgs(extra: []const []const u8) ?ArgRejection {
         if (std.mem.startsWith(u8, name, "--dump")) return .{ .field = "args", .arg = arg, .reason = .wrapper_owned_flag };
         for (wrapper_owned_flags) |flag| {
             if (std.mem.eql(u8, name, flag)) return .{ .field = "args", .arg = arg, .reason = .wrapper_owned_flag };
+        }
+        if (spellsWrapperOwnedShortFlag(name)) return .{ .field = "args", .arg = arg, .reason = .wrapper_owned_flag };
+        if (gluedShortValue(name)) |value| {
+            if (value[0] == '@') return .{ .field = "args", .arg = arg, .reason = .response_file };
+            if (pathEscapesWorkspace(value)) return .{ .field = "args", .arg = arg, .reason = .outside_path };
         }
         if (eq) |index| {
             const value = arg[index + 1 ..];
@@ -316,6 +351,8 @@ pub fn checkBackendArgs(
             arg
         else if (std.mem.indexOfScalar(u8, arg, '=')) |index|
             arg[index + 1 ..]
+        else if (gluedShortValue(arg)) |value|
+            value
         else
             continue;
         if (operand.len == 0) continue;

@@ -146,6 +146,136 @@ test "build mode is an allow-list: options the build runner does not define are 
     }
 }
 
+test "build mode consumes the value of --debug-log and --debug-target instead of ending at --" {
+    // Regression (H1): `--debug-log` and `--debug-target` are allowed and take
+    // the next token as their value whatever it is. Checking used to stop at
+    // the `--` while zig read it as the log scope and went on parsing options,
+    // so `--prefix /x install` installed outside the workspace.
+    try expectRejected(.build, &.{ "--debug-log", "--", "--prefix", "/tmp/escape", "install" }, "--", .build_option_value);
+    try expectRejected(.build, &.{ "install", "--debug-log", "--", "--prefix", "/tmp/escape" }, "--", .build_option_value);
+    try expectRejected(.build, &.{ "--debug-target", "--", "--webui=0.0.0.0" }, "--", .build_option_value);
+    try expectRejected(.build, &.{ "--debug-target", "--", "--pkg-dir", "/tmp/pkgs" }, "--", .build_option_value);
+    const rejection = build_flags.check(.build, &.{ "--debug-log", "--", "--prefix", "/tmp/escape" }).?;
+    try std.testing.expectEqualStrings("--debug-log", rejection.flag);
+    try std.testing.expectEqualStrings("build_option_value", rejection.reason.code());
+
+    // A value that is another option or a response file is refused too, and
+    // so is a value-taking option with nothing after it.
+    try expectRejected(.build, &.{ "--debug-log", "--prefix", "/tmp/escape" }, "--prefix", .build_option_value);
+    try expectRejected(.build, &.{ "--summary", "--verbose" }, "--verbose", .build_option_value);
+    try expectRejected(.build, &.{ "--debug-log", "@scopes.rsp" }, "@scopes.rsp", .build_option_value);
+    try expectRejected(.build, &.{ "--debug-log", "" }, "", .build_option_value);
+    try expectRejected(.build, &.{ "test", "--debug-log" }, "--debug-log", .build_option_value);
+
+    // A real `--` in option position still ends the options: after a switch,
+    // after a consumed value, after an inline `=value`, and after a step.
+    const separated = [_][]const []const u8{
+        &.{ "--verbose", "--", "--prefix", "/tmp/arg-for-the-program" },
+        &.{ "--debug-log", "link", "--", "--prefix", "/tmp/arg-for-the-program" },
+        &.{ "--color=on", "--", "--prefix", "/tmp/arg-for-the-program" },
+        &.{ "run", "--summary", "all", "--", "--webui=0.0.0.0" },
+        &.{ "--seed", "42", "--", "-p", "8080" },
+    };
+    for (separated) |args| {
+        if (build_flags.check(.build, args)) |unexpected| {
+            std.debug.print("unexpected rejection of {s}\n", .{unexpected.arg});
+            return error.TestUnexpectedRejection;
+        }
+    }
+}
+
+/// An independent model of the Zig 0.17.1 build runner's option loop
+/// (`lib/compiler/Maker.zig`, `main`), plus the 0.16 `--seed <n>` form: it
+/// reports every token the runner parses in option position. Options listed
+/// in `value_options` take the next token as their value whatever it is; a
+/// standalone `--` in option position hands the rest to run steps.
+const MakerModel = struct {
+    const value_options = [_][]const u8{
+        "--system",       "--color",            "--search-prefix",  "--cache-dir",
+        "--pkg-dir",      "--fork",             "-p",               "--prefix",
+        "--build-file",   "--prefix-lib-dir",   "--prefix-exe-dir", "--prefix-include-dir",
+        "--sysroot",      "--maxrss",           "--test-timeout",   "--libc",
+        "--error-style",  "--multiline-errors", "--summary",        "--debounce",
+        "--debug-target", "--debug-log",        "--libc-runtimes",  "--glibc-runtimes",
+        "--error-limit",  "--seed",
+    };
+
+    /// Options that move work outside the workspace or open a listener when
+    /// the runner parses them: what the policy exists to keep from zig.
+    const dangerous = [_][]const u8{
+        "--prefix", "-p", "--cache-dir", "--pkg-dir", "--build-file", "--sysroot", "--webui=0.0.0.0", "--webui", "--fuzz", "--listen=-",
+    };
+
+    fn takesValue(arg: []const u8) bool {
+        for (value_options) |option| if (std.mem.eql(u8, arg, option)) return true;
+        return false;
+    }
+
+    fn isDangerous(arg: []const u8) bool {
+        for (dangerous) |option| if (std.mem.eql(u8, arg, option)) return true;
+        return false;
+    }
+
+    /// Returns the first dangerous option the runner would parse, or null.
+    fn firstDangerousOption(args: []const []const u8) ?[]const u8 {
+        var index: usize = 0;
+        while (index < args.len) : (index += 1) {
+            const arg = args[index];
+            if (arg.len == 0 or arg[0] != '-') continue;
+            if (std.mem.eql(u8, arg, "--")) return null;
+            if (isDangerous(arg)) return arg;
+            if (takesValue(arg)) index += 1;
+        }
+        return null;
+    }
+};
+
+test "build mode never forwards a token the build runner parses as a dangerous option" {
+    // Every option of the 0.17.1 build runner (and the 0.16 bare --seed),
+    // allowed or not, followed by every three-token tail over an alphabet of
+    // separators, denied options, operands, and allowed options. Whatever
+    // the policy lets through must not reach the runner's option parser as a
+    // path-taking or listener option.
+    const leaders = [_][]const u8{
+        "-h",                  "--help",                "-l",                         "--list-steps",
+        "--verbose",           "--color",               "--color=on",                 "--summary",
+        "--error-style",       "--multiline-errors",    "--maxrss",                   "--skip-oom-steps",
+        "--test-timeout",      "--release",             "--release=safe",             "--fetch",
+        "--fetch=all",         "--watch",               "--debounce",                 "--fuzz=1K",
+        "--seed",              "--seed=7",              "--build-id",                 "--build-id=fast",
+        "--error-limit",       "--print-configuration", "--print-configuration-path", "--cache-poison",
+        "--cache-poison=pure", "-fsys=zlib",            "-fno-sys=zlib",              "-fwine",
+        "-fno-qemu",           "-fincremental",         "-freference-trace",          "-freference-trace=3",
+        "--debug-log",         "--debug-target",        "--debug-compile-errors",     "--debug-incremental",
+        "--debug-pkg-config",  "--debug-rt",            "--debug-rt=safe",            "--verbose-link",
+        "--verbose-air",       "--verbose-cc",          "--verbose-llvm-ir",          "-j4",
+        "-Dname=value",        "--system",              "--search-prefix",            "--cache-dir",
+        "--pkg-dir",           "--fork",                "-p",                         "--prefix",
+        "--build-file",        "--prefix-lib-dir",      "--sysroot",                  "--libc",
+        "--libc-runtimes",     "--webui",               "--time-report",              "--fuzz",
+        "--",                  "install",
+    };
+    const alphabet = [_][]const u8{ "--", "--prefix", "/tmp/escape", "install", "--webui=0.0.0.0", "@args.rsp", "-Dx=1", "--verbose", "--summary", "all", "--debug-log", "-p" };
+    var forwarded: usize = 0;
+    for (leaders) |leader| {
+        for (alphabet) |a| {
+            for (alphabet) |b| {
+                for (alphabet) |c| {
+                    const args = [_][]const u8{ leader, a, b, c };
+                    if (build_flags.check(.build, &args) != null) continue;
+                    forwarded += 1;
+                    if (MakerModel.firstDangerousOption(&args)) |option| {
+                        std.debug.print("forwarded {s} {s} {s} {s}; the runner parses {s}\n", .{ leader, a, b, c, option });
+                        return error.TestDangerousOptionForwarded;
+                    }
+                }
+            }
+        }
+    }
+    // The walk is not vacuous: benign sequences are still forwarded.
+    try std.testing.expect(forwarded > 1000);
+}
+
 test "build mode denies --pkg-dir and every other path-taking build option" {
     // `--pkg-dir` is parsed by the 0.17 build runner but is not in
     // `zig build -h`, so the previous deny-list missed it.

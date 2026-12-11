@@ -28,7 +28,12 @@
 //!   0.17; the front end plus the build runner in 0.16), so build mode is an
 //!   allow-list: a `-` token must be a known build option that cannot name a
 //!   path (`build_allowed_flags`), a `-D` project option, or `-j<N>`. Step
-//!   names and option values pass through.
+//!   names pass through. An allowed option that takes the next token as its
+//!   value (`--summary all`, `--debug-log <scope>`) consumes that token here
+//!   too, exactly as the build runner does, and the value must be a plain
+//!   word: the runner would read `--`, another option, or `@file` there as
+//!   the value, and checking must not lose track of which tokens zig parses
+//!   as options.
 //! - Direct compiler commands accept hundreds of flags, so compiler mode stays
 //!   a deny-list plus the path-operand check, with one exception: tokens
 //!   between `-cflags` and its `--` must be on a vetted clang allow-list.
@@ -39,8 +44,8 @@ const std = @import("std");
 /// How zig parses the forwarded tokens.
 pub const Mode = enum {
     /// `zig build [steps] [args]` (including `zig build test`). The build
-    /// runner treats everything after a standalone `--` as arguments for run
-    /// steps, so checking stops there.
+    /// runner treats everything after a standalone `--` in option position
+    /// as arguments for run steps, so checking stops there.
     build,
     /// Direct compiler subcommands: `zig test <file>`, `zig ast-check`,
     /// `zig fmt --check`, `zig translate-c`. Every token is checked, and path
@@ -69,6 +74,7 @@ pub const Reason = enum {
     outside_path_operand,
     response_file,
     unsupported_build_flag,
+    build_option_value,
     cflags_passthrough,
 
     /// Stable snake_case code for structured results.
@@ -94,6 +100,7 @@ pub const Reason = enum {
             .outside_path_operand => "workspace-relative path operands without '..' components",
             .response_file => "zig arguments spelled out in full (no @file response files)",
             .unsupported_build_flag => "zig build steps, -D project options, and build options that cannot name a path (for example --summary, --release, --color, --verbose, -j<N>, -fno-sys=<name>)",
+            .build_option_value => "a plain value as the next token after a zig build option that takes one (for example --summary all, --debug-log <scope>), not --, another option, an @file, or nothing",
             .cflags_passthrough => "C flags from the vetted set between -cflags and -- (-D, -U, -W, -O, -std=, -g, -m, common -f options, workspace-relative -I/-isystem/-include), and no -rcflags",
         };
     }
@@ -115,6 +122,7 @@ pub const Reason = enum {
             .outside_path_operand => "Pass workspace-relative paths without '..' components; forwarded zig arguments may not name files outside the workspace.",
             .response_file => "Pass the arguments themselves. A token starting with '@' makes zig (and clang) read more arguments from that file, which would bypass this argument policy.",
             .unsupported_build_flag => "Drop the flag, or put it after a standalone -- if it is meant for the program a run step starts. zigars forwards only build options it knows cannot name a path; configure anything else in build.zig.",
+            .build_option_value => "Give the option its value as the next token, or drop the option. The build runner reads the token after it as the value even when that token is -- or another flag, so zigars refuses such a value rather than forward tokens zig would parse differently than it checked them.",
             .cflags_passthrough => "Drop the C flag. zigars forwards only C flags that cannot name a file outside the workspace; set other C compiler flags in build.zig and run zig_build or zig_test without a file.",
         };
     }
@@ -265,17 +273,33 @@ pub fn check(mode: Mode, args: []const []const u8) ?Rejection {
 }
 
 /// Build mode: the deny rules pick a specific reason for known-dangerous
-/// flags, then every other `-` token must be on the allow-list. Checking stops
-/// at a standalone `--` because the build runner hands the rest to the program
-/// a run step starts.
+/// flags, then every other `-` token must be on the allow-list. The tokens are
+/// walked the way the build runner's option loop walks them (Zig 0.17.1
+/// `lib/compiler/Maker.zig`): an allowed option that takes a separate value
+/// consumes the next token, and a standalone `--` ends the options only where
+/// an option could stand. Everything after that `--` goes to the programs run
+/// steps start (`run_args`), which zig itself never parses, so checking stops
+/// there.
 fn checkBuild(args: []const []const u8) ?Rejection {
-    for (args) |arg| {
+    var index: usize = 0;
+    while (index < args.len) : (index += 1) {
+        const arg = args[index];
         if (std.mem.eql(u8, arg, "--")) return null;
         if (isResponseFile(arg)) return .{ .arg = arg, .flag = "@file", .reason = .response_file, .mode = .build };
         if (deniedRule(.build, arg)) |rule| return .{ .arg = arg, .flag = rule.flag, .reason = rule.reason, .mode = .build };
-        if (arg.len > 0 and arg[0] == '-' and !buildFlagAllowed(arg)) {
+        // Anything else that does not start with `-` is a step name.
+        if (arg.len == 0 or arg[0] != '-') continue;
+        if (!buildFlagAllowed(arg)) {
             return .{ .arg = arg, .flag = "build option", .reason = .unsupported_build_flag, .mode = .build };
         }
+        const value_flag = buildValueFlag(arg) orelse continue;
+        // The build runner takes the next token as this option's value
+        // whatever it is. A value of `--` used to end checking here while zig
+        // went on parsing options (`--debug-log -- --prefix /x`).
+        index += 1;
+        if (index == args.len) return .{ .arg = arg, .flag = value_flag, .reason = .build_option_value, .mode = .build };
+        const value = args[index];
+        if (!buildOptionValuePlain(value)) return .{ .arg = value, .flag = value_flag, .reason = .build_option_value, .mode = .build };
     }
     return null;
 }
@@ -387,6 +411,56 @@ const build_allowed_flags = [_][]const u8{
     // The bare form prints to stderr; `=<file>` is denied in `rules`.
     "--verbose-llvm-ir",
 };
+
+/// Allowed build options whose bare spelling takes the next token as its
+/// value. Zig 0.17.1 `lib/compiler/Maker.zig` reads it with `nextEnumArg`
+/// (`--color`, `--summary`, `--error-style`, `--multiline-errors`),
+/// `nextArgOrFatal` (`--maxrss`, `--test-timeout`, `--error-limit`,
+/// `--debug-target`, `--debug-log`), or `nextArg` (`--debounce`); the 0.16
+/// front end and build runner also read `--seed <n>` this way (0.17 accepts
+/// only `--seed=<n>` and rejects the bare form). None of them checks that the
+/// token is not `--` or another option. Every other allowed option is a
+/// single token: either a switch or an `=value` form. The path-taking options
+/// that also consume a value (`--prefix`, `--cache-dir`, ...) are denied
+/// before this list matters.
+const build_value_flags = [_][]const u8{
+    "--color",
+    "--summary",
+    "--error-style",
+    "--multiline-errors",
+    "--maxrss",
+    "--test-timeout",
+    "--debounce",
+    "--error-limit",
+    "--debug-log",
+    "--debug-target",
+    "--seed",
+};
+
+comptime {
+    @setEvalBranchQuota(20_000);
+    // A value-taking option must also be allowed, or its value would never be reached.
+    for (build_value_flags) |value_flag| {
+        if (!buildFlagAllowed(value_flag)) @compileError("build_value_flags entry is not allowed: " ++ value_flag);
+    }
+}
+
+/// Returns the static `build_value_flags` entry when `arg` is the bare
+/// spelling of an option that takes the next token as its value, or null.
+fn buildValueFlag(arg: []const u8) ?[]const u8 {
+    for (build_value_flags) |flag| {
+        if (std.mem.eql(u8, arg, flag)) return flag;
+    }
+    return null;
+}
+
+/// True for an option value the build runner cannot read as anything but a
+/// value: non-empty, not `--` or another option, and not a response file. No
+/// value of an allowed option (an enum, a size, a duration, a count, a log
+/// scope, a target triple) starts with `-` or `@`.
+fn buildOptionValuePlain(value: []const u8) bool {
+    return value.len > 0 and value[0] != '-' and value[0] != '@';
+}
 
 /// True when a `-` token is a build option on the allow-list: a `-D` project
 /// option, `-j<N>`, or a `build_allowed_flags` name with an optional `=value`.

@@ -26,6 +26,19 @@ pub const termination_grace_ms: i64 = 2000;
 /// Poll interval while waiting for the group leader to exit during the grace period.
 const termination_poll_ms: i64 = 10;
 
+/// The server's PATH, used to find a program given by bare name (`zig`,
+/// `zls`, a backend), or null to leave that lookup to std. Set once at
+/// startup, before any command runs, and read-only afterwards.
+var executable_search_path: ?[]const u8 = null;
+
+/// Makes `ProcessTree.spawn` find a program given by bare name in the
+/// absolute entries of `path` only (see `programOnSearchPath`). Call once at
+/// startup with the server's PATH; `path` must stay valid for as long as
+/// commands are spawned. Null restores std's own lookup. Ignored on Windows.
+pub fn setExecutableSearchPath(path: ?[]const u8) void {
+    executable_search_path = path;
+}
+
 /// A spawned command plus the handle used to stop its whole process tree.
 pub const ProcessTree = struct {
     child: std.process.Child,
@@ -33,8 +46,16 @@ pub const ProcessTree = struct {
 
     /// Spawns `options.argv` in a fresh process group (POSIX) or Job Object
     /// (Windows). The caller must eventually call `wait` or `terminate`.
+    /// A program given by bare name is looked up in the absolute entries of
+    /// the server's PATH only, once `setExecutableSearchPath` has been called.
     pub fn spawn(io: std.Io, options: std.process.SpawnOptions) !ProcessTree {
         var spawn_options = options;
+        // Holds the program path found on PATH until the spawn has happened.
+        var program_buffer: [std.fs.max_path_bytes]u8 = undefined;
+        if (try programOnSearchPath(io, &program_buffer, options)) |program| {
+            // argv[0] keeps the bare name; only the file executed is pinned.
+            spawn_options.exe = .{ .explicit = .{ .dir = .cwd(), .path = program } };
+        }
         if (is_windows) {
             // Start suspended so the job is in place before the child can
             // create descendants of its own.
@@ -62,7 +83,12 @@ pub const ProcessTree = struct {
     /// are left alone.
     pub fn wait(self: *ProcessTree, io: std.Io) !std.process.Child.Term {
         defer self.job.close();
-        defer shutdown.unregister(trackedGroup(&self.child));
+        // Read the group before waiting: std clears `child.id` once it has
+        // reaped the child, and a deferred `trackedGroup(&self.child)` is only
+        // evaluated afterwards, so it used to unregister nothing and leave the
+        // reaped pid in the shutdown registry for the rest of the server's life.
+        const group = trackedGroup(&self.child);
+        defer shutdown.unregister(group);
         return self.child.wait(io);
     }
 
@@ -152,6 +178,47 @@ pub const ProcessTree = struct {
         terminatePosix(io, &self.child);
     }
 };
+
+/// For a program given by bare name (no `/` in argv[0], default `exe`),
+/// returns the path of the first executable regular file of that name in an
+/// absolute entry of the server's PATH, the way std's own PATH search picks
+/// one. Returns null when no lookup is needed (a path, a non-default `exe`,
+/// Windows, or no search path set) and `error.FileNotFound` when no absolute
+/// entry holds the program.
+///
+/// std searches the server's PATH in the forked child after it has changed to
+/// the command's working directory, which zigars always sets to the
+/// workspace. A relative entry (`bin`, `.`, `node_modules/.bin`) therefore
+/// named a directory inside the workspace, so a planted `bin/zig` ran in place
+/// of the configured toolchain. Relative entries are skipped here instead.
+fn programOnSearchPath(io: std.Io, buffer: []u8, options: std.process.SpawnOptions) error{FileNotFound}!?[]const u8 {
+    if (comptime is_windows or native_os == .wasi) return null;
+    const search_path = executable_search_path orelse return null;
+    switch (options.exe) {
+        .detect, .search => {},
+        else => return null,
+    }
+    if (options.argv.len == 0) return null;
+    const name = options.argv[0];
+    if (name.len == 0 or std.mem.indexOfScalar(u8, name, '/') != null) return null;
+    var entries = std.mem.tokenizeScalar(u8, search_path, ':');
+    while (entries.next()) |dir| {
+        if (dir[0] != '/') continue;
+        const candidate = std.fmt.bufPrint(buffer, "{s}/{s}", .{ dir, name }) catch continue;
+        if (isExecutableFile(io, candidate)) return candidate;
+    }
+    return error.FileNotFound;
+}
+
+/// True when `path` (absolute) is a regular file, after following symlinks,
+/// that this process may execute: the candidates std's PATH search would not
+/// skip with AccessDenied or FileNotFound.
+fn isExecutableFile(io: std.Io, path: []const u8) bool {
+    const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch return false;
+    if (stat.kind != .file) return false;
+    std.Io.Dir.accessAbsolute(io, path, .{ .execute = true }) catch return false;
+    return true;
+}
 
 /// Spawns a child without leaking anything when the spawn fails.
 ///

@@ -29,7 +29,15 @@ The primary boundary is the configured workspace:
   directory zigars was started in. Commands run with the workspace as their
   working directory, so resolving such a path there would let a file inside
   the workspace stand in for the configured tool. Bare names such as `zig`
-  are looked up on the startup `PATH` as before.
+  (the default for every backend) are looked up on the startup `PATH` when a
+  command runs, but only in its absolute entries: an empty or relative entry
+  (`bin`, `.`, `node_modules/.bin`) would name a directory inside the
+  workspace, so it is skipped, and a tool found only there is reported as not
+  found. On POSIX the `PATH` handed to children keeps only its absolute
+  entries for the same reason (it is left out when none remain), so a child
+  such as ZLS that looks up `zig` itself does not find a workspace copy
+  either; `--inherit-env` passes the server's `PATH` unchanged to
+  zigars-managed commands.
 - User-provided paths must resolve under `--workspace`.
 - Existing input paths, existing output paths, and the nearest existing output
   parent are realpathed. Symlinks are supported only when the real target stays
@@ -194,9 +202,16 @@ The primary boundary is the configured workspace:
   the `-fqemu`/`-fwine`-style runner switches, the `--verbose-*` and
   `--debug-*` diagnostics, and the like). Anything else is refused as
   `unsupported_build_flag`, so a path-taking option added by a later Zig
-  release is denied until it has been reviewed. Step names and option values
-  pass through, and checking stops at a standalone `--`, because the build
-  runner hands everything after it to run steps.
+  release is denied until it has been reviewed. Step names pass through. An
+  allowed option that takes the next token as its value (`--summary all`,
+  `--color off`, `--maxrss <size>`, `--test-timeout <time>`,
+  `--error-limit <n>`, `--debug-log <scope>`, `--debug-target <triple>`, and
+  the like) consumes that token, which must be a plain value: the build
+  runner reads the next token as the value whatever it is, so a value that
+  is `--`, another option, or an `@file`, or a missing value, is refused as
+  `build_option_value`. Checking stops at a standalone `--` only where an
+  option could stand, because the build runner hands everything after it to
+  the programs run steps start and parses none of it itself.
 
   Direct compiler commands (`zig test <file>`, `zig ast-check`,
   `zig fmt --check`, `zig translate-c`) accept far more flags, so they keep
@@ -356,7 +371,12 @@ The primary boundary is the configured workspace:
   128 + signal number. A second signal skips the rest of the wait. On Windows
   the Job Objects end the children with the server. A server that is killed
   with SIGKILL or crashes cannot do any of this, and the same limitation as
-  above applies to descendants that left their process group.
+  above applies to descendants that left their process group. Linux's
+  parent-death signal (`PR_SET_PDEATHSIG`) does not close this gap: Zig 0.17's
+  spawn has no hook between fork and exec to set it, and it fires when the
+  spawning thread exits, which in zigars is a short-lived helper thread. A
+  separate watchdog process that kills recorded groups when the server's pipe
+  closes would race process-group id reuse, so zigars does not run one.
 - ZLS runs in its own process group like any other command. A ZLS that does
   not answer `initialize` within `--zls-timeout-ms` is terminated and the call
   returns; at shutdown or restart zigars sends `shutdown` and `exit` with a

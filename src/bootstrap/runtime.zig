@@ -140,6 +140,10 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
     // App captures shared runtime state; deinit closes caches/sessions in reverse dependency order.
     // cfg_owned tracks whether App.deinit or this scope is responsible for cfg.deinit.
     const runtime_started = startup.begin();
+    // A program given by bare name (the default `--zig-path zig`, backends)
+    // is looked up in the absolute PATH entries only: commands run in the
+    // workspace, where a relative entry such as `bin` would find a planted copy.
+    child_env_mod.useParentSearchPath(init.environ_map);
     var runtime = App{
         .allocator = allocator,
         .io = init.io,
@@ -325,6 +329,7 @@ fn runCli(init: std.process.Init, args: []const []const u8) !cli_adapter.ExitCod
     };
     defer ws.deinit();
 
+    child_env_mod.useParentSearchPath(init.environ_map);
     var runtime = App{
         .allocator = allocator,
         .io = init.io,

@@ -53,18 +53,35 @@ var live: [max_live_trees]std.atomic.Value(Pid) = @splat(.init(0));
 var stopping: std.atomic.Value(bool) = .init(false);
 /// Groups registered since the process started; never decreases.
 var registered_total: std.atomic.Value(u64) = .init(0);
+/// Groups that found every slot taken and so are not tracked; never decreases.
+var dropped_total: std.atomic.Value(u64) = .init(0);
+/// Set once the "registry full" warning has been written.
+var dropped_reported: std.atomic.Value(bool) = .init(false);
 
 /// Records the process group led by `pid` (a child spawned with `pgid = 0`).
 /// If a stop has already begun the group is killed immediately, so a command
-/// started while the server is going down cannot outlive it.
+/// started while the server is going down cannot outlive it. When all
+/// `max_live_trees` slots are taken the group is not tracked; the first time
+/// that happens a warning goes to stderr, and `droppedTotal` counts them.
 pub fn register(pid: Pid) void {
     if (comptime !supported) return;
     if (pid <= 0) return;
     _ = registered_total.fetchAdd(1, .seq_cst);
-    for (&live) |*slot| {
-        if (slot.cmpxchgStrong(0, pid, .seq_cst, .seq_cst) == null) break;
-    }
+    const tracked = for (&live) |*slot| {
+        if (slot.cmpxchgStrong(0, pid, .seq_cst, .seq_cst) == null) break true;
+    } else false;
+    if (!tracked) reportDropped();
     if (stopping.load(.seq_cst)) signalGroup(pid, .KILL);
+}
+
+/// Counts a group the full registry could not take and warns once.
+fn reportDropped() void {
+    _ = dropped_total.fetchAdd(1, .seq_cst);
+    if (dropped_reported.swap(true, .seq_cst)) return;
+    if (builtin.is_test) return;
+    const message = "zigars: WARNING: " ++ std.fmt.comptimePrint("{d}", .{max_live_trees}) ++
+        " child process groups are tracked already, so a newly started command is not stopped if a signal stops the server (until a tracked command finishes). Reported once.\n";
+    writeAll(2, message);
 }
 
 /// Marks a registered group as one nobody waits on (see `Reaper.unattended`).
@@ -98,6 +115,12 @@ pub fn liveCount() usize {
         if (slot.load(.seq_cst) != 0) count += 1;
     }
     return count;
+}
+
+/// Number of process groups that were not tracked because every slot was
+/// taken. Only ever grows.
+pub fn droppedTotal() u64 {
+    return dropped_total.load(.seq_cst);
 }
 
 /// Number of process groups registered since the process started (every
@@ -255,6 +278,7 @@ pub fn uninstallSignalHandlers() void {
 pub fn resetForTest() void {
     for (&live) |*slot| slot.store(0, .seq_cst);
     stopping.store(false, .seq_cst);
+    dropped_reported.store(false, .seq_cst);
 }
 
 /// Signal handler: hands the signal number to the watcher. Only `write` is
@@ -280,6 +304,20 @@ fn writeByte(fd: Fd, byte: u8) void {
         .INTR => continue,
         else => return,
     };
+}
+
+/// Best-effort write of `bytes` to `fd` with plain write calls (no locks).
+fn writeAll(fd: Fd, bytes: []const u8) void {
+    if (comptime !supported) return;
+    var rest = bytes;
+    while (rest.len > 0) {
+        const rc = std.posix.system.write(fd, rest.ptr, rest.len);
+        switch (std.posix.errno(rc)) {
+            .SUCCESS => rest = rest[@intCast(rc)..],
+            .INTR => continue,
+            else => return,
+        }
+    }
 }
 
 fn closeFd(fd: Fd) void {
@@ -357,6 +395,25 @@ test "register, setReaper, and unregister track process groups" {
     unregister(4_000_002);
     unregister(4_000_002);
     try std.testing.expectEqual(@as(usize, 0), liveCount());
+}
+
+test "register counts groups it cannot track once every slot is taken" {
+    if (comptime !supported) return error.SkipZigTest;
+    resetForTest();
+    defer resetForTest();
+    const first_fake: Pid = 4_100_000;
+    for (0..max_live_trees) |offset| register(first_fake + @as(Pid, @intCast(offset)));
+    try std.testing.expectEqual(max_live_trees, liveCount());
+    const dropped_before = droppedTotal();
+    register(first_fake + @as(Pid, @intCast(max_live_trees)));
+    register(first_fake + @as(Pid, @intCast(max_live_trees)) + 1);
+    try std.testing.expectEqual(dropped_before + 2, droppedTotal());
+    try std.testing.expectEqual(max_live_trees, liveCount());
+    // A freed slot is used again.
+    unregister(first_fake);
+    register(first_fake + @as(Pid, @intCast(max_live_trees)));
+    try std.testing.expectEqual(dropped_before + 2, droppedTotal());
+    try std.testing.expectEqual(max_live_trees, liveCount());
 }
 
 test "terminateAll stops a registered process group and later registrations" {
