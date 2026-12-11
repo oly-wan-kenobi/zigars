@@ -822,6 +822,12 @@ pub fn commandString(allocator: std.mem.Allocator, argv: []const []const u8) ![]
     return shell_words.joinArgv(allocator, argv);
 }
 
+/// The insights' diagnostic category, when it is a string.
+pub fn categoryOf(insights_obj: std.json.ObjectMap) ?[]const u8 {
+    const value = insights_obj.get("category") orelse return null;
+    return if (value == .string) value.string else null;
+}
+
 /// Returns true when argv contains an exact argument.
 pub fn argvContains(argv: []const []const u8, needle: []const u8) bool {
     for (argv) |arg| {
@@ -913,7 +919,7 @@ pub fn failureSummaryValue(allocator: std.mem.Allocator, insights: std.json.Valu
         },
     };
     try obj.put(allocator, "primary", insights_obj.get("primary") orelse .null);
-    try obj.put(allocator, "error_class", insights_obj.get("category") orelse .{ .string = "none" });
+    try obj.put(allocator, "error_class", .{ .string = compiler_output.failureClass(categoryOf(insights_obj), ok, argvContains(argv, "test")) });
     try obj.put(allocator, "rerun_command", insights_obj.get("next_command") orelse .{ .string = try commandString(allocator, argv) });
     var suggested = std.json.Array.init(allocator);
     if (!ok) {

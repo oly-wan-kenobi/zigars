@@ -162,3 +162,12 @@ test "build runner test reports and run-step failures are not compile errors" {
     // A located compile error whose message looks like a test report stays one.
     try std.testing.expect(compiler_output.parseCompilerLine("src/a.zig:1:1: error: 'x' failed:") != null);
 }
+
+test "failureClass names a failed run that has no compiler diagnostic" {
+    try std.testing.expectEqualStrings("type_mismatch", compiler_output.failureClass("type_mismatch", false, true));
+    try std.testing.expectEqualStrings("test_failure", compiler_output.failureClass("none", false, true));
+    try std.testing.expectEqualStrings("test_failure", compiler_output.failureClass(null, false, true));
+    try std.testing.expectEqualStrings("command_failed", compiler_output.failureClass(null, false, false));
+    try std.testing.expectEqualStrings("none", compiler_output.failureClass("none", true, true));
+    try std.testing.expectEqualStrings("none", compiler_output.failureClass(null, true, false));
+}

@@ -223,6 +223,19 @@ fn parseLocationNumber(text: []const u8) ?i64 {
     return std.fmt.parseInt(i64, text, 10) catch null;
 }
 
+/// The `error_class` a failure summary reports: the primary diagnostic's
+/// category when the run produced one; for a failed run with no compiler
+/// diagnostic, `test_failure` for a test run and `command_failed` otherwise
+/// (a failing test is not a compile error, and not "none" either); `none`
+/// for a run that passed.
+pub fn failureClass(diagnostic_category: ?[]const u8, ok: bool, test_run: bool) []const u8 {
+    if (diagnostic_category) |category| {
+        if (!std.mem.eql(u8, category, "none")) return category;
+    }
+    if (ok) return "none";
+    return if (test_run) "test_failure" else "command_failed";
+}
+
 /// Classifies a compiler diagnostic message into a coarse triage category.
 ///
 /// Categories are stable tokens used in structured MCP results. The function

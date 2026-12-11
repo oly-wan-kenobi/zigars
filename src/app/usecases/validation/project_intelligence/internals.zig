@@ -11,6 +11,7 @@ const app_context = @import("../../../context.zig");
 const ports = @import("../../../ports.zig");
 const build_flags = @import("../../../../domain/zig/build_flags.zig");
 const test_output = @import("../../../../domain/zig/test_output.zig");
+const compiler_output = @import("../../../../domain/zig/compiler_output.zig");
 const zig_analysis = @import("../../../../domain/zig/analysis.zig");
 const project_values = @import("../../static_analysis/project_values.zig");
 const semantic_usecase = @import("../../static_analysis/semantic_index.zig");
@@ -322,7 +323,8 @@ pub fn failureSummaryValue(allocator: std.mem.Allocator, insights: std.json.Valu
     };
     const primary = insights_obj.get("primary") orelse .null;
     try obj.put(allocator, "primary", primary);
-    try obj.put(allocator, "error_class", insights_obj.get("category") orelse .{ .string = "none" });
+    const category: ?[]const u8 = if (insights_obj.get("category")) |value| (if (value == .string) value.string else null) else null;
+    try obj.put(allocator, "error_class", .{ .string = compiler_output.failureClass(category, ok, project_values.argvContains(argv, "test")) });
     // The rerun is the command that failed, argument for argument. It does not
     // depend on a diagnostic having been parsed: a failing test run has none.
     try obj.put(allocator, "rerun_command", if (ok or argv.len == 0) .null else .{ .string = try project_values.commandString(allocator, argv) });

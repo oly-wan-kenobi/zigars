@@ -671,7 +671,7 @@ fn failureSummaryValue(allocator: std.mem.Allocator, insights: std.json.Value, o
     };
     const primary = insights_obj.get("primary") orelse .null;
     try obj.put(allocator, "primary", primary);
-    try obj.put(allocator, "error_class", insights_obj.get("category") orelse .{ .string = "none" });
+    try obj.put(allocator, "error_class", .{ .string = compiler_output.failureClass(categoryOf(insights_obj), ok, argvContains(argv, "test")) });
     // The rerun is the command that failed, argument for argument. It does not
     // depend on a diagnostic having been parsed: a failing test run has none.
     try obj.put(allocator, "rerun_command", if (ok or argv.len == 0) .null else .{ .string = try commandString(allocator, argv) });
@@ -807,6 +807,12 @@ fn ownedString(allocator: std.mem.Allocator, value: []const u8) !std.json.Value 
 /// Joins command argv into a display string for structured command output.
 fn commandString(allocator: std.mem.Allocator, argv: []const []const u8) ![]u8 {
     return shell_words.joinArgv(allocator, argv);
+}
+
+/// The insights' diagnostic category, when it is a string.
+fn categoryOf(insights_obj: std.json.ObjectMap) ?[]const u8 {
+    const value = insights_obj.get("category") orelse return null;
+    return if (value == .string) value.string else null;
 }
 
 /// Returns true when argv contains an exact `needle` token (e.g. "test").
