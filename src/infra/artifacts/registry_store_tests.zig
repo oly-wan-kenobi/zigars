@@ -42,13 +42,22 @@ fn putArtifactWithAllocator(operation_allocator: std.mem.Allocator) !void {
     defer workspace.deinit();
     var store = Store.init(&workspace, io, .{ .zig_path = "zig" });
 
-    const ref = try store.port().put(operation_allocator, .{
+    const ref = store.port().put(operation_allocator, .{
         .namespace = "reports",
         .name = "summary.json",
         .kind = "json_report",
         .bytes = "{\"ok\":true}\n",
         .provenance = "allocation-test",
-    });
+    }) catch |err| {
+        // A put that failed before the registry recorded the payload leaves
+        // no payload; one that failed after leaves both, so the registry
+        // never names a missing file.
+        const payload_exists = if (tmp.dir.statFile(io, "root/.zigars-cache/artifacts/reports/summary.json", .{})) |_| true else |_| false;
+        var registry = try artifacts.loadRegistry(setup_allocator, io, &workspace);
+        defer registry.deinit(setup_allocator);
+        try std.testing.expectEqual(payload_exists, registry.entries.items.len == 1);
+        return err;
+    };
     defer ref.deinit(operation_allocator);
 }
 
@@ -261,6 +270,8 @@ test "artifact registry store never writes the registry through a planted symlin
         var buf: [128]u8 = undefined;
         try std.testing.expectEqualStrings(source, try tmp.dir.readFile(io, "root/src/main.zig", &buf));
         try std.testing.expectEqualStrings(git_config, try tmp.dir.readFile(io, "root/.git/config", &buf));
+        // The refused put left no payload behind.
+        try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "root/.zigars-cache/artifacts/reports/summary.json", .{}));
         try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "root/src/missing.zig", .{}));
         // The link itself is still the registry entry: nothing replaced it.
         var link_buf: [64]u8 = undefined;
@@ -268,7 +279,6 @@ test "artifact registry store never writes the registry through a planted symlin
     }
 
     // A registry directory that leads into `.git/` is protected as a whole.
-    // (`put` stored its payload under the directory before it failed.)
     try tmp.dir.deleteTree(io, "root/.zigars-cache/artifacts");
     try tmp.dir.symLink(io, "../.git", "root/.zigars-cache/artifacts", .{ .is_directory = true });
     try std.testing.expectError(error.ProtectedSourcePath, store.port().recordWorkspace(allocator, .{
