@@ -134,9 +134,20 @@ export async function verifiedCachedExecutable(
   stderr?: WritableSink,
 ): Promise<string | null> {
   const executablePath = path.join(installDir, target.executableName);
+  let markerText: string;
   try {
-    const [markerText, executableStat, executableBytes] = await Promise.all([
-      fsp.readFile(markerPath(installDir), "utf8"),
+    markerText = await fsp.readFile(markerPath(installDir), "utf8");
+  } catch (error) {
+    // No marker is the normal state before the first install of a version.
+    if (!isNotFoundError(error)) {
+      stderr?.write(
+        `zigars-mcp: cached install marker at ${markerPath(installDir)} was unreadable (${error instanceof Error ? error.message : String(error)}); re-downloading.\n`,
+      );
+    }
+    return null;
+  }
+  try {
+    const [executableStat, executableBytes] = await Promise.all([
       fsp.stat(executablePath),
       fsp.readFile(executablePath),
     ]);
@@ -157,11 +168,15 @@ export async function verifiedCachedExecutable(
     }
   } catch (error) {
     stderr?.write(
-      `zigars-mcp: cached install marker at ${markerPath(installDir)} was unreadable (${error instanceof Error ? error.message : String(error)}); re-downloading.\n`,
+      `zigars-mcp: cached install at ${installDir} was unreadable (${error instanceof Error ? error.message : String(error)}); re-downloading.\n`,
     );
     return null;
   }
   return null;
+}
+
+function isNotFoundError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT";
 }
 
 const MAX_FETCH_ATTEMPTS = 3;
@@ -540,7 +555,23 @@ export async function installZigars(target: Readonly<HostTarget>, options: Insta
     }, null, 2)}\n`);
 
     await fsp.mkdir(path.dirname(installDir), { recursive: true });
-    await replaceDir(stagedDir, installDir, fsp);
+    // Another launcher may have installed this version while we downloaded.
+    // Its install is verified the same way, so keep it: replacing it would
+    // rename a directory whose executable may already be running, which
+    // Windows refuses and which briefly removes the path on other hosts.
+    const concurrent = await verifiedCachedExecutable(installDir, version, target, fsp);
+    if (concurrent) {
+      return concurrent;
+    }
+    try {
+      await replaceDir(stagedDir, installDir, fsp);
+    } catch (error) {
+      const raced = await verifiedCachedExecutable(installDir, version, target, fsp);
+      if (raced) {
+        return raced;
+      }
+      throw error;
+    }
     return path.join(installDir, target.executableName);
   } finally {
     await fsp.rm(tempRoot, { recursive: true, force: true });
