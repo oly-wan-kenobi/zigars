@@ -216,6 +216,40 @@ pub fn zigDependencyMigrate(a: *App, allocator: std.mem.Allocator, args: ?std.js
     return support.structured(allocator, envelope);
 }
 
+/// Checks a `.path` dependency against the manifest it goes into. The
+/// manifest's directory is taken from its sandbox-resolved, workspace-relative
+/// path, never from the caller's spelling: an absolute `manifest_path` would
+/// otherwise lend the depth of the workspace's own location on disk to `..`
+/// segments. The target, joined to the manifest's directory as the caller
+/// named it, is then resolved through the sandbox too, so neither a symlinked
+/// manifest nor a symlink inside the path leads out of the workspace. A
+/// manifest path the sandbox refuses is refused here as well.
+fn dependencyPathRejection(a: *App, allocator: std.mem.Allocator, manifest_path: []const u8, dep_path: []const u8) error{OutOfMemory}!?zon.DependencyPathRejection {
+    if (zon.checkDependencyPath("", dep_path)) |rejection| {
+        // Wrong from every directory; the rest depends on the manifest's.
+        if (rejection != .escapes_workspace) return rejection;
+    }
+    const store = a.context.workspace_store;
+    const relative = patch_sessions.canonicalPathIn(allocator, store, a.context.workspace.root, manifest_path, "dependencies.path_dependency_check") catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .escapes_workspace,
+    };
+    defer allocator.free(relative);
+    if (zon.checkDependencyPath(std.fs.path.dirnamePosix(relative) orelse "", dep_path)) |rejection| return rejection;
+    const named_dir = std.fs.path.dirname(manifest_path) orelse "";
+    const target = if (named_dir.len == 0)
+        try allocator.dupe(u8, dep_path)
+    else
+        try std.fmt.allocPrint(allocator, "{s}/{s}", .{ named_dir, dep_path });
+    defer allocator.free(target);
+    const resolved = store.resolve(allocator, .{ .path = target, .for_output = true, .provenance = "dependencies.path_dependency_check" }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .escapes_workspace,
+    };
+    resolved.deinit(allocator);
+    return null;
+}
+
 /// Optional evidence fields that sync populates but add/remove/upgrade do not.
 /// Passed to `mutationResult` so it can include fetch command evidence when present.
 const MutationExtra = struct {
@@ -234,6 +268,33 @@ fn directMutation(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value, 
     var input = readManifest(a, allocator, args, op.toolName()) catch |err| return dependencyError(allocator, op.toolName(), "read_manifest", err);
     defer input.deinit(allocator);
     const dependency = support.argString(args, "dependency") orelse support.argString(args, "name") orelse return support.missingArgumentResult(allocator, op.toolName(), "dependency", "dependency name");
+    // A URL written by add or upgrade is the one `zig fetch` and
+    // zig_zon_dep_sync read back later, so it gets the same policy before it
+    // reaches the manifest. A path dependency must stay inside the workspace.
+    if (op == .add or op == .upgrade) {
+        if (support.argString(args, "url")) |url| {
+            if (zon.checkFetchUrl(url)) |rejection| return support.invalidArgumentResult(
+                allocator,
+                op.toolName(),
+                "url",
+                "https://, http://, or git+https:// URL that does not start with '-'",
+                url,
+                rejection.message(),
+            );
+        }
+    }
+    if (op == .add) {
+        if (support.argString(args, "path")) |dep_path| {
+            if (try dependencyPathRejection(a, allocator, input.path, dep_path)) |rejection| return support.invalidArgumentResult(
+                allocator,
+                op.toolName(),
+                "path",
+                "path relative to the directory of build.zig.zon that stays inside the workspace",
+                dep_path,
+                rejection.message(),
+            );
+        }
+    }
     var model = zon.parse(allocator, input.bytes) catch return error.OutOfMemory;
     defer model.deinit(allocator);
     const updated = switch (op) {

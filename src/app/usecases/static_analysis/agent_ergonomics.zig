@@ -113,6 +113,18 @@ const WorkspaceSnapshot = struct {
     helpers: []HelperRecord,
     skipped_files: usize,
     partial_files: usize,
+    /// How much of the workspace the scan covered; owns its paths.
+    coverage: workspace_scans.ScanCoverage = .{},
+
+    /// Writes scan coverage, skipped files and completeness onto a result.
+    fn putCoverage(self: WorkspaceSnapshot, allocator: std.mem.Allocator, obj: *std.json.ObjectMap) !void {
+        try workspace_scans.putResultCoverage(allocator, obj, self.coverage, self.skipped_files);
+    }
+
+    /// `base` confidence, one tier lower when the scan left files out.
+    fn confidence(self: WorkspaceSnapshot, base: []const u8) []const u8 {
+        return workspace_scans.coverageConfidence(base, self.coverage);
+    }
 
     fn deinit(self: WorkspaceSnapshot, allocator: std.mem.Allocator) void {
         // Only release owned state here to avoid invalidating borrowed data.
@@ -124,6 +136,7 @@ const WorkspaceSnapshot = struct {
         allocator.free(self.public_decls);
         for (self.helpers) |item| item.deinit(allocator);
         allocator.free(self.helpers);
+        self.coverage.deinit(allocator);
     }
 };
 
@@ -200,9 +213,10 @@ pub fn importCyclesValue(allocator: std.mem.Allocator, context: app_context.Stat
     try obj.put(allocator, "largest_scc_size", .{ .integer = @intCast(largest_scc) });
     try obj.put(allocator, "topological_depths", .{ .array = depths });
     try obj.put(allocator, "severity", .{ .string = cycleSeverity(largest_scc, cycle_node_count) });
-    try obj.put(allocator, "confidence", .{ .string = if (graph.skipped_files.len == 0) "medium" else "low" });
+    try obj.put(allocator, "confidence", .{ .string = if (graph.partial()) "low" else "medium" });
     try obj.put(allocator, "policy", .{ .string = "architecture-neutral import-cycle analysis; no zigars layer policy is applied" });
     try obj.put(allocator, "skipped_file_count", .{ .integer = @intCast(graph.skipped_files.len) });
+    try graph.putCoverage(allocator, &obj);
     try obj.put(allocator, "omitted_sections", try stringArrayValue(allocator, &.{}));
     return .{ .object = obj };
 }
@@ -239,7 +253,8 @@ pub fn testNameResolveValue(allocator: std.mem.Allocator, context: app_context.S
     try obj.put(allocator, "matches", .{ .array = matches });
     try obj.put(allocator, "match_count", .{ .integer = @intCast(matches.items.len) });
     try obj.put(allocator, "test_count", .{ .integer = @intCast(snapshot.tests.len) });
-    try obj.put(allocator, "confidence", .{ .string = if (snapshot.partial_files == 0) "high" else "medium" });
+    try obj.put(allocator, "confidence", .{ .string = snapshot.confidence(if (snapshot.partial_files == 0) "high" else "medium") });
+    try snapshot.putCoverage(allocator, &obj);
     try obj.put(allocator, "evidence_basis", .{ .string = "std.zig.Ast test declarations with heuristic fallback for partial files" });
     try obj.put(allocator, "limitations", try stringArrayValue(allocator, &.{
         "Filters match declared test names and declarations only; custom build test routing can add or omit test binaries.",
@@ -254,18 +269,28 @@ pub fn testFixtureInventoryValue(allocator: std.mem.Allocator, context: app_cont
     var snapshot = try loadWorkspaceSnapshot(allocator, context, request.limit, "static_analysis.test_fixture_inventory");
     defer snapshot.deinit(allocator);
 
-    var helpers = std.json.Array.init(allocator);
+    var listed: std.ArrayList(HelperRecord) = .empty;
+    defer listed.deinit(allocator);
     for (snapshot.helpers) |helper| {
-        if (helpers.items.len >= request.limit) break;
+        if (listed.items.len >= request.limit) break;
         if (request.path) |prefix| if (!std.mem.startsWith(u8, helper.file, prefix)) continue;
+        try listed.append(allocator, helper);
+    }
+    var use_counter: LineUseCounter = .{ .site_limit = fixture_usage_site_limit };
+    defer use_counter.deinit(allocator);
+    for (listed.items) |helper| try use_counter.addName(allocator, helper.name);
+    try use_counter.countLines(allocator, snapshot.sources);
+
+    var helpers = std.json.Array.init(allocator);
+    for (listed.items) |helper| {
         var item = std.json.ObjectMap.empty;
         try item.put(allocator, "name", try ownedString(allocator, helper.name));
         try item.put(allocator, "kind", try ownedString(allocator, helper.kind));
         try item.put(allocator, "file", try ownedString(allocator, helper.file));
         try item.put(allocator, "line", .{ .integer = @intCast(helper.line) });
         try item.put(allocator, "signature", try ownedString(allocator, helper.signature));
-        try item.put(allocator, "usage_count", .{ .integer = @intCast(symbolUseCount(snapshot.sources, helper.name, helper.file, helper.line)) });
-        try item.put(allocator, "usage_sites", try usageSitesValue(allocator, snapshot.sources, helper.name, helper.file, 5));
+        try item.put(allocator, "usage_count", .{ .integer = @intCast(use_counter.usesOutside(snapshot.sources, helper.name, helper.file, helper.line)) });
+        try item.put(allocator, "usage_sites", try use_counter.usageSites(allocator, snapshot.sources, helper.name, helper.file, fixture_usage_site_limit));
         try helpers.append(.{ .object = item });
     }
 
@@ -274,8 +299,8 @@ pub fn testFixtureInventoryValue(allocator: std.mem.Allocator, context: app_cont
     if (request.path) |path| try obj.put(allocator, "path", try ownedString(allocator, path)) else try obj.put(allocator, "path", .null);
     try obj.put(allocator, "helpers", .{ .array = helpers });
     try obj.put(allocator, "helper_count", .{ .integer = @intCast(helpers.items.len) });
-    try obj.put(allocator, "skipped_file_count", .{ .integer = @intCast(snapshot.skipped_files) });
-    try obj.put(allocator, "confidence", .{ .string = "medium" });
+    try obj.put(allocator, "confidence", .{ .string = snapshot.confidence("medium") });
+    try snapshot.putCoverage(allocator, &obj);
     try obj.put(allocator, "limitations", try stringArrayValue(allocator, &.{
         "Fixture classification is name- and path-based and should be reviewed before deletion or broad refactors.",
         "Usage counts are source-text occurrences and do not resolve aliases or comptime-selected tests.",
@@ -315,7 +340,8 @@ pub fn safetySiteCatalogValue(allocator: std.mem.Allocator, context: app_context
     try obj.put(allocator, "kind", .{ .string = "zig_safety_site_catalog" });
     try obj.put(allocator, "sites", .{ .array = sites });
     try obj.put(allocator, "site_count", .{ .integer = @intCast(sites.items.len) });
-    try obj.put(allocator, "confidence", .{ .string = "medium" });
+    try obj.put(allocator, "confidence", .{ .string = snapshot.confidence("medium") });
+    try snapshot.putCoverage(allocator, &obj);
     try obj.put(allocator, "limitations", try stringArrayValue(allocator, &.{
         "Line-level scan masks obvious comments and string spans but does not perform full semantic safety proof.",
         "Unchecked cast categories are review prompts; some are intentional and safe after local invariants are checked.",
@@ -350,7 +376,8 @@ pub fn testForSymbolValue(allocator: std.mem.Allocator, context: app_context.Sta
     try obj.put(allocator, "candidate_tests", .{ .array = tests });
     try obj.put(allocator, "commands", .{ .array = commands });
     try obj.put(allocator, "coverage_status", .{ .string = if (tests.items.len == 0) "no_direct_matches" else "candidate_matches" });
-    try obj.put(allocator, "confidence", .{ .string = if (tests.items.len == 0) "low" else "medium" });
+    try obj.put(allocator, "confidence", .{ .string = snapshot.confidence(if (tests.items.len == 0) "low" else "medium") });
+    try snapshot.putCoverage(allocator, &obj);
     try obj.put(allocator, "omitted_sections", try stringArrayValue(allocator, &.{"compiler coverage data"}));
     return .{ .object = obj };
 }
@@ -362,24 +389,47 @@ pub fn moduleSurfaceValue(allocator: std.mem.Allocator, context: app_context.Sta
     defer snapshot.deinit(allocator);
     const prefix = request.path orelse "";
 
+    var use_counter: LineUseCounter = .{};
+    defer use_counter.deinit(allocator);
+    for (snapshot.public_decls) |decl| {
+        if (prefix.len > 0 and !std.mem.startsWith(u8, decl.file, prefix)) continue;
+        try use_counter.addName(allocator, decl.name);
+    }
+    try use_counter.countLines(allocator, snapshot.sources);
+
+    // `limit` caps each returned list; the counts cover every match.
     var exports = std.json.Array.init(allocator);
     var reexports = std.json.Array.init(allocator);
     var unused = std.json.Array.init(allocator);
+    var export_count: usize = 0;
+    var reexport_count: usize = 0;
+    var unused_count: usize = 0;
     for (snapshot.public_decls) |decl| {
         if (prefix.len > 0 and !std.mem.startsWith(u8, decl.file, prefix)) continue;
-        var item = try publicDeclObject(allocator, decl);
-        const uses = symbolUseCount(snapshot.sources, decl.name, decl.file, decl.line);
-        try item.put(allocator, "consumer_reference_count", .{ .integer = @intCast(uses) });
-        try exports.append(.{ .object = item });
-        if (std.mem.indexOf(u8, decl.signature, "@import(") != null) try reexports.append(try publicDeclObjectValue(allocator, decl));
-        if (uses == 0) try unused.append(try publicDeclObjectValue(allocator, decl));
+        const uses = use_counter.usesOutside(snapshot.sources, decl.name, decl.file, decl.line);
+        const reexport = std.mem.indexOf(u8, decl.signature, "@import(") != null;
+        export_count += 1;
+        if (reexport) reexport_count += 1;
+        if (uses == 0) unused_count += 1;
+        if (exports.items.len < request.limit) {
+            var item = try publicDeclObject(allocator, decl);
+            try item.put(allocator, "consumer_reference_count", .{ .integer = @intCast(uses) });
+            try exports.append(.{ .object = item });
+        }
+        if (reexport and reexports.items.len < request.limit) try reexports.append(try publicDeclObjectValue(allocator, decl));
+        if (uses == 0 and unused.items.len < request.limit) try unused.append(try publicDeclObjectValue(allocator, decl));
     }
 
     var consumers = std.json.Array.init(allocator);
+    var consumer_count: usize = 0;
     for (snapshot.sources) |source| {
         if (prefix.len > 0 and std.mem.startsWith(u8, source.file, prefix)) continue;
-        if (sourceImportsPrefix(source.bytes, prefix)) try consumers.append(try ownedString(allocator, source.file));
+        if (!sourceImportsPrefix(source.bytes, prefix)) continue;
+        consumer_count += 1;
+        if (consumers.items.len < request.limit) try consumers.append(try ownedString(allocator, source.file));
     }
+    const truncated = export_count > exports.items.len or reexport_count > reexports.items.len or
+        unused_count > unused.items.len or consumer_count > consumers.items.len;
 
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "kind", .{ .string = "zig_module_surface" });
@@ -388,8 +438,14 @@ pub fn moduleSurfaceValue(allocator: std.mem.Allocator, context: app_context.Sta
     try obj.put(allocator, "re_exports", .{ .array = reexports });
     try obj.put(allocator, "consumers", .{ .array = consumers });
     try obj.put(allocator, "unused_exports", .{ .array = unused });
+    try obj.put(allocator, "public_export_count", .{ .integer = @intCast(export_count) });
+    try obj.put(allocator, "re_export_count", .{ .integer = @intCast(reexport_count) });
+    try obj.put(allocator, "consumer_count", .{ .integer = @intCast(consumer_count) });
+    try obj.put(allocator, "unused_export_count", .{ .integer = @intCast(unused_count) });
+    try obj.put(allocator, "truncated", .{ .bool = truncated });
     try obj.put(allocator, "module_role_hints", try moduleRoleHintsValue(allocator, prefix));
-    try obj.put(allocator, "confidence", .{ .string = "medium" });
+    try obj.put(allocator, "confidence", .{ .string = snapshot.confidence("medium") });
+    try snapshot.putCoverage(allocator, &obj);
     try obj.put(allocator, "limitations", try stringArrayValue(allocator, &.{
         "Directory surface is parser-backed for declarations but source-scan based for consumers.",
         "Unused export candidates require ZLS/compiler/reference verification before removal.",
@@ -403,33 +459,40 @@ pub fn symbolDossierValue(allocator: std.mem.Allocator, context: app_context.Sta
     var snapshot = try loadWorkspaceSnapshot(allocator, context, request.limit, "static_analysis.symbol_dossier");
     defer snapshot.deinit(allocator);
 
+    // `limit` caps each returned list; the counts cover every match.
     var declarations = std.json.Array.init(allocator);
-    var public_api = false;
+    var declaration_count: usize = 0;
     for (snapshot.public_decls) |decl| {
         if (!std.mem.eql(u8, decl.name, request.symbol)) continue;
-        public_api = true;
-        try declarations.append(try publicDeclObjectValue(allocator, decl));
+        declaration_count += 1;
+        if (declarations.items.len < request.limit) try declarations.append(try publicDeclObjectValue(allocator, decl));
     }
 
     var callers = std.json.Array.init(allocator);
     try appendSymbolLineMatches(allocator, &callers, snapshot.sources, request.symbol, request.limit);
 
     var tests = std.json.Array.init(allocator);
+    var test_count: usize = 0;
     for (snapshot.tests) |test_record| {
         const score = testSymbolScore(snapshot.sources, test_record, request.symbol);
         if (score == 0) continue;
-        try tests.append(.{ .object = try testRecordObject(allocator, test_record) });
+        test_count += 1;
+        if (tests.items.len < request.limit) try tests.append(.{ .object = try testRecordObject(allocator, test_record) });
     }
 
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "kind", .{ .string = "zig_symbol_dossier" });
     try obj.put(allocator, "symbol", try ownedString(allocator, request.symbol));
     try obj.put(allocator, "declarations", .{ .array = declarations });
-    try obj.put(allocator, "public_api_member", .{ .bool = public_api });
+    try obj.put(allocator, "declaration_count", .{ .integer = @intCast(declaration_count) });
+    try obj.put(allocator, "public_api_member", .{ .bool = declaration_count > 0 });
     try obj.put(allocator, "callers", .{ .array = callers });
     try obj.put(allocator, "tests", .{ .array = tests });
+    try obj.put(allocator, "test_count", .{ .integer = @intCast(test_count) });
+    try obj.put(allocator, "truncated", .{ .bool = declaration_count > declarations.items.len or test_count > tests.items.len });
     try obj.put(allocator, "module_role_hints", try moduleRoleHintsForSymbolValue(allocator, snapshot.public_decls, request.symbol));
-    try obj.put(allocator, "confidence", .{ .string = if (declarations.items.len > 0) "medium" else "low" });
+    try obj.put(allocator, "confidence", .{ .string = snapshot.confidence(if (declaration_count > 0) "medium" else "low") });
+    try snapshot.putCoverage(allocator, &obj);
     try obj.put(allocator, "omitted_sections", try stringArrayValue(allocator, &.{ "diagnostics", "lint findings", "git history" }));
     try obj.put(allocator, "limitations", try stringArrayValue(allocator, &.{"Symbol dossier is parser/source-scan evidence and does not resolve aliases or comptime-generated declarations."}));
     return .{ .object = obj };
@@ -492,7 +555,8 @@ pub fn changeRiskAuditValue(allocator: std.mem.Allocator, context: app_context.S
     try obj.put(allocator, "score", .{ .integer = @intCast(total_score) });
     try obj.put(allocator, "weights", try riskWeightsValue(allocator));
     try obj.put(allocator, "findings", .{ .array = findings });
-    try obj.put(allocator, "confidence", .{ .string = "medium" });
+    try obj.put(allocator, "confidence", .{ .string = snapshot.confidence("medium") });
+    try snapshot.putCoverage(allocator, &obj);
     try obj.put(allocator, "omitted_sections", try stringArrayValue(allocator, &.{"runtime coverage delta"}));
     return .{ .object = obj };
 }
@@ -501,7 +565,7 @@ pub fn changeRiskAuditValue(allocator: std.mem.Allocator, context: app_context.S
 /// and sibling path evidence.
 pub fn insertionSitesValue(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, request: InsertionSitesRequest) ports.PortError!std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    var snapshot = try loadWorkspaceSnapshot(allocator, context, @max(request.limit * 10, default_limit), "static_analysis.insertion_sites");
+    var snapshot = try loadWorkspaceSnapshot(allocator, context, request.limit *| 10, "static_analysis.insertion_sites");
     defer snapshot.deinit(allocator);
 
     var recommendations = std.json.Array.init(allocator);
@@ -523,7 +587,8 @@ pub fn insertionSitesValue(allocator: std.mem.Allocator, context: app_context.St
     try obj.put(allocator, "topic", try ownedString(allocator, request.topic));
     try obj.put(allocator, "recommendations", .{ .array = recommendations });
     try obj.put(allocator, "recommendation_count", .{ .integer = @intCast(recommendations.items.len) });
-    try obj.put(allocator, "confidence", .{ .string = if (recommendations.items.len == 0) "low" else "medium" });
+    try obj.put(allocator, "confidence", .{ .string = snapshot.confidence(if (recommendations.items.len == 0) "low" else "medium") });
+    try snapshot.putCoverage(allocator, &obj);
     try obj.put(allocator, "limitations", try stringArrayValue(allocator, &.{
         "Recommendation-oriented ranking only; it does not prove ownership or design intent.",
         "Scores are based on project-local text and path evidence, not architecture policy.",
@@ -531,10 +596,16 @@ pub fn insertionSitesValue(allocator: std.mem.Allocator, context: app_context.St
     return .{ .object = obj };
 }
 
+/// Reads and parses the workspace's Zig files into one snapshot. `limit` is
+/// the caller's result limit: it caps returned records, not files, so the
+/// scan covers at least `workspace_scans.record_scan_floor` files and the
+/// snapshot's `coverage` says whether the cap or an unreadable directory
+/// still left files out. Unreadable files are counted in `skipped_files`.
 fn loadWorkspaceSnapshot(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, limit: usize, provenance: []const u8) ports.PortError!WorkspaceSnapshot {
     // Keep this logic centralized so callers observe one consistent behavior path.
+    const scan_limit = workspace_scans.recordScanLimit(limit);
     var scan = try context.workspace_scanner.scanZigFiles(allocator, .{
-        .max_files = @max(limit, 1),
+        .max_files = scan_limit,
         .provenance = provenance,
     });
     defer scan.deinit(allocator);
@@ -545,7 +616,7 @@ fn loadWorkspaceSnapshot(allocator: std.mem.Allocator, context: app_context.Stat
     var helpers: std.ArrayList(HelperRecord) = .empty;
     var skipped: usize = 0;
     var partial: usize = 0;
-    errdefer {
+    defer {
         for (sources.items) |item| item.deinit(allocator);
         sources.deinit(allocator);
         for (tests.items) |item| item.deinit(allocator);
@@ -566,20 +637,23 @@ fn loadWorkspaceSnapshot(allocator: std.mem.Allocator, context: app_context.Stat
             continue;
         };
         defer read.deinit(allocator);
-        const owned_file = try allocator.dupe(u8, file.path);
-        errdefer allocator.free(owned_file);
-        const owned_bytes = try allocator.dupe(u8, read.bytes);
-        errdefer allocator.free(owned_bytes);
-        try sources.append(allocator, .{ .file = owned_file, .bytes = owned_bytes });
+        {
+            // Scoped so these errdefers end once `sources` owns the copies.
+            const owned_file = try allocator.dupe(u8, file.path);
+            errdefer allocator.free(owned_file);
+            const owned_bytes = try allocator.dupe(u8, read.bytes);
+            errdefer allocator.free(owned_bytes);
+            try sources.append(allocator, .{ .file = owned_file, .bytes = owned_bytes });
+        }
 
         const summary = zig_analysis.parseSourceSummary(allocator, file.path, read.bytes) catch null;
         if (summary) |parsed| {
             defer parsed.deinit(allocator);
             if (parsed.parse.partial_result) partial += 1;
-            for (parsed.tests) |test_item| try tests.append(allocator, try copyTestRecord(allocator, test_item.file, test_item.line, test_item.name, test_item.declaration, test_item.command));
+            for (parsed.tests) |test_item| try appendOwned(TestRecord, allocator, &tests, try copyTestRecord(allocator, test_item.file, test_item.line, test_item.name, test_item.declaration, test_item.command));
             for (parsed.declarations) |decl| {
-                if (decl.public and decl.name != null) try public_decls.append(allocator, try copyPublicDecl(allocator, file.path, decl));
-                if (isHelperDecl(file.path, decl.name, decl.signature)) try helpers.append(allocator, try copyHelper(allocator, file.path, decl));
+                if (decl.public and decl.name != null) try appendOwned(PublicDeclRecord, allocator, &public_decls, try copyPublicDecl(allocator, file.path, decl));
+                if (isHelperDecl(file.path, decl.name, decl.signature)) try appendOwned(HelperRecord, allocator, &helpers, try copyHelper(allocator, file.path, decl));
             }
         } else {
             partial += 1;
@@ -588,47 +662,96 @@ fn loadWorkspaceSnapshot(allocator: std.mem.Allocator, context: app_context.Stat
         }
     }
 
+    // A list moved out is empty, so the deferred cleanup above skips it and
+    // the errdefers below free what has been moved.
+    const coverage = try workspace_scans.ScanCoverage.fromScan(scan_limit, scan).clone(allocator, "");
+    errdefer coverage.deinit(allocator);
+    const owned_sources = try sources.toOwnedSlice(allocator);
+    errdefer freeRecords(SourceRecord, allocator, owned_sources);
+    const owned_tests = try tests.toOwnedSlice(allocator);
+    errdefer freeRecords(TestRecord, allocator, owned_tests);
+    const owned_public_decls = try public_decls.toOwnedSlice(allocator);
+    errdefer freeRecords(PublicDeclRecord, allocator, owned_public_decls);
     return .{
-        .sources = try sources.toOwnedSlice(allocator),
-        .tests = try tests.toOwnedSlice(allocator),
-        .public_decls = try public_decls.toOwnedSlice(allocator),
+        .sources = owned_sources,
+        .tests = owned_tests,
+        .public_decls = owned_public_decls,
         .helpers = try helpers.toOwnedSlice(allocator),
         .skipped_files = skipped,
         .partial_files = partial,
+        .coverage = coverage,
     };
 }
 
+/// Frees each record of `records` and then the slice.
+fn freeRecords(comptime Record: type, allocator: std.mem.Allocator, records: []Record) void {
+    for (records) |item| item.deinit(allocator);
+    allocator.free(records);
+}
+
 fn copyTestRecord(allocator: std.mem.Allocator, file: []const u8, line: usize, name: ?[]const u8, declaration: []const u8, command: []const u8) !TestRecord {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    // Each copy is freed again if a later one fails.
+    const owned_file = try allocator.dupe(u8, file);
+    errdefer allocator.free(owned_file);
+    const owned_name = if (name) |value| try allocator.dupe(u8, value) else null;
+    errdefer if (owned_name) |value| allocator.free(value);
+    const owned_declaration = try allocator.dupe(u8, declaration);
+    errdefer allocator.free(owned_declaration);
     return .{
-        .file = try allocator.dupe(u8, file),
+        .file = owned_file,
         .line = line,
-        .name = if (name) |value| try allocator.dupe(u8, value) else null,
-        .declaration = try allocator.dupe(u8, declaration),
+        .name = owned_name,
+        .declaration = owned_declaration,
         .command = try allocator.dupe(u8, command),
     };
 }
 
 fn copyPublicDecl(allocator: std.mem.Allocator, file: []const u8, decl: zig_analysis.Declaration) !PublicDeclRecord {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    return copyPublicDeclFields(allocator, file, decl.line, decl.kind, decl.name orelse "", decl.signature);
+}
+
+fn copyPublicDeclFields(allocator: std.mem.Allocator, file: []const u8, line: usize, kind: []const u8, name: []const u8, signature: []const u8) !PublicDeclRecord {
+    // Each copy is freed again if a later one fails.
+    const owned_file = try allocator.dupe(u8, file);
+    errdefer allocator.free(owned_file);
+    const owned_kind = try allocator.dupe(u8, kind);
+    errdefer allocator.free(owned_kind);
+    const owned_name = try allocator.dupe(u8, name);
+    errdefer allocator.free(owned_name);
     return .{
-        .file = try allocator.dupe(u8, file),
-        .line = decl.line,
-        .kind = try allocator.dupe(u8, decl.kind),
-        .name = try allocator.dupe(u8, decl.name orelse ""),
-        .signature = try allocator.dupe(u8, decl.signature),
+        .file = owned_file,
+        .line = line,
+        .kind = owned_kind,
+        .name = owned_name,
+        .signature = try allocator.dupe(u8, signature),
     };
 }
 
 fn copyHelper(allocator: std.mem.Allocator, file: []const u8, decl: zig_analysis.Declaration) !HelperRecord {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    return copyHelperFields(allocator, file, decl.line, decl.name orelse "", decl.kind, decl.signature);
+}
+
+fn copyHelperFields(allocator: std.mem.Allocator, file: []const u8, line: usize, name: []const u8, kind: []const u8, signature: []const u8) !HelperRecord {
+    // Each copy is freed again if a later one fails.
+    const owned_file = try allocator.dupe(u8, file);
+    errdefer allocator.free(owned_file);
+    const owned_name = try allocator.dupe(u8, name);
+    errdefer allocator.free(owned_name);
+    const owned_kind = try allocator.dupe(u8, kind);
+    errdefer allocator.free(owned_kind);
     return .{
-        .file = try allocator.dupe(u8, file),
-        .line = decl.line,
-        .name = try allocator.dupe(u8, decl.name orelse ""),
-        .kind = try allocator.dupe(u8, decl.kind),
-        .signature = try allocator.dupe(u8, decl.signature),
+        .file = owned_file,
+        .line = line,
+        .name = owned_name,
+        .kind = owned_kind,
+        .signature = try allocator.dupe(u8, signature),
     };
+}
+
+/// Appends `record` to `list`, freeing it when the append fails.
+fn appendOwned(comptime Record: type, allocator: std.mem.Allocator, list: *std.ArrayList(Record), record: Record) !void {
+    errdefer record.deinit(allocator);
+    try list.append(allocator, record);
 }
 
 fn appendHeuristicTests(allocator: std.mem.Allocator, tests: *std.ArrayList(TestRecord), file: []const u8, bytes: []const u8) !void {
@@ -638,13 +761,9 @@ fn appendHeuristicTests(allocator: std.mem.Allocator, tests: *std.ArrayList(Test
     while (lines.next()) |line| : (line_no += 1) {
         const trimmed = std.mem.trim(u8, line, " \t");
         if (!std.mem.startsWith(u8, trimmed, "test ")) continue;
-        try tests.append(allocator, .{
-            .file = try allocator.dupe(u8, file),
-            .line = line_no,
-            .name = if (project_values.testNameFromLine(trimmed)) |name| try allocator.dupe(u8, name) else null,
-            .declaration = try allocator.dupe(u8, trimmed),
-            .command = try shell_words.pathCommand(allocator, "zig test", file),
-        });
+        const command = try shell_words.pathCommand(allocator, "zig test", file);
+        defer allocator.free(command);
+        try appendOwned(TestRecord, allocator, tests, try copyTestRecord(allocator, file, line_no, project_values.testNameFromLine(trimmed), trimmed, command));
     }
 }
 
@@ -656,20 +775,8 @@ fn appendHeuristicDecls(allocator: std.mem.Allocator, public_decls: *std.ArrayLi
         const trimmed = std.mem.trim(u8, line, " \t");
         const kind = zig_analysis.declKind(trimmed) orelse continue;
         const name = project_values.declName(trimmed, kind) orelse continue;
-        if (std.mem.startsWith(u8, trimmed, "pub ")) try public_decls.append(allocator, .{
-            .file = try allocator.dupe(u8, file),
-            .line = line_no,
-            .kind = try allocator.dupe(u8, kind),
-            .name = try allocator.dupe(u8, name),
-            .signature = try allocator.dupe(u8, trimmed),
-        });
-        if (isHelperName(file, name)) try helpers.append(allocator, .{
-            .file = try allocator.dupe(u8, file),
-            .line = line_no,
-            .name = try allocator.dupe(u8, name),
-            .kind = try allocator.dupe(u8, kind),
-            .signature = try allocator.dupe(u8, trimmed),
-        });
+        if (std.mem.startsWith(u8, trimmed, "pub ")) try appendOwned(PublicDeclRecord, allocator, public_decls, try copyPublicDeclFields(allocator, file, line_no, kind, name, trimmed));
+        if (isHelperName(file, name)) try appendOwned(HelperRecord, allocator, helpers, try copyHelperFields(allocator, file, line_no, name, kind, trimmed));
     }
 }
 
@@ -819,13 +926,16 @@ fn isHelperName(file: []const u8, name: []const u8) bool {
         containsWordIgnoreCase(name, "expect");
 }
 
-fn symbolUseCount(sources: []const SourceRecord, symbol: []const u8, decl_file: []const u8, decl_line: usize) usize {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+/// Counts the source lines, other than line `decl_line` of `decl_file`, that
+/// contain `symbol`, stopping once `limit` lines are found. This is one pass
+/// over every source per call: count many names with `LineUseCounter`.
+fn symbolUseCount(sources: []const SourceRecord, symbol: []const u8, decl_file: []const u8, decl_line: usize, limit: usize) usize {
     var count: usize = 0;
     for (sources) |source| {
         var lines = std.mem.splitScalar(u8, source.bytes, '\n');
         var line_no: usize = 1;
         while (lines.next()) |line| : (line_no += 1) {
+            if (count >= limit) return count;
             if (std.mem.eql(u8, source.file, decl_file) and line_no == decl_line) continue;
             if (std.mem.indexOf(u8, line, symbol) != null) count += 1;
         }
@@ -833,8 +943,257 @@ fn symbolUseCount(sources: []const SourceRecord, symbol: []const u8, decl_file: 
     return count;
 }
 
+/// Source-line use counts for many names in one pass over the sources:
+/// `usesOutside` returns exactly what `symbolUseCount` returns for one name
+/// (lines that contain the name as a substring, a line counted once, minus
+/// the declaration's own line), without a pass over every source per name.
+/// A name made of identifier characters can only occur inside one
+/// identifier run of a line, so each distinct run is matched against the
+/// names once and its other occurrences reuse the result. A name with other
+/// characters, such as a test name, is anchored on its longest identifier
+/// run: a line can only contain the name if it contains that run, so the
+/// name is searched for only on those lines. A name with no identifier run
+/// is searched for on every line. With `site_limit` set it also keeps, per
+/// name, the first `site_limit` matching lines of each source, which is all
+/// `usageSitesValue` can return, so `usageSites` needs no second pass.
+const LineUseCounter = struct {
+    names: std.StringArrayHashMapUnmanaged(NameState) = .empty,
+    /// Lengths of the names matched through identifier runs.
+    lengths: std.StaticBitSet(max_run_name_len + 1) = .empty,
+    /// Matching lines kept per name and source; 0 keeps none.
+    site_limit: usize = 0,
+    counted: bool = false,
+
+    const max_run_name_len = 255;
+
+    const NameState = struct {
+        /// Lines that contain the name.
+        lines: usize = 0,
+        last_line: usize = 0,
+        last_run: usize = 0,
+        /// Matched through identifier runs rather than searched for.
+        in_runs: bool,
+        /// Searched for only on lines its anchor entry is found on.
+        anchored: bool = false,
+        /// Indexes of the anchored names that use this entry as anchor.
+        dependents: std.ArrayList(u32) = .empty,
+        /// The first matching lines of each source, in source order.
+        sites: std.ArrayList(Site) = .empty,
+        /// 1 + the index of the source the last site came from.
+        site_source: usize = 0,
+        site_source_count: usize = 0,
+    };
+
+    const Site = struct {
+        source: usize,
+        line_no: usize,
+        line: []const u8,
+    };
+
+    const LineRef = struct {
+        id: usize,
+        source: usize,
+        line_no: usize,
+        text: []const u8,
+    };
+
+    /// Adds `name`, borrowed until `deinit`, to the names to count.
+    fn addName(self: *LineUseCounter, allocator: std.mem.Allocator, name: []const u8) !void {
+        const entry = try self.names.getOrPut(allocator, name);
+        if (entry.found_existing) return;
+        const index: u32 = @intCast(entry.index);
+        const in_runs = name.len > 0 and name.len <= max_run_name_len and isIdentifierText(name);
+        entry.value_ptr.* = .{ .in_runs = in_runs };
+        if (in_runs) {
+            self.lengths.set(name.len);
+            return;
+        }
+        const anchor_text = longestIdentifierRun(name, max_run_name_len) orelse return;
+        const anchor = try self.names.getOrPut(allocator, anchor_text);
+        if (!anchor.found_existing) {
+            anchor.value_ptr.* = .{ .in_runs = true };
+            self.lengths.set(anchor_text.len);
+        }
+        try anchor.value_ptr.dependents.append(allocator, index);
+        self.names.values()[index].anchored = true;
+    }
+
+    /// Counts, for every added name, the lines of `sources` that contain it.
+    fn countLines(self: *LineUseCounter, allocator: std.mem.Allocator, sources: []const SourceRecord) !void {
+        var arena_state = std.heap.ArenaAllocator.init(allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        // Names found in each distinct identifier run, keyed by the run text.
+        var runs: std.StringHashMapUnmanaged([]const u32) = .empty;
+        var searched: std.ArrayList(u32) = .empty;
+        for (self.names.values(), 0..) |state, index| {
+            if (!state.in_runs and !state.anchored) try searched.append(arena, @intCast(index));
+        }
+        var found: std.ArrayList(u32) = .empty;
+        var run_id: usize = 0;
+        var line_id: usize = 0;
+        for (sources, 0..) |source, source_index| {
+            var lines = std.mem.splitScalar(u8, source.bytes, '\n');
+            var line_no: usize = 0;
+            while (lines.next()) |line| {
+                line_id += 1;
+                line_no += 1;
+                const ref: LineRef = .{ .id = line_id, .source = source_index, .line_no = line_no, .text = line };
+                var pos: usize = 0;
+                while (pos < line.len) {
+                    if (!isIdentifierByte(line[pos])) {
+                        pos += 1;
+                        continue;
+                    }
+                    const start = pos;
+                    while (pos < line.len and isIdentifierByte(line[pos])) pos += 1;
+                    const run = try runs.getOrPut(arena, line[start..pos]);
+                    if (!run.found_existing) {
+                        run_id += 1;
+                        found.clearRetainingCapacity();
+                        try self.namesInRun(arena, &found, line[start..pos], run_id);
+                        run.value_ptr.* = try arena.dupe(u32, found.items);
+                    }
+                    for (run.value_ptr.*) |index| try self.markLine(allocator, index, ref);
+                }
+                for (searched.items) |index| {
+                    if (std.mem.indexOf(u8, line, self.names.keys()[index]) != null) try self.markLine(allocator, index, ref);
+                }
+            }
+        }
+        self.counted = true;
+    }
+
+    /// Appends to `found`, once each, the run-matched names inside `run`.
+    fn namesInRun(self: *LineUseCounter, arena: std.mem.Allocator, found: *std.ArrayList(u32), run: []const u8, run_id: usize) !void {
+        const states = self.names.values();
+        for (0..run.len) |start| {
+            var lengths = self.lengths.iterator(.{});
+            while (lengths.next()) |len| {
+                if (start + len > run.len) break;
+                const index = self.names.getIndex(run[start..][0..len]) orelse continue;
+                if (!states[index].in_runs or states[index].last_run == run_id) continue;
+                states[index].last_run = run_id;
+                try found.append(arena, @intCast(index));
+            }
+        }
+    }
+
+    /// Records that line `ref` contains entry `index`, then searches the line
+    /// for the names anchored on that entry.
+    fn markLine(self: *LineUseCounter, allocator: std.mem.Allocator, index: u32, ref: LineRef) !void {
+        if (!try self.countLine(allocator, index, ref)) return;
+        for (self.names.values()[index].dependents.items) |dependent| {
+            if (std.mem.indexOf(u8, ref.text, self.names.keys()[dependent]) != null) _ = try self.countLine(allocator, dependent, ref);
+        }
+    }
+
+    /// Counts line `ref` for entry `index` once; false if it already was.
+    fn countLine(self: *LineUseCounter, allocator: std.mem.Allocator, index: u32, ref: LineRef) !bool {
+        const state = &self.names.values()[index];
+        if (state.last_line == ref.id) return false;
+        state.last_line = ref.id;
+        state.lines += 1;
+        if (self.site_limit == 0) return true;
+        if (state.site_source != ref.source + 1) {
+            state.site_source = ref.source + 1;
+            state.site_source_count = 0;
+        }
+        if (state.site_source_count >= self.site_limit) return true;
+        state.site_source_count += 1;
+        try state.sites.append(allocator, .{ .source = ref.source, .line_no = ref.line_no, .line = ref.text });
+        return true;
+    }
+
+    /// The unbounded `symbolUseCount(sources, name, decl_file, decl_line)`.
+    /// `name` must have been added before `countLines` ran: there is no
+    /// per-name fallback scan, which is what made many names slow.
+    fn usesOutside(self: *const LineUseCounter, sources: []const SourceRecord, name: []const u8, decl_file: []const u8, decl_line: usize) usize {
+        std.debug.assert(self.counted);
+        const state = self.names.get(name).?;
+        return state.lines - declLineMatches(sources, decl_file, decl_line, name);
+    }
+
+    /// `usageSitesValue(allocator, sources, name, decl_file, limit)` for an
+    /// added name, built from the lines kept while counting; `limit` must not
+    /// exceed `site_limit`.
+    fn usageSites(self: *const LineUseCounter, allocator: std.mem.Allocator, sources: []const SourceRecord, name: []const u8, decl_file: []const u8, limit: usize) !std.json.Value {
+        std.debug.assert(self.counted and limit <= self.site_limit);
+        const state = self.names.get(name).?;
+        var array = std.json.Array.init(allocator);
+        for (state.sites.items) |site| {
+            if (array.items.len >= limit) break;
+            const source = sources[site.source];
+            if (std.mem.eql(u8, source.file, decl_file)) continue;
+            var item = std.json.ObjectMap.empty;
+            try item.put(allocator, "file", try ownedString(allocator, source.file));
+            try item.put(allocator, "line", .{ .integer = @intCast(site.line_no) });
+            try item.put(allocator, "text", try ownedString(allocator, std.mem.trim(u8, site.line, " \t")));
+            try array.append(.{ .object = item });
+        }
+        return .{ .array = array };
+    }
+
+    fn deinit(self: *LineUseCounter, allocator: std.mem.Allocator) void {
+        for (self.names.values()) |*state| {
+            state.sites.deinit(allocator);
+            state.dependents.deinit(allocator);
+        }
+        self.names.deinit(allocator);
+    }
+};
+
+fn isIdentifierByte(byte: u8) bool {
+    return std.ascii.isAlphanumeric(byte) or byte == '_';
+}
+
+fn isIdentifierText(text: []const u8) bool {
+    for (text) |byte| if (!isIdentifierByte(byte)) return false;
+    return true;
+}
+
+/// The first longest run of identifier bytes in `text` that is at most
+/// `max_len` bytes long, if any.
+fn longestIdentifierRun(text: []const u8, max_len: usize) ?[]const u8 {
+    var best: ?[]const u8 = null;
+    var pos: usize = 0;
+    while (pos < text.len) {
+        if (!isIdentifierByte(text[pos])) {
+            pos += 1;
+            continue;
+        }
+        const start = pos;
+        while (pos < text.len and isIdentifierByte(text[pos])) pos += 1;
+        const run = text[start..pos];
+        if (run.len <= max_len and (best == null or run.len > best.?.len)) best = run;
+    }
+    return best;
+}
+
+/// How many sources named `file` have a line `line_no` (1-based) that
+/// contains `needle`: the lines `symbolUseCount` leaves out.
+fn declLineMatches(sources: []const SourceRecord, file: []const u8, line_no: usize, needle: []const u8) usize {
+    var count: usize = 0;
+    for (sources) |source| {
+        if (!std.mem.eql(u8, source.file, file)) continue;
+        var lines = std.mem.splitScalar(u8, source.bytes, '\n');
+        var current: usize = 1;
+        while (lines.next()) |line| : (current += 1) {
+            if (current != line_no) continue;
+            if (std.mem.indexOf(u8, line, needle) != null) count += 1;
+            break;
+        }
+    }
+    return count;
+}
+
+/// Usage sites listed per test fixture helper.
+const fixture_usage_site_limit = 5;
+
+/// The first `limit` source lines outside `decl_file` that contain `symbol`.
+/// One pass over every source per call: for many names, keep sites in a
+/// `LineUseCounter` instead.
 fn usageSitesValue(allocator: std.mem.Allocator, sources: []const SourceRecord, symbol: []const u8, decl_file: []const u8, limit: usize) !std.json.Value {
-    // Keep CLI help text in one place so option contracts stay aligned with tests.
     var array = std.json.Array.init(allocator);
     for (sources) |source| {
         var lines = std.mem.splitScalar(u8, source.bytes, '\n');
@@ -996,7 +1355,8 @@ fn symbolRiskScore(snapshot: WorkspaceSnapshot, symbol: []const u8) usize {
     for (snapshot.public_decls) |decl| {
         if (std.mem.eql(u8, decl.name, symbol)) score += 3;
     }
-    score += @min(symbolUseCount(snapshot.sources, symbol, "", 0), 5);
+    // Only the first five uses change the score, so stop counting there.
+    score += symbolUseCount(snapshot.sources, symbol, "", 0, 5);
     return score;
 }
 
@@ -1167,7 +1527,7 @@ test "safety catalog ignores obvious comments and strings" {
 
     try fake_scanner.expectScan(.{
         .path_prefix = "",
-        .max_files = 10,
+        .max_files = workspace_scans.record_scan_floor,
         .provenance = "static_analysis.safety_site_catalog",
     }, &.{"src/main.zig"});
     try fake_workspace.expectRead(.{
@@ -1215,4 +1575,206 @@ test "containsWordIgnoreCase matches needles longer than 128 bytes" {
     try std.testing.expect(containsWordIgnoreCase(lowered, needle));
     try std.testing.expect(containsWordIgnoreCase("prefix/" ++ comptime repeated("aA", 80), needle));
     try std.testing.expect(!containsWordIgnoreCase("short", needle));
+}
+
+test "snapshot tools scan past a small result limit and find a test in a late file" {
+    var fake_scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer fake_scanner.deinit();
+    var fake_workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer fake_workspace.deinit();
+
+    // `limit` caps returned matches: a limit of 1 used to scan one file,
+    // so a test in any later path was never seen.
+    try fake_scanner.expectScan(.{ .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.test_name_resolve" }, &.{ "src/a.zig", "src/b.zig", "src/zz_needle.zig" });
+    try fake_workspace.expectRead(.{ .path = "src/a.zig", .max_bytes = max_source_read, .provenance = "static_analysis.test_name_resolve" }, "test \"alpha\" {}\n");
+    try fake_workspace.expectRead(.{ .path = "src/b.zig", .max_bytes = max_source_read, .provenance = "static_analysis.test_name_resolve" }, "pub fn b() void {}\n");
+    try fake_workspace.expectRead(.{ .path = "src/zz_needle.zig", .max_bytes = max_source_read, .provenance = "static_analysis.test_name_resolve" }, "test \"needle\" {}\n");
+
+    const ctx = app_context.StaticAnalysisContext{
+        .workspace = .{ .root = "/workspace" },
+        .workspace_store = fake_workspace.port(),
+        .workspace_scanner = fake_scanner.port(),
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const value = try testNameResolveValue(arena.allocator(), ctx, .{ .filters = "needle", .limit = 1 });
+    const obj = value.object;
+    const matches = obj.get("matches").?.array;
+    try std.testing.expectEqual(@as(usize, 1), matches.items.len);
+    try std.testing.expectEqualStrings("src/zz_needle.zig", matches.items[0].object.get("file").?.string);
+    try std.testing.expectEqualStrings("high", obj.get("confidence").?.string);
+    try std.testing.expect(!obj.get("scan_truncated").?.bool);
+    try std.testing.expect(obj.get("result_complete").?.bool);
+    try std.testing.expectEqual(@as(i64, workspace_scans.record_scan_floor), obj.get("scan_limit").?.integer);
+    try fake_scanner.verify();
+    try fake_workspace.verify();
+}
+
+test "snapshot tools report a truncated scan and lower their confidence" {
+    var fake_scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer fake_scanner.deinit();
+    var fake_workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer fake_workspace.deinit();
+
+    const scan_limit = workspace_scans.record_scan_floor + 1000;
+    try fake_scanner.expectTruncatedScan(.{ .max_files = scan_limit, .provenance = "static_analysis.module_surface" }, &.{"src/a.zig"}, scan_limit + 25);
+    try fake_workspace.expectRead(.{ .path = "src/a.zig", .max_bytes = max_source_read, .provenance = "static_analysis.module_surface" }, "pub fn a() void {}\n");
+    try fake_scanner.expectScanWithUnreadableDirs(.{ .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.symbol_dossier" }, &.{"src/a.zig"}, &.{"private"}, 1);
+    try fake_workspace.expectRead(.{ .path = "src/a.zig", .max_bytes = max_source_read, .provenance = "static_analysis.symbol_dossier" }, "pub fn a() void {}\n");
+
+    const ctx = app_context.StaticAnalysisContext{
+        .workspace = .{ .root = "/workspace" },
+        .workspace_store = fake_workspace.port(),
+        .workspace_scanner = fake_scanner.port(),
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const surface = (try moduleSurfaceValue(arena.allocator(), ctx, .{ .limit = scan_limit })).object;
+    try std.testing.expectEqualStrings("low", surface.get("confidence").?.string);
+    try std.testing.expect(surface.get("scan_truncated").?.bool);
+    try std.testing.expectEqual(@as(i64, scan_limit + 25), surface.get("matched_file_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 25), surface.get("omitted_file_count").?.integer);
+    try std.testing.expect(surface.get("partial_result").?.bool);
+
+    const dossier = (try symbolDossierValue(arena.allocator(), ctx, .{ .symbol = "a", .limit = 5 })).object;
+    try std.testing.expectEqualStrings("low", dossier.get("confidence").?.string);
+    try std.testing.expect(!dossier.get("scan_truncated").?.bool);
+    try std.testing.expectEqual(@as(i64, 1), dossier.get("unreadable_dir_count").?.integer);
+    try std.testing.expect(!dossier.get("result_complete").?.bool);
+    try fake_scanner.verify();
+    try fake_workspace.verify();
+}
+
+test "module surface and dossier cap returned lists at limit and count every match" {
+    var fake_scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer fake_scanner.deinit();
+    var fake_workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer fake_workspace.deinit();
+    const files = [_][]const u8{ "src/a.zig", "src/b.zig", "tools/use_a.zig", "tools/use_b.zig" };
+    const bytes = [_][]const u8{
+        "pub fn one() void {}\npub fn two() void {}\npub const sub = @import(\"b.zig\");\n",
+        "pub fn one() void {}\npub const more = @import(\"c.zig\");\ntest \"one\" { one(); }\ntest \"one again\" { one(); }\n",
+        "const a = @import(\"../src/a.zig\");\n",
+        "const b = @import(\"../src/b.zig\");\n",
+    };
+    for ([_][]const u8{ "static_analysis.module_surface", "static_analysis.symbol_dossier" }) |provenance| {
+        try fake_scanner.expectScan(.{ .max_files = workspace_scans.record_scan_floor, .provenance = provenance }, &files);
+        for (files, bytes) |file, text| try fake_workspace.expectRead(.{ .path = file, .max_bytes = max_source_read, .provenance = provenance }, text);
+    }
+    const ctx = app_context.StaticAnalysisContext{
+        .workspace = .{ .root = "/workspace" },
+        .workspace_store = fake_workspace.port(),
+        .workspace_scanner = fake_scanner.port(),
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    // The scan no longer stops at `limit` files, so `limit` caps the lists.
+    const surface = (try moduleSurfaceValue(arena.allocator(), ctx, .{ .path = "src", .limit = 1 })).object;
+    try std.testing.expectEqual(@as(usize, 1), surface.get("public_exports").?.array.items.len);
+    try std.testing.expectEqual(@as(i64, 5), surface.get("public_export_count").?.integer);
+    try std.testing.expectEqual(@as(usize, 1), surface.get("re_exports").?.array.items.len);
+    try std.testing.expectEqual(@as(i64, 2), surface.get("re_export_count").?.integer);
+    try std.testing.expectEqual(@as(usize, 1), surface.get("consumers").?.array.items.len);
+    try std.testing.expectEqual(@as(i64, 2), surface.get("consumer_count").?.integer);
+    try std.testing.expect(surface.get("unused_export_count").?.integer >= 1);
+    try std.testing.expect(surface.get("truncated").?.bool);
+    try std.testing.expect(surface.get("result_complete").?.bool);
+
+    const dossier = (try symbolDossierValue(arena.allocator(), ctx, .{ .symbol = "one", .limit = 1 })).object;
+    try std.testing.expectEqual(@as(usize, 1), dossier.get("declarations").?.array.items.len);
+    try std.testing.expectEqual(@as(i64, 2), dossier.get("declaration_count").?.integer);
+    try std.testing.expectEqual(@as(usize, 1), dossier.get("tests").?.array.items.len);
+    try std.testing.expectEqual(@as(i64, 2), dossier.get("test_count").?.integer);
+    try std.testing.expect(dossier.get("truncated").?.bool);
+    try std.testing.expect(dossier.get("public_api_member").?.bool);
+    try fake_scanner.verify();
+    try fake_workspace.verify();
+}
+
+test "workspace snapshot frees every copy when an allocation fails" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, loadSnapshotWithAllocator, .{});
+}
+
+/// Loads a two-file snapshot with tests, public declarations and helpers on
+/// `allocator`, so each allocation of the loader can be made to fail.
+fn loadSnapshotWithAllocator(allocator: std.mem.Allocator) !void {
+    var fake_scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer fake_scanner.deinit();
+    var fake_workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer fake_workspace.deinit();
+    try fake_scanner.expectScanWithUnreadableDirs(.{ .max_files = workspace_scans.record_scan_floor, .provenance = "snapshot" }, &.{ "src/a.zig", "src/testing/b.zig" }, &.{"private"}, 1);
+    try fake_workspace.expectRead(.{ .path = "src/a.zig", .max_bytes = max_source_read, .provenance = "snapshot" }, "pub fn a() void {}\ntest \"a\" { a(); }\n");
+    try fake_workspace.expectRead(.{ .path = "src/testing/b.zig", .max_bytes = max_source_read, .provenance = "snapshot" }, "pub fn makeFixture() void {}\ntest \"b\" {}\n");
+    const ctx = app_context.StaticAnalysisContext{
+        .workspace = .{ .root = "/workspace" },
+        .workspace_store = fake_workspace.port(),
+        .workspace_scanner = fake_scanner.port(),
+    };
+    const snapshot = try loadWorkspaceSnapshot(allocator, ctx, 1, "snapshot");
+    defer snapshot.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 2), snapshot.sources.len);
+    try std.testing.expectEqual(@as(usize, 2), snapshot.tests.len);
+    try std.testing.expectEqual(@as(usize, 1), snapshot.coverage.unreadable_dir_count);
+}
+
+test "batched use counts match the per-name line scan" {
+    // Longer than the identifier runs names are matched through.
+    const long_x: [301]u8 = @splat('x');
+    const long_y: [300]u8 = @splat('y');
+    const sources = [_]SourceRecord{
+        .{ .file = "src/a.zig", .bytes = "pub fn init() void {}\npub fn deinit() void { init(); init(); }\r\nconst x = @\"odd name\";\n// init deinit reinit\n" },
+        .{ .file = "src/b.zig", .bytes = "const a = @import(\"a.zig\");\ntest { a.init(); a.deinit(); }\nconst y = @\"odd name\"; const z = initial;\nlast_line_init" },
+        .{ .file = "src/a.zig", .bytes = "pub fn init() void {}\n" },
+        .{ .file = "src/empty.zig", .bytes = "" },
+        .{ .file = "src/long.zig", .bytes = long_x ++ "\n" ++ long_y ++ " init deinit\n" },
+    };
+    const names = [_][]const u8{ "init", "deinit", "@\"odd name\"", "odd name", "a.init", "initial", "last_line_init", "init(); init", "", "missing", "i", "_", "();", "init deinit", "a.deinit()", long_x[0..300], long_y ++ " init" };
+    var counter: LineUseCounter = .{ .site_limit = 2 };
+    defer counter.deinit(std.testing.allocator);
+    for (names) |name| try counter.addName(std.testing.allocator, name);
+    try counter.addName(std.testing.allocator, "init");
+    try counter.countLines(std.testing.allocator, &sources);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const files = [_][]const u8{ "src/a.zig", "src/b.zig", "src/empty.zig", "src/long.zig", "src/none.zig", "" };
+    for (names) |name| {
+        for (files) |file| {
+            for (0..7) |line| {
+                try std.testing.expectEqual(symbolUseCount(&sources, name, file, line, std.math.maxInt(usize)), counter.usesOutside(&sources, name, file, line));
+            }
+            for (0..3) |limit| {
+                const expected = (try usageSitesValue(arena.allocator(), &sources, name, file, limit)).array.items;
+                const actual = (try counter.usageSites(arena.allocator(), &sources, name, file, limit)).array.items;
+                try std.testing.expectEqual(expected.len, actual.len);
+                for (expected, actual) |want, got| {
+                    try std.testing.expectEqualStrings(want.object.get("file").?.string, got.object.get("file").?.string);
+                    try std.testing.expectEqual(want.object.get("line").?.integer, got.object.get("line").?.integer);
+                    try std.testing.expectEqualStrings(want.object.get("text").?.string, got.object.get("text").?.string);
+                }
+            }
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 3), symbolUseCount(&sources, "init", "src/a.zig", 1, 3));
+    try std.testing.expectEqual(@as(usize, 6), counter.usesOutside(&sources, "init", "src/a.zig", 1));
+}
+
+test "batched use counts free their scratch when an allocation fails" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, countUsesWithAllocator, .{});
+}
+
+fn countUsesWithAllocator(allocator: std.mem.Allocator) !void {
+    const sources = [_]SourceRecord{
+        .{ .file = "src/a.zig", .bytes = "pub fn alpha() void {}\nfn beta() void { alpha(); }\n" },
+        .{ .file = "src/b.zig", .bytes = "test { a.alpha(); a.beta(); }\n" },
+    };
+    var counter: LineUseCounter = .{ .site_limit = 1 };
+    defer counter.deinit(allocator);
+    try counter.addName(allocator, "alpha");
+    try counter.addName(allocator, "beta");
+    try counter.addName(allocator, "a.beta");
+    try counter.addName(allocator, "x y");
+    try counter.countLines(allocator, &sources);
+    try std.testing.expectEqual(@as(usize, 2), counter.usesOutside(&sources, "alpha", "src/a.zig", 1));
 }

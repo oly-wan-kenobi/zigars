@@ -99,6 +99,62 @@ test "benchmark summary accepts scalar counts and invalid roots" {
     try std.testing.expectError(error.InvalidBenchmarkEvidence, benchmark_model.compareSummaryFromJson(arena.allocator(), "[]"));
 }
 
+test "benchmark JSON wrapped in very deep result objects does not recurse" {
+    // One native stack frame per wrapper level overflowed the stack at tens of
+    // thousands of levels; the unwrapping is a loop now.
+    const allocator = std.testing.allocator;
+    for ([_][]const u8{ "{\"baseline\":", "{\"results\":" }) |wrapper| {
+        for ([_]usize{ 60_000, 200_000 }) |depth| {
+            var text: std.ArrayList(u8) = .empty;
+            defer text.deinit(allocator);
+            for (0..depth) |_| try text.appendSlice(allocator, wrapper);
+            try text.appendSlice(allocator, "{\"benchmarks\":[{\"name\":\"deep\",\"ns_per_iter\":42}]}");
+            try text.appendNTimes(allocator, '}', depth);
+
+            var set = try benchmark_model.parseEvidence(allocator, text.items, "fixture");
+            defer set.deinit(allocator);
+            try std.testing.expectEqual(@as(usize, 1), set.samples.items.len);
+            try std.testing.expectEqualStrings("deep", set.samples.items[0].name);
+            try std.testing.expectEqual(@as(f64, 42), set.samples.items[0].ns_per_iter);
+        }
+    }
+}
+
+test "timing lines take the number in front of a time unit, not other counts" {
+    const allocator = std.testing.allocator;
+    var set = try benchmark_model.parseText(allocator,
+        // A count of something that is not a time unit is not a timing.
+        "parse 12 samples\n" ++
+            "alpha 9000 ns 100 samples\n" ++
+            "beta 1,500 ns/iter (+/- 5)\n" ++
+            // GREEK SMALL LETTER MU and MICRO SIGN both spell microseconds.
+            "gamma: 2.5\u{03bc}s\n" ++
+            "delta: 2.5\u{00b5}s per iteration\n" ++
+            "test_16kb ... bench:   1,234,567 ns/iter (+/- 12,345)\n" ++
+            "epsilon 3 seconds\n" ++
+            "zeta 7 msec\n" ++
+            "eta 4 nsamples\n" ++
+            "theta 12 steps 8 ms\n" ++
+            "9 lives\n");
+    defer set.deinit(allocator);
+
+    const expected = [_]struct { name: []const u8, ns: f64 }{
+        .{ .name = "alpha", .ns = 9000 },
+        .{ .name = "beta", .ns = 1500 },
+        .{ .name = "gamma", .ns = 2500 },
+        .{ .name = "delta", .ns = 2500 },
+        .{ .name = "test_16kb ... bench", .ns = 1_234_567 },
+        .{ .name = "epsilon", .ns = 3_000_000_000 },
+        .{ .name = "zeta", .ns = 7_000_000 },
+        .{ .name = "theta 12 steps", .ns = 8_000_000 },
+    };
+    try std.testing.expectEqual(expected.len, set.samples.items.len);
+    for (expected, set.samples.items) |want, sample| {
+        try std.testing.expectEqualStrings(want.name, sample.name);
+        try std.testing.expectEqual(want.ns, sample.ns_per_iter);
+    }
+}
+
 test "benchmark model allocation failure cleanup is bounded" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, parseTextWithAllocator, .{});
     try std.testing.checkAllAllocationFailures(std.testing.allocator, parseJsonWithAllocator, .{});

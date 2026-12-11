@@ -7,8 +7,12 @@
 //! values via the appropriate `deinit` methods.
 const std = @import("std");
 
+const Workspace = @import("../workspace/workspace.zig").Workspace;
+
 /// Default workspace-relative JSONL registry location.
 pub const default_registry_path = ".zigars-cache/artifacts/registry.jsonl";
+/// Upper bound on the registry file read into memory.
+const max_registry_bytes: usize = 16 * 1024 * 1024;
 /// Upper bound for reading a single artifact payload through the registry API.
 pub const default_read_limit: usize = 64 * 1024;
 
@@ -239,19 +243,23 @@ pub fn registryValue(allocator: std.mem.Allocator, registry: Registry) !std.json
 /// Loads newline-delimited registry entries; a missing file produces an empty registry.
 /// Up to 16 MiB is read at once.  Malformed JSON or negative `bytes` fields
 /// are silently skipped so a single corrupt entry cannot block writes.
+/// The file is resolved with `resolveRegistryFile` and read with the
+/// workspace's contained, non-blocking, regular-file-only open, so a symlink
+/// or a FIFO planted at the registry path fails the load (SymLinkLoop,
+/// NotRegularFile) instead of being followed or hanging the server.
 /// Caller must deinit the returned Registry.
-pub fn loadRegistry(allocator: std.mem.Allocator, io: std.Io, registry_abs_path: []const u8) !Registry {
+pub fn loadRegistry(allocator: std.mem.Allocator, io: std.Io, workspace: *const Workspace) !Registry {
+    const bytes = (try readRegistryBytes(allocator, io, workspace)) orelse return .{};
+    defer allocator.free(bytes);
+    return parseRegistry(allocator, bytes);
+}
+
+/// Parses registry JSONL, skipping blank, malformed, and negative-size lines.
+/// Caller must deinit the returned Registry.
+fn parseRegistry(allocator: std.mem.Allocator, bytes: []const u8) !Registry {
     var registry: Registry = .{};
     var registry_owned = true;
     defer if (registry_owned) registry.deinit(allocator);
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, registry_abs_path, allocator, .limited(16 * 1024 * 1024)) catch |err| switch (err) {
-        error.FileNotFound => {
-            registry_owned = false;
-            return registry;
-        },
-        else => return err,
-    };
-    defer allocator.free(bytes);
     var lines = std.mem.splitScalar(u8, bytes, '\n');
     while (lines.next()) |line_raw| {
         const line = std.mem.trim(u8, line_raw, " \t\r\n");
@@ -265,6 +273,25 @@ pub fn loadRegistry(allocator: std.mem.Allocator, io: std.Io, registry_abs_path:
     }
     registry_owned = false;
     return registry;
+}
+
+/// Resolves the registry file through the artifact policy without following
+/// its final component (see `Workspace.resolveArtifactEntry`): its directory
+/// may not lead into protected source or `.git/`, and the registry name
+/// itself is the entry zigars reads and replaces, never a link's target.
+/// Returned slice is owned by the workspace allocator.
+pub fn resolveRegistryFile(workspace: *const Workspace) ![]const u8 {
+    return workspace.resolveArtifactEntry(default_registry_path);
+}
+
+/// Reads the registry bytes, or returns null when there is no registry yet.
+fn readRegistryBytes(allocator: std.mem.Allocator, io: std.Io, workspace: *const Workspace) !?[]u8 {
+    const registry_path = try resolveRegistryFile(workspace);
+    defer workspace.allocator.free(registry_path);
+    return workspace.readResolvedAlloc(io, allocator, registry_path, max_registry_bytes) catch |err| switch (err) {
+        error.FileNotFound => return null,
+        else => return err,
+    };
 }
 
 /// Inserts or replaces by path, taking an owned clone of the borrowed entry.
@@ -288,12 +315,13 @@ pub fn upsert(registry: *Registry, allocator: std.mem.Allocator, entry: Registry
 }
 
 /// Writes the registry atomically as JSONL, creating parent directories first.
-/// Builds the full JSONL payload in a heap buffer, then commits it via an
-/// atomic file replace so a partial write cannot corrupt the registry.
-pub fn writeRegistry(allocator: std.mem.Allocator, io: std.Io, registry_abs_path: []const u8, registry: Registry) !void {
+/// Builds the full JSONL payload in a heap buffer, then commits it through
+/// `Workspace.writeResolvedArtifact`: parents are created from the workspace
+/// root handle, the temporary file is renamed into place relative to the
+/// contained parent, and an entry already at the registry name (a planted
+/// symlink included) is replaced, never written through.
+pub fn writeRegistry(allocator: std.mem.Allocator, io: std.Io, workspace: *const Workspace, registry: Registry) !void {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const parent = std.fs.path.dirname(registry_abs_path) orelse ".";
-    try std.Io.Dir.cwd().createDirPath(io, parent);
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
     for (registry.entries.items) |entry| {
@@ -303,28 +331,18 @@ pub fn writeRegistry(allocator: std.mem.Allocator, io: std.Io, registry_abs_path
         try std.json.Stringify.value(value, .{}, &out.writer);
         try out.writer.writeByte('\n');
     }
-    var atomic = try std.Io.Dir.cwd().createFileAtomic(io, registry_abs_path, .{
-        .make_path = true,
-        .replace = true,
-    });
-    defer atomic.deinit(io);
-    var buffer: [1024]u8 = undefined;
-    var writer = atomic.file.writer(io, &buffer);
-    try writer.interface.writeAll(out.written());
-    try writer.flush();
-    try atomic.replace(io);
+    const registry_path = try resolveRegistryFile(workspace);
+    defer workspace.allocator.free(registry_path);
+    _ = try workspace.writeResolvedArtifact(io, registry_path, out.written());
 }
 
 /// Returns a JSON identity for the registry file before an update.
 /// Used to record the pre-mutation state for audit trails.  If the file does
-/// not exist, `exists` is false and `sha256` is null.  Caller must deinit the
-/// returned value.
-pub fn preimageIdentity(allocator: std.mem.Allocator, io: std.Io, registry_abs_path: []const u8) !std.json.Value {
+/// not exist, `exists` is false and `sha256` is null.  Read like
+/// `loadRegistry`.  Caller must deinit the returned value.
+pub fn preimageIdentity(allocator: std.mem.Allocator, io: std.Io, workspace: *const Workspace) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, registry_abs_path, allocator, .limited(16 * 1024 * 1024)) catch |err| switch (err) {
-        error.FileNotFound => return preimageValue(allocator, false, 0, ""),
-        else => return err,
-    };
+    const bytes = (try readRegistryBytes(allocator, io, workspace)) orelse return preimageValue(allocator, false, 0, "");
     defer allocator.free(bytes);
     const hash = try sha256Hex(allocator, bytes);
     defer allocator.free(hash);

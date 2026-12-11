@@ -55,6 +55,9 @@ pub const Store = struct {
                 .exists = exists,
                 .ensure_dir = ensureDir,
                 .scan_directory = scanDirectory,
+                .write_committed = writeCommitted,
+                .delete_committed = deleteCommitted,
+                .check_cancelled = checkCancelled,
             },
         };
     }
@@ -91,7 +94,11 @@ pub const Store = struct {
     fn read(ptr: *anyopaque, allocator: std.mem.Allocator, request: ports.WorkspaceReadRequest) ports.PortError!ports.WorkspaceReadResult {
         const self: *Self = @ptrCast(@alignCast(ptr));
         const use_output = request.for_output orelse (self.read_resolution == .output);
-        const resolved = if (use_output)
+        // An entry-only read names the entry itself, so a final symlink is
+        // left unresolved and the no-follow open below refuses it.
+        const resolved = if (request.entry_only)
+            self.workspace.resolveEntry(request.path) catch |err| return mapPortError(err)
+        else if (use_output)
             self.workspace.resolveOutput(request.path) catch |err| return mapPortError(err)
         else
             self.workspace.resolve(request.path) catch |err| return mapPortError(err);
@@ -103,7 +110,11 @@ pub const Store = struct {
         if (max_bytes == 0) {
             // max_bytes == 0 means the caller wants an existence/openability check
             // without reading any bytes; open and immediately close, return empty.
-            var file = self.workspace.openResolvedFile(self.io, resolved) catch |err| return mapPortError(err);
+            // A directory is there too, as far as that check goes.
+            var file = self.workspace.openResolvedFile(self.io, resolved) catch |err| switch (err) {
+                error.IsDir => return .{ .bytes = "" },
+                else => return mapPortError(err),
+            };
             file.close(self.io);
             return .{ .bytes = "" };
         }
@@ -116,26 +127,53 @@ pub const Store = struct {
     /// target is protected source; only `.source_mutation` writes, which
     /// usecases issue after their apply gate, may write source files.
     fn write(ptr: *anyopaque, request: ports.WorkspaceWriteRequest) ports.PortError!ports.WorkspaceWriteResult {
-        // Keep this logic centralized so callers observe one consistent behavior path.
         const self: *Self = @ptrCast(@alignCast(ptr));
         if (self.isCancelled()) return error.Cancelled;
+        return writeCommitted(ptr, request);
+    }
+
+    /// `write` without the cancellation check: the port's `writeCommitted`,
+    /// for a source-write critical section that has already begun.
+    fn writeCommitted(ptr: *anyopaque, request: ports.WorkspaceWriteRequest) ports.PortError!ports.WorkspaceWriteResult {
+        // Keep this logic centralized so callers observe one consistent behavior path.
+        const self: *Self = @ptrCast(@alignCast(ptr));
+        const options: workspace_mod.WriteOptions = .{ .owner_only = request.owner_only };
         const written = switch (request.intent) {
-            .artifact => self.workspace.writeArtifactFile(self.io, request.path, request.bytes),
-            .source_mutation => self.workspace.writeFile(self.io, request.path, request.bytes),
+            .artifact => if (request.entry_only)
+                self.writeArtifactEntry(request.path, request.bytes, options)
+            else
+                self.workspace.writeArtifactFileWith(self.io, request.path, request.bytes, options),
+            .source_mutation => self.workspace.writeFileOutcome(self.io, request.path, request.bytes),
         };
-        written catch |err| return mapPortError(err);
+        const outcome = written catch |err| return mapPortError(err);
         return .{
             .bytes_written = request.bytes.len,
-            .replaced_existing = false,
+            .replaced_existing = outcome.replaced_existing,
         };
+    }
+
+    /// An entry-only artifact write: the entry at `path` is resolved without
+    /// following it, so the closing rename replaces a symlink planted there
+    /// instead of writing to its target.
+    fn writeArtifactEntry(self: *Self, path: []const u8, bytes: []const u8, options: workspace_mod.WriteOptions) !workspace_mod.WriteOutcome {
+        const resolved = try self.workspace.resolveArtifactEntry(path);
+        defer self.workspace.allocator.free(resolved);
+        return self.workspace.writeResolvedArtifactWith(self.io, resolved, bytes, options);
     }
 
     /// Deletes a path through this port implementation.
     fn delete(ptr: *anyopaque, request: ports.WorkspaceDeleteRequest) ports.PortError!ports.WorkspaceDeleteResult {
-        // Keep this logic centralized so callers observe one consistent behavior path.
         const self: *Self = @ptrCast(@alignCast(ptr));
         if (self.isCancelled()) return error.Cancelled;
-        const resolved = self.workspace.resolve(request.path) catch |err| return mapPortError(err);
+        return deleteCommitted(ptr, request);
+    }
+
+    /// `delete` without the cancellation check: the port's `deleteCommitted`.
+    fn deleteCommitted(ptr: *anyopaque, request: ports.WorkspaceDeleteRequest) ports.PortError!ports.WorkspaceDeleteResult {
+        const self: *Self = @ptrCast(@alignCast(ptr));
+        // The entry itself, not where a symlink there points: a link is
+        // removed, and its target is left alone.
+        const resolved = self.workspace.resolveEntry(request.path) catch |err| return mapPortError(err);
         defer self.workspace.allocator.free(resolved);
         self.workspace.deleteResolvedFile(self.io, resolved) catch |err| switch (err) {
             error.FileNotFound => {
@@ -147,7 +185,10 @@ pub const Store = struct {
         return .{ .deleted = true };
     }
 
-    /// Checks path existence through this port implementation.
+    /// Checks path existence through this port implementation. A directory
+    /// reports `entry_count`, the number of its direct children; nothing below
+    /// them is visited. An entry that is neither a directory nor a regular
+    /// file (a FIFO, socket, or device) exists with no `kind`.
     fn exists(ptr: *anyopaque, allocator: std.mem.Allocator, request: ports.WorkspaceExistsRequest) ports.PortError!ports.WorkspaceExistsResult {
         const self: *Self = @ptrCast(@alignCast(ptr));
         const resolved = if (request.for_output)
@@ -157,18 +198,22 @@ pub const Store = struct {
         defer self.workspace.allocator.free(resolved);
 
         var dir = self.workspace.openResolvedDir(self.io, resolved, true) catch {
-            var file = self.workspace.openResolvedFile(self.io, resolved) catch return .{ .exists = false };
+            var file = self.workspace.openResolvedFile(self.io, resolved) catch |err| switch (err) {
+                error.NotRegularFile => return .{ .exists = true },
+                else => return .{ .exists = false },
+            };
             file.close(self.io);
             return .{ .exists = true, .kind = .file };
         };
         defer dir.close(self.io);
 
-        var walker = dir.walk(allocator) catch return .{ .exists = true, .kind = .directory, .entry_count = null };
-        defer walker.deinit();
+        // One pass over the directory itself: the count is of direct children,
+        // so there is no reason to descend into them.
+        _ = allocator;
         var count: usize = 0;
-        while ((walker.next(self.io) catch null)) |entry| {
-            // Only direct-child paths contribute to entry_count; nested entries are ignored.
-            if (std.mem.indexOfScalar(u8, entry.path, std.fs.path.sep) == null) count += 1;
+        var entries = dir.iterate();
+        while (entries.next(self.io) catch return .{ .exists = true, .kind = .directory, .entry_count = null }) |_| {
+            count += 1;
         }
         return .{ .exists = true, .kind = .directory, .entry_count = count };
     }
@@ -188,13 +233,21 @@ pub const Store = struct {
         if (self.isCancelled()) return error.Cancelled;
         const resolved = self.workspace.resolveOutput(request.path) catch |err| return mapPortError(err);
         defer self.workspace.allocator.free(resolved);
-        std.Io.Dir.cwd().createDirPath(self.io, resolved) catch |err| return mapPortError(err);
+        // Created component by component from a handle on the workspace root,
+        // never by re-walking the path string from the process cwd.
+        self.workspace.ensureResolvedDir(self.io, resolved) catch |err| return mapPortError(err);
         return .{};
     }
 
     /// Returns whether the active request has been cancelled.
     fn isCancelled(self: *Self) bool {
         return if (self.cancellation_token) |token| token.isCancelled() else false;
+    }
+
+    /// The port's `checkCancelled`: error.Cancelled once the request is cancelled.
+    fn checkCancelled(ptr: *anyopaque) ports.PortError!void {
+        const self: *Self = @ptrCast(@alignCast(ptr));
+        if (self.isCancelled()) return error.Cancelled;
     }
 
     /// Scans a directory through this port implementation.
@@ -209,7 +262,7 @@ pub const Store = struct {
         var dir = self.workspace.openResolvedDir(self.io, resolved, true) catch |err| return mapPortError(err);
         defer dir.close(self.io);
         var walker = dir.walk(allocator) catch |err| return mapPortError(err);
-        defer walker.deinit();
+        defer closeWalker(self.io, &walker);
         var entries: std.ArrayList(ports.WorkspaceDirectoryEntry) = .empty;
         var entries_owned = true;
         defer if (entries_owned) {
@@ -236,6 +289,16 @@ pub const Store = struct {
     }
 };
 
+/// Releases a `std.Io.Dir.Walker` that may have stopped early. `deinit` frees
+/// the walker's memory only; the directories it still has open below the
+/// root (one per level it had entered) are closed here first. Without this,
+/// every walk cut short by a file limit or an error leaks those descriptors
+/// until the process runs out of them. The root directory is the caller's.
+pub fn closeWalker(io: std.Io, walker: *std.Io.Dir.Walker) void {
+    while (walker.inner.stack.items.len > 0) walker.leave(io);
+    walker.deinit();
+}
+
 /// Maps filesystem and workspace safety failures to WorkspaceStore port errors.
 /// Unrecognized errors collapse to Unavailable so callers see a stable surface.
 pub fn mapPortError(err: anyerror) ports.PortError {
@@ -251,6 +314,7 @@ pub fn mapPortError(err: anyerror) ports.PortError {
         error.BrokenPipe => error.BrokenPipe,
         error.Cancelled => error.Cancelled,
         error.PathOutsideWorkspace => error.PathOutsideWorkspace,
+        error.PathTooLong, error.NameTooLong => error.PathTooLong,
         error.EmptyPath => error.EmptyPath,
         error.ProtectedSourcePath => error.ProtectedSourcePath,
         error.UnsafeWindowsPath => error.UnsafeWindowsPath,

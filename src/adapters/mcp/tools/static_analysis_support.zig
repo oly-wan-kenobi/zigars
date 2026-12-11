@@ -4,6 +4,7 @@
 //! stays focused on tool dispatch. Leaf layer: it never calls the handlers.
 const std = @import("std");
 const command_timeouts = @import("../../../domain/command_timeouts.zig");
+const parser_toolchain = @import("../../../domain/zig/parser_toolchain.zig");
 const mcp = @import("mcp");
 const app_context = @import("../../../app/context.zig");
 const ports = @import("../../../app/ports.zig");
@@ -31,7 +32,7 @@ pub fn semanticErrorCode(err: anyerror) []const u8 {
         error.MissingCachePort => "missing_cache_port",
         error.MissingCommandRunner => "missing_command_runner",
         error.InvalidCache => "invalid_semantic_cache",
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
         error.FileNotFound, error.NotFound => "file_not_found",
         error.Timeout, error.RequestTimeout => "timeout",
         error.OutputLimitExceeded, error.StreamTooLong => "output_limit",
@@ -45,7 +46,7 @@ pub fn semanticErrorCategory(err: anyerror) []const u8 {
     return switch (err) {
         error.MissingCachePort, error.MissingCommandRunner => "configuration",
         error.InvalidCache => "cache",
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
         error.FileNotFound, error.NotFound => "filesystem",
         error.Timeout, error.RequestTimeout => "timeout",
         error.OutputLimitExceeded, error.StreamTooLong => "output_limit",
@@ -68,7 +69,7 @@ pub fn semanticErrorResolution(err: anyerror) []const u8 {
         error.MissingCachePort => "Run this tool through a runtime that supplies the semantic-index StaticCache port.",
         error.MissingCommandRunner => "Run this tool through a runtime that supplies the command runner port, or retry without ZLint-backed reference confirmation.",
         error.InvalidCache => "Retry with refresh=true to rebuild the semantic index from workspace sources.",
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "Retry with a non-empty workspace-relative path inside the configured workspace.",
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => "Retry with a non-empty workspace-relative path inside the configured workspace.",
         error.Timeout, error.RequestTimeout => "Retry with a smaller limit or a larger timeout_ms value.",
         error.OutputLimitExceeded, error.StreamTooLong => "Retry with a smaller limit or narrower query.",
         else => "Retry with a smaller limit or refresh=true; inspect unreadable Zig files if the failure repeats.",
@@ -408,6 +409,36 @@ fn appendToArrayField(obj: *std.json.ObjectMap, name: []const u8, item: std.json
 /// when one is missing -- a registration/contract drift bug, not a user error.
 pub fn putMetadata(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, tool_name: []const u8) !void {
     try putContract(allocator, obj, contractFor(tool_name) orelse unreachable);
+    try applyScanTruncation(obj);
+}
+
+/// Limitation added to a result whose workspace scan stopped at its file cap.
+pub const scan_truncated_limitation = "The workspace scan stopped at its file limit (`scan_limit`): only the first Zig files in path order were read, so a missing match is not evidence of absence. Raise `limit` to cover more files.";
+
+/// Limitation added to a result whose workspace scan skipped directories it
+/// could not open or read.
+pub const unreadable_dirs_limitation = "The workspace scan skipped directories it could not open or read (`unreadable_dir_count`, `unreadable_dirs`), so files under them were not analyzed and a missing match is not evidence of absence. Fix their permissions to cover them.";
+
+/// A use case that could not read every workspace file reports
+/// `scan_truncated: true` (file cap) or a non-zero `unreadable_dir_count`
+/// (skipped directories). The contract's confidence assumes full coverage, so
+/// such a result is stamped one tier lower and gains the matching limitations.
+fn applyScanTruncation(obj: *std.json.ObjectMap) !void {
+    const truncated = if (obj.get("scan_truncated")) |flag| flag == .bool and flag.bool else false;
+    const unreadable = if (obj.get("unreadable_dir_count")) |count| count == .integer and count.integer > 0 else false;
+    if (!truncated and !unreadable) return;
+    lowerConfidence(obj);
+    if (obj.getPtr("evidence_basis")) |basis| {
+        if (basis.* == .object) lowerConfidence(&basis.object);
+    }
+    if (truncated) try appendLimitation(obj, .{ .string = scan_truncated_limitation });
+    if (unreadable) try appendLimitation(obj, .{ .string = unreadable_dirs_limitation });
+}
+
+/// Lowers a string `confidence` field one tier when present.
+fn lowerConfidence(obj: *std.json.ObjectMap) void {
+    const slot = obj.getPtr("confidence") orelse return;
+    if (slot.* == .string) slot.* = .{ .string = parser_toolchain.downgradeConfidence(slot.string) };
 }
 
 /// Stamps one evidence contract's fields onto a result object.

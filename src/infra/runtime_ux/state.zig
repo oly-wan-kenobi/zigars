@@ -2,8 +2,13 @@
 //! subscriptions, and workspace roots. All arrays are fixed-size; once full,
 //! the oldest entry is overwritten using the same monotonic ring index so
 //! newer data always replaces older data without any heap involvement.
+//!
+//! Jobs and their events belong to the client whose call started them (see
+//! `State.caller_key`): a lookup, list, or cancel made for another client
+//! does not see them.
 
 const std = @import("std");
+const cancellation = @import("cancellation");
 
 /// Maximum active job snapshots retained in memory.
 pub const max_jobs = 32;
@@ -56,7 +61,20 @@ pub const WallClock = union(enum) {
             .fixed_unix_ms => |ms| ms,
         };
     }
+
+    /// Returns a monotonic reading in milliseconds, for measuring how long a
+    /// job ran; a fixed clock reads its fixed value.
+    pub fn monotonicMs(self: WallClock) i64 {
+        return switch (self) {
+            .io => |io| @intCast(@divTrunc(std.Io.Clock.now(.awake, io).nanoseconds, std.time.ns_per_ms)),
+            .fixed_unix_ms => |ms| ms,
+        };
+    }
 };
+
+/// Names the client of the call running on the calling thread: a nonzero
+/// key per HTTP session, 0 for stdio and for requests outside any session.
+pub const CallerKeyFn = *const fn () u64;
 
 /// Fixed-size record for one runtime command job.
 /// `created_sequence` and `updated_sequence` are global event counters, not
@@ -66,6 +84,12 @@ pub const WallClock = union(enum) {
 /// they are for display (MCP task timestamps), never for ordering.
 pub const JobRecord = struct {
     id: FixedString(32) = .{},
+    /// Client whose call started the job (`State.caller_key`); only that
+    /// client sees it.
+    client_key: u64 = 0,
+    /// Monotonic reading when the job started, for its duration when the
+    /// command reports none.
+    started_monotonic_ms: i64 = 0,
     label: FixedString(max_label) = .{},
     command: FixedString(max_label) = .{},
     status: JobStatus = .queued,
@@ -84,6 +108,11 @@ pub const JobRecord = struct {
     stderr_truncated: bool = false,
     cancellation_requested: bool = false,
     cancellation_reason: FixedString(max_label) = .{},
+    /// Cancellation token of the call that is running this job's command.
+    /// Borrowed: it is set only while the job is `running` and cleared when the
+    /// job reaches a terminal state, which the owning call always does before
+    /// it returns. `cancelJob` trips it so the command runner stops the child.
+    owner: cancellation.Token = .{},
 
     /// Returns the current job id slice without exposing the backing buffer.
     pub fn idSlice(self: *const JobRecord) []const u8 {
@@ -94,6 +123,9 @@ pub const JobRecord = struct {
 /// Fixed-size record for one job or runtime event.
 pub const EventRecord = struct {
     sequence: u64 = 0,
+    /// Client that sees the event: the job's client, or the caller's for an
+    /// event of no job.
+    client_key: u64 = 0,
     job_id: FixedString(32) = .{},
     event: FixedString(32) = .{},
     stream: FixedString(16) = .{},
@@ -124,6 +156,9 @@ pub const State = struct {
     /// Clock that stamps job creation/update times; bootstrap wires the
     /// process `std.Io`. Null (tests that do not care) records 0.
     wall_clock: ?WallClock = null,
+    /// Names the client each call serves; the MCP tasks bridge installs it.
+    /// Null: every call is client 0, so all jobs are shared (one client).
+    caller_key: ?CallerKeyFn = null,
     next_job_number: u64 = 1,
     next_subscription_number: u64 = 1,
     sequence: u64 = 0,
@@ -147,6 +182,13 @@ pub const State = struct {
 
     /// Starts a job, assigns a monotonic id, and emits a started event.
     pub fn startJob(self: *State, label: []const u8, command_text: []const u8, timeout_ms: i64) *JobRecord {
+        return self.startOwnedJob(label, command_text, timeout_ms, .{});
+    }
+
+    /// Starts a job on behalf of the call that holds `owner`. Cancelling the
+    /// job while it runs requests cancellation through that token; the caller
+    /// must finish or fail the job before the token's backing state goes away.
+    pub fn startOwnedJob(self: *State, label: []const u8, command_text: []const u8, timeout_ms: i64, owner: cancellation.Token) *JobRecord {
         // Keep this logic centralized so callers observe one consistent behavior path.
         const slot = self.reserveJobSlot();
         const job_number = self.next_job_number;
@@ -156,25 +198,34 @@ pub const State = struct {
         var id_buf: [32]u8 = undefined;
         const id = std.fmt.bufPrint(&id_buf, "job-{d}", .{job_number}) catch "job";
         slot.id.set(id);
+        slot.client_key = self.callerKey();
         slot.label.set(label);
         slot.command.set(command_text);
         slot.status = .running;
+        slot.owner = owner;
         slot.timeout_ms = timeout_ms;
         slot.created_sequence = self.sequence;
         slot.updated_sequence = self.sequence;
         const now_ms = self.nowUnixMs();
         slot.created_unix_ms = now_ms;
         slot.updated_unix_ms = now_ms;
-        self.appendEvent(slot.id.slice(), "started", "status", "job started", command_text, 0);
+        slot.started_monotonic_ms = self.monotonicMs();
+        self.appendJobEvent(slot, "started", "status", "job started", command_text, 0);
         return slot;
     }
 
     /// Finalizes a job and records bounded stdout/stderr tails as events.
+    /// A job that was cancelled while it ran stays `cancelled`: the command's
+    /// own outcome is recorded (duration, term, tails) but never replaces the
+    /// terminal cancelled status.
     pub fn finishJob(self: *State, job: *JobRecord, status: JobStatus, ok: bool, duration_ms: i64, term: []const u8, exit_code: ?i64, stdout_tail: []const u8, stderr_tail: []const u8, stdout_truncated: bool, stderr_truncated: bool) void {
         // Keep this logic centralized so callers observe one consistent behavior path.
         self.sequence += 1;
-        job.status = status;
-        job.ok = ok;
+        job.owner = .{};
+        if (job.status != .cancelled) {
+            job.status = status;
+            job.ok = ok;
+        }
         job.duration_ms = duration_ms;
         job.term.set(term);
         job.exit_code = exit_code;
@@ -184,26 +235,35 @@ pub const State = struct {
         job.stderr_truncated = stderr_truncated or stderr_tail.len > job.stderr_tail.capacity();
         job.updated_sequence = self.sequence;
         job.updated_unix_ms = self.nowUnixMs();
-        self.appendEvent(job.id.slice(), status.text(), "status", "job finished", job.command.slice(), duration_ms);
-        if (stdout_tail.len > 0) self.appendEvent(job.id.slice(), "stdout", "stdout", "stdout tail captured", stdout_tail, duration_ms);
-        if (stderr_tail.len > 0) self.appendEvent(job.id.slice(), "stderr", "stderr", "stderr tail captured", stderr_tail, duration_ms);
+        self.appendJobEvent(job, job.status.text(), "status", if (job.status == .cancelled) "cancelled job command ended" else "job finished", job.command.slice(), duration_ms);
+        if (stdout_tail.len > 0) self.appendJobEvent(job, "stdout", "stdout", "stdout tail captured", stdout_tail, duration_ms);
+        if (stderr_tail.len > 0) self.appendJobEvent(job, "stderr", "stderr", "stderr tail captured", stderr_tail, duration_ms);
     }
 
-    /// Marks a job failed from an infra error name.
+    /// Marks a job failed from an infra error name. A job that was cancelled
+    /// while it ran stays `cancelled`; the error name (typically `Cancelled`,
+    /// from the stopped command) is still recorded. A `duration_ms` of 0
+    /// (a command that failed without reporting one, such as a stopped one)
+    /// is replaced by the time since the job started.
     pub fn failJob(self: *State, job: *JobRecord, err_name: []const u8, duration_ms: i64) void {
         // Keep this logic centralized so callers observe one consistent behavior path.
         self.sequence += 1;
-        job.status = .failed;
+        job.owner = .{};
+        const cancelled = job.status == .cancelled;
+        if (!cancelled) job.status = .failed;
         job.ok = false;
-        job.duration_ms = duration_ms;
+        job.duration_ms = if (duration_ms > 0) duration_ms else @max(0, self.monotonicMs() - job.started_monotonic_ms);
         job.term.set("error");
         job.stderr_tail.set(err_name);
         job.updated_sequence = self.sequence;
         job.updated_unix_ms = self.nowUnixMs();
-        self.appendEvent(job.id.slice(), "failed", "status", "job command failed", err_name, duration_ms);
+        self.appendJobEvent(job, job.status.text(), "status", if (cancelled) "cancelled job command stopped" else "job command failed", err_name, job.duration_ms);
     }
 
-    /// Records cancellation intent and transitions non-terminal jobs to cancelled.
+    /// Records cancellation intent and transitions non-terminal jobs to
+    /// cancelled. A job whose command is still running is also stopped: the
+    /// cancellation token of the call that owns it is tripped, so the command
+    /// runner kills the child process tree instead of letting it run on.
     pub fn cancelJob(self: *State, id: []const u8, reason: []const u8) ?*JobRecord {
         // Keep this logic centralized so callers observe one consistent behavior path.
         const job = self.jobById(id) orelse return null;
@@ -215,9 +275,14 @@ pub const State = struct {
             job.ok = false;
             job.updated_sequence = self.sequence;
             job.updated_unix_ms = self.nowUnixMs();
-            self.appendEvent(job.id.slice(), "cancelled", "status", "job cancellation requested", reason, job.duration_ms);
+            self.appendJobEvent(job, "cancelled", "status", "job cancellation requested", reason, job.duration_ms);
+            // The status is terminal before the owner is told, so the owner's
+            // finishJob/failJob can only add the command outcome to it.
+            const owner = job.owner;
+            job.owner = .{};
+            _ = owner.request(reason);
         } else {
-            self.appendEvent(job.id.slice(), "cancel_requested", "status", "cancellation recorded for terminal job", reason, job.duration_ms);
+            self.appendJobEvent(job, "cancel_requested", "status", "cancellation recorded for terminal job", reason, job.duration_ms);
         }
         return job;
     }
@@ -228,12 +293,55 @@ pub const State = struct {
         return clock.nowUnixMs();
     }
 
-    /// Finds a retained job by id.
+    /// Reads the configured clock's monotonic time, or 0 when none is wired.
+    fn monotonicMs(self: *const State) i64 {
+        const clock = self.wall_clock orelse return 0;
+        return clock.monotonicMs();
+    }
+
+    /// The client of the call running on this thread (0 without `caller_key`).
+    pub fn callerKey(self: *const State) u64 {
+        const key_fn = self.caller_key orelse return 0;
+        return key_fn();
+    }
+
+    /// Finds a retained job by id among the calling client's jobs.
     pub fn jobById(self: *State, id: []const u8) ?*JobRecord {
+        const key = self.callerKey();
         for (self.jobs[0..self.job_count]) |*job| {
-            if (std.mem.eql(u8, job.id.slice(), id)) return job;
+            if (job.client_key == key and std.mem.eql(u8, job.id.slice(), id)) return job;
         }
         return null;
+    }
+
+    /// Number of retained jobs the calling client sees.
+    pub fn visibleJobCount(self: *const State) usize {
+        const key = self.callerKey();
+        var count: usize = 0;
+        for (self.jobs[0..self.job_count]) |*job| {
+            if (job.client_key == key) count += 1;
+        }
+        return count;
+    }
+
+    /// The `index`-th retained job the calling client sees, in slot order.
+    pub fn visibleJobAt(self: *State, index: usize) ?*JobRecord {
+        const key = self.callerKey();
+        var seen: usize = 0;
+        for (self.jobs[0..self.job_count]) |*job| {
+            if (job.client_key != key) continue;
+            if (seen == index) return job;
+            seen += 1;
+        }
+        return null;
+    }
+
+    /// The retained event with this sequence when the calling client sees it.
+    pub fn visibleEventAt(self: *State, sequence: u64) ?*EventRecord {
+        if (sequence == 0 or sequence > self.event_count) return null;
+        if (self.event_count > max_events and sequence <= self.event_count - max_events) return null;
+        const event = &self.events[ringIndex(sequence, max_events)];
+        return if (event.client_key == self.callerKey()) event else null;
     }
 
     /// Creates a subscription, overwriting the oldest slot after capacity.
@@ -255,28 +363,39 @@ pub const State = struct {
         return slot;
     }
 
-    /// Marks a subscription inactive by id, or by uri when provided.
+    /// Marks inactive the subscription with this id and, when a uri is given,
+    /// every active subscription for that uri (a client may have subscribed to
+    /// one resource more than once). Returns the first subscription this call
+    /// deactivated; when the id or uri matches only subscriptions that were
+    /// already inactive, returns the first of those; null when nothing matches.
     pub fn unsubscribe(self: *State, id: []const u8, uri: ?[]const u8) ?*Subscription {
         // Keep this logic centralized so callers observe one consistent behavior path.
+        var deactivated: ?*Subscription = null;
+        var already_inactive: ?*Subscription = null;
         for (self.subscriptions[0..self.subscription_count]) |*sub| {
-            if (std.mem.eql(u8, sub.id.slice(), id) or (uri != null and std.mem.eql(u8, sub.uri.slice(), uri.?))) {
-                sub.active = false;
-                self.sequence += 1;
-                return sub;
+            const matches = std.mem.eql(u8, sub.id.slice(), id) or (uri != null and std.mem.eql(u8, sub.uri.slice(), uri.?));
+            if (!matches) continue;
+            if (!sub.active) {
+                if (already_inactive == null) already_inactive = sub;
+                continue;
             }
+            sub.active = false;
+            self.sequence += 1;
+            if (deactivated == null) deactivated = sub;
         }
-        return null;
+        return deactivated orelse already_inactive;
     }
 
-    /// Replaces roots from whitespace-separated paths when `apply` is true.
-    pub fn syncRoots(self: *State, workspace_root: []const u8, roots_text: []const u8, apply: bool) void {
+    /// Replaces roots with `paths` when `apply` is true: one root per entry,
+    /// stored exactly as given (the roots use case has already decoded URIs,
+    /// so a path may hold spaces, newlines, or a literal `file://`). Empty
+    /// entries are skipped; at most `max_roots` are kept.
+    pub fn syncRoots(self: *State, workspace_root: []const u8, paths: []const []const u8, apply: bool) void {
         if (!apply) return;
         self.root_count = 0;
         self.selected_root = 0;
-        var tokens = std.mem.tokenizeAny(u8, roots_text, "\n\r\t ");
-        while (tokens.next()) |token| {
+        for (paths) |path| {
             if (self.root_count >= self.roots.len) break;
-            const path = if (std.mem.startsWith(u8, token, "file://")) token["file://".len..] else token;
             if (path.len == 0) continue;
             var id_buf: [32]u8 = undefined;
             const id = std.fmt.bufPrint(&id_buf, "root-{d}", .{self.root_count + 1}) catch "root";
@@ -306,13 +425,23 @@ pub const State = struct {
         return null;
     }
 
-    /// Appends an event to the bounded event ring.
+    /// Appends an event, seen by the calling client, to the bounded event ring.
     pub fn appendEvent(self: *State, job_id: []const u8, event: []const u8, stream: []const u8, message: []const u8, text: []const u8, elapsed_ms: i64) void {
+        self.appendEventFor(self.callerKey(), job_id, event, stream, message, text, elapsed_ms);
+    }
+
+    /// Appends an event of `job`, seen by the job's client.
+    fn appendJobEvent(self: *State, job: *const JobRecord, event: []const u8, stream: []const u8, message: []const u8, text: []const u8, elapsed_ms: i64) void {
+        self.appendEventFor(job.client_key, job.id.slice(), event, stream, message, text, elapsed_ms);
+    }
+
+    fn appendEventFor(self: *State, client_key: u64, job_id: []const u8, event: []const u8, stream: []const u8, message: []const u8, text: []const u8, elapsed_ms: i64) void {
         // Append in deterministic order so completion and snapshot output remain stable.
         const sequence = self.event_count + 1;
         const index = ringIndex(sequence, max_events);
         self.events[index] = .{};
         self.events[index].sequence = sequence;
+        self.events[index].client_key = client_key;
         self.events[index].job_id.set(job_id);
         self.events[index].event.set(event);
         self.events[index].stream.set(stream);
@@ -340,11 +469,26 @@ pub const State = struct {
         root.name.set(name);
         root.selected = selected;
         var uri_buf: [std.fs.max_path_bytes + "file://".len]u8 = undefined;
-        const uri = std.fmt.bufPrint(&uri_buf, "file://{s}", .{path}) catch "file://";
-        root.uri.set(uri);
+        root.uri.set(fileUri(&uri_buf, path));
         return root;
     }
 };
+
+/// Formats `path` as a `file://` URI into `buf`, percent-encoding every byte
+/// that may not appear literally in a URI path (a space becomes `%20`), so a
+/// client can parse the URI back to the same path. Returns `file://` when the
+/// encoded URI does not fit.
+fn fileUri(buf: []u8, path: []const u8) []const u8 {
+    var writer = std.Io.Writer.fixed(buf);
+    writer.writeAll("file://") catch return "file://";
+    std.Uri.Component.percentEncode(&writer, path, isFileUriPathChar) catch return "file://";
+    return writer.buffered();
+}
+
+/// RFC 3986 path characters (unreserved, sub-delims, `:`, `@`) plus `/`.
+fn isFileUriPathChar(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "-._~!$&'()*+,;=:@/", c) != null;
+}
 
 /// Maps a one-based event sequence number to its ring buffer slot index.
 /// Sequences are 1-based so `sequence - 1` gives the zero-based offset;
@@ -450,9 +594,9 @@ test "runtime jobs without a wall clock record the epoch and a real clock is cur
 test "runtime roots preview and apply are separate" {
     var state: State = .{};
     state.ensureDefaultRoot("/tmp/project");
-    state.syncRoots("/tmp/project", "/tmp/a\n/tmp/b", false);
+    state.syncRoots("/tmp/project", &.{ "/tmp/a", "/tmp/b" }, false);
     try std.testing.expectEqual(@as(usize, 1), state.root_count);
-    state.syncRoots("/tmp/project", "/tmp/a\n/tmp/b", true);
+    state.syncRoots("/tmp/project", &.{ "/tmp/a", "/tmp/b" }, true);
     try std.testing.expectEqual(@as(usize, 2), state.root_count);
     try std.testing.expectEqualStrings("/tmp/a", state.roots[0].path.slice());
 }
@@ -486,10 +630,10 @@ test "runtime subscriptions cancellation roots and rings cover branch behavior" 
     try std.testing.expect(!state.unsubscribe("missing", "zigars://jobs").?.active);
     try std.testing.expect(state.unsubscribe("missing", null) == null);
 
-    state.syncRoots("/tmp/project", "", true);
+    state.syncRoots("/tmp/project", &.{}, true);
     try std.testing.expectEqual(@as(usize, 1), state.root_count);
     try std.testing.expectEqualStrings("/tmp/project", state.roots[0].path.slice());
-    state.syncRoots("/tmp/project", "file:///tmp/a\n/tmp/b\n/tmp/c", true);
+    state.syncRoots("/tmp/project", &.{ "/tmp/a", "/tmp/b", "/tmp/c" }, true);
     try std.testing.expectEqual(@as(usize, 3), state.root_count);
     try std.testing.expectEqualStrings("file:///tmp/a", state.roots[0].uri.slice());
     const preview = state.selectRoot("root-2", false).?;
@@ -604,4 +748,176 @@ test "runtime subscription ring evicts the oldest after max_subscriptions + 2" {
         if (std.mem.eql(u8, sub.id.slice(), sub65)) found_sub65 = true;
     }
     try std.testing.expect(found_sub65);
+}
+
+test "cancelling a running job trips its owner token and stays cancelled" {
+    var state: State = .{};
+    var owner: cancellation.State = .{};
+    const job = state.startOwnedJob("zig build", "zig build", 1000, owner.token());
+    try std.testing.expect(!owner.token().isCancelled());
+
+    const cancelled = state.cancelJob(job.id.slice(), "tasks/cancel").?;
+    try std.testing.expectEqual(JobStatus.cancelled, cancelled.status);
+    // The call that owns the job is told to stop, so its command is killed.
+    try std.testing.expect(owner.token().isCancelled());
+    try std.testing.expectEqualStrings("tasks/cancel", owner.token().reason());
+
+    // The stopped command reports back; the terminal status must not change.
+    state.failJob(job, "Cancelled", 12);
+    try std.testing.expectEqual(JobStatus.cancelled, job.status);
+    try std.testing.expect(!job.ok);
+    try std.testing.expectEqualStrings("Cancelled", job.stderr_tail.slice());
+    try std.testing.expectEqualStrings("cancelled", state.events[ringIndex(state.event_count, max_events)].event.slice());
+
+    // A command that still exits cleanly after the cancel does not undo it.
+    const racing = state.startOwnedJob("zig fmt", "zig fmt", 1000, .{});
+    _ = state.cancelJob(racing.id.slice(), "zigars_job_cancel");
+    state.finishJob(racing, .completed, true, 5, "exited", 0, "done", "", false, false);
+    try std.testing.expectEqual(JobStatus.cancelled, racing.status);
+    try std.testing.expect(!racing.ok);
+    try std.testing.expectEqualStrings("done", racing.stdout_tail.slice());
+}
+
+test "finished jobs drop their owner token so a late cancel reaches no call" {
+    var state: State = .{};
+    var owner: cancellation.State = .{};
+    const job = state.startOwnedJob("zig build", "zig build", 1000, owner.token());
+    state.finishJob(job, .completed, true, 5, "exited", 0, "", "", false, false);
+
+    const after = state.cancelJob(job.id.slice(), "too late").?;
+    try std.testing.expectEqual(JobStatus.completed, after.status);
+    try std.testing.expect(after.cancellation_requested);
+    try std.testing.expect(!owner.token().isCancelled());
+
+    var failed_owner: cancellation.State = .{};
+    const failed = state.startOwnedJob("zig test", "zig test", 1000, failed_owner.token());
+    state.failJob(failed, "Timeout", 9);
+    try std.testing.expectEqual(JobStatus.failed, failed.status);
+    _ = state.cancelJob(failed.id.slice(), "too late");
+    try std.testing.expect(!failed_owner.token().isCancelled());
+}
+
+test "unsubscribe by uri deactivates every active subscription for it" {
+    var state: State = .{};
+    const first = state.subscribe("zigars://jobs");
+    const second = state.subscribe("zigars://jobs");
+    const other = state.subscribe("zigars://events");
+
+    const removed = state.unsubscribe("", "zigars://jobs").?;
+    try std.testing.expectEqualStrings("sub-1", removed.id.slice());
+    try std.testing.expect(!first.active);
+    try std.testing.expect(!second.active);
+    try std.testing.expect(other.active);
+
+    // Unsubscribing by id leaves a twin for the same uri alone.
+    const third = state.subscribe("zigars://jobs");
+    const fourth = state.subscribe("zigars://jobs");
+    try std.testing.expectEqualStrings(third.id.slice(), state.unsubscribe(third.id.slice(), null).?.id.slice());
+    try std.testing.expect(!third.active);
+    try std.testing.expect(fourth.active);
+    // The uri now names one active subscription: that one is deactivated and
+    // reported, not an earlier already-inactive twin.
+    try std.testing.expectEqualStrings(fourth.id.slice(), state.unsubscribe("", "zigars://jobs").?.id.slice());
+    try std.testing.expect(!fourth.active);
+}
+
+test "roots keep each given path exactly, spaces and newlines included" {
+    var state: State = .{};
+    state.syncRoots("/repo", &.{ "/tmp/with space/dir", "", "/tmp/second" }, true);
+    try std.testing.expectEqual(@as(usize, 2), state.root_count);
+    try std.testing.expectEqualStrings("/tmp/with space/dir", state.roots[0].path.slice());
+    try std.testing.expectEqualStrings("dir", state.roots[0].name.slice());
+    // The URI is percent-encoded so it parses back to the same path.
+    try std.testing.expectEqualStrings("file:///tmp/with%20space/dir", state.roots[0].uri.slice());
+    try std.testing.expectEqualStrings("file:///tmp/second", state.roots[1].uri.slice());
+    var uri_buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("file:///a%25b%23c%3Fd", fileUri(&uri_buf, "/a%b#c?d"));
+    var small_buf: [10]u8 = undefined;
+    try std.testing.expectEqualStrings("file://", fileUri(&small_buf, "/long path"));
+    try std.testing.expectEqualStrings("/tmp/second", state.roots[1].path.slice());
+
+    // A decoded path is one root even when it holds a newline, edge spaces,
+    // or a literal `file://`: nothing re-splits or trims it.
+    state.syncRoots("/repo", &.{ "/tmp/a\nb", " /tmp/edge ", "file://x" }, true);
+    try std.testing.expectEqual(@as(usize, 3), state.root_count);
+    try std.testing.expectEqualStrings("/tmp/a\nb", state.roots[0].path.slice());
+    try std.testing.expectEqualStrings("file:///tmp/a%0Ab", state.roots[0].uri.slice());
+    try std.testing.expectEqualStrings(" /tmp/edge ", state.roots[1].path.slice());
+    try std.testing.expectEqualStrings("file://x", state.roots[2].path.slice());
+}
+
+test "jobs, their events, and cancels belong to the client that started them" {
+    const Clients = struct {
+        var current: u64 = 0;
+        fn key() u64 {
+            return current;
+        }
+    };
+    var state: State = .{ .caller_key = &Clients.key };
+
+    Clients.current = 7;
+    var owner: cancellation.State = .{};
+    const mine = state.startOwnedJob("zig build", "zig build", 1000, owner.token());
+    Clients.current = 9;
+    const theirs = state.startJob("zig test", "zig test", 1000);
+    state.appendEvent("", "note", "status", "client 9 note", "", 0);
+
+    // Client 7 sees only its own job and events.
+    Clients.current = 7;
+    try std.testing.expectEqual(@as(usize, 1), state.visibleJobCount());
+    try std.testing.expectEqual(mine, state.visibleJobAt(0).?);
+    try std.testing.expect(state.visibleJobAt(1) == null);
+    try std.testing.expect(state.jobById(theirs.id.slice()) == null);
+    try std.testing.expect(state.visibleEventAt(1) != null);
+    try std.testing.expect(state.visibleEventAt(2) == null);
+    try std.testing.expect(state.visibleEventAt(3) == null);
+    // Its cancel cannot reach client 9's job.
+    try std.testing.expect(state.cancelJob(theirs.id.slice(), "not yours") == null);
+    try std.testing.expectEqual(JobStatus.running, theirs.status);
+    try std.testing.expect(!theirs.cancellation_requested);
+
+    // Client 9 likewise sees only its own, and cannot stop client 7's job.
+    Clients.current = 9;
+    try std.testing.expectEqual(@as(usize, 1), state.visibleJobCount());
+    try std.testing.expectEqual(theirs, state.visibleJobAt(0).?);
+    try std.testing.expect(state.jobById(mine.id.slice()) == null);
+    try std.testing.expect(state.cancelJob(mine.id.slice(), "not yours") == null);
+    try std.testing.expect(!owner.token().isCancelled());
+    try std.testing.expect(state.visibleEventAt(2) != null);
+    try std.testing.expect(state.visibleEventAt(3) != null);
+
+    // The owner's cancel works, and the job's later events stay its own even
+    // when another client's call records them.
+    Clients.current = 7;
+    try std.testing.expectEqual(JobStatus.cancelled, state.cancelJob(mine.id.slice(), "mine").?.status);
+    try std.testing.expect(owner.token().isCancelled());
+    Clients.current = 9;
+    state.failJob(mine, "Cancelled", 4);
+    try std.testing.expect(state.visibleEventAt(state.event_count) == null);
+    Clients.current = 7;
+    try std.testing.expect(state.visibleEventAt(state.event_count) != null);
+
+    // Without a caller key every job is client 0's, so one client sees all.
+    var shared: State = .{};
+    _ = shared.startJob("a", "a", 1);
+    _ = shared.startJob("b", "b", 1);
+    try std.testing.expectEqual(@as(usize, 2), shared.visibleJobCount());
+    try std.testing.expect(shared.jobById("job-2") != null);
+}
+
+test "a job failed without a reported duration records the time it ran" {
+    var state: State = .{ .wall_clock = .{ .fixed_unix_ms = 1_000 } };
+    const stopped = state.startJob("zig build", "zig build", 1000);
+    _ = state.cancelJob(stopped.id.slice(), "zigars_job_cancel");
+    state.wall_clock = .{ .fixed_unix_ms = 1_750 };
+    state.failJob(stopped, "Cancelled", 0);
+    try std.testing.expectEqual(JobStatus.cancelled, stopped.status);
+    try std.testing.expectEqual(@as(i64, 750), stopped.duration_ms);
+    try std.testing.expectEqual(@as(i64, 750), state.events[ringIndex(state.event_count, max_events)].elapsed_ms);
+
+    // A reported duration wins over the measured one.
+    const timed = state.startJob("zig test", "zig test", 1000);
+    state.wall_clock = .{ .fixed_unix_ms = 9_000 };
+    state.failJob(timed, "Timeout", 42);
+    try std.testing.expectEqual(@as(i64, 42), timed.duration_ms);
 }

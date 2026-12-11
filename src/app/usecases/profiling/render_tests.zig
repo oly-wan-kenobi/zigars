@@ -87,6 +87,29 @@ test "profiling render applies the artifact output policy before running zflame"
     try command_runner.verify();
 }
 
+test "profiling render refuses an output that is the input file before running zflame" {
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var command_runner = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer command_runner.deinit();
+    const context = profilingContext(&workspace, &command_runner);
+
+    // Two spellings of one file: the comparison is on the resolved path, and
+    // apply=true does not lift it.
+    try workspace.expectResolve(.{ .path = ".zigars-cache/profile/in.folded", .provenance = "profiling input path resolution" }, "/repo/.zigars-cache/profile/in.folded");
+    try workspace.expectResolve(.{ .path = ".zigars-cache/./profile/in.folded", .for_output = true, .provenance = "profiling output path resolution" }, "/repo/.zigars-cache/profile/in.folded");
+    var result = try render.run(std.testing.allocator, context, .{ .input = ".zigars-cache/profile/in.folded", .output = ".zigars-cache/./profile/in.folded", .format = .recursive, .apply = true });
+    defer result.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("output", result.err.output_collision.field);
+    try std.testing.expectEqualStrings(".zigars-cache/./profile/in.folded", result.err.output_collision.path);
+    try std.testing.expectEqualStrings("input", result.err.output_collision.other_field);
+
+    // Nothing was read, run or written.
+    try std.testing.expectEqual(@as(usize, 0), workspace.writeCalls().len);
+    try workspace.verify();
+    try command_runner.verify();
+}
+
 /// Implements profiling context workflow logic using caller-owned inputs.
 fn profilingContext(workspace: *fakes.FakeWorkspaceStore, command_runner: *fakes.FakeCommandRunner) app_context.ProfilingContext {
     // Keep this logic centralized so callers observe one consistent behavior path.

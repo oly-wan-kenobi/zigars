@@ -22,14 +22,13 @@ const argvValue = support.argvValue;
 const backendErrorResult = support.backendErrorResult;
 const backendUnavailableResult = support.backendUnavailableResult;
 const checkBackend = support.checkBackend;
-const changedPathList = support.changedPathList;
 /// Aliases the shared command-error serializer for structured payloads.
 const commandErrorValue = support.commandErrorValue;
 /// Aliases the shared command-result serializer for structured payloads.
 const commandResultValue = support.commandResultValue;
-const freeStringList = support.freeStringList;
 const missingArgumentResult = support.missingArgumentResult;
 const runCommand = support.runCommand;
+const runUserCommand = support.runUserCommand;
 const serializeAlloc = support.serializeAlloc;
 const splitToolArgs = support.splitToolArgs;
 const splitToolArgsErrorResult = support.splitToolArgsErrorResult;
@@ -46,6 +45,9 @@ const bench_gate_session_kind = "bench_regression_gate";
 const default_samply_profile = ".zigars-cache/profile/samply/profile.json";
 const default_tracy_profile = ".zigars-cache/profile/tracy/capture.tracy";
 const default_perf_evidence = ".zigars-cache/performance/evidence-pack.json";
+/// Registered id of the merged coverage tool; its map, diff, and budget modes
+/// report errors under this id (the per-mode ids are retired).
+const coverage_tool = "zig_coverage";
 
 // Performance internals extracted to workflows/internals.zig.
 const internals = @import("workflows/internals.zig");
@@ -92,6 +94,10 @@ const ensureParentDir = internals.ensureParentDir;
 const commandResultFailure = internals.commandResultFailure;
 const unsupportedBackendResult = internals.unsupportedBackendResult;
 const performanceToolError = internals.performanceToolError;
+const comparisonEvidenceError = internals.comparisonEvidenceError;
+const artifactWriteErrorResult = internals.artifactWriteErrorResult;
+const resolveArtifactOutput = internals.resolveArtifactOutput;
+const outputPreimage = internals.outputPreimage;
 
 /// Invokes zig coverage run with caller-owned inputs; command and allocation failures propagate.
 pub fn zigCoverageRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
@@ -102,6 +108,9 @@ pub fn zigCoverageRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Val
     const timeout_ms = toolTimeout(a, args);
     const argv = splitToolArgs(allocator, command_text) catch |err| return splitToolArgsErrorResult(allocator, "zig_coverage_run", "command", command_text, err);
     defer freeArgv(allocator, argv);
+    // Refuse an unusable output before the command runs, not after.
+    const output_abs = resolveArtifactOutput(a, output) catch |err| return workspacePathErrorResult(a, allocator, "zig_coverage_run", output, err);
+    a.workspace.allocator.free(output_abs);
 
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -121,7 +130,13 @@ pub fn zigCoverageRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Val
         try obj.put(scratch, "skipped_validation", try stringArrayValue(scratch, &.{"coverage command execution skipped by preview"}));
         return structured(allocator, .{ .object = obj });
     }
-    const result = runCommand(allocator, a, argv, timeout_ms) catch |err| {
+    // An output that cannot be a file (an existing directory) is refused
+    // before the command runs, so its evidence is not lost after the run.
+    const preimage_identity = outputPreimage(a, scratch, output) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return artifactWriteErrorResult(a, allocator, "zig_coverage_run", output, err),
+    };
+    const result = runUserCommand(allocator, a, argv, timeout_ms) catch |err| {
         const value = commandErrorValue(scratch, "coverage command", argv, a.workspace.root, timeout_ms, err) catch return error.OutOfMemory;
         return structured(allocator, value);
     };
@@ -129,8 +144,7 @@ pub fn zigCoverageRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Val
     const command_result = commandResultValue(scratch, "coverage command", argv, a.workspace.root, timeout_ms, result) catch return error.OutOfMemory;
     const artifact_value = coverageRunArtifactValue(scratch, a, args, command_result) catch return error.OutOfMemory;
     const bytes = serializeAlloc(scratch, artifact_value) catch return error.OutOfMemory;
-    const preimage_identity = preimageIdentityForPath(a, scratch, output) catch .null;
-    writeAndRegisterArtifact(a, scratch, output, bytes, "zig_coverage_run", "coverage_run", argv, argString(args, "coverage_backend") orelse "caller_command", "", argString(args, "target") orelse "", "coverage run evidence") catch |err| return workspacePathErrorResult(a, allocator, "zig_coverage_run", output, err);
+    writeAndRegisterArtifact(a, scratch, output, bytes, "zig_coverage_run", "coverage_run", argv, argString(args, "coverage_backend") orelse "caller_command", "", argString(args, "target") orelse "", "coverage run evidence") catch |err| return artifactWriteErrorResult(a, allocator, "zig_coverage_run", output, err);
 
     var obj = std.json.ObjectMap.empty;
     try putBase(scratch, &obj, a, "zig_coverage_run", "Executed caller-supplied coverage command", "medium", &.{
@@ -148,13 +162,13 @@ pub fn zigCoverageRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Val
 /// Executes the zig coverage map workflow and returns an allocator-owned structured result.
 pub fn zigCoverageMap(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    var input = readEvidenceInput(a, allocator, args, "zig_coverage_map", "coverage", "path", "content", true) catch |err| return evidenceInputError(a, allocator, "zig_coverage_map", args, "coverage", err);
+    var input = readEvidenceInput(a, allocator, args, coverage_tool, "coverage", "path", "content", true) catch |err| return evidenceInputError(a, allocator, coverage_tool, args, "coverage", err);
     defer input.deinit(allocator);
     var set = coverage_usecase.map(allocator, .{
         .bytes = input.bytes,
         .source_kind = input.source_kind,
         .format = argString(args, "format") orelse "auto",
-    }) catch |err| return performanceToolError(allocator, "zig_coverage_map", "parse_coverage", err);
+    }) catch |err| return performanceToolError(allocator, coverage_tool, "parse_coverage", err);
     defer set.deinit(allocator);
     set.source_kind = input.source_kind;
     var arena = std.heap.ArenaAllocator.init(allocator);
@@ -187,14 +201,14 @@ pub fn zigCoverageMerge(a: *App, allocator: std.mem.Allocator, args: ?std.json.V
 /// Executes the zig coverage diff workflow and returns an allocator-owned structured result.
 pub fn zigCoverageDiff(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    var current_input = readEvidenceInput(a, allocator, args, "zig_coverage_diff", "current", null, null, true) catch |err| return evidenceInputError(a, allocator, "zig_coverage_diff", args, "current", err);
+    var current_input = readEvidenceInput(a, allocator, args, coverage_tool, "current", null, null, true) catch |err| return evidenceInputError(a, allocator, coverage_tool, args, "current", err);
     defer current_input.deinit(allocator);
-    var baseline_input = readEvidenceInput(a, allocator, args, "zig_coverage_diff", "baseline", null, null, true) catch |err| return evidenceInputError(a, allocator, "zig_coverage_diff", args, "baseline", err);
+    var baseline_input = readEvidenceInput(a, allocator, args, coverage_tool, "baseline", null, null, true) catch |err| return evidenceInputError(a, allocator, coverage_tool, args, "baseline", err);
     defer baseline_input.deinit(allocator);
     var diff = coverage_usecase.diff(allocator, .{
         .current = .{ .bytes = current_input.bytes, .source_kind = current_input.source_kind },
         .baseline = .{ .bytes = baseline_input.bytes, .source_kind = baseline_input.source_kind },
-    }) catch |err| return performanceToolError(allocator, "zig_coverage_diff", "diff_coverage", err);
+    }) catch |err| return performanceToolError(allocator, coverage_tool, "diff_coverage", err);
     defer diff.deinit(allocator);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -230,24 +244,54 @@ pub fn zigCoverageBaseline(a: *App, allocator: std.mem.Allocator, args: ?std.jso
 /// Executes the zig coverage budget check workflow and returns an allocator-owned structured result.
 pub fn zigCoverageBudgetCheck(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    var input = readEvidenceInput(a, allocator, args, "zig_coverage_budget_check", "coverage", null, null, true) catch |err| return evidenceInputError(a, allocator, "zig_coverage_budget_check", args, "coverage", err);
+    var input = readEvidenceInput(a, allocator, args, coverage_tool, "coverage", null, null, true) catch |err| return evidenceInputError(a, allocator, coverage_tool, args, "coverage", err);
     defer input.deinit(allocator);
-    var changed = changedPathList(allocator, a, argString(args, "changed_files"), toolTimeout(a, args)) catch std.ArrayList([]const u8).empty;
-    defer {
-        freeStringList(allocator, changed.items);
-        changed.deinit(allocator);
-    }
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
+    const scratch = arena.allocator();
+    // The changed-file budget is scored against the paths the caller names;
+    // this read-only tool never asks git (or any other command) for them.
+    const changed = changedFilesArg(scratch, args) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidChangedFiles => return support.invalidArgumentResult(allocator, coverage_tool, "changed_files", "array of workspace-relative path strings", "a value that is not a list of strings", "Pass changed_files as a JSON array of workspace-relative paths, then retry."),
+    };
+    const min_changed_line_rate_bp: usize = @intCast(@max(0, argInt(args, "min_changed_line_rate_bp", 0)));
+    if (min_changed_line_rate_bp > 0 and changed.len == 0) return missingArgumentResult(allocator, coverage_tool, "changed_files", "array of workspace-relative paths to score against min_changed_line_rate_bp");
     var budget = coverage_usecase.budget(allocator, .{
         .coverage = .{ .bytes = input.bytes, .source_kind = input.source_kind },
-        .changed_files = changed.items,
+        .changed_files = changed,
         .min_line_rate_bp = @intCast(@max(0, argInt(args, "min_line_rate_bp", 8000))),
-        .min_changed_line_rate_bp = @intCast(@max(0, argInt(args, "min_changed_line_rate_bp", 0))),
-    }) catch |err| return performanceToolError(allocator, "zig_coverage_budget_check", "coverage_budget", err);
+        .min_changed_line_rate_bp = min_changed_line_rate_bp,
+    }) catch |err| return performanceToolError(allocator, coverage_tool, "coverage_budget", err);
     defer budget.deinit(allocator);
-    const value = coverageBudgetValue(arena.allocator(), a, budget) catch return error.OutOfMemory;
-    return structured(allocator, value);
+    const value = coverageBudgetValue(scratch, a, budget) catch return error.OutOfMemory;
+    var obj = value.object;
+    try obj.put(scratch, "changed_file_budget", .{ .string = if (changed.len == 0) "not_evaluated" else if (min_changed_line_rate_bp == 0) "reported_only" else "evaluated" });
+    return structured(allocator, .{ .object = obj });
+}
+
+/// Reads `changed_files` as the caller wrote it: a JSON array of path strings
+/// (the documented form), or one string of comma- or whitespace-separated
+/// paths. Absent means no changed files; nothing is looked up elsewhere.
+fn changedFilesArg(allocator: std.mem.Allocator, args: ?std.json.Value) error{ OutOfMemory, InvalidChangedFiles }![]const []const u8 {
+    const root = args orelse return &.{};
+    if (root != .object) return &.{};
+    const value = root.object.get("changed_files") orelse return &.{};
+    var paths: std.ArrayList([]const u8) = .empty;
+    switch (value) {
+        .null => {},
+        .string => |text| {
+            var tokens = std.mem.tokenizeAny(u8, text, ", \t\r\n");
+            while (tokens.next()) |token| try paths.append(allocator, token);
+        },
+        .array => |items| for (items.items) |item| {
+            if (item != .string) return error.InvalidChangedFiles;
+            const path = std.mem.trim(u8, item.string, " \t\r\n");
+            if (path.len > 0) try paths.append(allocator, path);
+        },
+        else => return error.InvalidChangedFiles,
+    }
+    return paths.toOwnedSlice(allocator);
 }
 
 /// Executes the zig bench discover workflow and returns an allocator-owned structured result.
@@ -267,6 +311,9 @@ pub fn zigBenchRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value)
     const timeout_ms = toolTimeout(a, args);
     const argv = splitToolArgs(allocator, command_text) catch |err| return splitToolArgsErrorResult(allocator, "zig_bench_run", "command", command_text, err);
     defer freeArgv(allocator, argv);
+    // Refuse an unusable output before the command runs, not after.
+    const output_abs = resolveArtifactOutput(a, output) catch |err| return workspacePathErrorResult(a, allocator, "zig_bench_run", output, err);
+    a.workspace.allocator.free(output_abs);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
@@ -282,7 +329,13 @@ pub fn zigBenchRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value)
         try obj.put(scratch, "preimage_identity", preimageIdentityForPath(a, scratch, output) catch .null);
         return structured(allocator, .{ .object = obj });
     }
-    const result = runCommand(allocator, a, argv, timeout_ms) catch |err| {
+    // An output that cannot be a file (an existing directory) is refused
+    // before the command runs, so its evidence is not lost after the run.
+    const preimage_identity = outputPreimage(a, scratch, output) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return artifactWriteErrorResult(a, allocator, "zig_bench_run", output, err),
+    };
+    const result = runUserCommand(allocator, a, argv, timeout_ms) catch |err| {
         const value = commandErrorValue(scratch, "benchmark command", argv, a.workspace.root, timeout_ms, err) catch return error.OutOfMemory;
         return structured(allocator, value);
     };
@@ -291,8 +344,7 @@ pub fn zigBenchRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value)
     defer parsed.deinit(allocator);
     const value = benchRunArtifactValue(scratch, a, argv, timeout_ms, result, parsed) catch return error.OutOfMemory;
     const bytes = serializeAlloc(scratch, value) catch return error.OutOfMemory;
-    const preimage_identity = preimageIdentityForPath(a, scratch, output) catch .null;
-    writeAndRegisterArtifact(a, scratch, output, bytes, "zig_bench_run", "benchmark_run", argv, "caller_command", "", "", "benchmark run evidence") catch |err| return workspacePathErrorResult(a, allocator, "zig_bench_run", output, err);
+    writeAndRegisterArtifact(a, scratch, output, bytes, "zig_bench_run", "benchmark_run", argv, "caller_command", "", "", "benchmark run evidence") catch |err| return artifactWriteErrorResult(a, allocator, "zig_bench_run", output, err);
     var obj = value.object;
     try obj.put(scratch, "artifact_identity", artifactIdentityValue(scratch, a, output, bytes) catch .null);
     try obj.put(scratch, "preimage_identity", preimage_identity);
@@ -305,7 +357,9 @@ pub fn zigBenchRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value)
 /// Executes the zig bench baseline workflow and returns an allocator-owned structured result.
 pub fn zigBenchBaseline(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    var input = readEvidenceInput(a, allocator, args, "zig_bench_baseline", "results", null, null, true) catch |err| return evidenceInputError(a, allocator, "zig_bench_baseline", args, "results", err);
+    // `current` is the documented alternative spelling of `results`.
+    const input_field = if (argString(args, "results") == null and argString(args, "current") != null) "current" else "results";
+    var input = readEvidenceInput(a, allocator, args, "zig_bench_baseline", input_field, null, null, true) catch |err| return evidenceInputError(a, allocator, "zig_bench_baseline", args, input_field, err);
     defer input.deinit(allocator);
     var set = benchmark_usecase.parse(allocator, .{
         .bytes = input.bytes,
@@ -320,6 +374,8 @@ pub fn zigBenchBaseline(a: *App, allocator: std.mem.Allocator, args: ?std.json.V
         "Baseline quality depends on stable machine state and benchmark determinism.",
     });
     try obj.put(scratch, "baseline_identity", .{ .string = argString(args, "baseline_id") orelse "workspace-current" });
+    // Recorded as provenance only; the command is never run here.
+    try obj.put(scratch, "command", stringOrNull(argString(args, "command")));
     try obj.put(scratch, "benchmarks", try benchSamplesValue(scratch, set));
     try obj.put(scratch, "benchmark_count", .{ .integer = @intCast(set.samples.items.len) });
     return maybeWriteArtifact(a, allocator, scratch, args, "zig_bench_baseline", .{ .object = obj }, argString(args, "output") orelse default_bench_baseline, "benchmark_baseline", &.{});
@@ -366,15 +422,15 @@ pub fn zigBenchCompare(a: *App, allocator: std.mem.Allocator, args: ?std.json.Va
     defer current_input.deinit(allocator);
     var baseline_input = readEvidenceInput(a, allocator, args, "zig_bench_compare", "baseline", null, null, true) catch |err| return evidenceInputError(a, allocator, "zig_bench_compare", args, "baseline", err);
     defer baseline_input.deinit(allocator);
-    var comparison = benchmark_usecase.compare(allocator, .{
+    var outcome = benchmark_usecase.compareEvaluated(allocator, .{
         .current = .{ .bytes = current_input.bytes, .source_kind = current_input.source_kind },
         .baseline = .{ .bytes = baseline_input.bytes, .source_kind = baseline_input.source_kind },
         .threshold_pct = @max(0, argInt(args, "threshold_pct", 5)),
     }) catch |err| return performanceToolError(allocator, "zig_bench_compare", "compare_benchmarks", err);
-    defer comparison.deinit(allocator);
+    defer outcome.deinit(allocator);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    const value = benchCompareValue(arena.allocator(), a, comparison) catch return error.OutOfMemory;
+    const value = benchCompareValue(arena.allocator(), a, outcome) catch return error.OutOfMemory;
     return structured(allocator, value);
 }
 
@@ -385,12 +441,22 @@ pub fn zigBenchRegressionGate(a: *App, allocator: std.mem.Allocator, args: ?std.
     defer current_input.deinit(allocator);
     var baseline_input = readEvidenceInput(a, allocator, args, "zig_bench_regression_gate", "baseline", null, null, true) catch |err| return evidenceInputError(a, allocator, "zig_bench_regression_gate", args, "baseline", err);
     defer baseline_input.deinit(allocator);
-    var comparison = benchmark_usecase.compare(allocator, .{
+    var outcome = benchmark_usecase.compareEvaluated(allocator, .{
         .current = .{ .bytes = current_input.bytes, .source_kind = current_input.source_kind },
         .baseline = .{ .bytes = baseline_input.bytes, .source_kind = baseline_input.source_kind },
         .threshold_pct = @max(0, argInt(args, "threshold_pct", 5)),
     }) catch |err| return performanceToolError(allocator, "zig_bench_regression_gate", "compare_benchmarks", err);
-    defer comparison.deinit(allocator);
+    defer outcome.deinit(allocator);
+    const comparison = outcome.comparison;
+    // A gate that measured nothing has not passed: disjoint benchmark names or
+    // zero baselines leave no evidence either way.
+    const gate_passed = outcome.passed();
+    const gate_event = if (gate_passed)
+        "benchmark regression gate passed"
+    else if (outcome.evaluated_count == 0)
+        "benchmark regression gate failed: no benchmark could be compared against the baseline"
+    else
+        "benchmark regression gate failed";
 
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -401,21 +467,23 @@ pub fn zigBenchRegressionGate(a: *App, allocator: std.mem.Allocator, args: ?std.
         id
     else
         try std.fmt.allocPrint(scratch, "bench-gate-{x}", .{std.hash.Wyhash.hash(0, current_input.bytes) ^ std.hash.Wyhash.hash(1, baseline_input.bytes)});
-    const comparison_value = try benchCompareValue(scratch, a, comparison);
+    const comparison_value = try benchCompareValue(scratch, a, outcome);
 
     var events = std.json.Array.init(scratch);
-    try events.append(try sessions.eventValue(scratch, "evaluated", if (comparison.passed()) "benchmark regression gate passed" else "benchmark regression gate failed", now));
+    try events.append(try sessions.eventValue(scratch, "evaluated", gate_event, now));
     var validation = std.json.ObjectMap.empty;
-    try validation.put(scratch, "passed", .{ .bool = comparison.passed() });
+    try validation.put(scratch, "passed", .{ .bool = gate_passed });
+    try validation.put(scratch, "outcome", .{ .string = outcome.status() });
     try validation.put(scratch, "threshold_pct", .{ .integer = comparison.threshold_pct });
     try validation.put(scratch, "compared_count", .{ .integer = @intCast(comparison.compared_count) });
+    try validation.put(scratch, "evaluated_count", .{ .integer = @intCast(outcome.evaluated_count) });
     try validation.put(scratch, "regression_count", .{ .integer = @intCast(comparison.regressions.items.len) });
     try validation.put(scratch, "worst_regression_pct", .{ .float = comparison.worst_regression_pct });
 
     const envelope = try sessions.envelopeValue(scratch, .{
         .id = session_id,
         .kind = bench_gate_session_kind,
-        .status = if (comparison.passed()) "completed" else "failed",
+        .status = if (gate_passed) "completed" else "failed",
         .workspace_root = a.context.workspace.root,
         .created_at = now,
         .updated_at = now,
@@ -442,26 +510,26 @@ pub fn zigBenchRegressionGate(a: *App, allocator: std.mem.Allocator, args: ?std.
 pub fn zigPerfBudgetCheck(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const input_field = if (argString(args, "comparison") != null) "comparison" else if (argString(args, "results") != null) "results" else "comparison";
-    var input = readEvidenceInput(a, allocator, args, "zig_perf_budget_check", input_field, null, null, false) catch |err| return evidenceInputError(a, allocator, "zig_perf_budget_check", args, input_field, err);
+    // No evidence is a missing argument, not a budget that passed.
+    var input = readEvidenceInput(a, allocator, args, "zig_perf_budget_check", input_field, null, null, true) catch |err| return evidenceInputError(a, allocator, "zig_perf_budget_check", args, input_field, err);
     defer input.deinit(allocator);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const max_regression_pct: f64 = @floatFromInt(argInt(args, "max_regression_pct", 5));
+    const max_regression_pct: f64 = @floatFromInt(@max(0, argInt(args, "max_regression_pct", 5)));
     const budget = benchmark_usecase.budget(scratch, .{
         .comparison = input.bytes,
         .max_regression_pct = max_regression_pct,
-    }) catch benchmark_usecase.BudgetResult{
-        .summary = .{ .regression_count = 0, .worst_regression_pct = 0 },
-        .max_regression_pct = max_regression_pct,
-    };
+    }) catch |err| return comparisonEvidenceError(allocator, "zig_perf_budget_check", err);
     var obj = std.json.ObjectMap.empty;
     try putBase(scratch, &obj, a, "zig_perf_budget_check", "Performance comparison budget check", "medium", &.{
         "Budget check is only as complete as the supplied benchmark comparison evidence.",
+        "Reported regressions pass only when the evidence shows the worst one within max_regression_pct; regressions without a magnitude are over budget.",
     });
+    try obj.put(scratch, "status", .{ .string = budget.status() });
     try obj.put(scratch, "max_regression_pct", .{ .float = max_regression_pct });
     try obj.put(scratch, "regression_count", .{ .integer = @intCast(budget.summary.regression_count) });
-    try obj.put(scratch, "worst_regression_pct", .{ .float = budget.summary.worst_regression_pct });
+    try obj.put(scratch, "worst_regression_pct", if (budget.summary.worst_regression_pct) |worst| .{ .float = worst } else .null);
     try obj.put(scratch, "passed", .{ .bool = budget.passed() });
     return structured(allocator, .{ .object = obj });
 }
@@ -475,20 +543,21 @@ pub fn zigProfileRegression(a: *App, allocator: std.mem.Allocator, args: ?std.js
     defer arena.deinit();
     const scratch = arena.allocator();
     const backend = argString(args, "backend") orelse "samply";
+    const threshold_pct = @max(0, argInt(args, "threshold_pct", 5));
     const plan = benchmark_usecase.planProfileRegression(scratch, .{
         .comparison = input.bytes,
         .backend = backend,
-    }) catch benchmark_usecase.ProfileRegressionPlan{
-        .summary = .{ .regression_count = 0, .worst_regression_pct = 0 },
-        .backend = backend,
-    };
+        .threshold_pct = @floatFromInt(threshold_pct),
+    }) catch |err| return comparisonEvidenceError(allocator, "zig_profile_regression", err);
     var obj = std.json.ObjectMap.empty;
     try putBase(scratch, &obj, a, "zig_profile_regression", "Regression-focused profiling plan", "medium", &.{
         "This tool plans profiling only; capture tools remain explicit and apply-gated.",
     });
     try obj.put(scratch, "backend", .{ .string = backend });
     try obj.put(scratch, "command", stringOrNull(argString(args, "command")));
-    try obj.put(scratch, "regression_count", .{ .integer = @intCast(plan.summary.regression_count) });
+    try obj.put(scratch, "threshold_pct", .{ .integer = threshold_pct });
+    try obj.put(scratch, "reported_regression_count", .{ .integer = @intCast(plan.summary.regression_count) });
+    try obj.put(scratch, "regression_count", .{ .integer = @intCast(plan.summary.over_threshold_count) });
     try obj.put(scratch, "needs_profile", .{ .bool = plan.needsProfile() });
     try obj.put(scratch, "recommended_tools", try stringArrayValue(scratch, plan.recommendedTools()));
     try obj.put(scratch, "stop_condition", .{ .string = "Capture a focused profile only for benchmarks whose comparison evidence still exceeds the configured regression threshold." });
@@ -508,14 +577,14 @@ pub fn zigSamplyRecord(a: *App, allocator: std.mem.Allocator, args: ?std.json.Va
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const output_abs = a.workspace.resolveOutput(output) catch |err| return workspacePathErrorResult(a, allocator, "zig_samply_record", output, err);
+    const output_abs = resolveArtifactOutput(a, output) catch |err| return workspacePathErrorResult(a, allocator, "zig_samply_record", output, err);
     defer a.workspace.allocator.free(output_abs);
     const argv = try samplyRecordArgv(scratch, samply_path, output_abs, command_argv);
     if (!apply) return backendPreviewResult(a, allocator, scratch, "zig_samply_record", "samply", "record", argv, output, "Samply profile capture preview");
     const probe = checkBackend(a, scratch, "samply", &.{ samply_path, "--help" }, @min(toolTimeout(a, args), 5000));
     if (!probe.ok) return backendUnavailableResult(allocator, "samply", "record", samply_path, probe.status, "Install samply separately and put it on PATH, or restart zigars with --backend-path samply=<path>; zigars never installs it.");
     ensureParentDir(a, output_abs) catch |err| return workspacePathErrorResult(a, allocator, "zig_samply_record", output, err);
-    const run = runCommand(allocator, a, argv, toolTimeout(a, args)) catch |err| return backendErrorResult(allocator, "samply", "record", err, "Run the shown samply argv directly to inspect profiler-specific failures.");
+    const run = runUserCommand(allocator, a, argv, toolTimeout(a, args)) catch |err| return backendErrorResult(allocator, "samply", "record", err, "Run the shown samply argv directly to inspect profiler-specific failures.");
     defer run.deinit(allocator);
     if (!run.succeeded()) return commandResultFailure(allocator, scratch, a, "zig_samply_record", argv, toolTimeout(a, args), run);
     return registerExistingArtifactResult(a, allocator, scratch, "zig_samply_record", output, "samply_profile", argv, "samply", "captured Samply profile", true);
@@ -607,7 +676,7 @@ pub fn zigTracyCapture(a: *App, allocator: std.mem.Allocator, args: ?std.json.Va
     if (a.context.platform.is_windows) return unsupportedBackendResult(a, allocator, "tracy-capture", "capture", "Tracy capture is not supported by zigars on this platform.");
     const tracy_path = support.backendArg(a, args, "tracy_capture_path", "tracy-capture") orelse return support.backendArgRejectedResult(a, allocator, "zig_tracy_capture", args, "tracy_capture_path", "tracy-capture");
     const output = argString(args, "output") orelse default_tracy_profile;
-    const output_abs = a.workspace.resolveOutput(output) catch |err| return workspacePathErrorResult(a, allocator, "zig_tracy_capture", output, err);
+    const output_abs = resolveArtifactOutput(a, output) catch |err| return workspacePathErrorResult(a, allocator, "zig_tracy_capture", output, err);
     defer a.workspace.allocator.free(output_abs);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -664,15 +733,16 @@ pub fn zigPerfEvidencePack(a: *App, allocator: std.mem.Allocator, args: ?std.jso
         "Evidence pack stores supplied evidence and pointers; it does not run validation.",
     });
     var evidence = std.json.Array.init(scratch);
-    try appendEvidencePointer(scratch, &evidence, "coverage", argString(args, "coverage"));
-    try appendEvidencePointer(scratch, &evidence, "benchmarks", argString(args, "benchmarks"));
-    try appendEvidencePointer(scratch, &evidence, "samply", argString(args, "samply"));
-    try appendEvidencePointer(scratch, &evidence, "tracy", argString(args, "tracy"));
-    try appendEvidencePointer(scratch, &evidence, "flamegraph", argString(args, "flamegraph"));
-    try appendEvidencePointer(scratch, &evidence, "validation", argString(args, "validation"));
+    var provided_count: usize = 0;
+    for ([_][]const u8{ "coverage", "benchmarks", "samply", "tracy", "flamegraph", "validation" }) |name| {
+        if (try appendEvidencePointer(scratch, &evidence, name, argString(args, name))) provided_count += 1;
+    }
     try obj.put(scratch, "evidence", .{ .array = evidence });
-    try obj.put(scratch, "evidence_count", .{ .integer = @intCast(evidence.items.len) });
-    try obj.put(scratch, "ready_for_review", .{ .bool = evidence.items.len > 0 });
+    // Count what the caller supplied, not the slots: an empty pack is not ready.
+    try obj.put(scratch, "evidence_slot_count", .{ .integer = @intCast(evidence.items.len) });
+    try obj.put(scratch, "evidence_count", .{ .integer = @intCast(provided_count) });
+    try obj.put(scratch, "status", .{ .string = if (provided_count > 0) "evidence_supplied" else "no_evidence" });
+    try obj.put(scratch, "ready_for_review", .{ .bool = provided_count > 0 });
     return maybeWriteArtifact(a, allocator, scratch, args, "zig_perf_evidence_pack", .{ .object = obj }, argString(args, "output") orelse default_perf_evidence, "performance_evidence_pack", &.{});
 }
 
@@ -820,6 +890,7 @@ test "performance command workflows execute and register coverage and benchmark 
         .stderr = "",
         .duration_ms = 12,
     });
+    try expectResolveOutput(&workspace, "coverage/run.json", "/repo/coverage/run.json");
     try expectMissingPreimage(&workspace, "coverage/run.json");
     try workspace.expectWrite(.{
         .path = "coverage/run.json",
@@ -857,6 +928,7 @@ test "performance command workflows execute and register coverage and benchmark 
         .stderr = "",
         .duration_ms = 31,
     });
+    try expectResolveOutput(&workspace, "bench/run.json", "/repo/bench/run.json");
     try expectMissingPreimage(&workspace, "bench/run.json");
     try workspace.expectWrite(.{
         .path = "bench/run.json",
@@ -872,6 +944,13 @@ test "performance command workflows execute and register coverage and benchmark 
     const bench_result = try zigBenchRun(&app, allocator, bench_args.value);
     try std.testing.expect(!bench_result.is_error);
     try std.testing.expectEqual(@as(i64, 2), bench_result.value.object.get("benchmark_count").?.integer);
+
+    // The coverage and benchmark commands are caller-chosen argv, so they
+    // run with the allowlisted environment even under --inherit-env
+    // (docs/security-model.md), like zig_profile_run.
+    const command_calls = commands.calls();
+    try std.testing.expect(command_calls.len >= 2);
+    for (command_calls[command_calls.len - 2 ..]) |call| try std.testing.expectEqual(ports.EnvPolicy.untrusted, call.env);
 
     try commands.verify();
     try workspace.verify();
@@ -1035,6 +1114,7 @@ test "performance workflows report command errors and parse workspace evidence v
         \\{"command":"zig test","apply":true}
     );
     defer error_args.deinit();
+    try expectResolveOutput(&workspace, ".zigars-cache/coverage/run.json", "/repo/.zigars-cache/coverage/run.json");
     try commands.expectRunError(commandRequest(&.{ "zig", "test" }, 1000), error.Timeout);
     const command_error = try zigCoverageRun(&app, allocator, error_args.value);
     try std.testing.expect(!command_error.value.object.get("ok").?.bool);
@@ -1044,6 +1124,7 @@ test "performance workflows report command errors and parse workspace evidence v
         \\{"command":"zig bench","apply":true}
     );
     defer bench_error_args.deinit();
+    try expectResolveOutput(&workspace, ".zigars-cache/benchmarks/run.json", "/repo/.zigars-cache/benchmarks/run.json");
     try commands.expectRunError(commandRequest(&.{ "zig", "bench" }, 1000), error.Unavailable);
     const bench_error = try zigBenchRun(&app, allocator, bench_error_args.value);
     try std.testing.expect(!bench_error.value.object.get("ok").?.bool);
@@ -1103,10 +1184,15 @@ test "performance workflows report command errors and parse workspace evidence v
     try workspace.expectReadError(.{ .path = "coverage/denied.info", .max_bytes = max_evidence_bytes, .provenance = "arch110-workflow-read" }, error.AccessDenied);
     const denied_evidence = try zigCoverageMap(&app, allocator, denied_path_args.value);
     try std.testing.expect(denied_evidence.is_error);
-    try std.testing.expectEqualStrings("workspace_path_error", denied_evidence.value.object.get("kind").?.string);
+    // An unreadable in-workspace file is a read failure, not a sandbox violation.
+    try std.testing.expectEqualStrings("tool_error", denied_evidence.value.object.get("kind").?.string);
+    try std.testing.expectEqualStrings("evidence_read_failed", denied_evidence.value.object.get("code").?.string);
 
+    // A budget check without evidence is a missing argument, never a pass.
     const missing_budget = try zigPerfBudgetCheck(&app, allocator, null);
-    try std.testing.expect(missing_budget.value.object.get("passed").?.bool);
+    try std.testing.expect(missing_budget.is_error);
+    try std.testing.expectEqualStrings("missing_required_argument", missing_budget.value.object.get("code").?.string);
+    try std.testing.expect(missing_budget.value.object.get("passed") == null);
 
     var invalid_profile_args = try parsedArgs(allocator,
         \\{"content":"not json"}
@@ -1333,6 +1419,28 @@ test "performance backend workflows cover preview unavailable failed and success
     const tracy = try zigTracyCapture(&app, allocator, tracy_args.value);
     try std.testing.expect(tracy.value.object.get("applied").?.bool);
 
+    // tracy-capture exited cleanly but wrote no trace: that is a missing
+    // artifact, not a path outside the workspace.
+    var empty_args = try parsedArgs(allocator,
+        \\{"output":"profiles/empty.tracy","apply":true}
+    );
+    defer empty_args.deinit();
+    const tracy_empty_argv = &.{ "tracy-capture", "-o", "/repo/profiles/empty.tracy", "-a", "127.0.0.1", "-p", "8086", "-s", "5" };
+    try expectResolveOutput(&workspace, "profiles/empty.tracy", "/repo/profiles/empty.tracy");
+    try probe.expectCheck(.{ .backend = "tracy-capture", .argv = &.{ "tracy-capture", "--help" }, .cwd = "/repo", .timeout_ms = 1000, .provenance = "arch110-workflow-backend-check" }, .{
+        .backend = "tracy-capture",
+        .available = true,
+        .basis = "ok",
+    });
+    try workspace.expectEnsureDir(.{ .path = "profiles", .provenance = "arch110-workflow-ensure-parent" }, .{});
+    try commands.expectRun(commandRequest(tracy_empty_argv, 1000), .{ .exit_code = 0, .stdout = "", .stderr = "", .duration_ms = 3 });
+    try workspace.expectReadError(.{ .path = "profiles/empty.tracy", .max_bytes = max_evidence_bytes, .provenance = "arch110-workflow-read" }, error.FileNotFound);
+    const empty = try zigTracyCapture(&app, allocator, empty_args.value);
+    try std.testing.expect(empty.is_error);
+    try std.testing.expectEqualStrings("tool_error", empty.value.object.get("kind").?.string);
+    try std.testing.expectEqualStrings("artifact_read_failed", empty.value.object.get("code").?.string);
+    try std.testing.expectEqualStrings("profiles/empty.tracy", empty.value.object.get("path").?.string);
+
     const windows_context = performanceTestContext(&commands, &workspace, &scanner, &probe, &artifacts_fake, .{ .os = "windows", .arch = "x86_64", .is_windows = true });
     var windows_app = App.init(windows_context, allocator);
     const unsupported = try zigTracyCapture(&windows_app, allocator, null);
@@ -1372,14 +1480,17 @@ test "performance artifact pack apply writes artifacts and hashes existing preim
         "Evidence pack stores supplied evidence and pointers; it does not run validation.",
     });
     var evidence = std.json.Array.init(allocator);
-    try appendEvidencePointer(allocator, &evidence, "coverage", "coverage/run.json");
-    try appendEvidencePointer(allocator, &evidence, "benchmarks", "bench/run.json");
-    try appendEvidencePointer(allocator, &evidence, "samply", null);
-    try appendEvidencePointer(allocator, &evidence, "tracy", null);
-    try appendEvidencePointer(allocator, &evidence, "flamegraph", null);
-    try appendEvidencePointer(allocator, &evidence, "validation", null);
+    try std.testing.expect(try appendEvidencePointer(allocator, &evidence, "coverage", "coverage/run.json"));
+    try std.testing.expect(try appendEvidencePointer(allocator, &evidence, "benchmarks", "bench/run.json"));
+    try std.testing.expect(!try appendEvidencePointer(allocator, &evidence, "samply", null));
+    try std.testing.expect(!try appendEvidencePointer(allocator, &evidence, "tracy", null));
+    try std.testing.expect(!try appendEvidencePointer(allocator, &evidence, "flamegraph", null));
+    try std.testing.expect(!try appendEvidencePointer(allocator, &evidence, "validation", null));
     try obj.put(allocator, "evidence", .{ .array = evidence });
-    try obj.put(allocator, "evidence_count", .{ .integer = 6 });
+    // evidence_count is what the caller supplied (two items), not the six slots.
+    try obj.put(allocator, "evidence_slot_count", .{ .integer = 6 });
+    try obj.put(allocator, "evidence_count", .{ .integer = 2 });
+    try obj.put(allocator, "status", .{ .string = "evidence_supplied" });
     try obj.put(allocator, "ready_for_review", .{ .bool = true });
     const expected_bytes = try serializeAlloc(allocator, .{ .object = obj });
 
@@ -1403,4 +1514,352 @@ test "performance artifact pack apply writes artifacts and hashes existing preim
     try workspace.verify();
     try scanner.verify();
     try artifacts_fake.verify();
+}
+
+/// Bundles the fakes one performance regression test needs.
+const PerfHarness = struct {
+    arena: std.heap.ArenaAllocator,
+    commands: fakes.FakeCommandRunner,
+    workspace: fakes.FakeWorkspaceStore,
+    scanner: fakes.FakeWorkspaceScanner,
+
+    fn init() PerfHarness {
+        return .{
+            .arena = std.heap.ArenaAllocator.init(std.testing.allocator),
+            .commands = fakes.FakeCommandRunner.init(std.testing.allocator),
+            .workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator),
+            .scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator),
+        };
+    }
+
+    fn deinit(self: *PerfHarness) void {
+        self.scanner.deinit();
+        self.workspace.deinit();
+        self.commands.deinit();
+        self.arena.deinit();
+    }
+
+    fn app(self: *PerfHarness) App {
+        return App.init(performanceTestContext(&self.commands, &self.workspace, &self.scanner, null, null, .{}), self.arena.allocator());
+    }
+
+    fn args(self: *PerfHarness, text: []const u8) !std.json.Value {
+        return (try std.json.parseFromSlice(std.json.Value, self.arena.allocator(), text, .{})).value;
+    }
+
+    /// Fails when any command ran or any workspace expectation is left over.
+    fn verify(self: *PerfHarness) !void {
+        try std.testing.expectEqual(@as(usize, 0), self.commands.calls().len);
+        try self.commands.verify();
+        try self.workspace.verify();
+        try self.scanner.verify();
+    }
+};
+
+test "samply summary saturates declared sample counts instead of overflowing" {
+    var h = PerfHarness.init();
+    defer h.deinit();
+    var app = h.app();
+    const allocator = h.arena.allocator();
+    // Three threads each claim maxInt(i64) samples and frames: the sum does not fit
+    // usize arithmetic's i64 projection, and used to panic the server.
+    const result = try zigSamplySummary(&app, allocator, try h.args(
+        \\{"content":"{\"threads\":[{\"name\":\"a\",\"samples\":{\"length\":9223372036854775807},\"frameTable\":{\"length\":9223372036854775807}},{\"name\":\"b\",\"samples\":{\"length\":9223372036854775807},\"frameTable\":{\"length\":9223372036854775807}},{\"name\":\"c\",\"samples\":{\"data\":{\"length\":9223372036854775807}}}]}"}
+    ));
+    try std.testing.expect(!result.is_error);
+    try std.testing.expectEqual(@as(i64, 3), result.value.object.get("thread_count").?.integer);
+    try std.testing.expectEqual(@as(i64, std.math.maxInt(i64)), result.value.object.get("sample_count").?.integer);
+    try std.testing.expectEqual(@as(i64, std.math.maxInt(i64)), result.value.object.get("frame_count").?.integer);
+    try h.verify();
+}
+
+test "perf budget check reports missing truncated and contrary evidence instead of passing" {
+    var h = PerfHarness.init();
+    defer h.deinit();
+    var app = h.app();
+    const allocator = h.arena.allocator();
+
+    const empty = try zigPerfBudgetCheck(&app, allocator, try h.args("{}"));
+    try std.testing.expect(empty.is_error);
+    try std.testing.expectEqualStrings("missing_required_argument", empty.value.object.get("code").?.string);
+
+    const truncated = try zigPerfBudgetCheck(&app, allocator, try h.args(
+        \\{"comparison":"{\"regression_count\": 3, \"regressions\": [{\"delta_pct\": 50}"}
+    ));
+    try std.testing.expect(truncated.is_error);
+    try std.testing.expectEqualStrings("invalid_comparison_evidence", truncated.value.object.get("code").?.string);
+    try std.testing.expect(truncated.value.object.get("passed") == null);
+
+    // Raw benchmark results are not a comparison and cannot be scored.
+    const results_only = try zigPerfBudgetCheck(&app, allocator, try h.args(
+        \\{"results":"[{\"name\":\"a\",\"ns_per_iter\":500}]"}
+    ));
+    try std.testing.expect(results_only.is_error);
+    try std.testing.expectEqualStrings("not_comparison_evidence", results_only.value.object.get("code").?.string);
+
+    const contrary = try zigPerfBudgetCheck(&app, allocator, try h.args(
+        \\{"comparison":"{\"regression_count\": 3, \"worst_regression_pct\": \"50\"}"}
+    ));
+    try std.testing.expect(!contrary.is_error);
+    try std.testing.expectEqual(@as(i64, 3), contrary.value.object.get("regression_count").?.integer);
+    try std.testing.expectEqual(@as(f64, 50), contrary.value.object.get("worst_regression_pct").?.float);
+    try std.testing.expectEqualStrings("over_budget", contrary.value.object.get("status").?.string);
+    try std.testing.expect(!contrary.value.object.get("passed").?.bool);
+
+    const clean = try zigPerfBudgetCheck(&app, allocator, try h.args(
+        \\{"comparison":"{\"regression_count\":0,\"compared_count\":2,\"worst_regression_pct\":0}"}
+    ));
+    try std.testing.expectEqualStrings("passed", clean.value.object.get("status").?.string);
+    try std.testing.expect(clean.value.object.get("passed").?.bool);
+    try h.verify();
+}
+
+test "bench compare and regression gate do not pass when nothing is comparable" {
+    var h = PerfHarness.init();
+    defer h.deinit();
+    var app = h.app();
+    const allocator = h.arena.allocator();
+
+    const disjoint_args = try h.args(
+        \\{"current":"[{\"name\":\"parse_v2\",\"ns_per_iter\":500}]","baseline":"[{\"name\":\"parse\",\"ns_per_iter\":100}]"}
+    );
+    const disjoint = try zigBenchCompare(&app, allocator, disjoint_args);
+    try std.testing.expect(!disjoint.is_error);
+    try std.testing.expectEqual(@as(i64, 0), disjoint.value.object.get("evaluated_count").?.integer);
+    try std.testing.expectEqualStrings("no_comparable_benchmarks", disjoint.value.object.get("status").?.string);
+    try std.testing.expect(!disjoint.value.object.get("passed").?.bool);
+
+    const zero_baseline = try zigBenchCompare(&app, allocator, try h.args(
+        \\{"current":"[{\"name\":\"a\",\"ns_per_iter\":500}]","baseline":"[{\"name\":\"a\",\"ns_per_iter\":0}]"}
+    ));
+    try std.testing.expectEqual(@as(i64, 1), zero_baseline.value.object.get("compared_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 0), zero_baseline.value.object.get("evaluated_count").?.integer);
+    try std.testing.expect(!zero_baseline.value.object.get("passed").?.bool);
+
+    const gate = try zigBenchRegressionGate(&app, allocator, disjoint_args);
+    try std.testing.expect(!gate.is_error);
+    try std.testing.expectEqualStrings("failed", gate.value.object.get("status").?.string);
+    const validation = gate.value.object.get("validation").?.object;
+    try std.testing.expect(!validation.get("passed").?.bool);
+    try std.testing.expectEqualStrings("no_comparable_benchmarks", validation.get("outcome").?.string);
+    try std.testing.expectEqual(@as(i64, 0), validation.get("evaluated_count").?.integer);
+
+    // A measurable, unchanged benchmark still passes.
+    const same = try zigBenchCompare(&app, allocator, try h.args(
+        \\{"current":"parse 100 ns\n","baseline":"parse 100 ns\n"}
+    ));
+    try std.testing.expectEqualStrings("passed", same.value.object.get("status").?.string);
+    try std.testing.expect(same.value.object.get("passed").?.bool);
+    try h.verify();
+}
+
+test "profile regression applies threshold_pct and rejects evidence that is not a comparison" {
+    var h = PerfHarness.init();
+    defer h.deinit();
+    var app = h.app();
+    const allocator = h.arena.allocator();
+
+    for ([_][]const u8{
+        \\{"comparison":"{\"foo\":1}"}
+        ,
+        \\{"comparison":"[1,2,3]"}
+        ,
+    }) |text| {
+        const rejected = try zigProfileRegression(&app, allocator, try h.args(text));
+        try std.testing.expect(rejected.is_error);
+        try std.testing.expectEqualStrings("not_comparison_evidence", rejected.value.object.get("code").?.string);
+        try std.testing.expect(rejected.value.object.get("needs_profile") == null);
+    }
+
+    const at_default = try zigProfileRegression(&app, allocator, try h.args(
+        \\{"comparison":"{\"regression_count\":1,\"regressions\":[{\"name\":\"parse\",\"delta_pct\":20}]}"}
+    ));
+    try std.testing.expect(at_default.value.object.get("needs_profile").?.bool);
+    try std.testing.expectEqual(@as(i64, 5), at_default.value.object.get("threshold_pct").?.integer);
+    try std.testing.expectEqual(@as(i64, 1), at_default.value.object.get("regression_count").?.integer);
+
+    const above = try zigProfileRegression(&app, allocator, try h.args(
+        \\{"comparison":"{\"regression_count\":1,\"regressions\":[{\"name\":\"parse\",\"delta_pct\":20}]}","threshold_pct":1000}
+    ));
+    try std.testing.expect(!above.value.object.get("needs_profile").?.bool);
+    try std.testing.expectEqual(@as(i64, 0), above.value.object.get("regression_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 1), above.value.object.get("reported_regression_count").?.integer);
+    try h.verify();
+}
+
+test "perf evidence pack with no evidence is not ready for review" {
+    var h = PerfHarness.init();
+    defer h.deinit();
+    var app = h.app();
+    const allocator = h.arena.allocator();
+
+    try expectMissingPreimage(&h.workspace, default_perf_evidence);
+    const empty = try zigPerfEvidencePack(&app, allocator, try h.args("{}"));
+    try std.testing.expectEqual(@as(i64, 0), empty.value.object.get("evidence_count").?.integer);
+    try std.testing.expectEqualStrings("no_evidence", empty.value.object.get("status").?.string);
+    try std.testing.expect(!empty.value.object.get("ready_for_review").?.bool);
+
+    try expectMissingPreimage(&h.workspace, default_perf_evidence);
+    const blank = try zigPerfEvidencePack(&app, allocator, try h.args(
+        \\{"coverage":"  ","benchmarks":""}
+    ));
+    try std.testing.expect(!blank.value.object.get("ready_for_review").?.bool);
+
+    try expectMissingPreimage(&h.workspace, default_perf_evidence);
+    const supplied = try zigPerfEvidencePack(&app, allocator, try h.args(
+        \\{"benchmarks":"bench/run.json"}
+    ));
+    try std.testing.expectEqual(@as(i64, 1), supplied.value.object.get("evidence_count").?.integer);
+    try std.testing.expect(supplied.value.object.get("ready_for_review").?.bool);
+    try h.verify();
+}
+
+test "coverage budget never runs git and needs changed_files for the changed-file budget" {
+    var h = PerfHarness.init();
+    defer h.deinit();
+    var app = h.app();
+    const allocator = h.arena.allocator();
+
+    // No changed_files: the overall budget is still scored and no command runs
+    // (the fake runner has no expectations, so any spawn would fail the test).
+    const overall = try zigCoverageBudgetCheck(&app, allocator, try h.args(
+        \\{"coverage":"SF:src/main.zig\nDA:1,1\nLF:1\nLH:1\nend_of_record\n"}
+    ));
+    try std.testing.expect(!overall.is_error);
+    try std.testing.expect(overall.value.object.get("passed").?.bool);
+    try std.testing.expectEqualStrings("not_evaluated", overall.value.object.get("changed_file_budget").?.string);
+    try std.testing.expectEqual(@as(i64, 0), overall.value.object.get("changed_file_count").?.integer);
+
+    // Asking for a changed-file floor without naming the files is an argument error.
+    const floor_without_files = try zigCoverageBudgetCheck(&app, allocator, try h.args(
+        \\{"coverage":"SF:src/main.zig\nDA:1,1\nLF:1\nLH:1\nend_of_record\n","min_changed_line_rate_bp":8000}
+    ));
+    try std.testing.expect(floor_without_files.is_error);
+    try std.testing.expectEqualStrings("missing_required_argument", floor_without_files.value.object.get("code").?.string);
+    try std.testing.expectEqualStrings("zig_coverage", floor_without_files.value.object.get("tool").?.string);
+
+    // The documented array form is honoured.
+    const with_files = try zigCoverageBudgetCheck(&app, allocator, try h.args(
+        \\{"coverage":"SF:src/main.zig\nDA:1,1\nDA:2,0\nLF:2\nLH:1\nend_of_record\n","changed_files":["src/main.zig"],"min_line_rate_bp":0,"min_changed_line_rate_bp":8000}
+    ));
+    try std.testing.expect(!with_files.is_error);
+    try std.testing.expectEqualStrings("evaluated", with_files.value.object.get("changed_file_budget").?.string);
+    try std.testing.expectEqual(@as(i64, 1), with_files.value.object.get("changed_file_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 5000), with_files.value.object.get("changed_line_rate_bp").?.integer);
+    try std.testing.expect(!with_files.value.object.get("passed").?.bool);
+
+    const bad_files = try zigCoverageBudgetCheck(&app, allocator, try h.args(
+        \\{"coverage":"SF:src/main.zig\nDA:1,1\nLF:1\nLH:1\nend_of_record\n","changed_files":[1,2]}
+    ));
+    try std.testing.expect(bad_files.is_error);
+    try std.testing.expectEqualStrings("invalid_argument", bad_files.value.object.get("code").?.string);
+    try h.verify();
+}
+
+test "coverage and bench runs refuse a protected output before running the command" {
+    var h = PerfHarness.init();
+    defer h.deinit();
+    var app = h.app();
+    const allocator = h.arena.allocator();
+
+    try expectResolveOutput(&h.workspace, "src/main.zig", "/repo/src/main.zig");
+    const coverage = try zigCoverageRun(&app, allocator, try h.args(
+        \\{"command":"/bin/sh -c 'echo ran > ran_cov.txt'","output":"src/main.zig","apply":true}
+    ));
+    try std.testing.expect(coverage.is_error);
+    try std.testing.expectEqualStrings("protected_source_path", coverage.value.object.get("code").?.string);
+
+    try expectResolveOutput(&h.workspace, ".git/config", "/repo/.git/config");
+    const bench = try zigBenchRun(&app, allocator, try h.args(
+        \\{"command":"zig build bench","output":".git/config","apply":true}
+    ));
+    try std.testing.expect(bench.is_error);
+    try std.testing.expectEqualStrings("protected_source_path", bench.value.object.get("code").?.string);
+
+    try h.workspace.expectResolveError(.{ .path = "../outside.json", .for_output = true, .provenance = "arch110-workflow-resolve-output" }, error.PathOutsideWorkspace);
+    const outside = try zigCoverageRun(&app, allocator, try h.args(
+        \\{"command":"zig test","output":"../outside.json","apply":true}
+    ));
+    try std.testing.expect(outside.is_error);
+    try std.testing.expectEqualStrings("path_outside_workspace", outside.value.object.get("code").?.string);
+    // verify() also asserts that no command was spawned.
+    try h.verify();
+}
+
+test "coverage and bench runs refuse an output that is a directory before running the command" {
+    var h = PerfHarness.init();
+    defer h.deinit();
+    var app = h.app();
+    const allocator = h.arena.allocator();
+
+    // An existing directory (the workspace root included) reads back as
+    // Unavailable: the evidence write after the run would fail, so the
+    // command must not run at all.
+    for ([_][2][]const u8{ .{ "outdir", "/repo/outdir" }, .{ ".", "/repo" } }) |case| {
+        const output = case[0];
+        try expectResolveOutput(&h.workspace, output, case[1]);
+        try h.workspace.expectReadError(.{ .path = output, .max_bytes = max_evidence_bytes, .provenance = "arch110-workflow-read" }, error.Unavailable);
+        var coverage_args: std.ArrayList(u8) = .empty;
+        try coverage_args.print(allocator, "{{\"command\":\"touch ran_cov\",\"output\":\"{s}\",\"apply\":true}}", .{output});
+        const coverage = try zigCoverageRun(&app, allocator, try h.args(coverage_args.items));
+        try std.testing.expect(coverage.is_error);
+        try std.testing.expectEqualStrings("artifact_write_failed", coverage.value.object.get("code").?.string);
+    }
+
+    try expectResolveOutput(&h.workspace, "outdir", "/repo/outdir");
+    try h.workspace.expectReadError(.{ .path = "outdir", .max_bytes = max_evidence_bytes, .provenance = "arch110-workflow-read" }, error.Unavailable);
+    const bench = try zigBenchRun(&app, allocator, try h.args(
+        \\{"command":"touch ran_bench","output":"outdir","apply":true}
+    ));
+    try std.testing.expect(bench.is_error);
+    try std.testing.expectEqualStrings("artifact_write_failed", bench.value.object.get("code").?.string);
+    // verify() also asserts that no command was spawned.
+    try h.verify();
+}
+
+test "coverage evidence that is neither inline nor a readable file is a read failure under the zig_coverage id" {
+    var h = PerfHarness.init();
+    defer h.deinit();
+    var app = h.app();
+    const allocator = h.arena.allocator();
+
+    try h.workspace.expectReadError(.{ .path = "hello coverage", .max_bytes = max_evidence_bytes, .provenance = "arch110-workflow-read" }, error.FileNotFound);
+    const not_evidence = try zigCoverageMap(&app, allocator, try h.args(
+        \\{"coverage":"hello coverage"}
+    ));
+    try std.testing.expect(not_evidence.is_error);
+    try std.testing.expectEqualStrings("evidence_read_failed", not_evidence.value.object.get("code").?.string);
+    try std.testing.expectEqualStrings("zig_coverage", not_evidence.value.object.get("tool").?.string);
+
+    // A path that leaves the workspace is still a sandbox error.
+    try h.workspace.expectReadError(.{ .path = "../secret.info", .max_bytes = max_evidence_bytes, .provenance = "arch110-workflow-read" }, error.PathOutsideWorkspace);
+    const outside = try zigCoverageMap(&app, allocator, try h.args(
+        \\{"path":"../secret.info"}
+    ));
+    try std.testing.expectEqualStrings("path_outside_workspace", outside.value.object.get("code").?.string);
+
+    const missing = try zigCoverageMap(&app, allocator, try h.args("{}"));
+    try std.testing.expectEqualStrings("missing_required_argument", missing.value.object.get("code").?.string);
+    try std.testing.expectEqualStrings("zig_coverage", missing.value.object.get("tool").?.string);
+    try h.verify();
+}
+
+test "bench baseline records the command and accepts current as the results" {
+    var h = PerfHarness.init();
+    defer h.deinit();
+    var app = h.app();
+    const allocator = h.arena.allocator();
+
+    try expectMissingPreimage(&h.workspace, default_bench_baseline);
+    const baseline = try zigBenchBaseline(&app, allocator, try h.args(
+        \\{"current":"parse 100 ns\nrender 250 ns\n","command":"zig build bench"}
+    ));
+    try std.testing.expect(!baseline.is_error);
+    try std.testing.expectEqualStrings("zig build bench", baseline.value.object.get("command").?.string);
+    try std.testing.expectEqual(@as(i64, 2), baseline.value.object.get("benchmark_count").?.integer);
+    try std.testing.expect(!baseline.value.object.get("applied").?.bool);
+
+    const missing = try zigBenchBaseline(&app, allocator, try h.args("{}"));
+    try std.testing.expectEqualStrings("missing_required_argument", missing.value.object.get("code").?.string);
+    try h.verify();
 }

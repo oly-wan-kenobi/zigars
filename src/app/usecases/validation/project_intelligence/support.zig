@@ -1,10 +1,12 @@
 //! Generic JSON, string, and command helpers shared across the
 //! project-intelligence use cases. Extracted from project_intelligence.zig so
 //! its feature clusters can share these utilities without circular imports.
-//! Pure leaf helpers: they depend only on std and the effect-free `ports`
-//! value types, never on app context, workflows, or other use-case modules.
+//! Pure leaf helpers: they depend only on std, the effect-free `ports` value
+//! types, and the shared JSON helpers in usecase_support.zig, never on app
+//! context, workflows, or other use-case modules.
 const std = @import("std");
 const ports = @import("../../../ports.zig");
+const usecase_support = @import("../../usecase_support.zig");
 
 /// Serializes argv owned fields into an allocator-owned JSON value; allocation failures propagate.
 pub fn argvOwnedValue(allocator: std.mem.Allocator, argv: []const []const u8) !std.json.Value {
@@ -83,14 +85,15 @@ pub fn commandErrorKind(err: anyerror) []const u8 {
         error.FileNotFound, error.NotFound => "executable_not_found",
         error.AccessDenied, error.PermissionDenied => "permission",
         error.EndOfStream, error.BrokenPipe, error.Unavailable, error.NoResponse => "unavailable",
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
         else => "execution",
     };
 }
 
 /// Serializes backend error fields into an allocator-owned JSON value; allocation failures propagate.
 pub fn backendErrorValue(allocator: std.mem.Allocator, backend_name: []const u8, operation: []const u8, err: anyerror, resolution: []const u8) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    // A cancelled call is not a backend fault: the adapter renders it.
+    if (err == error.Cancelled) return error.Cancelled;
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = "backend_error" });
@@ -171,31 +174,18 @@ pub fn stringArrayValue(allocator: std.mem.Allocator, values: []const []const u8
     return .{ .array = array };
 }
 
-/// Serializes clone fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn cloneValue(allocator: std.mem.Allocator, value: std.json.Value) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    return switch (value) {
-        .null => .null,
-        .bool => |b| .{ .bool = b },
-        .integer => |i| .{ .integer = i },
-        .float => |f| .{ .float = f },
-        .number_string => |s| .{ .number_string = try allocator.dupe(u8, s) },
-        .string => |s| .{ .string = try allocator.dupe(u8, s) },
-        .array => |array| blk: {
-            var cloned = std.json.Array.init(allocator);
-            for (array.items) |item| try cloned.append(try cloneValue(allocator, item));
-            break :blk .{ .array = cloned };
-        },
-        .object => |object| blk: {
-            var cloned = std.json.ObjectMap.empty;
-            var it = object.iterator();
-            while (it.next()) |entry| {
-                const key = try allocator.dupe(u8, entry.key_ptr.*);
-                try cloned.put(allocator, key, try cloneValue(allocator, entry.value_ptr.*));
-            }
-            break :blk .{ .object = cloned };
-        },
-    };
+/// Deep-clones a JSON value into allocator-owned storage with the shared
+/// depth-bounded helper: a container nested past
+/// `usecase_support.max_value_depth` becomes a placeholder string, so a deeply
+/// nested record cannot exhaust the stack.
+pub const cloneValue = usecase_support.cloneValue;
+
+/// Most nesting levels of one record read from a JSONL file or string argument.
+pub const max_record_depth = usecase_support.max_record_depth;
+
+/// Reports whether a parsed record stays within `max_record_depth`; iterative.
+pub fn recordDepthWithin(value: std.json.Value) bool {
+    return usecase_support.valueDepthWithin(value, max_record_depth);
 }
 
 /// Serializes serialize fields into an allocator-owned JSON value; allocation failures propagate.

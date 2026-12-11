@@ -24,6 +24,9 @@ pub fn run(allocator: std.mem.Allocator, io: Io, port: u16, expected: JsonValue,
     const callgrind = "events: Ir Dr\\nfn=parse\\n10 42\\n";
     const crash_args = try std.fmt.allocPrint(allocator, "{{\"content\":\"{s}\",\"command\":\"zig build test\",\"limit\":5}}", .{crash});
     defer allocator.free(crash_args);
+    // zig_crash_repro_plan and zig_fuzz_crash_minimize take no `limit`.
+    const crash_plan_args = try std.fmt.allocPrint(allocator, "{{\"content\":\"{s}\",\"command\":\"zig build test\"}}", .{crash});
+    defer allocator.free(crash_plan_args);
     const frames_args = try std.fmt.allocPrint(allocator, "{{\"mode\":\"frames\",\"content\":\"{s}\",\"command\":\"zig build test\",\"limit\":5}}", .{crash});
     defer allocator.free(frames_args);
     const sanitizer_args = try std.fmt.allocPrint(allocator, "{{\"mode\":\"sanitizer\",\"content\":\"{s}\",\"command\":\"zig build test\",\"limit\":5}}", .{crash});
@@ -45,7 +48,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, port: u16, expected: JsonValue,
     try assertToolPaths(allocator, io, port, 197, "zig_panic_trace_analyze", frames_args, expected, "debug_frame_paths", scenarios);
     try assertToolPaths(allocator, io, port, 198, "zig_panic_trace_analyze", sanitizer_args, expected, "sanitizer_fusion_paths", scenarios);
     try assertToolPaths(allocator, io, port, 199, "zig_panic_trace_analyze", crash_args, expected, "panic_trace_paths", scenarios);
-    try assertToolPaths(allocator, io, port, 200, "zig_crash_repro_plan", crash_args, expected, "crash_repro_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 200, "zig_crash_repro_plan", crash_plan_args, expected, "crash_repro_paths", scenarios);
     try assertToolPaths(allocator, io, port, 201, "zig_heaptrack_run", "{\"command\":\"zig --version\",\"apply\":false}", expected, "heaptrack_run_paths", scenarios);
     try assertToolPaths(allocator, io, port, 202, "zig_heaptrack_summary", heaptrack_args, expected, "heaptrack_summary_paths", scenarios);
     try assertToolPaths(allocator, io, port, 203, "zig_valgrind_memcheck", "{\"command\":\"zig --version\",\"apply\":false}", expected, "valgrind_memcheck_paths", scenarios);
@@ -55,7 +58,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, port: u16, expected: JsonValue,
     // plan expectation holds on every platform.
     try assertToolPaths(allocator, io, port, 206, "zig_afl_run", "{\"command\":\"zig --version\",\"corpus\":\"tests/fixtures/static-analysis\",\"apply\":false}", expected, "afl_run_paths", scenarios);
     try assertToolPaths(allocator, io, port, 207, "zig_libfuzzer_run", "{\"command\":\"zig --version\",\"apply\":false}", expected, "libfuzzer_run_paths", scenarios);
-    try assertToolPaths(allocator, io, port, 208, "zig_fuzz_crash_minimize", crash_args, expected, "fuzz_minimize_paths", scenarios);
+    try assertToolPaths(allocator, io, port, 208, "zig_fuzz_crash_minimize", crash_plan_args, expected, "fuzz_minimize_paths", scenarios);
     try assertToolPaths(allocator, io, port, 209, "zig_fuzz_corpus_summary", "{\"path\":\"tests/fixtures/static-analysis\",\"limit\":3}", expected, "fuzz_corpus_paths", scenarios);
     try assertToolPaths(allocator, io, port, 210, "zig_binary_size", "{\"path\":\"build.zig\"}", expected, "binary_size_paths", scenarios);
     try assertToolPaths(allocator, io, port, 211, "zig_binary_size_diff", "{\"path\":\"build.zig\",\"baseline\":\"README.md\"}", expected, "binary_size_diff_paths", scenarios);

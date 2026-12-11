@@ -58,6 +58,7 @@ test "artifact prune previews stale records through workspace ports" {
         .max_bytes = registry.max_registry_bytes,
         .for_output = true,
         .provenance = "artifacts.registry.load",
+        .entry_only = true,
     }, registry_bytes);
     try fake.expectRead(.{
         .path = "zig-out/kept.txt",

@@ -129,6 +129,9 @@ const Fixture = struct {
     observability: ?*observability_mod.State = null,
     zls_client: ?*LspClient = null,
     slow_zls: ?*SlowZls = null,
+    /// Token of the running fake job (`fakeJobTool`); set before the tool
+    /// announces itself, read by `fakeJobCancelTool`.
+    job_token: ?@import("cancellation").Token = null,
 };
 
 fn fixtureFrom(user_data: ?*anyopaque) *Fixture {
@@ -541,6 +544,72 @@ test "dispatcher routing classifies tool barriers and runtime-locked methods" {
     for ([_][]const u8{ "ping", "tools/list", "resources/list", "prompts/get", "completion/complete", "logging/setLevel" }) |method| {
         try std.testing.expect(!dispatch.needsRuntimeLock(method));
     }
+}
+
+test "a zigars_job_cancel tool call is a runtime control call, not a tool barrier" {
+    const dispatch = @import("../../../../../adapters/mcp/server/dispatch.zig");
+    const frames = [_]struct { frame: []const u8, control: bool }{
+        .{ .frame = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"zigars_job_cancel\",\"arguments\":{\"job_id\":\"job-1\"}}}", .control = true },
+        .{ .frame = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"zigars_job_start\",\"arguments\":{}}}", .control = false },
+        .{ .frame = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tasks/cancel\",\"params\":{\"name\":\"zigars_job_cancel\"}}", .control = false },
+        .{ .frame = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{}}", .control = false },
+    };
+    for (frames) |case| {
+        const parsed = try mcp.jsonrpc.parseMessage(std.testing.allocator, case.frame);
+        defer parsed.deinit();
+        try std.testing.expectEqual(case.control, dispatch.runtimeControlCall(parsed.message.request));
+    }
+}
+
+/// A command-backed job: records its token for the cancel tool, announces
+/// itself, then waits for cancellation in a blocking section (as the command
+/// runner does while a command runs, releasing the runtime lock).
+fn fakeJobTool(user_data: ?*anyopaque, server: *Server, io: std.Io, allocator: std.mem.Allocator, _: ?std.json.Value) ToolError!ToolResult {
+    const fixture = fixtureFrom(user_data);
+    const token = server.currentCancellationToken() orelse return textResult("no-token");
+    fixture.job_token = token;
+    server.sendLogMessage(io, allocator, .info, "fake-job-running") catch return error.OutOfMemory;
+    token.beginBlocking();
+    defer token.endBlocking();
+    const started = nowMs(io);
+    while (nowMs(io) - started < wait_budget_ms) {
+        if (token.isCancelled()) return textResult("job-stopped-by-cancel-tool");
+        sleepMs(io, 2);
+    }
+    return textResult("job-cancel-never-arrived");
+}
+
+/// Stands in for `zigars_job_cancel`: stops the running job's call.
+fn fakeJobCancelTool(user_data: ?*anyopaque, _: *Server, _: std.Io, _: std.mem.Allocator, _: ?std.json.Value) ToolError!ToolResult {
+    const token = fixtureFrom(user_data).job_token orelse return textResult("no-running-job");
+    _ = token.request("zigars_job_cancel");
+    return textResult("job-cancel-delivered");
+}
+
+test "zigars_job_cancel reaches a running job instead of queueing behind it" {
+    var transport = initTransport(&.{
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fake_job","arguments":{}}}
+        },
+        .{ .frame =
+        \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"zigars_job_cancel","arguments":{"job_id":"job-1"}}}
+        , .after_sent = "fake-job-running" },
+    }, "\"id\":2");
+    defer transport.deinit();
+    var fixture: Fixture = .{ .transport = &transport };
+    var server = Server.init(std.testing.allocator, .{ .name = "dispatch", .version = "1" });
+    defer server.deinit();
+    server.state = .ready;
+    try addTool(&server, "fake_job", true, &fixture, fakeJobTool);
+    try addTool(&server, "zigars_job_cancel", false, &fixture, fakeJobCancelTool);
+
+    try server.runWithTransport(std.testing.io, std.testing.allocator, transport.transport());
+
+    try std.testing.expect(!transport.hold_timed_out);
+    try expectSentContains(&transport, "job-cancel-delivered");
+    try expectSentContains(&transport, "job-stopped-by-cancel-tool");
+    // The cancel was answered while the job still ran, not after it.
+    try std.testing.expect(transport.sentIndex("\"id\":3").? < transport.sentIndex("\"id\":2").?);
 }
 
 /// Reports two subprocess samples through the call's token, as the command

@@ -353,7 +353,7 @@ pub fn childEnvironmentValue(allocator: std.mem.Allocator, view: app_context.Pro
     try obj.put(allocator, "allowed_names", try staticStringArray(allocator, &process_env.allowed_names));
     try obj.put(allocator, "allowed_prefixes", try staticStringArray(allocator, &process_env.allowed_prefixes));
     try obj.put(allocator, "name_matching", .{ .string = process_env.name_matching });
-    try obj.put(allocator, "applies_to", .{ .string = "managed: zig toolchain, ZLS, optional backends, project build/test/run commands; untrusted: zig_profile_run (agent-chosen argv)" });
+    try obj.put(allocator, "applies_to", .{ .string = "managed: zig toolchain, ZLS, optional backends, project build/test/run commands; untrusted: agent-chosen argv or binaries (zig_profile_run, zig_bench_run, zig_coverage_run, zig_libfuzzer_run, zig_samply_record, and the debugger, emulator, and memory-tool wrappers)" });
     try obj.put(allocator, "note", .{ .string = if (view.inherit_env)
         "Started with --inherit-env: managed commands receive the full server environment. Agent-chosen commands still receive only the allowlisted variables."
     else
@@ -533,6 +533,7 @@ fn backendIdentityValue(allocator: std.mem.Allocator, configured_path: []const u
 fn dependencyHashesValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const zon = a.workspace.readFileAlloc(a.io, "build.zig.zon", 1024 * 1024) catch |err| {
+        if (err == error.Cancelled) return error.Cancelled;
         var obj = std.json.ObjectMap.empty;
         var obj_owned = true;
         defer if (obj_owned) obj.deinit(allocator);
@@ -677,7 +678,8 @@ fn provenanceLimitationsValue(allocator: std.mem.Allocator, entry: ports.ToolMan
 
 /// Serializes clean tree backend error fields into an allocator-owned JSON value; allocation failures propagate.
 fn cleanTreeBackendErrorValue(allocator: std.mem.Allocator, workspace_root: []const u8, err: anyerror) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    // A cancelled call is not a git failure: the adapter renders it.
+    if (err == error.Cancelled) return error.Cancelled;
     var obj = std.json.ObjectMap.empty;
     var obj_owned = true;
     defer if (obj_owned) obj.deinit(allocator);

@@ -23,11 +23,18 @@ pub const FakeWorkspaceScanner = struct {
     const ExpectedScan = struct {
         request: ports.WorkspaceScanRequest,
         result: ExpectedScanResult,
+        /// Uncapped match count reported with a truncated result.
+        matched_file_count: ?usize = null,
+        /// Skipped directories reported with the result: all of them are
+        /// counted, the named ones are owned copies.
+        unreadable_dir_count: usize = 0,
+        unreadable_dirs: []const []const u8 = &.{},
 
         /// Frees the cloned scan request and stored scan outcome.
         fn deinit(self: ExpectedScan, allocator: Allocator) void {
             freeRequest(allocator, self.request);
             self.result.deinit(allocator);
+            common.freeStringList(allocator, self.unreadable_dirs);
         }
     };
 
@@ -99,6 +106,26 @@ pub const FakeWorkspaceScanner = struct {
         files_owned = false;
     }
 
+    /// Adds an ordered successful scan expectation whose result reports that
+    /// the file cap left files out: `files` is what survived the cap and
+    /// `matched_file_count` the number of files found before it.
+    pub fn expectTruncatedScan(self: *Self, request: ports.WorkspaceScanRequest, files: []const []const u8, matched_file_count: usize) !void {
+        try self.expectScan(request, files);
+        self.expected_scans.items[self.expected_scans.items.len - 1].matched_file_count = matched_file_count;
+    }
+
+    /// Adds an ordered successful scan expectation whose result reports
+    /// `unreadable_dir_count` directories the walk could not read, naming
+    /// `unreadable_dirs` of them.
+    pub fn expectScanWithUnreadableDirs(self: *Self, request: ports.WorkspaceScanRequest, files: []const []const u8, unreadable_dirs: []const []const u8, unreadable_dir_count: usize) !void {
+        const dirs = try common.dupStringList(self.allocator, unreadable_dirs);
+        errdefer common.freeStringList(self.allocator, dirs);
+        try self.expectScan(request, files);
+        const expected = &self.expected_scans.items[self.expected_scans.items.len - 1];
+        expected.unreadable_dirs = dirs;
+        expected.unreadable_dir_count = unreadable_dir_count;
+    }
+
     /// Adds an ordered failing scan expectation.
     pub fn expectScanError(self: *Self, request: ports.WorkspaceScanRequest, err: ports.PortError) !void {
         // Preserve a single error-shaping path so callers receive consistent metadata.
@@ -142,11 +169,24 @@ pub const FakeWorkspaceScanner = struct {
         };
 
         const copied = try allocator.alloc(ports.WorkspaceScanFile, expected_files.len);
-        errdefer allocator.free(copied);
+        var filled: usize = 0;
+        errdefer {
+            for (copied[0..filled]) |file| allocator.free(file.path);
+            allocator.free(copied);
+        }
         for (expected_files, 0..) |file, index| {
             copied[index] = .{ .path = try common.dupString(allocator, file.path) };
+            filled += 1;
         }
-        return .{ .files = copied, .owns_memory = true };
+        const dirs = try common.dupStringList(allocator, expected.unreadable_dirs);
+        return .{
+            .files = copied,
+            .owns_memory = true,
+            .truncated = if (expected.matched_file_count) |matched| matched > copied.len else false,
+            .matched_file_count = expected.matched_file_count,
+            .unreadable_dir_count = expected.unreadable_dir_count,
+            .unreadable_dirs = dirs,
+        };
     }
 
     /// Clones request into allocator-owned storage.
@@ -195,6 +235,23 @@ test "workspace scanner fake returns expected files" {
 
 test "workspace scanner fake expectations clean partial allocations on failure" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, expectWorkspaceScannerWithAllocator, .{});
+}
+
+test "workspace scanner fake frees copied paths when a scan allocation fails" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, scanWorkspaceScannerWithAllocator, .{});
+}
+
+/// Scans three expected files with `allocator`, so a failure after the first
+/// path copy exercises the partial-copy cleanup.
+fn scanWorkspaceScannerWithAllocator(allocator: Allocator) !void {
+    var fake = FakeWorkspaceScanner.init(allocator);
+    defer fake.deinit();
+
+    const request: ports.WorkspaceScanRequest = .{ .path_prefix = "src", .max_files = 3, .provenance = "scan" };
+    try fake.expectScan(request, &.{ "src/a.zig", "src/b.zig", "src/c.zig" });
+    const result = try fake.port().scanZigFiles(allocator, request);
+    defer result.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 3), result.files.len);
 }
 
 /// Records an expected workspace scanner with allocator call, cloning request data and failing on allocation errors.

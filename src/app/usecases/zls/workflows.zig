@@ -52,9 +52,9 @@ const ParsedDiagnosticFile = struct {
     counts: SeverityCounts,
 };
 
-/// Syncs a document into ZLS (in-memory didOpen, no disk write) and returns its
-/// assigned URI and open state; caller owns the JSON value. tool_name is the
-/// provenance tag for the sync.
+/// Syncs a document into ZLS (in-memory didOpen or didChange, no disk write)
+/// and returns its URI, the LSP version ZLS now holds, and its open state;
+/// caller owns the JSON value. tool_name is the provenance tag for the sync.
 pub fn documentSyncValue(allocator: std.mem.Allocator, context: app_context.ZlsContext, tool_name: []const u8, file: []const u8, content: []const u8) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const sync = try context.zls_gateway.sync(allocator, .{ .file = file, .content = content, .provenance = tool_name });
@@ -63,8 +63,27 @@ pub fn documentSyncValue(allocator: std.mem.Allocator, context: app_context.ZlsC
     var obj_owned = true;
     defer if (obj_owned) obj.deinit(allocator);
     try obj.put(allocator, "uri", try ownedString(allocator, sync.uri));
-    try obj.put(allocator, "version", .{ .integer = 0 });
+    try obj.put(allocator, "version", .{ .integer = sync.version });
     try obj.put(allocator, "open", .{ .bool = true });
+    try obj.put(allocator, "dirty", .{ .bool = true });
+    obj_owned = false;
+    return .{ .object = obj };
+}
+
+/// Closes a document in the ZLS session and reports whether it was open and
+/// whether ZLS was told; caller owns the JSON value. tool_name is the
+/// provenance tag for the close.
+pub fn documentCloseValue(allocator: std.mem.Allocator, context: app_context.ZlsContext, tool_name: []const u8, file: []const u8) !std.json.Value {
+    const closed = try context.zls_gateway.close(allocator, .{ .file = file, .provenance = tool_name });
+    defer closed.deinit(allocator);
+    var obj = std.json.ObjectMap.empty;
+    var obj_owned = true;
+    defer if (obj_owned) obj.deinit(allocator);
+    try obj.put(allocator, "file", try ownedString(allocator, file));
+    try obj.put(allocator, "uri", try ownedString(allocator, closed.uri));
+    try obj.put(allocator, "open", .{ .bool = false });
+    try obj.put(allocator, "was_open", .{ .bool = closed.was_open });
+    try obj.put(allocator, "zls_notified", .{ .bool = closed.notified });
     obj_owned = false;
     return .{ .object = obj };
 }
@@ -103,20 +122,35 @@ pub fn workspaceDiagnosticsValue(allocator: std.mem.Allocator, context: app_cont
     return .{ .object = obj };
 }
 
-/// Reports a file's ZLS document status: resolves the path through the workspace
-/// sandbox and returns its file:// URI plus whether ZLS is running. Caller owns
-/// the JSON value.
-pub fn documentStatusValue(allocator: std.mem.Allocator, context: app_context.Context, file: []const u8) !std.json.Value {
+/// Reports what the ZLS session tracks for a file (resolved through the
+/// workspace sandbox by the gateway): its URI, whether it is open, and, while
+/// open, the LSP version, dirty flag, content hash, and retained bytes; plus
+/// the session's open-document count and limit and whether ZLS is running.
+/// Nothing is opened or synced. Caller owns the JSON value.
+pub fn documentStatusValue(allocator: std.mem.Allocator, context: app_context.ZlsContext, file: []const u8) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const workspace_store = try context.requireWorkspace();
-    const resolved = try workspace_store.resolve(allocator, .{ .path = file, .provenance = "zls.document_status" });
-    defer resolved.deinit(allocator);
+    const status = try context.zls_gateway.documentStatus(allocator, .{ .file = file, .provenance = "zls.document_status" });
+    defer status.deinit(allocator);
     var obj = std.json.ObjectMap.empty;
     var obj_owned = true;
     defer if (obj_owned) obj.deinit(allocator);
     try obj.put(allocator, "file", try ownedString(allocator, file));
-    try obj.put(allocator, "uri", try uriValue(allocator, resolved.path));
-    try obj.put(allocator, "open", .{ .bool = context.zls_state.running });
+    try obj.put(allocator, "uri", try ownedString(allocator, status.uri));
+    try obj.put(allocator, "open", .{ .bool = status.open });
+    if (status.open) {
+        try obj.put(allocator, "version", .{ .integer = status.version });
+        try obj.put(allocator, "dirty", .{ .bool = status.dirty });
+        try obj.put(allocator, "content_hash", .{ .string = try std.fmt.allocPrint(allocator, "{x:0>16}", .{status.content_hash}) });
+        try obj.put(allocator, "retained_bytes", .{ .integer = @intCast(status.retained_bytes) });
+    } else {
+        try obj.put(allocator, "version", .null);
+        try obj.put(allocator, "dirty", .{ .bool = false });
+        try obj.put(allocator, "content_hash", .null);
+        try obj.put(allocator, "retained_bytes", .{ .integer = 0 });
+    }
+    try obj.put(allocator, "open_documents", .{ .integer = @intCast(status.open_documents) });
+    try obj.put(allocator, "max_open_documents", .{ .integer = @intCast(status.max_open_documents) });
+    try obj.put(allocator, "zls_running", .{ .bool = status.session_running });
     obj_owned = false;
     return .{ .object = obj };
 }
@@ -206,12 +240,4 @@ fn diagnosticsCacheValue(allocator: std.mem.Allocator, status: ports.ZlsDiagnost
     try obj.put(allocator, "dropped_oversized", .{ .integer = @intCast(status.dropped_oversized) });
     obj_owned = false;
     return .{ .object = obj };
-}
-
-/// Wraps an absolute path as a file:// URI JSON string; caller owns the bytes.
-fn uriValue(allocator: std.mem.Allocator, path: []const u8) !std.json.Value {
-    var out = std.ArrayList(u8).empty;
-    try out.appendSlice(allocator, "file://");
-    try out.appendSlice(allocator, path);
-    return .{ .string = try out.toOwnedSlice(allocator) };
 }

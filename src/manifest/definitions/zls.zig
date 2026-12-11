@@ -3,8 +3,10 @@
 //! search backed by an optional ZLS subprocess on the project Zig's release
 //! line (ZLS 0.17.x for Zig 0.17.x, ZLS 0.16.x for Zig 0.16.x). Tools that send LSP
 //! requests carry mutates_lsp_state=true; diagnostics fall back to ast-check
-//! when ZLS is unavailable. The server operates in stateless gateway mode —
-//! every request re-syncs the relevant document rather than tracking open state.
+//! when ZLS is unavailable. The session tracks open documents: a file read
+//! from disk is re-sent to ZLS whenever it changed on disk, while unsaved text
+//! supplied through `content` stays in place until the document is replaced or
+//! closed with zig_document_close.
 const types = @import("../types.zig");
 
 const schema = types.schema;
@@ -34,19 +36,21 @@ pub const zig_document_change = tool(.{
     .idempotent = true,
     .plan = .{ .zls_request = .{ .method = "textDocument/didChange", .requires_document_sync = true, .mutates_document_state = true } },
 });
-/// Report a Zig document close in stateless gateway mode.
+/// Close a Zig document in the ZLS session and drop its retained unsaved text.
 pub const zig_document_close = tool(.{
     .title = "Close Document",
-    .description = "Report a Zig document close in stateless gateway mode. This is an idempotent no-op; later ZLS requests resync documents as needed.",
+    .description = "Close a Zig document in the ZLS session: drops its tracked state and any unsaved text retained from zig_document_open, zig_document_change, or a content argument, and sends textDocument/didClose when ZLS is running. Later requests for the file read it from disk again. Closing a document that is not open succeeds with was_open=false.",
     .input_schema = schema(&.{.{ "file", "string", true }}),
-    .read_only = true,
+    .read_only = false,
     .group = .zls,
-    .plan = .{ .pure_analysis = "Returns the stateless document-close acknowledgement without sending a ZLS notification." },
+    .risk = .{ .mutates_lsp_state = true, .executes_backend = true },
+    .idempotent = true,
+    .plan = .{ .zls_request = .{ .method = "textDocument/didClose", .mutates_document_state = true } },
 });
-/// Return tracked ZLS document version/hash/dirty metadata.
+/// Return tracked ZLS document open/version/hash/dirty metadata.
 pub const zig_document_status = tool(.{
     .title = "Document Status",
-    .description = "Return tracked ZLS document version/hash/dirty metadata.",
+    .description = "Return what the ZLS session tracks for a file: whether it is open, the LSP version last sent, whether it holds unsaved text (dirty), the content hash, retained bytes, and the open-document count and limit. Reads tracked state only; it does not open or sync the file.",
     .input_schema = schema(&.{.{ "file", "string", true }}),
     .read_only = true,
     .group = .zls,

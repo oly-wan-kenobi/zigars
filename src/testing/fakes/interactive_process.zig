@@ -20,6 +20,8 @@ pub const FakeInteractiveProcess = struct {
     /// One expected session. Slices are borrowed and must outlive the fake.
     pub const Script = struct {
         argv: []const []const u8,
+        /// When set, the session must be started with this `timeout_ms`.
+        timeout_ms: ?u64 = null,
         /// Bytes served to `readExact`, in order; reading past them is EOF.
         stdout: []const u8 = "",
         exit_code: i32 = 0,
@@ -94,6 +96,7 @@ pub const FakeInteractiveProcess = struct {
         for (script.argv, request.argv) |expected, actual| {
             if (!std.mem.eql(u8, expected, actual)) return error.StaleArguments;
         }
+        if (script.timeout_ms) |expected| if (request.timeout_ms != expected) return error.StaleArguments;
         const started = try self.allocator.create(Session);
         started.* = .{ .allocator = self.allocator, .script = script };
         self.sessions.append(self.allocator, started) catch |err| {

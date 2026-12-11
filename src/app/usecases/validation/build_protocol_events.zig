@@ -38,6 +38,31 @@ pub const max_configuration_bytes: usize = 8 * 1024 * 1024;
 pub const max_stderr_bytes: usize = 64 * 1024;
 const provenance = "zig_build_events.build_protocol";
 
+/// The caller's `timeout_ms` as one deadline for every process a protocol
+/// run starts: the two configuration reads, the session, and the stderr run
+/// after a fallback. Each process gets only what the earlier ones left, so
+/// the whole call stays within `timeout_ms`. Without a clock reading each
+/// process gets the whole timeout.
+pub const Budget = struct {
+    timeout_ms: u64,
+    clock: ports.ClockAndIds,
+    started_ms: ?u64 = null,
+
+    /// Starts the budget at the current monotonic time.
+    pub fn start(clock: ports.ClockAndIds, timeout_ms: i64) Budget {
+        const total: u64 = @intCast(@max(1, timeout_ms));
+        const instant = clock.now() catch return .{ .timeout_ms = total, .clock = clock };
+        return .{ .timeout_ms = total, .clock = clock, .started_ms = instant.monotonic_ms };
+    }
+
+    /// Milliseconds left; 0 once the budget is spent.
+    pub fn remaining(self: Budget) u64 {
+        const started = self.started_ms orelse return self.timeout_ms;
+        const instant = self.clock.now() catch return self.timeout_ms;
+        return self.timeout_ms -| (instant.monotonic_ms -| started);
+    }
+};
+
 /// What the protocol run produced for `zig_build_events`.
 pub const Outcome = struct {
     /// The complete result when the protocol answered the build; null means
@@ -78,12 +103,15 @@ pub fn planFromArgs(allocator: Allocator, args: []const []const u8) Allocator.Er
 }
 
 /// Runs the build over the protocol when it applies. `allocator` should be
-/// the call's arena: the result borrows from what it allocates.
+/// the call's arena: the result borrows from what it allocates. Every
+/// process takes its timeout from `budget`, which the caller also uses for a
+/// stderr run after a fallback.
 pub fn run(
     allocator: Allocator,
     context: app_context.ProjectIntelligenceContext,
     tool_name: []const u8,
     request: types.CommandEventsRequest,
+    budget: Budget,
 ) Allocator.Error!Outcome {
     var report: Report = .{ .allocator = allocator };
     const interactive = context.interactive_process orelse return report.notAttempted("no_session_port", "This zigars runtime has no interactive process port.");
@@ -105,7 +133,7 @@ pub fn run(
     var config: ?build_configuration.Configuration = null;
     var expected_path: ?[]const u8 = null;
     var configure_failed = false;
-    const print = try configurationRead(allocator, context, request, plan, build_configuration.print_flag, max_configuration_bytes);
+    const print = try configurationRead(allocator, context, budget, plan, build_configuration.print_flag, max_configuration_bytes);
     switch (print) {
         .output => |stdout| config = build_configuration.parse(allocator, stdout) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -115,7 +143,7 @@ pub fn run(
         .unavailable => |err| return report.fallback("configuration_unavailable", try std.fmt.allocPrint(allocator, "zig build --print-configuration could not run ({s}).", .{@errorName(err)})),
     }
     if (config != null) {
-        switch (try configurationRead(allocator, context, request, plan, "--print-configuration-path", 4096)) {
+        switch (try configurationRead(allocator, context, budget, plan, "--print-configuration-path", 4096)) {
             .output => |stdout| expected_path = std.mem.trim(u8, stdout, " \t\r\n"),
             else => return report.fallback("configuration_path_unavailable", "zig build --print-configuration-path did not answer."),
         }
@@ -135,11 +163,20 @@ pub fn run(
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(allocator, &.{ context.tool_paths.zig, "build", build_protocol.listen_flag });
     try argv.appendSlice(allocator, plan.options);
-    report.argv = argv.items;
+    report.protocol_argv = argv.items;
+    // What a person runs to get the same build: the caller's steps and -D
+    // options in their order. `--listen=-` only makes sense to a protocol
+    // client, so it stays in `protocol_argv`.
+    var user_argv: std.ArrayList([]const u8) = .empty;
+    try user_argv.appendSlice(allocator, &.{ context.tool_paths.zig, "build" });
+    try user_argv.appendSlice(allocator, request.extra_args);
+    report.argv = user_argv.items;
+    const session_timeout_ms = budget.remaining();
+    if (session_timeout_ms == 0) return report.sessionError(tool_name, error.Timeout, "The configuration reads spent the whole timeout_ms before the build server protocol session started.");
     const session = interactive.start(allocator, .{
         .argv = argv.items,
         .cwd = context.workspace.root,
-        .timeout_ms = @intCast(@max(1, request.timeout_ms)),
+        .timeout_ms = session_timeout_ms,
         .max_stderr_bytes = max_stderr_bytes,
         .provenance = provenance,
     }) catch |err| switch (err) {
@@ -155,7 +192,7 @@ pub fn run(
             if (report.build_completed) report.collectExit(session);
             return report.finishFallback();
         },
-        else => |e| return report.sessionError(tool_name, e),
+        else => |e| return report.sessionError(tool_name, e, null),
     };
     report.collectExit(session);
     return report.complete(tool_name);
@@ -169,14 +206,16 @@ const ConfigurationRead = union(enum) {
     unavailable: ports.PortError,
 };
 
-fn configurationRead(allocator: Allocator, context: app_context.ProjectIntelligenceContext, request: types.CommandEventsRequest, plan: Plan, flag: []const u8, max_stdout: usize) Allocator.Error!ConfigurationRead {
+fn configurationRead(allocator: Allocator, context: app_context.ProjectIntelligenceContext, budget: Budget, plan: Plan, flag: []const u8, max_stdout: usize) Allocator.Error!ConfigurationRead {
+    const timeout_ms = budget.remaining();
+    if (timeout_ms == 0) return .{ .unavailable = error.Timeout };
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(allocator, &.{ context.tool_paths.zig, "build", flag });
     try argv.appendSlice(allocator, plan.options);
     const result = context.command_runner.run(allocator, .{
         .argv = argv.items,
         .cwd = context.workspace.root,
-        .timeout_ms = @intCast(@max(1, request.timeout_ms)),
+        .timeout_ms = timeout_ms,
         .max_stdout_bytes = max_stdout,
         .max_stderr_bytes = max_stderr_bytes,
         .provenance = provenance,
@@ -235,7 +274,10 @@ const Report = struct {
     reason: []const u8 = "",
     zig_version: ?[]const u8 = null,
     requested: []const []const u8 = &.{},
+    /// The equivalent `zig build <steps> <-D...>` a person can run.
     argv: []const []const u8 = &.{},
+    /// The `zig build --listen=- <-D...>` session zigars drove.
+    protocol_argv: []const []const u8 = &.{},
     config: ?build_configuration.Configuration = null,
     total: u32 = 0,
     handshake_version: ?u32 = null,
@@ -272,17 +314,18 @@ const Report = struct {
     }
 
     /// A session that timed out, was cancelled, or broke is reported like a
-    /// failed command; nothing is re-run.
-    fn sessionError(self: *Report, tool_name: []const u8, err: ports.PortError) Allocator.Error!Outcome {
+    /// failed command; nothing is re-run. `reason` replaces the default text.
+    fn sessionError(self: *Report, tool_name: []const u8, err: ports.PortError, reason: ?[]const u8) Allocator.Error!Outcome {
         self.status = "error";
         self.reason_code = @errorName(err);
-        self.reason = try std.fmt.allocPrint(self.allocator, "The build server protocol session ended with {s}.", .{@errorName(err)});
+        self.reason = reason orelse try std.fmt.allocPrint(self.allocator, "The build server protocol session ended with {s}.", .{@errorName(err)});
         const section = try self.sectionValue();
         var obj = std.json.ObjectMap.empty;
         try obj.put(self.allocator, "kind", .{ .string = tool_name });
         try obj.put(self.allocator, "schema_version", .{ .integer = types.schema_version });
         try obj.put(self.allocator, "ok", .{ .bool = false });
         try obj.put(self.allocator, "argv", try stringArray(self.allocator, self.argv));
+        try obj.put(self.allocator, "protocol_argv", try stringArray(self.allocator, self.protocol_argv));
         try obj.put(self.allocator, "parsing_basis", .{ .string = "build_protocol" });
         try obj.put(self.allocator, "events", .{ .array = std.json.Array.init(self.allocator) });
         try obj.put(self.allocator, "error_kind", .{ .string = errorKind(err) });
@@ -466,6 +509,7 @@ const Report = struct {
         try obj.put(a, "schema_version", .{ .integer = types.schema_version });
         try obj.put(a, "ok", .{ .bool = ok });
         try obj.put(a, "argv", try stringArray(a, self.argv));
+        try obj.put(a, "protocol_argv", try stringArray(a, self.protocol_argv));
         try obj.put(a, "parsing_basis", .{ .string = "build_protocol" });
         try obj.put(a, "events", .{ .array = events });
         try obj.put(a, "diagnostics_text", .{ .string = text });

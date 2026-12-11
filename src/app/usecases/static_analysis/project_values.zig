@@ -7,7 +7,10 @@ const ports = @import("../../ports.zig");
 const support = @import("../usecase_support.zig");
 const toolchain_awareness = @import("toolchain_awareness.zig");
 const build_flags = @import("../../../domain/zig/build_flags.zig");
+const test_output = @import("../../../domain/zig/test_output.zig");
+const zon_dependencies = @import("../../../domain/zig/zon_dependencies.zig");
 const zig_analysis = @import("../../../domain/zig/analysis.zig");
+const workspace_scans = @import("workspace_scans.zig");
 
 /// Default build read limit used when the caller omits an explicit value.
 pub const default_build_read_limit: usize = 1024 * 1024;
@@ -23,6 +26,7 @@ pub const compilerInsightsValue = compiler_insights.compilerInsightsValue;
 pub const collectCompilerLines = compiler_insights.collectCompilerLines;
 pub const compilerLineValue = compiler_insights.compilerLineValue;
 pub const compilerNextCommand = compiler_insights.compilerNextCommand;
+pub const compilerNarrowCommand = compiler_insights.compilerNarrowCommand;
 pub const compilerNextActions = compiler_insights.compilerNextActions;
 pub const appendLineRecord = compiler_insights.appendLineRecord;
 const appendUniqueCommand = compiler_insights.appendUniqueCommand;
@@ -39,7 +43,7 @@ pub const DependencyRecord = struct {
 };
 
 /// Error set returned by static project workflow failures.
-pub const StaticProjectError = std.mem.Allocator.Error || ports.PortError || error{ InvalidArguments, MissingCommandRunner, UnsafeBuildFlag };
+pub const StaticProjectError = std.mem.Allocator.Error || ports.PortError || error{ InvalidArguments, MissingCommandRunner, UnsafeBuildFlag, FilterNeedsTestFile };
 
 /// Carries test failure triage request data across use case and port boundaries.
 pub const TestFailureTriageRequest = struct {
@@ -295,22 +299,22 @@ pub fn buildPathFromLine(line: []const u8) ?[]const u8 {
 pub fn dependencyNameFromLine(line: []const u8) ?[]const u8 {
     if (!std.mem.startsWith(u8, line, ".")) return null;
     const rest = line[1..];
+    // `.@"test" = ...`: a keyword or other non-identifier name, read as
+    // zon_dependencies.parse reads it (the text between the quotes).
+    if (std.mem.startsWith(u8, rest, "@\"")) {
+        const close = std.mem.indexOfScalarPos(u8, rest, 2, '"') orelse return null;
+        if (close == 2) return null;
+        return rest[2..close];
+    }
     const end = std.mem.indexOfAny(u8, rest, " \t=") orelse return null;
     if (end == 0) return null;
     return rest[0..end];
 }
 
 /// Extracts declaration identity data from Zig source text.
+/// Heuristic name hint, not a compiler-backed symbol; see `zig_analysis.declName`.
 pub fn declName(line: []const u8, kind: []const u8) ?[]const u8 {
-    const rest = if (std.mem.startsWith(u8, line, "pub ")) line["pub ".len..] else line;
-    const prefix_len = kind.len + 1;
-    if (rest.len <= prefix_len) return null;
-    var name = std.mem.trim(u8, rest[prefix_len..], " \t");
-    // Stop at declaration syntax rather than parsing Zig fully; callers use the
-    // result as a heuristic name hint, not a compiler-backed symbol.
-    const end = std.mem.indexOfAny(u8, name, " (:=,{") orelse name.len;
-    name = name[0..end];
-    return if (name.len == 0) null else name;
+    return zig_analysis.declName(line, kind);
 }
 
 /// Implements quoted string workflow logic using caller-owned inputs.
@@ -606,37 +610,35 @@ pub fn relativeImportCandidate(allocator: std.mem.Allocator, from: ?[]const u8, 
     return allocator.dupe(u8, import_name);
 }
 
-/// Parses build.zig.zon dependency blocks and reports each dependency plus
-/// hygiene issues (url without hash, both url and path). Also surfaces the
-/// zig-pkg cache path status. Returns an allocator-owned result object.
+/// Parses the build.zig.zon `.dependencies` block with the manifest parser
+/// the dependency edit tools use (src/domain/zig/zon_dependencies.zig), so an
+/// entry written on one line (`.foo = .{ .url = "...", .hash = "..." },`)
+/// reads the same as a multi-line one. Reports each dependency plus hygiene
+/// issues (url without hash, both url and path) and the parser's diagnostics,
+/// and surfaces the zig-pkg cache path status. Returns an allocator-owned
+/// result object.
 pub fn dependencyInspectionValue(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, bytes: []const u8) ports.PortError!std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
     var deps = std.json.Array.init(allocator);
     var issues = std.json.Array.init(allocator);
-    var current: ?DependencyRecord = null;
-    var lines = std.mem.splitScalar(u8, bytes, '\n');
-    var line_no: usize = 1;
-    while (lines.next()) |line| : (line_no += 1) {
-        const trimmed = std.mem.trim(u8, line, " \t\r\n");
-        if (dependencyBlockNameFromLine(trimmed)) |name| {
-            if (current) |record| try appendDependencyRecord(allocator, &deps, &issues, record);
-            current = .{ .name = name, .line = line_no };
-            continue;
-        }
-        if (current) |*record| {
-            if (std.mem.indexOf(u8, trimmed, ".url") != null) {
-                record.url = quotedString(trimmed);
-            } else if (std.mem.indexOf(u8, trimmed, ".hash") != null) {
-                record.hash = quotedString(trimmed);
-            } else if (std.mem.indexOf(u8, trimmed, ".path") != null) {
-                record.path = quotedString(trimmed);
-            } else if (std.mem.startsWith(u8, trimmed, "},")) {
-                try appendDependencyRecord(allocator, &deps, &issues, record.*);
-                current = null;
-            }
-        }
+    var manifest_diagnostics = std.json.Array.init(allocator);
+    var model = try zon_dependencies.parse(allocator, bytes);
+    defer model.deinit(allocator);
+    for (model.entries) |entry| {
+        try appendDependencyRecord(allocator, &deps, &issues, .{
+            .name = entry.name,
+            .url = if (entry.url) |field| field.value else null,
+            .hash = if (entry.hash) |field| field.value else null,
+            .path = if (entry.path) |field| field.value else null,
+            .line = entry.line,
+        });
     }
-    if (current) |record| try appendDependencyRecord(allocator, &deps, &issues, record);
+    for (model.diagnostics) |diagnostic| {
+        var item = std.json.ObjectMap.empty;
+        try item.put(allocator, "code", try ownedString(allocator, diagnostic.code));
+        try item.put(allocator, "message", try ownedString(allocator, diagnostic.message));
+        try item.put(allocator, "line", .{ .integer = @intCast(diagnostic.line) });
+        try manifest_diagnostics.append(.{ .object = item });
+    }
 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
@@ -645,6 +647,7 @@ pub fn dependencyInspectionValue(allocator: std.mem.Allocator, context: app_cont
     try obj.put(allocator, "dependencies", .{ .array = deps });
     try obj.put(allocator, "dependency_count", .{ .integer = @intCast(deps.items.len) });
     try obj.put(allocator, "issues", .{ .array = issues });
+    try obj.put(allocator, "manifest_diagnostics", .{ .array = manifest_diagnostics });
     try obj.put(allocator, "zig_pkg_cache", try cachePathStatusValue(allocator, context, "zig-pkg"));
     return .{ .object = obj };
 }
@@ -751,17 +754,21 @@ pub fn appendDependencyRecord(allocator: std.mem.Allocator, deps: *std.json.Arra
     }
 }
 
-/// `zig_test_discover` engine=heuristic body: maps every workspace test
-/// declaration to its file, name, likely symbols, and command. Returns an
-/// allocator-owned value; allocation failures propagate.
+/// `zig_test_discover` engine=heuristic body: maps workspace test
+/// declarations to their file, name, likely symbols, and command, up to
+/// `limit` tests. The scan covers `workspace_scans.recordScanLimit(limit)`
+/// files in path order, and the scan coverage fields (`scan_truncated`,
+/// `unreadable_dir_count`, `partial_result`) say whether files were left
+/// out. Returns an allocator-owned value; allocation failures propagate.
 pub fn testMapValue(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, limit: usize) ports.PortError!std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var tests = std.json.Array.init(allocator);
     var files = std.json.Array.init(allocator);
     var commands = std.json.Array.init(allocator);
 
+    const scan_limit = workspace_scans.recordScanLimit(limit);
     var scan = try context.workspace_scanner.scanZigFiles(allocator, .{
-        .max_files = null,
+        .max_files = scan_limit,
         .provenance = "static_analysis.test_map",
     });
     defer scan.deinit(allocator);
@@ -814,34 +821,126 @@ pub fn testMapValue(allocator: std.mem.Allocator, context: app_context.StaticAna
     try obj.put(allocator, "commands", .{ .array = commands });
     try obj.put(allocator, "count", .{ .integer = @intCast(count) });
     try obj.put(allocator, "skipped_files", .{ .integer = @intCast(skipped_files) });
-    try obj.put(allocator, "walk_errors", .{ .integer = 0 });
+    try putScanResultCoverage(allocator, &obj, workspace_scans.ScanCoverage.fromScan(scan_limit, scan), skipped_files);
     return .{ .object = obj };
 }
 
-/// Triages captured test output: extracts failure, panic, and expected/actual
-/// lines, folds in the compiler diagnostic index, and suggests rerun commands.
-/// Pure over the supplied text. Returns an allocator-owned result object.
+/// Triages captured test output with the Zig test-runner grammar
+/// (src/domain/zig/test_output.zig): one `failures` record per test that
+/// failed, crashed, or timed out, `leaks` for tests that leaked, panic and
+/// expected/found lines, and a `summary` whose counts come from the runner's
+/// own summary line when it printed one. It also folds in the compiler
+/// diagnostic index and the rerun command (`argv`; empty for captured text,
+/// which then has no rerun command). Pure over the supplied text.
+/// Returns an allocator-owned result object.
 pub fn testFailureTriageValue(allocator: std.mem.Allocator, stderr: []const u8, stdout: []const u8, argv: []const []const u8, ok: bool) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var failures = std.json.Array.init(allocator);
-    var panics = std.json.Array.init(allocator);
-    var expected_actual = std.json.Array.init(allocator);
-    try collectTestFailureLines(allocator, &failures, &panics, &expected_actual, stderr);
-    try collectTestFailureLines(allocator, &failures, &panics, &expected_actual, stdout);
+    var records: TestOutputRecords = .init(allocator);
+    var scanner: test_output.Scanner = .{};
+    try collectTestOutput(allocator, &scanner, &records, stderr);
+    try collectTestOutput(allocator, &scanner, &records, stdout);
+    const report = scanner.report();
+    // Only real commands go here: each entry is safe to paste into a shell.
+    // Captured text has no command (`argv` is empty), so it has no rerun.
     var commands = std.json.Array.init(allocator);
-    try commands.append(.{ .string = try commandString(allocator, argv) });
-    if (argvContains(argv, "test")) try commands.append(try ownedString(allocator, "rerun with --test-filter <failing test name>"));
+    if (argv.len > 0) try commands.append(.{ .string = try commandString(allocator, argv) });
 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = "zig_test_failure_triage" });
     try obj.put(allocator, "ok", .{ .bool = ok });
-    try obj.put(allocator, "failures", .{ .array = failures });
-    try obj.put(allocator, "panic_clues", .{ .array = panics });
-    try obj.put(allocator, "expected_actual", .{ .array = expected_actual });
+    try obj.put(allocator, "failures", .{ .array = records.failures });
+    try obj.put(allocator, "leaks", .{ .array = records.leaks });
+    try obj.put(allocator, "panic_clues", .{ .array = records.panics });
+    try obj.put(allocator, "expected_actual", .{ .array = records.expected_actual });
+    try obj.put(allocator, "summary", try testReportValue(allocator, report));
+    try obj.put(allocator, "grammar_matched", .{ .bool = report.source != .none });
     try obj.put(allocator, "compile_diagnostics", try compilerErrorIndexValue(allocator, stderr, stdout, argv));
     try obj.put(allocator, "rerun_commands", .{ .array = commands });
+    // Captured test output keeps the hint: it says how to build the command.
+    if (argv.len == 0 or argvContains(argv, "test")) {
+        try obj.put(allocator, "rerun_hint", .{ .string = "To rerun one test, add --test-filter <test name> to a zig test command, or the project's own filter option to zig build test." });
+    }
     return .{ .object = obj };
+}
+
+/// The record arrays one scan of test output fills.
+pub const TestOutputRecords = struct {
+    failures: std.json.Array,
+    leaks: std.json.Array,
+    panics: std.json.Array,
+    expected_actual: std.json.Array,
+
+    /// Empty arrays that allocate from `allocator`.
+    pub fn init(allocator: std.mem.Allocator) TestOutputRecords {
+        return .{
+            .failures = std.json.Array.init(allocator),
+            .leaks = std.json.Array.init(allocator),
+            .panics = std.json.Array.init(allocator),
+            .expected_actual = std.json.Array.init(allocator),
+        };
+    }
+};
+
+/// Feeds one stream to `scanner` and appends a record for every failed,
+/// crashed, timed-out, or leaking test, every panic line, and every
+/// expected/found line. Call once per stream with the same scanner.
+pub fn collectTestOutput(allocator: std.mem.Allocator, scanner: *test_output.Scanner, records: *TestOutputRecords, text_value: []const u8) !void {
+    var lines = std.mem.splitScalar(u8, text_value, '\n');
+    var line_no: usize = 1;
+    while (lines.next()) |raw| : (line_no += 1) {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        const info = scanner.feed(line);
+        const shown = std.mem.trim(u8, line, " \t");
+        if (info.outcome) |outcome| {
+            if (outcome.status == .fail or outcome.status == .crash or outcome.status == .timeout) {
+                var record = std.json.ObjectMap.empty;
+                try record.put(allocator, "line", .{ .integer = @intCast(line_no) });
+                try record.put(allocator, "text", try ownedString(allocator, shown));
+                try record.put(allocator, "name", if (outcome.name) |name| try ownedString(allocator, name) else .null);
+                try record.put(allocator, "status", .{ .string = @tagName(outcome.status) });
+                try record.put(allocator, "error", if (outcome.error_name) |name| try ownedString(allocator, name) else .null);
+                try records.failures.append(.{ .object = record });
+            }
+        }
+        if (info.leak) |leak| {
+            var record = std.json.ObjectMap.empty;
+            try record.put(allocator, "line", .{ .integer = @intCast(line_no) });
+            try record.put(allocator, "text", try ownedString(allocator, shown));
+            try record.put(allocator, "name", try ownedString(allocator, leak.name));
+            try record.put(allocator, "allocations", countValue(leak.allocations));
+            try records.leaks.append(.{ .object = record });
+        }
+        if (info.panic != null) try appendLineRecord(allocator, &records.panics, line_no, shown);
+        if (info.expectation) try appendLineRecord(allocator, &records.expected_actual, line_no, shown);
+    }
+    scanner.endStream();
+}
+
+/// Serializes test totals. `source` says where the counts come from:
+/// `runner_summary` or `build_summary` (the runner's own line), `result_lines`
+/// (the run ended without a summary, for example after a panic), or `none`
+/// (no test-runner output was recognised, so the counts say nothing).
+pub fn testReportValue(allocator: std.mem.Allocator, report: test_output.Report) !std.json.Value {
+    var obj = std.json.ObjectMap.empty;
+    errdefer obj.deinit(allocator);
+    try obj.put(allocator, "source", .{ .string = @tagName(report.source) });
+    try obj.put(allocator, "passed", countValue(report.counts.passed));
+    try obj.put(allocator, "skipped", countValue(report.counts.skipped));
+    try obj.put(allocator, "failed", countValue(report.counts.failed));
+    try obj.put(allocator, "crashed", countValue(report.counts.crashed));
+    try obj.put(allocator, "timed_out", countValue(report.counts.timed_out));
+    try obj.put(allocator, "total", if (report.counts.total) |total| countValue(total) else .null);
+    try obj.put(allocator, "leaked", countValue(report.leaked));
+    try obj.put(allocator, "logged_errors", countValue(report.logged_errors));
+    try obj.put(allocator, "unfinished", countValue(report.unfinished));
+    return .{ .object = obj };
+}
+
+/// A count parsed from test output as a JSON integer. The text is untrusted
+/// (a test may print `All 9223372036854775808 tests passed.`), so a count past
+/// `maxInt(i64)` saturates instead of failing the narrowing cast.
+pub fn countValue(count: usize) std.json.Value {
+    return .{ .integer = std.math.cast(i64, count) orelse std.math.maxInt(i64) };
 }
 
 /// Returns the first `request.args` token that the shared build-flag policy
@@ -862,8 +961,14 @@ pub fn testFailureTriageArgsRejection(allocator: std.mem.Allocator, request: Tes
 pub fn testFailureTriageFromWorkspaceValue(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, request: TestFailureTriageRequest) StaticProjectError!std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     if (request.text) |raw_text| {
-        return testFailureTriageValue(allocator, raw_text, "", &.{ "zig", "test" }, false);
+        // No command produced this text, so none is offered for a rerun.
+        return testFailureTriageValue(allocator, raw_text, "", &.{}, false);
     }
+
+    // `--test-filter` belongs to `zig test <file>`. `zig build test` has no
+    // standard filter option, so a filter without a file is refused instead of
+    // being dropped: the unfiltered run would report on tests nobody asked for.
+    if (request.filter != null and request.file == null) return error.FilterNeedsTestFile;
 
     const runner = context.command_runner orelse return error.MissingCommandRunner;
     var argv: std.ArrayList([]const u8) = .empty;
@@ -1019,7 +1124,20 @@ pub fn workspaceSymbolCacheValue(allocator: std.mem.Allocator, context: app_cont
     return .{ .object = obj };
 }
 
-/// Serializes workspace symbol index fields into an allocator-owned JSON value; allocation failures propagate.
+/// Scan coverage, `walk_errors` (directories the walk skipped), and
+/// `partial_result`/`result_complete` for a result built from one scan.
+fn putScanResultCoverage(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, coverage: workspace_scans.ScanCoverage, skipped_files: usize) !void {
+    try workspace_scans.putScanCoverage(allocator, obj, coverage);
+    try obj.put(allocator, "walk_errors", .{ .integer = @intCast(coverage.unreadable_dir_count) });
+    const partial = coverage.incomplete() or skipped_files > 0;
+    try obj.put(allocator, "partial_result", .{ .bool = partial });
+    try obj.put(allocator, "result_complete", .{ .bool = !partial });
+}
+
+/// Heuristic line-scan symbol index over up to `limit` workspace files in
+/// path order; the scan coverage fields say whether the cap or an
+/// unreadable directory left files out. Serializes into an allocator-owned
+/// JSON value; allocation failures propagate.
 pub fn workspaceSymbolIndexValue(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, limit: usize) ports.PortError!std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var files = std.json.Array.init(allocator);
@@ -1085,7 +1203,7 @@ pub fn workspaceSymbolIndexValue(allocator: std.mem.Allocator, context: app_cont
     try obj.put(allocator, "declaration_count", .{ .integer = @intCast(total_decls) });
     try obj.put(allocator, "import_count", .{ .integer = @intCast(total_imports) });
     try obj.put(allocator, "skipped_files", .{ .integer = @intCast(skipped_files) });
-    try obj.put(allocator, "walk_errors", .{ .integer = 0 });
+    try putScanResultCoverage(allocator, &obj, workspace_scans.ScanCoverage.fromScan(limit, scan), skipped_files);
     return .{ .object = obj };
 }
 
@@ -1310,20 +1428,6 @@ pub fn comparePublicDecls(allocator: std.mem.Allocator, before: std.json.Array, 
     for (before.items) |before_decl| {
         const key = declKey(before_decl) orelse continue;
         if (findDeclByKey(after, key) == null) try removed.append(before_decl);
-    }
-}
-
-/// Collects test failure lines data into caller-provided output storage without taking ownership of inputs.
-pub fn collectTestFailureLines(allocator: std.mem.Allocator, failures: *std.json.Array, panics: *std.json.Array, expected_actual: *std.json.Array, text_value: []const u8) !void {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var lines = std.mem.splitScalar(u8, text_value, '\n');
-    var line_no: usize = 1;
-    while (lines.next()) |line| : (line_no += 1) {
-        const trimmed = std.mem.trim(u8, line, " \t\r\n");
-        if (trimmed.len == 0) continue;
-        if (std.mem.indexOf(u8, trimmed, "FAIL") != null or std.mem.indexOf(u8, trimmed, "failed") != null) try appendLineRecord(allocator, failures, line_no, trimmed);
-        if (std.mem.indexOf(u8, trimmed, "panic") != null or std.mem.indexOf(u8, trimmed, "thread ") != null) try appendLineRecord(allocator, panics, line_no, trimmed);
-        if (std.mem.indexOf(u8, trimmed, "expected") != null or std.mem.indexOf(u8, trimmed, "actual") != null) try appendLineRecord(allocator, expected_actual, line_no, trimmed);
     }
 }
 

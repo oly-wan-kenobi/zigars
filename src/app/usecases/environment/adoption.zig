@@ -132,8 +132,9 @@ pub fn zigarsClientConfigGenerate(a: *App, result_allocator: std.mem.Allocator, 
     const preimage = preimageIdentityForPath(a, scratch, output) catch .null;
     const artifact_identity = artifactIdentityValue(scratch, output, resolved, content) catch .null;
     const argv = try generatedServerArgv(scratch, a, transport, server_path);
+    var registry_error: ?[]const u8 = null;
     if (apply) {
-        writeAndRegisterArtifact(a, scratch, output, content, "zigars_client_config_generate", "client_config", argv, "zigars", "", "generated MCP client configuration") catch |err|
+        registry_error = writeAndRegisterArtifact(a, scratch, output, content, "zigars_client_config_generate", "client_config", argv, "zigars", "", "generated MCP client configuration") catch |err|
             return workspacePathErrorResult(a, result_allocator, "zigars_client_config_generate", output, err);
     }
 
@@ -149,6 +150,7 @@ pub fn zigarsClientConfigGenerate(a: *App, result_allocator: std.mem.Allocator, 
     try obj.put(scratch, "artifact_identity", artifact_identity);
     try obj.put(scratch, "provenance", try provenanceValue(scratch, "zigars_client_config_generate", "client_config", argv, "generated MCP client configuration"));
     try obj.put(scratch, "applied", .{ .bool = apply });
+    if (apply) try support.putRegistryOutcome(scratch, &obj, registry_error);
     try obj.put(scratch, "requires_apply", .{ .bool = !apply });
     try obj.put(scratch, "skipped_validation", try stringArrayValue(scratch, &.{
         "client process was not launched",
@@ -235,8 +237,9 @@ pub fn zigarsConformanceReport(a: *App, result_allocator: std.mem.Allocator, arg
     const preimage = preimageIdentityForPath(a, scratch, output) catch .null;
     const artifact_identity = artifactIdentityValue(scratch, output, resolved, report_bytes) catch .null;
     const argv = try stringArrayLiteral(scratch, &.{ "zigars_conformance_report", "--source", evidence.source_kind });
+    var registry_error: ?[]const u8 = null;
     if (apply) {
-        writeAndRegisterArtifact(a, scratch, output, report_bytes, "zigars_conformance_report", "adoption_conformance_report", argv, "zigars", "", "public adoption conformance report") catch |err|
+        registry_error = writeAndRegisterArtifact(a, scratch, output, report_bytes, "zigars_conformance_report", "adoption_conformance_report", argv, "zigars", "", "public adoption conformance report") catch |err|
             return workspacePathErrorResult(a, result_allocator, "zigars_conformance_report", output, err);
     }
     var result = try baseValue(scratch, a, "zigars_conformance_report", "ingested zigars conformance evidence", if (evidence.available) "medium" else "low");
@@ -248,6 +251,7 @@ pub fn zigarsConformanceReport(a: *App, result_allocator: std.mem.Allocator, arg
     try result.put(scratch, "artifact_identity", artifact_identity);
     try result.put(scratch, "provenance", try provenanceValue(scratch, "zigars_conformance_report", "adoption_conformance_report", argv, "public adoption conformance report"));
     try result.put(scratch, "applied", .{ .bool = apply });
+    if (apply) try support.putRegistryOutcome(scratch, &result, registry_error);
     try result.put(scratch, "requires_apply", .{ .bool = !apply });
     return structured(result_allocator, .{ .object = result });
 }
@@ -767,15 +771,15 @@ fn provenanceValue(allocator: std.mem.Allocator, producer: []const u8, artifact_
 }
 
 /// Writes and register artifact fields to the provided JSON stream and propagates writer failures.
-fn writeAndRegisterArtifact(a: *App, allocator: std.mem.Allocator, path: []const u8, bytes: []const u8, producer: []const u8, artifact_kind: []const u8, argv: []const []const u8, backend: []const u8, backend_version: []const u8, notes: []const u8) !void {
+fn writeAndRegisterArtifact(a: *App, allocator: std.mem.Allocator, path: []const u8, bytes: []const u8, producer: []const u8, artifact_kind: []const u8, argv: []const []const u8, backend: []const u8, backend_version: []const u8, notes: []const u8) !?[]const u8 {
     try a.workspace.putFile(path, bytes);
     const resolved = try a.workspace.resolveOutput(path);
     defer a.workspace.allocator.free(resolved);
     const identity = try artifacts.identityFromBytes(allocator, path, resolved, bytes);
     defer allocator.free(identity.sha256);
     // The file is already on disk; registry indexing is best-effort provenance,
-    // so a record failure must not turn a successful apply into an error.
-    support.recordWrittenArtifact(a, allocator, .{
+    // so a record failure is returned for the result to report, not raised.
+    return support.recordWrittenArtifactBestEffort(a, allocator, .{
         .identity = identity,
         .provenance = .{
             .producer = producer,
@@ -787,7 +791,7 @@ fn writeAndRegisterArtifact(a: *App, allocator: std.mem.Allocator, path: []const
             .toolchain = .{ .zig_path = a.config.zig_path, .zls_path = a.config.zls_path, .zflame_path = a.config.zflame_path, .diff_folded_path = a.config.diff_folded_path },
         },
         .indexed_at_unix_ms = support.unixMs(a),
-    }, bytes) catch {};
+    }, bytes);
 }
 
 /// Serializes artifact identity fields into an allocator-owned JSON value; allocation failures propagate.

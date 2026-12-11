@@ -23,24 +23,42 @@ pub fn appendAudit(server: anytype, allocator: std.mem.Allocator, event: app_por
     if (server.observability) |recorder| recorder.recordAuditWriteOk();
 }
 
-/// Builds the audit record for an outbound JSON-RPC message after serialization.
-pub fn auditEventForOutboundMessage(server: anytype, message: jsonrpc.Message, payload: []const u8) app_ports.AuditEvent {
+/// Appends the audit record for an outbound JSON-RPC message after
+/// serialization. The record's request id text lives in this frame for the
+/// whole append: an integer id is rendered into `request_id`, and the event
+/// only borrows that rendering.
+pub fn appendOutboundAudit(server: anytype, allocator: std.mem.Allocator, message: jsonrpc.Message, payload: []const u8) void {
+    if (server.audit_sink == null) return;
+    var request_id: correlation.RequestId = .absent();
+    appendAudit(server, allocator, auditEventForOutboundMessage(server, message, payload, &request_id));
+}
+
+/// Builds the audit record for an outbound JSON-RPC message after
+/// serialization. The message's id is normalized into `request_id`, which the
+/// caller owns: the returned event's `mcp_request_id_value` points into it, so
+/// it must stay alive, and unmoved, for as long as the event is used. (The
+/// record used to point at a `RequestId` local to this function, and audit
+/// lines for integer ids carried whatever the stack held by then.)
+pub fn auditEventForOutboundMessage(server: anytype, message: jsonrpc.Message, payload: []const u8, request_id: *correlation.RequestId) app_ports.AuditEvent {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const active = request_context.currentCorrelation(server);
     const corr = if (active) |context| auditCorrelation(context) else null;
+    request_id.* = switch (message) {
+        .request => |request| .from(request.id),
+        .notification => .absent(),
+        .response => |response| .from(response.id),
+        .error_response => |err| .fromOptional(err.id),
+    };
     return switch (message) {
-        .request => |request| blk: {
-            var request_id = correlation.RequestId.from(request.id);
-            break :blk .{
-                .event = "request",
-                .direction = "outbound",
-                .transport = server.transport_name,
-                .mcp_method = request.method,
-                .mcp_request_id_type = request_id.typeName(),
-                .mcp_request_id_value = request_id.valueString(),
-                .correlation = corr,
-                .payload = payload,
-            };
+        .request => |request| .{
+            .event = "request",
+            .direction = "outbound",
+            .transport = server.transport_name,
+            .mcp_method = request.method,
+            .mcp_request_id_type = request_id.typeName(),
+            .mcp_request_id_value = request_id.valueString(),
+            .correlation = corr,
+            .payload = payload,
         },
         .notification => |notification| .{
             .event = "notification",
@@ -50,36 +68,30 @@ pub fn auditEventForOutboundMessage(server: anytype, message: jsonrpc.Message, p
             .correlation = corr,
             .payload = payload,
         },
-        .response => |response| blk: {
-            var request_id = correlation.RequestId.from(response.id);
-            break :blk .{
-                .event = "response",
-                .direction = "outbound",
-                .transport = server.transport_name,
-                .mcp_method = if (active) |context| context.mcp_method else null,
-                .mcp_request_id_type = request_id.typeName(),
-                .mcp_request_id_value = request_id.valueString(),
-                .correlation = corr,
-                .tool_name = if (active) |context| context.tool_name else null,
-                .ok = true,
-                .payload = payload,
-            };
+        .response => .{
+            .event = "response",
+            .direction = "outbound",
+            .transport = server.transport_name,
+            .mcp_method = if (active) |context| context.mcp_method else null,
+            .mcp_request_id_type = request_id.typeName(),
+            .mcp_request_id_value = request_id.valueString(),
+            .correlation = corr,
+            .tool_name = if (active) |context| context.tool_name else null,
+            .ok = true,
+            .payload = payload,
         },
-        .error_response => |err| blk: {
-            var request_id = correlation.RequestId.fromOptional(err.id);
-            break :blk .{
-                .event = "response",
-                .direction = "outbound",
-                .transport = server.transport_name,
-                .mcp_method = if (active) |context| context.mcp_method else null,
-                .mcp_request_id_type = request_id.typeName(),
-                .mcp_request_id_value = request_id.valueString(),
-                .correlation = corr,
-                .tool_name = if (active) |context| context.tool_name else null,
-                .ok = false,
-                .is_error = true,
-                .payload = payload,
-            };
+        .error_response => .{
+            .event = "response",
+            .direction = "outbound",
+            .transport = server.transport_name,
+            .mcp_method = if (active) |context| context.mcp_method else null,
+            .mcp_request_id_type = request_id.typeName(),
+            .mcp_request_id_value = request_id.valueString(),
+            .correlation = corr,
+            .tool_name = if (active) |context| context.tool_name else null,
+            .ok = false,
+            .is_error = true,
+            .payload = payload,
         },
     };
 }

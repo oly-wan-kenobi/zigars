@@ -35,6 +35,16 @@ const dependency_migration_plan = "Builds or resumes a dependency migration sess
 
 /// Shared field hint for CI evidence format auto-detection.
 const ci_format_hint = fieldHint("format", .{ .description = "CI evidence format.", .default_string = "auto", .enum_values = &.{ "auto", "log", "annotations", "junit", "sarif" } });
+/// CI evidence is read from `content` (inline) or `path` (workspace file); the
+/// CI tools cannot run without one of them.
+const ci_path_hint = fieldHint("path", .{ .description = "Workspace-relative CI log, annotations, JUnit XML, or SARIF file; used when content is omitted.", .path_kind = "input_file" });
+const ci_content_hint = fieldHint("content", .{ .description = "Inline CI log, annotations, JUnit XML, or SARIF text." });
+const ci_evidence_any: []const []const []const u8 = &.{&.{ "content", "path" }};
+/// Input schema of zig_ci_ingest and zig_ci_failure_map.
+const ci_evidence_schema = types.tooling.withRequireAny(schemaWithHints(&.{ .{ "path", "string", false }, .{ "content", "string", false }, .{ "format", "string", false }, .{ "limit", "integer", false } }, &.{ ci_format_hint, ci_path_hint, ci_content_hint }), ci_evidence_any);
+/// The docs evidence tools read `content` (inline) or `path` (workspace
+/// file) and cannot run without one of them.
+const docs_evidence_any: []const []const []const u8 = &.{&.{ "content", "path" }};
 /// Shared field hint for the documentation corpus to inspect.
 const docs_scope_hint = fieldHint("scope", .{ .description = "Documentation corpus to inspect.", .default_string = "workspace", .enum_values = &.{ "workspace", "docs", "src", "all" } });
 /// Shared field hint: must be true to commit a workspace artifact write.
@@ -52,7 +62,7 @@ const migration_mode_hint = fieldHint("mode", .{ .description = "Dependency migr
 /// Ingest CI logs, annotations, JUnit, SARIF, or raw artifacts into structured local failure evidence.
 pub const zig_ci_ingest = tool(.{
     .description = "Ingest CI logs, annotations, JUnit, SARIF, or raw artifacts into structured local failure evidence.",
-    .input_schema = schemaWithHints(&.{ .{ "path", "string", false }, .{ "content", "string", false }, .{ "format", "string", false }, .{ "limit", "integer", false } }, &.{ci_format_hint}),
+    .input_schema = ci_evidence_schema,
     .read_only = true,
     .group = .ci_artifacts,
     .plan = .{ .pure_analysis = ci_ingest_plan },
@@ -61,7 +71,7 @@ pub const zig_ci_ingest = tool(.{
 /// Plan local commands and evidence checks from ingested CI failures without executing them.
 pub const zig_ci_repro_plan = tool(.{
     .description = "Plan local commands and evidence checks from ingested CI failures without executing them.",
-    .input_schema = schemaWithHints(&.{ .{ "path", "string", false }, .{ "content", "string", false }, .{ "format", "string", false }, .{ "changed_files", "array", false }, .{ "limit", "integer", false } }, &.{ci_format_hint}),
+    .input_schema = types.tooling.withRequireAny(schemaWithHints(&.{ .{ "path", "string", false }, .{ "content", "string", false }, .{ "format", "string", false }, .{ "changed_files", "array", false }, .{ "limit", "integer", false } }, &.{ ci_format_hint, ci_path_hint, ci_content_hint }), ci_evidence_any),
     .read_only = true,
     .group = .ci_artifacts,
     .plan = .{ .pure_analysis = ci_ingest_plan },
@@ -70,7 +80,7 @@ pub const zig_ci_repro_plan = tool(.{
 /// Group CI failure evidence by file, test, job, and parser confidence for agent triage.
 pub const zig_ci_failure_map = tool(.{
     .description = "Group CI failure evidence by file, test, job, and parser confidence for agent triage.",
-    .input_schema = schemaWithHints(&.{ .{ "path", "string", false }, .{ "content", "string", false }, .{ "format", "string", false }, .{ "limit", "integer", false } }, &.{ci_format_hint}),
+    .input_schema = ci_evidence_schema,
     .read_only = true,
     .group = .ci_artifacts,
     .plan = .{ .pure_analysis = ci_ingest_plan },
@@ -79,7 +89,7 @@ pub const zig_ci_failure_map = tool(.{
 /// Combine observed validation, CI, API, docs, dependency, security, changelog, and clean-tree evidence into a release plan.
 pub const zig_release_plan = tool(.{
     .description = "Combine observed validation, CI, API, docs, dependency, security, changelog, and clean-tree evidence into a release plan.",
-    .input_schema = types.schemaWithHints(&.{ .{ "goal", "string", false }, .{ "validation", "string", false }, .{ "ci", "string", false }, .{ "api", "string", false }, .{ "docs", "string", false }, .{ "dependencies", "string", false }, .{ "security", "string", false }, .{ "changelog", "string", false }, .{ "changed_files", "array", false } }, &.{
+    .input_schema = types.schemaWithHints(&.{ .{ "goal", "string", false }, .{ "validation", "string", false }, .{ "ci", "string", false }, .{ "api", "string", false }, .{ "docs", "string", false }, .{ "dependencies", "string", false }, .{ "security", "string", false }, .{ "changelog", "string", false } }, &.{
         types.fieldHint("goal", .{ .description = "Release goal or version target to record with the plan." }),
         types.fieldHint("validation", .{ .description = "Validation evidence text, such as a zigars_validation_run result; missing evidence is reported, never assumed passing." }),
         types.fieldHint("ci", .{ .description = "CI evidence text, such as a zig_ci_ingest result or CI log summary." }),
@@ -214,7 +224,7 @@ pub const zig_docs_query = tool(.{
 pub const zig_autodoc_ingest = tool(.{
     .title = "Ingest Autodoc",
     .description = "Ingest a project autodoc artifact or inline JSON/text into searchable project-doc evidence.",
-    .input_schema = schema(&.{ .{ "path", "string", false }, .{ "content", "string", false }, .{ "limit", "integer", false } }),
+    .input_schema = types.tooling.withRequireAny(schema(&.{ .{ "path", "string", false }, .{ "content", "string", false }, .{ "limit", "integer", false } }), docs_evidence_any),
     .read_only = true,
     .group = .docs,
     .plan = .{ .pure_analysis = docs_plan },
@@ -224,7 +234,7 @@ pub const zig_autodoc_ingest = tool(.{
 pub const zig_doc_example_check = tool(.{
     .title = "Check Doc Examples",
     .description = "Parse Zig examples from a docs file or inline docs content and report snippet syntax status without executing project code.",
-    .input_schema = schema(&.{ .{ "path", "string", false }, .{ "content", "string", false }, .{ "limit", "integer", false } }),
+    .input_schema = types.tooling.withRequireAny(schema(&.{ .{ "path", "string", false }, .{ "content", "string", false }, .{ "limit", "integer", false } }), docs_evidence_any),
     .read_only = true,
     .group = .docs,
     .plan = .{ .pure_analysis = docs_plan },
@@ -290,7 +300,10 @@ pub const zig_dependency_lock_audit = tool(.{
 pub const zig_dependency_impact = tool(.{
     .description = "Map dependency manifest changes to likely build, import, validation, and release impacts.",
     .input_schema = types.schemaWithHints(&.{ .{ "dependency", "string", false }, .{ "before", "string", false }, .{ "after", "string", false }, .{ "changed_files", "array", false }, .{ "limit", "integer", false } }, &.{
-        types.fieldHint("dependency", .{ .description = "Dependency name whose imports to trace through the workspace." }),
+        types.fieldHint("dependency", .{ .description = "Dependency name whose imports to trace through the workspace; without it, every dependency the before/after comparison found changed is traced." }),
+        types.fieldHint("before", .{ .description = "build.zig.zon text before the change; when only after is given, the workspace build.zig.zon is the before side." }),
+        types.fieldHint("after", .{ .description = "build.zig.zon text after the change; when only before is given, the workspace build.zig.zon is the after side." }),
+        types.fieldHint("changed_files", .{ .description = "Changed workspace-relative paths, echoed in the result as an array of strings.", .items = types.tooling.string_items, .list_encoding = .separated_text }),
     }),
     .read_only = true,
     .group = .dependency_security,

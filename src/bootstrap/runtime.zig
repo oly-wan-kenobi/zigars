@@ -15,6 +15,8 @@ const runtime_mod = @import("runtime_state.zig");
 const mcp_registration = @import("../adapters/mcp/registration.zig");
 const mcp_prompts = @import("../adapters/mcp/prompts.zig");
 const mcp_resources = @import("../adapters/mcp/resources.zig");
+const process_shutdown = @import("../infra/process/shutdown.zig");
+const token_cleanup = @import("../infra/http/token_cleanup.zig");
 const trust_usecase = @import("../app/usecases/environment/trust.zig");
 const version_cache = @import("../infra/toolchain/version_cache.zig");
 const runtime_ports_mod = @import("runtime_ports.zig");
@@ -72,6 +74,7 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
     defer args_arena_state.deinit();
     const args_arena = args_arena_state.allocator();
     const args = try init.minimal.args.toSlice(args_arena);
+    installStopOnSignal(init.io);
     if (cli_adapter.isInvocation(args)) return runCli(init, args);
 
     var startup = StartupTimeline.init(init.io);
@@ -88,10 +91,26 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
     defer if (cfg_owned) cfg.deinit(allocator);
 
     const workspace_started = startup.begin();
-    if (try refuseBroadWorkspaceToStderr(allocator, init.io, homeDirectory(init.environ_map), &cfg)) |exit_code| return exit_code;
+    if (workspaceProblem(init.io, cfg.workspace)) |problem| {
+        try stderrPrint(init.io, "zigars: cannot serve `{s}` as the workspace: {s}. Pass --workspace <your Zig project directory>.\n", .{ cfg.workspace, problem });
+        return .workspace_error;
+    }
+    const home = try resolveHomeDirectory(allocator, init.io, init.environ_map);
+    defer if (home) |home_dir| allocator.free(home_dir);
+    if (home == null) {
+        try stderrPrint(init.io, "zigars: WARNING: the home directory could not be determined ({s} is unset, empty, relative, or missing, and the user database has no entry), so the check that refuses a home-directory workspace was skipped. Filesystem roots are still refused.\n", .{home_variable});
+    }
+    if (try refuseBroadWorkspaceToStderr(allocator, init.io, home, &cfg)) |exit_code| return exit_code;
     var ws = workspace_mod.Workspace.init(allocator, init.io, cfg.workspace, cfg.cache_dir) catch |err| {
-        logger.warn("main", "workspace resolution failed for `{s}`: {}", .{ cfg.workspace, err });
-        return err;
+        if (err == error.OutOfMemory) return err;
+        // One line instead of an error trace: these are operator mistakes
+        // (a missing workspace, a --cache-dir outside it), not crashes.
+        if (cfg.cache_dir) |cache_dir| {
+            try stderrPrint(init.io, "zigars: cannot start with --workspace `{s}` and --cache-dir `{s}`: {s}. --cache-dir must be a directory inside the workspace.\n", .{ cfg.workspace, cache_dir, startupPathReason(err) });
+        } else {
+            try stderrPrint(init.io, "zigars: cannot serve `{s}` as the workspace: {s}.\n", .{ cfg.workspace, startupPathReason(err) });
+        }
+        return .workspace_error;
     };
     startup.end("workspace_resolution", workspace_started);
     defer ws.deinit();
@@ -121,6 +140,10 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
     // App captures shared runtime state; deinit closes caches/sessions in reverse dependency order.
     // cfg_owned tracks whether App.deinit or this scope is responsible for cfg.deinit.
     const runtime_started = startup.begin();
+    // A program given by bare name (the default `--zig-path zig`, backends)
+    // is looked up in the absolute PATH entries only: commands run in the
+    // workspace, where a relative entry such as `bin` would find a planted copy.
+    child_env_mod.useParentSearchPath(init.environ_map);
     var runtime = App{
         .allocator = allocator,
         .io = init.io,
@@ -149,12 +172,26 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
     defer if (audit_writer) |*writer| writer.deinit(allocator);
     if (runtime.config.audit_log_path) |audit_path| {
         const audit_started = startup.begin();
-        const resolved_audit_path = try runtime.workspace.resolveOutput(audit_path);
+        // The audit log is generated output: it may not replace or extend
+        // protected source or anything under `.git/`.
+        const resolved_audit_path = runtime.workspace.resolveArtifactOutput(audit_path) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            try stderrPrint(init.io, "zigars: cannot use --audit-log `{s}`: {s}. --audit-log takes a file path inside the workspace.\n", .{ audit_path, startupPathReason(err) });
+            return .invalid_args;
+        };
         defer allocator.free(resolved_audit_path);
         if (runtime.config.audit_log_mode == .full) {
             try stderrPrint(init.io, "zigars: WARNING: --audit-log-mode full records raw MCP payloads, including user prompts and tool arguments. Use only for intentional local forensic debugging.\n", .{});
         }
-        audit_writer = try audit.Writer.init(allocator, init.io, resolved_audit_path, runtime.config.audit_log_mode);
+        // The directory is opened (and created) from the workspace root
+        // handle without following a symlink, then the log is opened
+        // relative to that handle: a parent swapped for a link after the
+        // resolve above cannot carry the log out of the workspace.
+        audit_writer = openAuditLog(allocator, init.io, runtime.workspace, resolved_audit_path, runtime.config.audit_log_mode) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            try stderrPrint(init.io, "zigars: cannot open --audit-log `{s}` for writing: {s}. --audit-log takes a file path inside the workspace whose directory exists.\n", .{ audit_path, startupPathReason(err) });
+            return .invalid_args;
+        };
         runtime.observability.recordAuditEnabled(runtime.config.audit_log_mode.text(), audit_writer.?.path);
         startup.end("audit_log_setup", audit_started);
         runtime.observability.recordStartupPhase("audit_log_setup", startup.lastStartMs(), startup.lastDurationMs());
@@ -165,6 +202,12 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
     warnOnZigVersionPreflight(&runtime);
     startup.end("zig_version_preflight", preflight_started);
     runtime.observability.recordStartupPhase("zig_version_preflight", startup.lastStartMs(), startup.lastDurationMs());
+    // One `zig env` run here is what the read-only docs tools answer from;
+    // they never start a process themselves.
+    const env_snapshot_started = startup.begin();
+    snapshotToolchainEnv(&runtime);
+    startup.end("zig_env_snapshot", env_snapshot_started);
+    runtime.observability.recordStartupPhase("zig_env_snapshot", startup.lastStartMs(), startup.lastDurationMs());
     const zls_started = startup.begin();
     zls_session.start(&runtime.zls, runtime.zls_slots, .{
         .allocator = runtime.allocator,
@@ -224,6 +267,10 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
     log_forwarder.attach(log_bridge.target());
     // Runs before `server.deinit` (defers unwind in reverse).
     defer log_forwarder.detach();
+    // Runs before the detach above: ends the ZLS session in bounded time, so
+    // its reader threads, which log through the forwarder, have returned
+    // before the server they forward to is torn down.
+    defer zls_session.stop(&runtime.zls, runtime.zls_slots);
     startup.end("server_ready", capability_started);
     runtime.observability.recordStartupPhase("server_ready", startup.lastStartMs(), startup.lastDurationMs());
 
@@ -244,6 +291,18 @@ pub fn run(init: std.process.Init) !cli_adapter.ExitCode {
     return .success;
 }
 
+/// Makes SIGTERM, SIGINT, and SIGHUP stop every child process tree before
+/// they end the server. Commands and ZLS lead their own process groups, so
+/// without this they would outlive a signalled server. The stop path also
+/// removes the HTTP token file, then lets the signal end the process with its
+/// own status. If the handlers cannot be installed the signal still ends the
+/// server at once and only the children are left behind, so that is a warning.
+fn installStopOnSignal(io: std.Io) void {
+    process_shutdown.installSignalHandlers(.{ .before_exit = token_cleanup.removeArmedFile }) catch |err| {
+        stderrPrint(io, "zigars: warning: stop-on-signal handlers not installed ({s}); child processes may outlive a signalled server\n", .{@errorName(err)}) catch {};
+    };
+}
+
 /// Executes explicit CLI mode as a one-shot JSON reporting surface over app use cases.
 fn runCli(init: std.process.Init, args: []const []const u8) !cli_adapter.ExitCode {
     // Keep this logic centralized so callers observe one consistent behavior path.
@@ -260,12 +319,17 @@ fn runCli(init: std.process.Init, args: []const []const u8) !cli_adapter.ExitCod
     var cfg_owned = true;
     defer if (cfg_owned) cfg.deinit(allocator);
 
+    if (workspaceProblem(init.io, cfg.workspace)) |problem| {
+        cli_adapter.stderrPrint(init.io, "zigars cli: workspace error: `{s}`: {s}\n", .{ cfg.workspace, problem }) catch {};
+        return .workspace_error;
+    }
     var ws = workspace_mod.Workspace.init(allocator, init.io, cfg.workspace, cfg.cache_dir) catch |err| {
         cli_adapter.stderrPrint(init.io, "zigars cli: workspace error: {s}\n", .{@errorName(err)}) catch {};
         return cliWorkspaceExitCode(err);
     };
     defer ws.deinit();
 
+    child_env_mod.useParentSearchPath(init.environ_map);
     var runtime = App{
         .allocator = allocator,
         .io = init.io,
@@ -313,6 +377,101 @@ fn homeDirectory(environ_map: *const std.process.Environ.Map) ?[]const u8 {
         if (environ_map.get("USERPROFILE")) |profile| if (profile.len > 0) return profile;
     }
     return environ_map.get("HOME");
+}
+
+/// Name of the variable `homeDirectory` reads, for diagnostics.
+const home_variable = if (builtin.os.tag == .windows) "USERPROFILE" else "HOME";
+
+/// The home directory the broad-workspace check compares against, owned by the
+/// caller. The environment value is used when it is an absolute path to an
+/// existing directory. Otherwise (unset, empty, relative, or pointing at
+/// nothing, as some GUI launchers and service managers leave it) the user
+/// database entry for the current user is used, so a missing `HOME` does not
+/// silently turn the home-directory refusal off. Null when neither source
+/// gives an absolute path.
+fn resolveHomeDirectory(allocator: std.mem.Allocator, io: std.Io, environ_map: *const std.process.Environ.Map) !?[]u8 {
+    if (homeDirectory(environ_map)) |env_home| {
+        if (std.fs.path.isAbsolute(env_home) and workspaceProblem(io, env_home) == null) return try allocator.dupe(u8, env_home);
+    }
+    return passwdHomeDirectory(allocator, io);
+}
+
+/// The current user's home directory from `/etc/passwd`, or null when the
+/// file cannot be read or has no entry for this uid (always null on Windows).
+fn passwdHomeDirectory(allocator: std.mem.Allocator, io: std.Io) !?[]u8 {
+    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) return null;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, "/etc/passwd", allocator, .limited(1024 * 1024)) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    defer allocator.free(bytes);
+    return passwdHomeFor(allocator, bytes, std.posix.system.getuid());
+}
+
+/// Finds the home directory field of the passwd(5) entry for `uid`. Returns an
+/// owned copy, or null when there is no entry or its home is not absolute.
+fn passwdHomeFor(allocator: std.mem.Allocator, passwd: []const u8, uid: u32) !?[]u8 {
+    var lines = std.mem.splitScalar(u8, passwd, '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0 or line[0] == '#') continue;
+        // name:password:uid:gid:gecos:home:shell
+        var fields = std.mem.splitScalar(u8, line, ':');
+        _ = fields.next() orelse continue;
+        _ = fields.next() orelse continue;
+        const uid_text = fields.next() orelse continue;
+        _ = fields.next() orelse continue;
+        _ = fields.next() orelse continue;
+        const home = fields.next() orelse continue;
+        const entry_uid = std.fmt.parseInt(u32, uid_text, 10) catch continue;
+        if (entry_uid != uid) continue;
+        if (!std.fs.path.isAbsolute(home)) return null;
+        return try allocator.dupe(u8, home);
+    }
+    return null;
+}
+
+/// Why `path` cannot be served as a workspace, or null when it is a directory
+/// zigars can open. Catches a regular file given as `--workspace`, which
+/// canonicalizes fine and would otherwise start a server whose every tool
+/// call fails.
+fn workspaceProblem(io: std.Io, path: []const u8) ?[]const u8 {
+    var dir = std.Io.Dir.cwd().openDir(io, path, .{}) catch |err| return switch (err) {
+        error.NotDir => "it is not a directory",
+        error.FileNotFound => "it does not exist",
+        error.AccessDenied, error.PermissionDenied => "it cannot be opened (permission denied)",
+        else => @errorName(err),
+    };
+    dir.close(io);
+    return null;
+}
+
+/// Opens the `--audit-log` file at `resolved`, a canonical path from
+/// `resolveArtifactOutput`. Its directory is opened, and created when
+/// missing, from a handle on the workspace root one component at a time
+/// without following a symlink, and the log is opened relative to that
+/// handle (see `Workspace.openResolvedParent`). Re-walking the path string
+/// instead would follow a directory swapped for a symlink after the resolve.
+fn openAuditLog(allocator: std.mem.Allocator, io: std.Io, workspace: workspace_mod.Workspace, resolved: []const u8, mode: audit.Mode) !audit.Writer {
+    const parent = try workspace.openResolvedParent(io, resolved);
+    defer parent.dir.close(io);
+    return audit.Writer.init(allocator, io, parent.dir, parent.name, resolved, mode);
+}
+
+/// Plain-language reason for a startup path failure, falling back to the
+/// error name for anything unexpected.
+fn startupPathReason(err: anyerror) []const u8 {
+    return switch (err) {
+        error.PathOutsideWorkspace => "the path is outside the workspace",
+        error.PathTooLong, error.NameTooLong => "the path is too long",
+        error.EmptyPath => "the path is empty",
+        error.IsDir => "the path is a directory",
+        error.NotDir => "part of the path is not a directory",
+        error.SymLinkLoop => "part of the path is a symbolic link",
+        error.FileNotFound => "the path, or the directory it is in, does not exist",
+        error.AccessDenied, error.PermissionDenied => "permission denied",
+        error.ProtectedSourcePath => "the path is a protected source or repository file",
+        else => @errorName(err),
+    };
 }
 
 /// `refuseBroadWorkspace` with its diagnostic written to stderr.
@@ -390,6 +549,7 @@ fn cliConfigExitCode(err: anyerror) cli_adapter.ExitCode {
         error.InvalidTransport,
         error.InvalidAuditLogMode,
         error.InvalidAuditLogPath,
+        error.AuditLogModeWithoutLog,
         error.InvalidProfile,
         error.EmptyFlagValue,
         error.UnsafeHttpHost,
@@ -479,11 +639,19 @@ fn elapsedMs(start_ns: i128, end_ns: i128) u64 {
     return std.math.cast(u64, milliseconds) orelse std.math.maxInt(u64);
 }
 
+/// Takes the startup `zig env` snapshot of the configured Zig. A Zig that is
+/// missing or fails leaves the snapshot unavailable; the docs tools report
+/// that instead of running Zig themselves.
+fn snapshotToolchainEnv(runtime: *App) void {
+    var runtime_ports = runtime_ports_mod.RuntimePorts.init(runtime, .{});
+    runtime_ports.snapshotToolchainEnv(runtime.allocator);
+}
+
 /// Emits a startup warning when the configured Zig cannot satisfy build.zig.zon.
 fn warnOnZigVersionPreflight(runtime: *App) void {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const build_zon = runtime.workspace.readFileAlloc(runtime.io, "build.zig.zon", 256 * 1024) catch |err| switch (err) {
-        error.FileNotFound, error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return,
+        error.FileNotFound, error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => return,
         else => {
             runtime.logger.warn("main", "zig_version_preflight unavailable: could not read build.zig.zon ({s})", .{@errorName(err)});
             return;
@@ -516,7 +684,7 @@ fn warnOnZigVersionPreflight(runtime: *App) void {
     // Seed the parser/toolchain version cache so parser-backed tools and
     // cache-only readers (workspace info, resources) know the project Zig
     // without running `zig version` again.
-    if (result.succeeded()) version_cache.seed(runtime.allocator, &runtime.toolchain_version_cache, runtime.io, runtime.config.zig_path, runtime.managedPath(), result.stdout) catch {};
+    if (result.succeeded()) version_cache.seed(runtime.allocator, &runtime.toolchain_version_cache, runtime.io, runtime.workspace.root, runtime.config.zig_path, runtime.managedPath(), result.stdout) catch {};
 
     const stderr_reason = std.mem.trim(u8, if (result.stderr.len > 0) result.stderr else termName(result.term), " \t\r\n");
     const preflight = doctor_usecase.zigVersionPreflight(runtime.allocator, .{
@@ -704,4 +872,140 @@ test "bootstrap refuseBroadWorkspace refuses a home workspace and honors the ove
     defer missing_cfg.deinit(allocator);
     try std.testing.expectEqual(@as(?cli_adapter.ExitCode, null), try refuseBroadWorkspace(allocator, io, home, &missing_cfg, &diagnostics.writer));
     try std.testing.expectEqual(@as(usize, 0), diagnostics.written().len);
+}
+
+test "bootstrap refuses a workspace that is a regular file or does not exist" {
+    // A regular file canonicalizes like a directory, so the server used to
+    // start with it and every tool call then failed.
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "project");
+    try tmp.dir.writeFile(io, .{ .sub_path = "notes.txt", .data = "not a workspace" });
+    const base = try tmp.dir.realPathFileAlloc(io, ".", allocator);
+    defer allocator.free(base);
+    const project = try std.fs.path.join(allocator, &.{ base, "project" });
+    defer allocator.free(project);
+    const file = try std.fs.path.join(allocator, &.{ base, "notes.txt" });
+    defer allocator.free(file);
+    const missing = try std.fs.path.join(allocator, &.{ base, "missing" });
+    defer allocator.free(missing);
+
+    try std.testing.expectEqual(@as(?[]const u8, null), workspaceProblem(io, project));
+    try std.testing.expectEqualStrings("it is not a directory", workspaceProblem(io, file).?);
+    try std.testing.expectEqualStrings("it does not exist", workspaceProblem(io, missing).?);
+}
+
+test "bootstrap home lookup falls back to the user database when HOME is unusable" {
+    // An unset, empty, relative, or dangling HOME used to switch the
+    // home-directory workspace refusal off without a word.
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "home");
+    const base = try tmp.dir.realPathFileAlloc(io, ".", allocator);
+    defer allocator.free(base);
+    const real_home = try std.fs.path.join(allocator, &.{ base, "home" });
+    defer allocator.free(real_home);
+    const dangling_home = try std.fs.path.join(allocator, &.{ base, "gone" });
+    defer allocator.free(dangling_home);
+
+    // What the user database says for this uid (null in a bare container).
+    const from_passwd = try passwdHomeDirectory(allocator, io);
+    defer if (from_passwd) |value| allocator.free(value);
+
+    var env = std.process.Environ.Map.init(allocator);
+    defer env.deinit();
+    try env.put("HOME", real_home);
+    {
+        const resolved = (try resolveHomeDirectory(allocator, io, &env)).?;
+        defer allocator.free(resolved);
+        try std.testing.expectEqualStrings(real_home, resolved);
+    }
+    for ([_][]const u8{ "", "relative/home", dangling_home }) |unusable| {
+        try env.put("HOME", unusable);
+        const resolved = try resolveHomeDirectory(allocator, io, &env);
+        defer if (resolved) |value| allocator.free(value);
+        if (from_passwd) |expected| {
+            try std.testing.expectEqualStrings(expected, resolved.?);
+        } else {
+            try std.testing.expectEqual(@as(?[]u8, null), resolved);
+        }
+    }
+    var empty_env = std.process.Environ.Map.init(allocator);
+    defer empty_env.deinit();
+    const unset = try resolveHomeDirectory(allocator, io, &empty_env);
+    defer if (unset) |value| allocator.free(value);
+    try std.testing.expectEqual(from_passwd == null, unset == null);
+
+    const passwd =
+        \\# comment
+        \\root:x:0:0:root:/root:/bin/bash
+        \\broken-line
+        \\daemon:x:1:1:daemon:relative/home:/usr/sbin/nologin
+        \\dev:x:1000:1000:Dev User,,,:/home/dev:/bin/zsh
+        \\
+    ;
+    const root_home = (try passwdHomeFor(allocator, passwd, 0)).?;
+    defer allocator.free(root_home);
+    try std.testing.expectEqualStrings("/root", root_home);
+    const dev_home = (try passwdHomeFor(allocator, passwd, 1000)).?;
+    defer allocator.free(dev_home);
+    try std.testing.expectEqualStrings("/home/dev", dev_home);
+    try std.testing.expectEqual(@as(?[]u8, null), try passwdHomeFor(allocator, passwd, 1));
+    try std.testing.expectEqual(@as(?[]u8, null), try passwdHomeFor(allocator, passwd, 4242));
+}
+
+test "audit log opens its directory from the workspace root and never follows a swapped-in symlink" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "root");
+    try tmp.dir.createDirPath(io, "outside");
+    const base = try tmp.dir.realPathFileAlloc(io, ".", allocator);
+    defer allocator.free(base);
+    const root = try std.fs.path.join(allocator, &.{ base, "root" });
+    defer allocator.free(root);
+    var ws = try workspace_mod.Workspace.init(allocator, io, root, null);
+    defer ws.deinit();
+
+    // Time of check: `logs` does not exist yet, so the path resolves.
+    const resolved = try ws.resolveArtifactOutput("logs/audit.jsonl");
+    defer allocator.free(resolved);
+    // Time of use: `logs` has become a link to a directory outside the root.
+    // Creating and opening the directory by its path string would put the
+    // log at `outside/audit.jsonl`.
+    try tmp.dir.symLink(io, "../outside", "root/logs", .{ .is_directory = true });
+    if (openAuditLog(allocator, io, ws, resolved, .metadata)) |opened| {
+        var writer = opened;
+        writer.deinit(allocator);
+        return error.TestExpectedError;
+    } else |err| switch (err) {
+        error.NotDir, error.SymLinkLoop, error.PathOutsideWorkspace => {},
+        else => return err,
+    }
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "outside/audit.jsonl", .{}));
+
+    // Without the link the same call creates the directory and the log.
+    try tmp.dir.deleteFile(io, "root/logs");
+    var writer = try openAuditLog(allocator, io, ws, resolved, .metadata);
+    defer writer.deinit(allocator);
+    try writer.append(allocator, .{ .event = "request", .direction = "inbound", .transport = "stdio", .mcp_request_id_type = "null" });
+    try std.testing.expectEqualStrings(resolved, writer.path);
+    try std.testing.expectEqual(std.Io.File.Kind.file, (try tmp.dir.statFile(io, "root/logs/audit.jsonl", .{})).kind);
+}
+
+test "bootstrap startup path failures have a plain reason and an exit code" {
+    try std.testing.expectEqualStrings("the path is outside the workspace", startupPathReason(error.PathOutsideWorkspace));
+    try std.testing.expectEqualStrings("the path is too long", startupPathReason(error.PathTooLong));
+    try std.testing.expectEqualStrings("the path is a directory", startupPathReason(error.IsDir));
+    try std.testing.expectEqualStrings("the path, or the directory it is in, does not exist", startupPathReason(error.FileNotFound));
+    try std.testing.expectEqualStrings("Unexpected", startupPathReason(error.Unexpected));
+    try std.testing.expectEqual(cli_adapter.ExitCode.invalid_args, cliConfigExitCode(error.AuditLogModeWithoutLog));
 }

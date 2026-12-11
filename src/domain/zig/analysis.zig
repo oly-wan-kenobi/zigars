@@ -4,12 +4,16 @@
 //! them with the matching `deinit` method.
 const std = @import("std");
 const shell_words = @import("../shell_words.zig");
+const syntax_nesting = @import("syntax_nesting.zig");
 
 /// Parse completeness state for a source summary.
 pub const ParseStatus = enum {
     ok,
     syntax_errors,
     heuristic_fallback,
+    /// The source nests too deeply to hand to the recursive in-process
+    /// parser; the summary holds token- and line-level evidence only.
+    nesting_too_deep,
 };
 
 /// Parser result metadata carried beside partial source evidence.
@@ -108,11 +112,8 @@ pub fn parseStatusName(status: ParseStatus) []const u8 {
 
 /// Parses one Zig source file and returns owned declaration/import/test evidence.
 pub fn parseSourceSummary(allocator: std.mem.Allocator, file: []const u8, contents: []const u8) !SourceSummary {
-    // Normalize input here so downstream paths can rely on validated shape.
-    var tree = try parseAst(allocator, contents);
-    const parsed_source = tree.source;
-    defer tree.deinit(allocator);
-    defer allocator.free(parsed_source);
+    const source = try allocator.dupeSentinel(u8, contents, 0);
+    defer allocator.free(source);
 
     var declarations: std.ArrayList(Declaration) = .empty;
     var imports: std.ArrayList(Import) = .empty;
@@ -126,9 +127,24 @@ pub fn parseSourceSummary(allocator: std.mem.Allocator, file: []const u8, conten
         tests.deinit(allocator);
     }
 
-    try appendAstDecls(allocator, &tree, tree.rootDecls(), &declarations, 0);
-    try appendAstImports(allocator, file, &tree, &imports);
-    try appendAstTests(allocator, file, &tree, &tests);
+    var lines = try LineIndex.init(allocator, source);
+    defer lines.deinit(allocator);
+
+    var parse: ParseMetadata = .{ .status = .nesting_too_deep, .partial_result = true, .result_complete = false };
+    if (syntax_nesting.scan(source).too_deep) {
+        // The recursive parser would exhaust the native stack on this input,
+        // so report what a flat token and line scan can see.
+        try appendLineDeclarations(allocator, source, &declarations);
+        try appendTokenEvidence(allocator, file, source, lines, &imports, &tests);
+    } else {
+        var tree = try std.zig.Ast.parse(allocator, source, .{ .mode = .zig });
+        defer tree.deinit(allocator);
+        const view: AstView = .{ .tree = &tree, .lines = lines, .complete = tree.errors.len == 0 };
+        try appendAstDecls(allocator, view, tree.rootDecls(), &declarations, 0);
+        try appendAstImports(allocator, file, view, &imports);
+        try appendAstTests(allocator, file, view, &tests);
+        parse = parseMetadata(tree);
+    }
 
     const owned_declarations = try declarations.toOwnedSlice(allocator);
     errdefer {
@@ -146,7 +162,7 @@ pub fn parseSourceSummary(allocator: std.mem.Allocator, file: []const u8, conten
         allocator.free(owned_tests);
     }
     return .{
-        .parse = parseMetadata(tree),
+        .parse = parse,
         .declarations = owned_declarations,
         .imports = owned_imports,
         .tests = owned_tests,
@@ -155,12 +171,59 @@ pub fn parseSourceSummary(allocator: std.mem.Allocator, file: []const u8, conten
 
 /// Parses `contents` with the in-process `std.zig.Ast` and returns the number
 /// of syntax errors; zero means this parser release accepts the source.
-pub fn syntaxErrorCount(allocator: std.mem.Allocator, contents: []const u8) !usize {
-    var tree = try parseAst(allocator, contents);
+/// A source nested too deeply to parse in-process counts as one error, since
+/// this parser cannot accept it.
+pub fn syntaxErrorCount(allocator: std.mem.Allocator, contents: []const u8) error{OutOfMemory}!usize {
+    var tree = parseAst(allocator, contents) catch |err| switch (err) {
+        error.NestingTooDeep => return 1,
+        error.OutOfMemory => return error.OutOfMemory,
+    };
     const parsed_source = tree.source;
     defer allocator.free(parsed_source);
     defer tree.deinit(allocator);
     return tree.errors.len;
+}
+
+/// One `@import("...")` occurrence found in the token stream.
+pub const ImportTarget = struct {
+    /// Raw string-literal token text, including the quotes.
+    literal: []const u8,
+    /// Byte offset of the `@import` token.
+    offset: usize,
+};
+
+/// Walks the `@import("...")` calls of a Zig source by token, so text inside
+/// comments, string literals and multiline strings is never reported.
+pub const ImportTargetIterator = struct {
+    tokenizer: std.zig.Tokenizer,
+    source: [:0]const u8,
+
+    pub fn init(source: [:0]const u8) ImportTargetIterator {
+        return .{ .tokenizer = std.zig.Tokenizer.init(source), .source = source };
+    }
+
+    pub fn next(self: *ImportTargetIterator) ?ImportTarget {
+        var token = self.tokenizer.next();
+        while (token.tag != .eof) {
+            if (token.tag != .builtin or !std.mem.eql(u8, self.source[token.loc.start..token.loc.end], "@import")) {
+                token = self.tokenizer.next();
+                continue;
+            }
+            const import_start = token.loc.start;
+            token = self.tokenizer.next();
+            if (token.tag != .l_paren) continue;
+            token = self.tokenizer.next();
+            if (token.tag != .string_literal) continue;
+            return .{ .literal = self.source[token.loc.start..token.loc.end], .offset = import_start };
+        }
+        return null;
+    }
+};
+
+/// Decoded import name of `target` (the value of its string literal),
+/// allocator-owned.
+pub fn importTargetName(allocator: std.mem.Allocator, target: ImportTarget) ![]const u8 {
+    return stringLiteralText(allocator, target.literal);
 }
 
 /// Scans source text for top-level-looking declarations without parsing Zig.
@@ -294,12 +357,117 @@ fn keywordSummaryText(
     return out.toOwnedSlice(allocator);
 }
 
-/// Parses Zig source with an owned NUL-terminated source buffer.
-fn parseAst(allocator: std.mem.Allocator, contents: []const u8) !std.zig.Ast {
+/// Parses Zig source with an owned NUL-terminated source buffer. Returns
+/// `error.NestingTooDeep` instead of parsing when the recursive parser could
+/// exhaust the native stack on this input.
+fn parseAst(allocator: std.mem.Allocator, contents: []const u8) error{ OutOfMemory, NestingTooDeep }!std.zig.Ast {
     const source = try allocator.dupeSentinel(u8, contents, 0);
     // Ast.deinit does not free tree.source, so the duped buffer must be freed if parse fails.
     errdefer allocator.free(source);
+    try syntax_nesting.check(source);
     return std.zig.Ast.parse(allocator, source, .{ .mode = .zig });
+}
+
+/// Byte offsets of every line start, for repeated offset-to-line lookups
+/// without rescanning the source.
+const LineIndex = struct {
+    starts: []const u32,
+
+    fn init(allocator: std.mem.Allocator, source: []const u8) !LineIndex {
+        var starts: std.ArrayList(u32) = .empty;
+        errdefer starts.deinit(allocator);
+        try starts.append(allocator, 0);
+        for (source, 0..) |byte, index| {
+            if (byte == '\n') try starts.append(allocator, @intCast(index + 1));
+        }
+        return .{ .starts = try starts.toOwnedSlice(allocator) };
+    }
+
+    fn deinit(self: LineIndex, allocator: std.mem.Allocator) void {
+        allocator.free(self.starts);
+    }
+
+    /// One-based line holding `offset`.
+    fn lineOf(self: LineIndex, offset: usize) usize {
+        var low: usize = 0;
+        var high: usize = self.starts.len;
+        while (high - low > 1) {
+            const mid = low + (high - low) / 2;
+            if (self.starts[mid] <= offset) low = mid else high = mid;
+        }
+        return low + 1;
+    }
+};
+
+/// Parsed tree plus what the summary walkers need to read it safely.
+const AstView = struct {
+    tree: *const std.zig.Ast,
+    lines: LineIndex,
+    /// False when the parser reported errors. Nodes of such a tree can lack
+    /// parts `Ast.lastToken` assumes exist (a prototype without a return type,
+    /// for one), so node extents are only used when this is true.
+    complete: bool,
+
+    fn lineOfToken(self: AstView, token: std.zig.Ast.TokenIndex) usize {
+        return self.lines.lineOf(self.tree.tokenStart(token));
+    }
+
+    /// Source text of `node`. For a tree with errors it is read from the
+    /// tokens after `first_token` (see `errorTreeDeclText`), which never needs
+    /// the node's end.
+    fn nodeText(self: AstView, node: std.zig.Ast.Node.Index, first_token: std.zig.Ast.TokenIndex) []const u8 {
+        if (self.complete) return compactNodeSource(self.tree.getNodeSource(node));
+        return compactNodeSource(errorTreeDeclText(self.tree, first_token));
+    }
+};
+
+/// Longest declaration text taken from a source that did not parse cleanly.
+/// Each declaration's text is bounded, so a long line holding many
+/// declarations yields output linear in its length, not quadratic.
+pub const max_error_tree_text: usize = 200;
+
+/// Text of the declaration that starts at `first_token` in a tree with errors:
+/// through the `;` or the closing `}` that ends it, else to the end of its
+/// line, and never more than `max_error_tree_text` bytes. Only token starts
+/// and tags are read, which every error tree has.
+fn errorTreeDeclText(tree: *const std.zig.Ast, first_token: std.zig.Ast.TokenIndex) []const u8 {
+    const source = tree.source;
+    const start = tree.tokenStart(first_token);
+    const line = boundedLine(source, start);
+    const bound = start + line.len;
+    var depth: usize = 0;
+    var token = first_token;
+    while (token < tree.tokens.len and tree.tokenStart(token) < bound) : (token += 1) {
+        const at = tree.tokenStart(token);
+        switch (tree.tokenTag(token)) {
+            .l_paren, .l_bracket, .l_brace => depth += 1,
+            // A closer of an enclosing construct ends the declaration before it.
+            .r_paren, .r_bracket => {
+                if (depth == 0) return source[start..at];
+                depth -= 1;
+            },
+            .r_brace => {
+                if (depth == 0) return source[start..at];
+                depth -= 1;
+                if (depth != 0) continue;
+                const next = token + 1;
+                const semicolon = next < tree.tokens.len and tree.tokenTag(next) == .semicolon and tree.tokenStart(next) < bound;
+                return source[start..if (semicolon) tree.tokenStart(next) + 1 else at + 1];
+            },
+            .semicolon => if (depth == 0) return source[start .. at + 1],
+            else => {},
+        }
+    }
+    return line;
+}
+
+/// `source` from `start` to the end of its line, at most
+/// `max_error_tree_text` bytes and never cut inside a UTF-8 sequence.
+fn boundedLine(source: []const u8, start: usize) []const u8 {
+    const limit = @min(source.len, start + max_error_tree_text);
+    var end = std.mem.indexOfScalarPos(u8, source[0..limit], start, '\n') orelse limit;
+    while (end > start and end < source.len and source[end] & 0xC0 == 0x80) end -= 1;
+    return source[start..end];
 }
 
 /// Converts AST diagnostics into summary completeness metadata.
@@ -315,54 +483,57 @@ fn parseMetadata(tree: std.zig.Ast) ParseMetadata {
 }
 
 /// Appends declarations from AST nodes into caller-owned storage; allocation failures are returned.
-fn appendAstDecls(allocator: std.mem.Allocator, tree: *const std.zig.Ast, nodes: []const std.zig.Ast.Node.Index, declarations: *std.ArrayList(Declaration), depth: usize) anyerror!void {
-    for (nodes) |node| try appendAstDecl(allocator, tree, node, declarations, depth);
+fn appendAstDecls(allocator: std.mem.Allocator, view: AstView, nodes: []const std.zig.Ast.Node.Index, declarations: *std.ArrayList(Declaration), depth: usize) anyerror!void {
+    for (nodes) |node| try appendAstDecl(allocator, view, node, declarations, depth);
 }
 
 /// Appends one AST declaration summary and descends into containers when needed.
-fn appendAstDecl(allocator: std.mem.Allocator, tree: *const std.zig.Ast, node: std.zig.Ast.Node.Index, declarations: *std.ArrayList(Declaration), depth: usize) anyerror!void {
+fn appendAstDecl(allocator: std.mem.Allocator, view: AstView, node: std.zig.Ast.Node.Index, declarations: *std.ArrayList(Declaration), depth: usize) anyerror!void {
     // Append in deterministic order so completion and snapshot output remain stable.
+    const tree = view.tree;
     switch (tree.nodeTag(node)) {
         .global_var_decl, .simple_var_decl, .aligned_var_decl => {
             const decl = tree.fullVarDecl(node).?;
-            try appendOwnedDeclaration(allocator, declarations, try astVarDecl(allocator, tree.*, node, decl, depth));
-            if (decl.ast.init_node.unwrap()) |init_node| try appendAstContainerOrBlockDecls(allocator, tree, init_node, declarations, depth + 1);
+            try appendOwnedDeclaration(allocator, declarations, try astVarDecl(allocator, view, node, decl, depth));
+            if (decl.ast.init_node.unwrap()) |init_node| try appendAstContainerOrBlockDecls(allocator, view, init_node, declarations, depth + 1);
         },
         .fn_decl, .fn_proto, .fn_proto_multi, .fn_proto_one, .fn_proto_simple => {
             var buffer: [1]std.zig.Ast.Node.Index = undefined;
             const proto = tree.fullFnProto(&buffer, node).?;
-            try appendOwnedDeclaration(allocator, declarations, try astFnDecl(allocator, tree.*, node, proto, depth));
+            try appendOwnedDeclaration(allocator, declarations, try astFnDecl(allocator, view, node, proto, depth));
         },
-        .test_decl => try appendOwnedDeclaration(allocator, declarations, try astTestDecl(allocator, tree.*, node, depth)),
-        .@"comptime" => try appendAstContainerOrBlockDecls(allocator, tree, tree.nodeData(node).node, declarations, depth + 1),
-        else => try appendAstContainerOrBlockDecls(allocator, tree, node, declarations, depth),
+        .test_decl => try appendOwnedDeclaration(allocator, declarations, try astTestDecl(allocator, view, node, depth)),
+        .@"comptime" => try appendAstContainerOrBlockDecls(allocator, view, tree.nodeData(node).node, declarations, depth + 1),
+        else => try appendAstContainerOrBlockDecls(allocator, view, node, declarations, depth),
     }
 }
 
 /// Appends child declarations from AST containers or blocks at the next depth.
-fn appendAstContainerOrBlockDecls(allocator: std.mem.Allocator, tree: *const std.zig.Ast, node: std.zig.Ast.Node.Index, declarations: *std.ArrayList(Declaration), depth: usize) anyerror!void {
+fn appendAstContainerOrBlockDecls(allocator: std.mem.Allocator, view: AstView, node: std.zig.Ast.Node.Index, declarations: *std.ArrayList(Declaration), depth: usize) anyerror!void {
     // Append in deterministic order so completion and snapshot output remain stable.
     var container_buffer: [2]std.zig.Ast.Node.Index = undefined;
-    if (tree.fullContainerDecl(&container_buffer, node)) |container| {
-        try appendAstDecls(allocator, tree, container.ast.members, declarations, depth);
+    if (view.tree.fullContainerDecl(&container_buffer, node)) |container| {
+        try appendAstDecls(allocator, view, container.ast.members, declarations, depth);
         return;
     }
     var block_buffer: [2]std.zig.Ast.Node.Index = undefined;
-    if (tree.blockStatements(&block_buffer, node)) |statements| {
-        try appendAstDecls(allocator, tree, statements, declarations, depth);
+    if (view.tree.blockStatements(&block_buffer, node)) |statements| {
+        try appendAstDecls(allocator, view, statements, declarations, depth);
     }
 }
 
 /// Builds an owned declaration summary from an AST variable declaration.
-fn astVarDecl(allocator: std.mem.Allocator, tree: std.zig.Ast, node: std.zig.Ast.Node.Index, decl: std.zig.Ast.full.VarDecl, depth: usize) !Declaration {
+fn astVarDecl(allocator: std.mem.Allocator, view: AstView, node: std.zig.Ast.Node.Index, decl: std.zig.Ast.full.VarDecl, depth: usize) !Declaration {
     // Keep this logic centralized so callers observe one consistent behavior path.
+    const tree = view.tree.*;
     const kind = try allocator.dupe(u8, tree.tokenSlice(decl.ast.mut_token));
     errdefer allocator.free(kind);
     const name = try astOptionalIdentifier(allocator, tree, decl.ast.mut_token + 1);
     errdefer if (name) |owned| allocator.free(owned);
-    const signature = try allocator.dupe(u8, compactNodeSource(tree.getNodeSource(node)));
+    const first_token = decl.firstToken();
+    const signature = try allocator.dupe(u8, view.nodeText(node, first_token));
     return .{
-        .line = lineForNode(tree, node),
+        .line = view.lineOfToken(first_token),
         .kind = kind,
         .name = name,
         .public = decl.visib_token != null,
@@ -373,15 +544,16 @@ fn astVarDecl(allocator: std.mem.Allocator, tree: std.zig.Ast, node: std.zig.Ast
 }
 
 /// Builds an owned declaration summary from an AST function declaration.
-fn astFnDecl(allocator: std.mem.Allocator, tree: std.zig.Ast, node: std.zig.Ast.Node.Index, proto: std.zig.Ast.full.FnProto, depth: usize) !Declaration {
+fn astFnDecl(allocator: std.mem.Allocator, view: AstView, node: std.zig.Ast.Node.Index, proto: std.zig.Ast.full.FnProto, depth: usize) !Declaration {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const kind = try allocator.dupe(u8, "fn");
     errdefer allocator.free(kind);
-    const name = if (proto.name_token) |token| try allocator.dupe(u8, tree.tokenSlice(token)) else null;
+    const name = if (proto.name_token) |token| try allocator.dupe(u8, view.tree.tokenSlice(token)) else null;
     errdefer if (name) |owned| allocator.free(owned);
-    const signature = try allocator.dupe(u8, compactNodeSource(tree.getNodeSource(node)));
+    const first_token = proto.firstToken();
+    const signature = try allocator.dupe(u8, view.nodeText(node, first_token));
     return .{
-        .line = lineForNode(tree, node),
+        .line = view.lineOfToken(first_token),
         .kind = kind,
         .name = name,
         .public = proto.visib_token != null,
@@ -392,15 +564,16 @@ fn astFnDecl(allocator: std.mem.Allocator, tree: std.zig.Ast, node: std.zig.Ast.
 }
 
 /// Builds an owned declaration summary from an AST test declaration.
-fn astTestDecl(allocator: std.mem.Allocator, tree: std.zig.Ast, node: std.zig.Ast.Node.Index, depth: usize) !Declaration {
+fn astTestDecl(allocator: std.mem.Allocator, view: AstView, node: std.zig.Ast.Node.Index, depth: usize) !Declaration {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const kind = try allocator.dupe(u8, "test");
     errdefer allocator.free(kind);
-    const name = try astTestName(allocator, tree, node);
+    const name = try astTestName(allocator, view.tree.*, node);
     errdefer if (name) |owned| allocator.free(owned);
-    const signature = try allocator.dupe(u8, compactNodeSource(tree.getNodeSource(node)));
+    const first_token = view.tree.nodeMainToken(node);
+    const signature = try allocator.dupe(u8, view.nodeText(node, first_token));
     return .{
-        .line = lineForNode(tree, node),
+        .line = view.lineOfToken(first_token),
         .kind = kind,
         .name = name,
         .public = false,
@@ -411,8 +584,26 @@ fn astTestDecl(allocator: std.mem.Allocator, tree: std.zig.Ast, node: std.zig.As
 }
 
 /// Appends import evidence from AST builtin import calls; allocation failures are returned.
-fn appendAstImports(allocator: std.mem.Allocator, file: []const u8, tree: *const std.zig.Ast, imports: *std.ArrayList(Import)) !void {
+fn appendAstImports(allocator: std.mem.Allocator, file: []const u8, view: AstView, imports: *std.ArrayList(Import)) !void {
     // Append in deterministic order so completion and snapshot output remain stable.
+    const tree = view.tree;
+    // std.zig.Ast has no parent pointers, so collect the declaration that
+    // binds each initializer once instead of searching all nodes per import.
+    var alias_tokens: std.AutoHashMapUnmanaged(std.zig.Ast.Node.Index, std.zig.Ast.TokenIndex) = .empty;
+    defer alias_tokens.deinit(allocator);
+    for (0..tree.nodes.len) |node_i| {
+        const node: std.zig.Ast.Node.Index = @fromBackingInt(@as(u32, @intCast(node_i)));
+        switch (tree.nodeTag(node)) {
+            .global_var_decl, .simple_var_decl, .aligned_var_decl => {
+                const decl = tree.fullVarDecl(node).?;
+                const init_node = decl.ast.init_node.unwrap() orelse continue;
+                const entry = try alias_tokens.getOrPut(allocator, init_node);
+                if (!entry.found_existing) entry.value_ptr.* = decl.ast.mut_token + 1;
+            },
+            else => {},
+        }
+    }
+
     var buffer: [2]std.zig.Ast.Node.Index = undefined;
     for (0..tree.nodes.len) |node_i| {
         const node: std.zig.Ast.Node.Index = @fromBackingInt(@as(u32, @intCast(node_i)));
@@ -421,17 +612,119 @@ fn appendAstImports(allocator: std.mem.Allocator, file: []const u8, tree: *const
         if (!std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(node)), "@import")) continue;
         const params = tree.builtinCallParams(&buffer, node) orelse continue;
         if (params.len == 0 or tree.nodeTag(params[0]) != .string_literal) continue;
-        try appendOwnedImport(allocator, imports, try astImportDecl(allocator, file, tree.*, node, params[0]));
+        try appendOwnedImport(allocator, imports, try astImportDecl(allocator, file, view, node, params[0], alias_tokens.get(node)));
     }
 }
 
 /// Appends test declaration evidence from AST test nodes; allocation failures are returned.
-fn appendAstTests(allocator: std.mem.Allocator, file: []const u8, tree: *const std.zig.Ast, tests: *std.ArrayList(TestDecl)) !void {
+fn appendAstTests(allocator: std.mem.Allocator, file: []const u8, view: AstView, tests: *std.ArrayList(TestDecl)) !void {
+    const tree = view.tree;
     for (0..tree.nodes.len) |node_i| {
         const node: std.zig.Ast.Node.Index = @fromBackingInt(@as(u32, @intCast(node_i)));
         if (tree.nodeTag(node) != .test_decl) continue;
-        try appendOwnedTestDecl(allocator, tests, try astTestRun(allocator, file, tree.*, node));
+        try appendOwnedTestDecl(allocator, tests, try astTestRun(allocator, file, view, node));
     }
+}
+
+/// Appends line-scan declarations for sources that are not parsed.
+fn appendLineDeclarations(allocator: std.mem.Allocator, contents: []const u8, declarations: *std.ArrayList(Declaration)) !void {
+    var lines = std.mem.splitScalar(u8, contents, '\n');
+    var line_no: usize = 1;
+    while (lines.next()) |line| : (line_no += 1) {
+        const trimmed = std.mem.trim(u8, line, " \t\r");
+        const kind = declKind(trimmed) orelse continue;
+        try appendOwnedDeclaration(allocator, declarations, try declarationFromLine(allocator, line_no, trimmed, kind, 0, false));
+    }
+}
+
+/// Appends import and test evidence read straight from the token stream, for
+/// sources that are not parsed. Aliases come from `const name = @import(...)`.
+fn appendTokenEvidence(
+    allocator: std.mem.Allocator,
+    file: []const u8,
+    source: [:0]const u8,
+    lines: LineIndex,
+    imports: *std.ArrayList(Import),
+    tests: *std.ArrayList(TestDecl),
+) !void {
+    var tokenizer = std.zig.Tokenizer.init(source);
+    // The three tokens before the current one, oldest first.
+    var history: [3]std.zig.Token = @splat(.{ .tag = .invalid, .loc = .{ .start = 0, .end = 0 } });
+    var token = tokenizer.next();
+    while (token.tag != .eof) {
+        const current = token;
+        token = tokenizer.next();
+        defer history = .{ history[1], history[2], current };
+        const text = source[current.loc.start..current.loc.end];
+        if (current.tag == .builtin and std.mem.eql(u8, text, "@import")) {
+            if (token.tag != .l_paren) continue;
+            const literal = tokenizer.next();
+            if (literal.tag != .string_literal) {
+                token = literal;
+                continue;
+            }
+            token = tokenizer.next();
+            const end = if (token.tag == .r_paren) token.loc.end else literal.loc.end;
+            const binds_name = history[2].tag == .equal and history[1].tag == .identifier and
+                (history[0].tag == .keyword_const or history[0].tag == .keyword_var);
+            const alias: ?[]const u8 = if (binds_name) source[history[1].loc.start..history[1].loc.end] else null;
+            try appendOwnedImport(allocator, imports, try importEvidence(
+                allocator,
+                file,
+                lines.lineOf(current.loc.start),
+                source[literal.loc.start..literal.loc.end],
+                alias,
+                source[current.loc.start..end],
+            ));
+        } else if (current.tag == .keyword_test) {
+            const named = token.tag == .string_literal or token.tag == .identifier;
+            const name_text: ?[]const u8 = if (named) source[token.loc.start..token.loc.end] else null;
+            try appendOwnedTestDecl(allocator, tests, try testEvidence(
+                allocator,
+                file,
+                lines.lineOf(current.loc.start),
+                name_text,
+                compactNodeSource(boundedLine(source, current.loc.start)),
+            ));
+        }
+    }
+}
+
+/// Builds owned import evidence from borrowed text.
+fn importEvidence(allocator: std.mem.Allocator, file: []const u8, line: usize, literal: []const u8, alias: ?[]const u8, declaration: []const u8) !Import {
+    const file_owned = try allocator.dupe(u8, file);
+    errdefer allocator.free(file_owned);
+    const import_owned = try stringLiteralText(allocator, literal);
+    errdefer allocator.free(import_owned);
+    const alias_owned = if (alias) |text| try allocator.dupe(u8, text) else null;
+    errdefer if (alias_owned) |owned| allocator.free(owned);
+    const declaration_owned = try allocator.dupe(u8, declaration);
+    return .{
+        .file = file_owned,
+        .line = line,
+        .import = import_owned,
+        .alias = alias_owned,
+        .declaration = declaration_owned,
+    };
+}
+
+/// Builds owned test evidence from borrowed text; `name` is a raw string
+/// literal or identifier token.
+fn testEvidence(allocator: std.mem.Allocator, file: []const u8, line: usize, name: ?[]const u8, declaration: []const u8) !TestDecl {
+    const file_owned = try allocator.dupe(u8, file);
+    errdefer allocator.free(file_owned);
+    const name_owned = if (name) |text| try stringLiteralText(allocator, text) else null;
+    errdefer if (name_owned) |owned| allocator.free(owned);
+    const declaration_owned = try allocator.dupe(u8, declaration);
+    errdefer allocator.free(declaration_owned);
+    const command = try shell_words.pathCommand(allocator, "zig test", file);
+    return .{
+        .file = file_owned,
+        .line = line,
+        .name = name_owned,
+        .declaration = declaration_owned,
+        .command = command,
+    };
 }
 
 /// Appends an owned declaration and releases it if append fails.
@@ -456,37 +749,58 @@ fn appendOwnedTestDecl(allocator: std.mem.Allocator, tests: *std.ArrayList(TestD
 }
 
 /// Builds owned import evidence from an AST builtin import call.
-fn astImportDecl(allocator: std.mem.Allocator, file: []const u8, tree: std.zig.Ast, node: std.zig.Ast.Node.Index, import_node: std.zig.Ast.Node.Index) !Import {
+fn astImportDecl(
+    allocator: std.mem.Allocator,
+    file: []const u8,
+    view: AstView,
+    node: std.zig.Ast.Node.Index,
+    import_node: std.zig.Ast.Node.Index,
+    alias_token: ?std.zig.Ast.TokenIndex,
+) !Import {
     // Keep this logic centralized so callers observe one consistent behavior path.
+    const tree = view.tree.*;
     const file_owned = try allocator.dupe(u8, file);
     errdefer allocator.free(file_owned);
     const import_owned = try astStringLiteral(allocator, tree, import_node);
     errdefer allocator.free(import_owned);
-    const alias = try astImportAlias(allocator, tree, node);
+    const alias = if (alias_token) |token| try astOptionalIdentifier(allocator, tree, token) else null;
     errdefer if (alias) |owned| allocator.free(owned);
-    const declaration = try allocator.dupe(u8, tree.getNodeSource(node));
+    const first_token = tree.nodeMainToken(node);
+    const declaration = try allocator.dupe(u8, if (view.complete) tree.getNodeSource(node) else importCallText(tree, first_token, tree.nodeMainToken(import_node)));
     return .{
         .file = file_owned,
-        .line = lineForNode(tree, node),
+        .line = view.lineOfToken(first_token),
         .import = import_owned,
         .alias = alias,
         .declaration = declaration,
     };
 }
 
+/// Text of an `@import("...")` call taken from its tokens: the builtin name
+/// through the string literal, plus the closing paren when it follows directly.
+fn importCallText(tree: std.zig.Ast, builtin_token: std.zig.Ast.TokenIndex, literal_token: std.zig.Ast.TokenIndex) []const u8 {
+    const start = tree.tokenStart(builtin_token);
+    var end = tree.tokenStart(literal_token) + tree.tokenSlice(literal_token).len;
+    const next = literal_token + 1;
+    if (next < tree.tokens.len and tree.tokenTag(next) == .r_paren) end = tree.tokenStart(next) + 1;
+    if (end < start) return tree.tokenSlice(builtin_token);
+    return tree.source[start..end];
+}
+
 /// Builds owned test evidence and a focused test command from an AST test node.
-fn astTestRun(allocator: std.mem.Allocator, file: []const u8, tree: std.zig.Ast, node: std.zig.Ast.Node.Index) !TestDecl {
+fn astTestRun(allocator: std.mem.Allocator, file: []const u8, view: AstView, node: std.zig.Ast.Node.Index) !TestDecl {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const file_owned = try allocator.dupe(u8, file);
     errdefer allocator.free(file_owned);
-    const name = try astTestName(allocator, tree, node);
+    const name = try astTestName(allocator, view.tree.*, node);
     errdefer if (name) |owned| allocator.free(owned);
-    const declaration = try allocator.dupe(u8, compactNodeSource(tree.getNodeSource(node)));
+    const first_token = view.tree.nodeMainToken(node);
+    const declaration = try allocator.dupe(u8, view.nodeText(node, first_token));
     errdefer allocator.free(declaration);
     const command = try shell_words.pathCommand(allocator, "zig test", file);
     return .{
         .file = file_owned,
-        .line = lineForNode(tree, node),
+        .line = view.lineOfToken(first_token),
         .name = name,
         .declaration = declaration,
         .command = command,
@@ -505,28 +819,15 @@ fn astStringLiteral(allocator: std.mem.Allocator, tree: std.zig.Ast, node: std.z
     return astStringLiteralToken(allocator, tree, tree.nodeMainToken(node));
 }
 
-/// Finds the local alias for an import node and returns owned text when present.
-fn astImportAlias(allocator: std.mem.Allocator, tree: std.zig.Ast, import_node: std.zig.Ast.Node.Index) !?[]const u8 {
-    // Walk all nodes to find the var-decl whose init_node equals import_node.
-    // There is no parent-pointer in std.zig.Ast, so a linear scan is required;
-    // this is acceptable because the AST is small for the files being summarized.
-    for (0..tree.nodes.len) |node_i| {
-        const node: std.zig.Ast.Node.Index = @fromBackingInt(@as(u32, @intCast(node_i)));
-        switch (tree.nodeTag(node)) {
-            .global_var_decl, .simple_var_decl, .aligned_var_decl => {
-                const decl = tree.fullVarDecl(node).?;
-                const init_node = decl.ast.init_node.unwrap() orelse continue;
-                if (init_node == import_node) return astOptionalIdentifier(allocator, tree, decl.ast.mut_token + 1);
-            },
-            else => {},
-        }
-    }
-    return null;
-}
-
 /// Parses a string-literal token, falling back to stripped raw text when parsing fails.
 fn astStringLiteralToken(allocator: std.mem.Allocator, tree: std.zig.Ast, token: std.zig.Ast.TokenIndex) ![]const u8 {
-    const raw = tree.tokenSlice(token);
+    return stringLiteralText(allocator, tree.tokenSlice(token));
+}
+
+/// Decodes raw string-literal token text; anything that is not a well-formed
+/// literal is returned as written, minus surrounding quotes.
+fn stringLiteralText(allocator: std.mem.Allocator, raw: []const u8) ![]const u8 {
+    if (raw.len < 2 or raw[0] != '"') return allocator.dupe(u8, raw);
     return std.zig.string_literal.parseAlloc(allocator, raw) catch allocator.dupe(u8, stripQuotes(raw));
 }
 
@@ -553,11 +854,6 @@ fn declarationFromLine(allocator: std.mem.Allocator, line_no: usize, trimmed: []
         .depth = depth,
         .signature = signature,
     };
-}
-
-/// Returns the one-based source line for an AST node.
-fn lineForNode(tree: std.zig.Ast, node: std.zig.Ast.Node.Index) usize {
-    return tree.tokenLocation(0, tree.firstToken(node)).line + 1;
 }
 
 /// Returns a trimmed source slice for an AST node span.
@@ -604,23 +900,56 @@ pub fn declName(line: []const u8, kind: []const u8) ?[]const u8 {
     const prefix_len = kind.len + 1;
     if (rest.len <= prefix_len) return null;
     var name = std.mem.trim(u8, rest[prefix_len..], " \t");
+    // `extern "c" fn write(` and `export const x` name what follows the
+    // library string and the declaration keywords.
+    if (std.mem.eql(u8, kind, "extern") or std.mem.eql(u8, kind, "export")) name = skipDeclModifiers(name);
     // Stop at common declaration separators to keep the extracted token identifier-only.
     const end = std.mem.indexOfAny(u8, name, " (:=,{") orelse name.len;
     name = name[0..end];
     return if (name.len == 0) null else name;
 }
 
-/// Shared generated/cache path filter for workspace source scans.
+/// `text` without its leading library string (`"c"`) and declaration
+/// keywords (`fn`, `const`, `var`, `threadlocal`, `inline`, `noinline`).
+fn skipDeclModifiers(text: []const u8) []const u8 {
+    var rest = text;
+    while (rest.len > 0) {
+        const word_end = if (rest[0] == '"')
+            (std.mem.indexOfScalarPos(u8, rest, 1, '"') orelse return rest) + 1
+        else
+            std.mem.indexOfAny(u8, rest, " \t") orelse return rest;
+        const word = rest[0..word_end];
+        const modifier = word[0] == '"' or for ([_][]const u8{ "fn", "const", "var", "threadlocal", "inline", "noinline" }) |keyword| {
+            if (std.mem.eql(u8, word, keyword)) break true;
+        } else false;
+        if (!modifier) return rest;
+        rest = std.mem.trimStart(u8, rest[word_end..], " \t");
+    }
+    return rest;
+}
+
+/// Directory names whose contents are generated, cached, vendored or
+/// repository metadata rather than workspace source.
+pub const skipped_workspace_directories = [_][]const u8{
+    ".git",
+    "node_modules",
+    ".zig-cache",
+    ".zigars-cache",
+    "zig-out",
+    "zig-pkg",
+};
+
+/// Shared generated/cache path filter for workspace source scans. A path is
+/// skipped only when one of its components is exactly a skipped directory
+/// name, so `zig-outline.zig` or `zig-output/` stay in scope.
 pub fn skipWorkspacePath(path: []const u8) bool {
-    // Normalize and constrain path handling here before any downstream filesystem action.
-    return std.mem.startsWith(u8, path, ".zig-cache") or
-        std.mem.startsWith(u8, path, ".zigars-cache") or
-        std.mem.startsWith(u8, path, "zig-out") or
-        std.mem.startsWith(u8, path, "zig-pkg") or
-        std.mem.indexOf(u8, path, "/.zig-cache/") != null or
-        std.mem.indexOf(u8, path, "/.zigars-cache/") != null or
-        std.mem.indexOf(u8, path, "/zig-out/") != null or
-        std.mem.indexOf(u8, path, "/zig-pkg/") != null;
+    var components = std.mem.tokenizeAny(u8, path, "/\\");
+    while (components.next()) |component| {
+        for (skipped_workspace_directories) |name| {
+            if (std.mem.eql(u8, component, name)) return true;
+        }
+    }
+    return false;
 }
 
 /// Returns whether a trimmed line has a declaration-like prefix for summaries.

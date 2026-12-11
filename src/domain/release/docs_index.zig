@@ -8,6 +8,7 @@
 const std = @import("std");
 const builtin_catalog = @import("builtin_catalog.zig");
 const parser_toolchain = @import("../zig/parser_toolchain.zig");
+const syntax_nesting = @import("../zig/syntax_nesting.zig");
 
 /// A bundled Zig release (`0.16`, `0.17`).
 pub const Release = parser_toolchain.Release;
@@ -775,23 +776,60 @@ pub fn autodocIngest(allocator: std.mem.Allocator, source_kind: []const u8, path
 }
 
 /// Collects autodoc entries from JSON into caller-owned storage; allocation failures are returned.
+/// The walk is depth-first in document order and keeps its position on a heap
+/// stack, so client-controlled nesting depth cannot exhaust the native stack.
 fn collectJsonDocEntries(allocator: std.mem.Allocator, value: std.json.Value, entries: *std.ArrayList(AutodocEntry), limit: usize) !void {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    var pending: std.ArrayList(JsonDocCursor) = .empty;
+    defer pending.deinit(allocator);
+    try visitJsonDocValue(allocator, value, entries, limit, &pending);
+    while (pending.items.len > 0) {
+        if (entries.items.len >= limit) return;
+        const child: ?std.json.Value = switch (pending.items[pending.items.len - 1]) {
+            .object => |*fields| if (fields.next()) |field| field.value_ptr.* else null,
+            .array => |*items| if (items.len > 0) item: {
+                const first = items.*[0];
+                items.* = items.*[1..];
+                break :item first;
+            } else null,
+        };
+        if (child) |next| {
+            try visitJsonDocValue(allocator, next, entries, limit, &pending);
+        } else {
+            _ = pending.pop();
+        }
+    }
+}
+
+/// Remaining children of a JSON container that is being walked.
+const JsonDocCursor = union(enum) {
+    object: std.json.ObjectMap.Iterator,
+    array: []const std.json.Value,
+};
+
+/// Records `value` as an entry when it looks like one and queues its children.
+fn visitJsonDocValue(
+    allocator: std.mem.Allocator,
+    value: std.json.Value,
+    entries: *std.ArrayList(AutodocEntry),
+    limit: usize,
+    pending: *std.ArrayList(JsonDocCursor),
+) !void {
     if (entries.items.len >= limit) return;
     switch (value) {
         .object => |obj| {
             if (stringField(obj, "name") != null or stringField(obj, "docs") != null or stringField(obj, "path") != null) {
-                try entries.append(allocator, .{
-                    .name = if (stringField(obj, "name")) |field_value| try allocator.dupe(u8, field_value) else null,
-                    .path = if (stringField(obj, "path")) |field_value| try allocator.dupe(u8, field_value) else null,
-                    .docs = if (stringField(obj, "docs") orelse stringField(obj, "doc")) |field_value| try allocator.dupe(u8, field_value) else null,
-                    .source_family = "autodoc_json",
-                });
+                // Each copy is owned by `entry` as soon as it exists, so a
+                // later failed copy or list grow frees the earlier ones.
+                var entry: AutodocEntry = .{ .source_family = "autodoc_json" };
+                errdefer entry.deinit(allocator);
+                if (stringField(obj, "name")) |field_value| entry.name = try allocator.dupe(u8, field_value);
+                if (stringField(obj, "path")) |field_value| entry.path = try allocator.dupe(u8, field_value);
+                if (stringField(obj, "docs") orelse stringField(obj, "doc")) |field_value| entry.docs = try allocator.dupe(u8, field_value);
+                try entries.append(allocator, entry);
             }
-            var it = obj.iterator();
-            while (it.next()) |field| try collectJsonDocEntries(allocator, field.value_ptr.*, entries, limit);
+            try pending.append(allocator, .{ .object = obj.iterator() });
         },
-        .array => |array| for (array.items) |item| try collectJsonDocEntries(allocator, item, entries, limit),
+        .array => |array| try pending.append(allocator, .{ .array = array.items }),
         else => {},
     }
 }
@@ -805,9 +843,11 @@ fn appendTextDocEntries(allocator: std.mem.Allocator, entries: *std.ArrayList(Au
         if (entries.items.len >= limit) break;
         const trimmed = std.mem.trim(u8, line, " \t\r\n");
         if (trimmed.len == 0) continue;
+        const docs = try shortString(allocator, trimmed, 240);
+        errdefer allocator.free(docs);
         try entries.append(allocator, .{
             .line = line_no,
-            .docs = try shortString(allocator, trimmed, 240),
+            .docs = docs,
             .source_family = "autodoc_text",
         });
     }
@@ -847,12 +887,21 @@ pub const DocExampleCheckResult = struct {
 pub fn snippetCheck(allocator: std.mem.Allocator, label: []const u8, content: []const u8) !SnippetCheck {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const source = try allocator.dupeSentinel(u8, content, 0);
-    var tree = try std.zig.Ast.parse(allocator, source, .{ .mode = .zig });
-    defer {
-        const parsed_source = tree.source;
-        tree.deinit(allocator);
-        allocator.free(parsed_source);
+    defer allocator.free(source);
+    if (syntax_nesting.scan(source).too_deep) {
+        // The recursive parser would exhaust the native stack on this input,
+        // so there is no parser verdict: the snippet is reported unchecked.
+        return .{
+            .label = try allocator.dupe(u8, label),
+            .parse_status = "nesting_too_deep",
+            .ok = false,
+            .parse_error_count = 0,
+            .confidence = "low",
+            .source_bytes = content.len,
+        };
     }
+    var tree = try std.zig.Ast.parse(allocator, source, .{ .mode = .zig });
+    defer tree.deinit(allocator);
     return .{
         .label = try allocator.dupe(u8, label),
         .parse_status = if (tree.errors.len == 0) "ok" else "syntax_errors",
@@ -907,7 +956,9 @@ fn collectFencedZigSnippets(allocator: std.mem.Allocator, text: []const u8, snip
                 if (snippets.items.len < limit) {
                     const label = try std.fmt.allocPrint(allocator, "fence:{d}", .{fence_line});
                     defer allocator.free(label);
-                    try snippets.append(allocator, try snippetCheck(allocator, label, body.items));
+                    const check = try snippetCheck(allocator, label, body.items);
+                    errdefer check.deinit(allocator);
+                    try snippets.append(allocator, check);
                 }
                 in_zig = false;
                 body.clearRetainingCapacity();
@@ -972,9 +1023,11 @@ pub fn readmeCommandCheck(allocator: std.mem.Allocator, source_kind: []const u8,
         }
         if (!in_shell and !std.mem.startsWith(u8, trimmed, "zig ")) continue;
         if (!std.mem.startsWith(u8, trimmed, "zig ")) continue;
+        const command = try allocator.dupe(u8, trimmed);
+        errdefer allocator.free(command);
         try commands.append(allocator, .{
             .line = line_no,
-            .command = try allocator.dupe(u8, trimmed),
+            .command = command,
             .classification = if (std.mem.indexOf(u8, trimmed, "build") != null or std.mem.indexOf(u8, trimmed, "test") != null) "zig_validation_command" else "zig_command",
         });
     }

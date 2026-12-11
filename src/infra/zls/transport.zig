@@ -3,7 +3,42 @@
 //!
 //! The Reader buffers reads to avoid per-byte syscalls while parsing headers,
 //! then reads large bodies directly into the caller-provided allocation.
+//!
+//! `writeMessageWithin` never waits for the peer past a deadline: a peer that
+//! stops reading its input cannot hold the writer once the pipe is full.
 const std = @import("std");
+const builtin = @import("builtin");
+const cancellation = @import("cancellation");
+
+/// True where `writeMessageWithin` can wait for room in the pipe with
+/// `poll`; elsewhere (Windows, WASI) it writes with a blocking write.
+pub const bounded_writes = builtin.os.tag != .windows and builtin.os.tag != .wasi;
+
+/// Longest single wait for room in the pipe, so the token is checked often.
+const write_poll_slice_ms: i64 = 50;
+
+/// When `writeMessageWithin` gives up waiting for the peer to read.
+pub const WriteBounds = struct {
+    /// Awake-clock time (`std.Io.Clock.now(.awake, io).nanoseconds`) after
+    /// which a write still waiting for room fails with `error.WriteTimeout`.
+    deadline_ns: i96,
+    /// Fails a write still waiting for room with `error.Cancelled` once it fires.
+    cancellation: ?cancellation.Token = null,
+};
+
+/// Ways `writeMessageWithin` fails.
+pub const WriteWithinError = error{
+    /// The deadline passed while the pipe was full.
+    WriteTimeout,
+    /// The token fired while the pipe was full.
+    Cancelled,
+    /// The peer closed its end of the pipe.
+    BrokenPipe,
+    /// The handle is not an open, writable descriptor.
+    NotOpenForWriting,
+    /// Any other write or poll failure.
+    InputOutput,
+};
 
 /// LSP transport: Content-Length framed JSON-RPC.
 /// Format: `Content-Length: N\r\n\r\n<N bytes of JSON>`
@@ -133,6 +168,37 @@ pub const LspTransport = struct {
         try file.writeStreamingAll(io, data);
     }
 
+    /// Frames `data` like `writeMessage`, but waits for the peer to make room
+    /// in the pipe only until `bounds.deadline_ns`, and stops waiting once
+    /// `bounds.cancellation` fires. Bytes go out whenever the pipe has room;
+    /// the deadline and the token only end a wait for room. `sent` counts the
+    /// frame bytes written, so a caller can tell an untouched stream (0) from
+    /// a frame cut short, which leaves the peer's input mid-message.
+    ///
+    /// The write end is switched to non-blocking mode. It is the caller's own
+    /// end of the pipe: the peer reads through a separate open file
+    /// description, which keeps its mode. Where `bounded_writes` is false the
+    /// frame goes out with a blocking write; the token is checked once before
+    /// it and the deadline does not apply.
+    pub fn writeMessageWithin(file: std.Io.File, io: std.Io, data: []const u8, bounds: WriteBounds, sent: *usize) WriteWithinError!void {
+        var header_buf: [64]u8 = undefined;
+        // 64 bytes always hold the header of any usize length.
+        const header = std.fmt.bufPrint(&header_buf, "Content-Length: {d}\r\n\r\n", .{data.len}) catch unreachable;
+        if (comptime !bounded_writes) {
+            if (bounds.cancellation) |token| {
+                if (token.isCancelled()) return error.Cancelled;
+            }
+            for ([_][]const u8{ header, data }) |part| {
+                file.writeStreamingAll(io, part) catch |err| return if (err == error.BrokenPipe) error.BrokenPipe else error.InputOutput;
+                sent.* += part.len;
+            }
+            return;
+        }
+        try setNonBlocking(file.handle);
+        try writeAllWithin(file.handle, io, header, bounds, sent);
+        try writeAllWithin(file.handle, io, data, bounds, sent);
+    }
+
     /// One-shot readMessage for callers that do not retain a Reader between calls.
     /// Allocates a temporary Reader on the stack; buffered read-ahead is discarded after return.
     pub fn readMessage(file: std.Io.File, io: std.Io, allocator: std.mem.Allocator) !?[]const u8 {
@@ -140,3 +206,50 @@ pub const LspTransport = struct {
         return reader.readMessage(allocator);
     }
 };
+
+/// Writes all of `bytes` to the non-blocking `fd`. While the pipe is full it
+/// polls for room in short slices until `bounds` ends the wait.
+fn writeAllWithin(fd: std.posix.fd_t, io: std.Io, bytes: []const u8, bounds: WriteBounds, sent: *usize) WriteWithinError!void {
+    const posix = std.posix;
+    var rest = bytes;
+    while (rest.len > 0) {
+        const rc = posix.system.write(fd, rest.ptr, rest.len);
+        switch (posix.errno(rc)) {
+            .SUCCESS => {
+                const written: usize = @intCast(rc);
+                // A pipe never accepts zero bytes of a non-empty write.
+                if (written == 0) return error.InputOutput;
+                rest = rest[written..];
+                sent.* += written;
+                continue;
+            },
+            .INTR => continue,
+            .AGAIN => {},
+            .PIPE => return error.BrokenPipe,
+            .BADF => return error.NotOpenForWriting,
+            else => return error.InputOutput,
+        }
+        // The pipe is full: wait for the peer to read, within the bounds.
+        if (bounds.cancellation) |token| {
+            if (token.isCancelled()) return error.Cancelled;
+        }
+        const remaining_ns = bounds.deadline_ns - std.Io.Clock.now(.awake, io).nanoseconds;
+        if (remaining_ns <= 0) return error.WriteTimeout;
+        const remaining_ms = @divTrunc(remaining_ns + std.time.ns_per_ms - 1, std.time.ns_per_ms);
+        const wait_ms: i32 = @intCast(@max(1, @min(write_poll_slice_ms, remaining_ms)));
+        var fds = [_]posix.pollfd{.{ .fd = fd, .events = posix.POLL.OUT, .revents = 0 }};
+        if (posix.poll(&fds, wait_ms)) |_| {} else |_| return error.InputOutput;
+    }
+}
+
+/// Sets O_NONBLOCK on `fd` unless it is already set.
+fn setNonBlocking(fd: std.posix.fd_t) WriteWithinError!void {
+    const posix = std.posix;
+    const current = posix.system.fcntl(fd, posix.F.GETFL, @as(usize, 0));
+    if (posix.errno(current) != .SUCCESS) return error.NotOpenForWriting;
+    const flags: usize = @intCast(current);
+    const Bits = @typeInfo(posix.O).@"struct".backing_integer.?;
+    const nonblock: usize = @as(Bits, @bitCast(posix.O{ .NONBLOCK = true }));
+    if (flags & nonblock != 0) return;
+    if (posix.errno(posix.system.fcntl(fd, posix.F.SETFL, flags | nonblock)) != .SUCCESS) return error.NotOpenForWriting;
+}

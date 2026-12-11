@@ -56,12 +56,16 @@ pub const Transport = struct {
     }
 };
 
+/// Longest stdio message line the server keeps, in bytes (the newline not
+/// counted). A longer line is dropped whole; see `StdioTransport.receiveFrom`.
+pub const max_stdio_line_len: usize = 4 * 1024 * 1024;
+
 /// STDIO transport for local process communication.
 /// Messages are delimited by newlines and sent via stdin/stdout.
 pub const StdioTransport = struct {
     read_buffer: std.ArrayList(u8) = .empty,
     is_closed: bool = false,
-    max_message_size: usize = 4 * 1024 * 1024,
+    max_message_size: usize = max_stdio_line_len,
 
     const Self = @This();
 
@@ -82,32 +86,36 @@ pub const StdioTransport = struct {
     /// Receives a JSON-RPC message from stdin (reads until newline).
     pub fn receive(self: *Self, io: std.Io, allocator: std.mem.Allocator) Transport.ReceiveError!?[]const u8 {
         if (self.is_closed) return Transport.ReceiveError.ConnectionClosed;
+        return self.receiveFrom(allocator, StdinBytes{ .io = io });
+    }
 
+    /// Reads one line from `source`, which yields bytes through
+    /// `pub fn next(self) Transport.ReceiveError!?u8` (null at end of input), and
+    /// returns it without its newline, owned by the caller. A blank line is
+    /// null.
+    ///
+    /// A line longer than `max_message_size` is `MessageTooLarge`, and so is
+    /// one that could not be buffered (`OutOfMemory`): either way the rest of
+    /// that line, through its newline, is read and discarded first, so the
+    /// next call starts at the next line and never at the tail of this one.
+    pub fn receiveFrom(self: *Self, allocator: std.mem.Allocator, source: anytype) Transport.ReceiveError!?[]const u8 {
         self.read_buffer.clearRetainingCapacity();
 
-        const stdin = std.Io.File.stdin();
-
         while (true) {
-            var buf: [1]u8 = undefined;
-            const bytes_read = stdin.readStreaming(io, &.{&buf}) catch return Transport.ReceiveError.ReadError;
-
-            if (bytes_read == 0) {
-                if (self.read_buffer.items.len == 0) {
-                    return Transport.ReceiveError.EndOfStream;
-                }
+            const byte = (try source.next()) orelse {
+                if (self.read_buffer.items.len == 0) return Transport.ReceiveError.EndOfStream;
                 break;
-            }
-
-            const byte = buf[0];
-            if (byte == '\n') {
-                break;
-            }
+            };
+            if (byte == '\n') break;
 
             if (self.read_buffer.items.len >= self.max_message_size) {
+                try discardLine(source);
                 return Transport.ReceiveError.MessageTooLarge;
             }
-
-            self.read_buffer.append(allocator, byte) catch return Transport.ReceiveError.OutOfMemory;
+            self.read_buffer.append(allocator, byte) catch {
+                try discardLine(source);
+                return Transport.ReceiveError.OutOfMemory;
+            };
         }
 
         if (self.read_buffer.items.len == 0) {
@@ -119,6 +127,24 @@ pub const StdioTransport = struct {
         };
         return result;
     }
+
+    /// Reads and drops bytes through the next newline or the end of input.
+    fn discardLine(source: anytype) Transport.ReceiveError!void {
+        while (try source.next()) |byte| {
+            if (byte == '\n') return;
+        }
+    }
+
+    /// Standard input, one byte per read.
+    const StdinBytes = struct {
+        io: std.Io,
+
+        fn next(self: StdinBytes) Transport.ReceiveError!?u8 {
+            var buf: [1]u8 = undefined;
+            const bytes_read = std.Io.File.stdin().readStreaming(self.io, &.{&buf}) catch return Transport.ReceiveError.ReadError;
+            return if (bytes_read == 0) null else buf[0];
+        }
+    };
 
     /// Closes the transport.
     pub fn close(self: *Self) void {

@@ -53,10 +53,19 @@ const SourceSet = struct {
     sources: []SourceRecord,
     skipped_files: usize,
     partial_files: usize,
+    /// How much of the workspace the scan covered; owns its paths.
+    coverage: workspace_scans.ScanCoverage = .{},
+
+    /// Writes scan coverage, skipped files and completeness onto a result.
+    fn putCoverage(self: SourceSet, allocator: std.mem.Allocator, obj: *std.json.ObjectMap) !void {
+        try workspace_scans.putResultCoverage(allocator, obj, self.coverage, self.skipped_files);
+        try obj.put(allocator, "walk_errors", .{ .integer = @intCast(self.coverage.unreadable_dir_count) });
+    }
 
     fn deinit(self: SourceSet, allocator: std.mem.Allocator) void {
         for (self.sources) |source| source.deinit(allocator);
         allocator.free(self.sources);
+        self.coverage.deinit(allocator);
     }
 };
 
@@ -128,8 +137,8 @@ pub fn ioMigrationScanValue(allocator: std.mem.Allocator, context: app_context.S
         .@"0.16-0.17" => &.{ "zig fmt --check .", "zig build test", release_safe, "zig build --help", "zig ast-check <file> for each ** or @cImport finding" },
     };
     try obj.put(allocator, "suggested_verification_commands", try stringArrayValue(allocator, verification));
-    try obj.put(allocator, "skipped_file_count", .{ .integer = @intCast(sources.skipped_files) });
     try obj.put(allocator, "partial_file_count", .{ .integer = @intCast(sources.partial_files) });
+    try sources.putCoverage(allocator, &obj);
     return .{ .object = obj };
 }
 
@@ -233,7 +242,7 @@ pub fn memoryLayoutValue(allocator: std.mem.Allocator, context: app_context.Stat
         "Layout candidates are source declarations; actual size, alignment, and offsets require compiler probes for a concrete target.",
         "Nested anonymous container declarations may need manual review.",
     }));
-    try obj.put(allocator, "skipped_file_count", .{ .integer = @intCast(sources.skipped_files) });
+    try sources.putCoverage(allocator, &obj);
     if (request.measure) {
         const declarations = try collectLayoutProbeDeclarations(allocator, sources, request.limit, false);
         defer declarations.deinit(allocator);
@@ -275,6 +284,7 @@ pub fn unsafeOperationsAuditValue(allocator: std.mem.Allocator, context: app_con
         "The audit is a review catalog and does not prove an operation is incorrect.",
         "Semantic safety depends on invariants that may live outside the matched line.",
     }));
+    try sources.putCoverage(allocator, &obj);
     return .{ .object = obj };
 }
 
@@ -302,6 +312,7 @@ pub fn abiLayoutDiffValue(allocator: std.mem.Allocator, context: app_context.Sta
         "Parser-only mode does not execute compiler probes.",
         "Actual ABI differences require concrete target pairs and generated @sizeOf/@alignOf/@offsetOf/@bitOffsetOf code.",
     }));
+    try sources.putCoverage(allocator, &obj);
     if (request.measure) {
         const declarations = try collectLayoutProbeDeclarations(allocator, sources, request.limit, true);
         defer declarations.deinit(allocator);
@@ -335,6 +346,12 @@ fn loadTextEvidence(allocator: std.mem.Allocator, context: app_context.StaticAna
     return .{ .text = try allocator.dupe(u8, read.bytes), .source = path };
 }
 
+/// Reads the Zig sources a scan request names: one `.zig` file, or the files
+/// under `path` (the workspace when null). `request.limit` caps returned
+/// records, not files, so the scan covers at least
+/// `workspace_scans.record_scan_floor` files, and `coverage` says whether
+/// the cap or an unreadable directory still left files out. Unreadable files
+/// are counted in `skipped_files`.
 fn loadSources(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, request: SourceScanRequest, provenance: []const u8) ports.PortError!SourceSet {
     // Keep this logic centralized so callers observe one consistent behavior path.
     if (request.path) |path| {
@@ -345,26 +362,27 @@ fn loadSources(allocator: std.mem.Allocator, context: app_context.StaticAnalysis
                 .provenance = provenance,
             });
             defer read.deinit(allocator);
-            const source = SourceRecord{
-                .file = try allocator.dupe(u8, path),
-                .bytes = try allocator.dupe(u8, read.bytes),
-            };
+            const file = try allocator.dupe(u8, path);
+            errdefer allocator.free(file);
+            const bytes = try allocator.dupe(u8, read.bytes);
+            errdefer allocator.free(bytes);
             const slice = try allocator.alloc(SourceRecord, 1);
-            slice[0] = source;
-            return .{ .sources = slice, .skipped_files = 0, .partial_files = 0 };
+            slice[0] = .{ .file = file, .bytes = bytes };
+            return .{ .sources = slice, .skipped_files = 0, .partial_files = 0, .coverage = .{ .limit = 1, .matched_file_count = 1 } };
         }
     }
 
+    const scan_limit = workspace_scans.recordScanLimit(request.limit);
     var scan = try context.workspace_scanner.scanZigFiles(allocator, .{
         .path_prefix = request.path orelse "",
-        .max_files = @max(request.limit, 1),
+        .max_files = scan_limit,
         .provenance = provenance,
     });
     defer scan.deinit(allocator);
 
     var sources: std.ArrayList(SourceRecord) = .empty;
     var skipped: usize = 0;
-    errdefer {
+    defer {
         for (sources.items) |source| source.deinit(allocator);
         sources.deinit(allocator);
     }
@@ -394,10 +412,14 @@ fn loadSources(allocator: std.mem.Allocator, context: app_context.StaticAnalysis
         rel_owned = false;
     }
 
+    // Skipped directories are named relative to the scanned prefix too.
+    const coverage = try workspace_scans.ScanCoverage.fromScan(scan_limit, scan).clone(allocator, prefix);
+    errdefer coverage.deinit(allocator);
     return .{
         .sources = try sources.toOwnedSlice(allocator),
         .skipped_files = skipped,
         .partial_files = 0,
+        .coverage = coverage,
     };
 }
 
@@ -767,7 +789,7 @@ test "io migration scan masks comments and strings" {
     var fake_workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
     defer fake_workspace.deinit();
 
-    try fake_scanner.expectScan(.{ .path_prefix = "", .max_files = 10, .provenance = "static_analysis.io_migration_scan" }, &.{"src/main.zig"});
+    try fake_scanner.expectScan(.{ .path_prefix = "", .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.io_migration_scan" }, &.{"src/main.zig"});
     try fake_workspace.expectRead(.{ .path = "src/main.zig", .max_bytes = max_source_read, .provenance = "static_analysis.io_migration_scan" },
         \\// std.io.AnyWriter
         \\const msg = "std.io.AnyReader";
@@ -798,7 +820,7 @@ test "io migration verification command follows the project's Zig optimize spell
     var fake_workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
     defer fake_workspace.deinit();
     var zig17: fakes.FakeToolchainVersion = .{ .version = "0.17.1" };
-    try fake_scanner.expectScan(.{ .path_prefix = "", .max_files = 10, .provenance = "static_analysis.io_migration_scan" }, &.{});
+    try fake_scanner.expectScan(.{ .path_prefix = "", .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.io_migration_scan" }, &.{});
     const ctx = app_context.StaticAnalysisContext{
         .workspace = .{ .root = "/workspace" },
         .workspace_store = fake_workspace.port(),
@@ -820,7 +842,7 @@ test "migration scan defaults to the migration ending at the project's Zig relea
     var fake_workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
     defer fake_workspace.deinit();
     var zig17: fakes.FakeToolchainVersion = .{ .version = "0.17.1" };
-    try fake_scanner.expectScan(.{ .path_prefix = "", .max_files = 10, .provenance = "static_analysis.io_migration_scan" }, &.{"src/legacy.zig"});
+    try fake_scanner.expectScan(.{ .path_prefix = "", .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.io_migration_scan" }, &.{"src/legacy.zig"});
     try fake_workspace.expectRead(.{ .path = "src/legacy.zig", .max_bytes = max_source_read, .provenance = "static_analysis.io_migration_scan" },
         \\pub const zeros = [_]u8{0} ** 4;
         \\const Writer = std.io.AnyWriter;
@@ -872,7 +894,7 @@ test "migration scan picks 0.15-0.16 for a 0.16 project and honors an explicit m
         \\pub const zeros = [_]u8{0} ** 4;
     ;
     for (0..2) |_| {
-        try fake_scanner.expectScan(.{ .path_prefix = "", .max_files = 10, .provenance = "static_analysis.io_migration_scan" }, &.{"src/a.zig"});
+        try fake_scanner.expectScan(.{ .path_prefix = "", .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.io_migration_scan" }, &.{"src/a.zig"});
         try fake_workspace.expectRead(.{ .path = "src/a.zig", .max_bytes = max_source_read, .provenance = "static_analysis.io_migration_scan" }, source);
     }
     const ctx = app_context.StaticAnalysisContext{
@@ -901,7 +923,7 @@ test "directory scans read files relative to the workspace, not the scanned pref
     var fake_workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
     defer fake_workspace.deinit();
     // The real scanner walks `src` and returns `legacy_repeat.zig`, not `src/legacy_repeat.zig`.
-    try fake_scanner.expectScan(.{ .path_prefix = "src/", .max_files = 10, .provenance = "static_analysis.io_migration_scan" }, &.{"legacy_repeat.zig"});
+    try fake_scanner.expectScan(.{ .path_prefix = "src/", .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.io_migration_scan" }, &.{"legacy_repeat.zig"});
     try fake_workspace.expectRead(.{ .path = "src/legacy_repeat.zig", .max_bytes = max_source_read, .provenance = "static_analysis.io_migration_scan" }, "pub const zeros = [_]u8{0} ** 4;\n");
     const ctx = app_context.StaticAnalysisContext{
         .workspace = .{ .root = "/workspace" },
@@ -923,7 +945,7 @@ test "migration scan without a known project version uses the newest migration" 
     defer fake_scanner.deinit();
     var fake_workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
     defer fake_workspace.deinit();
-    try fake_scanner.expectScan(.{ .path_prefix = "", .max_files = 10, .provenance = "static_analysis.io_migration_scan" }, &.{});
+    try fake_scanner.expectScan(.{ .path_prefix = "", .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.io_migration_scan" }, &.{});
     const ctx = app_context.StaticAnalysisContext{
         .workspace = .{ .root = "/workspace" },
         .workspace_store = fake_workspace.port(),
@@ -970,7 +992,7 @@ test "unsafe audit ignores comments and reports ptr casts" {
     var fake_workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
     defer fake_workspace.deinit();
 
-    try fake_scanner.expectScan(.{ .path_prefix = "", .max_files = 10, .provenance = "static_analysis.unsafe_operations_audit" }, &.{"src/main.zig"});
+    try fake_scanner.expectScan(.{ .path_prefix = "", .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.unsafe_operations_audit" }, &.{"src/main.zig"});
     try fake_workspace.expectRead(.{ .path = "src/main.zig", .max_bytes = max_source_read, .provenance = "static_analysis.unsafe_operations_audit" },
         \\// @ptrCast(foo)
         \\const text = "@alignCast(foo)";
@@ -988,4 +1010,50 @@ test "unsafe audit ignores comments and reports ptr casts" {
     const value = try unsafeOperationsAuditValue(arena.allocator(), ctx, .{ .limit = 10 });
     try std.testing.expectEqual(@as(i64, 1), value.object.get("operation_count").?.integer);
     try std.testing.expectEqualStrings("ptr_cast", value.object.get("operations").?.array.items[0].object.get("kind").?.string);
+}
+
+test "source scans cover more files than the result limit and report what they left out" {
+    var fake_scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer fake_scanner.deinit();
+    var fake_workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer fake_workspace.deinit();
+
+    // `limit` caps returned operations: a limit of 1 used to scan one file,
+    // so an operation in any later path was never seen.
+    const provenance = "static_analysis.unsafe_operations_audit";
+    try fake_scanner.expectScan(.{ .path_prefix = "src", .max_files = workspace_scans.record_scan_floor, .provenance = provenance }, &.{ "a.zig", "b.zig", "zz_needle.zig" });
+    try fake_workspace.expectRead(.{ .path = "src/a.zig", .max_bytes = max_source_read, .provenance = provenance }, "pub fn a() void {}\n");
+    try fake_workspace.expectRead(.{ .path = "src/b.zig", .max_bytes = max_source_read, .provenance = provenance }, "pub fn b() void {}\n");
+    try fake_workspace.expectRead(.{ .path = "src/zz_needle.zig", .max_bytes = max_source_read, .provenance = provenance }, "const p: *T = @ptrCast(raw);\n");
+    // A truncated scan of a prefix whose sub-directory could not be read.
+    try fake_scanner.expectTruncatedScan(.{ .path_prefix = "", .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.memory_layout" }, &.{"a.zig"}, workspace_scans.record_scan_floor + 7);
+    try fake_workspace.expectRead(.{ .path = "a.zig", .max_bytes = max_source_read, .provenance = "static_analysis.memory_layout" }, "const S = struct {};\n");
+    try fake_scanner.expectScanWithUnreadableDirs(.{ .path_prefix = "src", .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.abi_layout_diff" }, &.{}, &.{"private"}, 1);
+
+    const ctx = app_context.StaticAnalysisContext{
+        .workspace = .{ .root = "/workspace" },
+        .workspace_store = fake_workspace.port(),
+        .workspace_scanner = fake_scanner.port(),
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const audit = (try unsafeOperationsAuditValue(arena.allocator(), ctx, .{ .path = "src", .limit = 1 })).object;
+    try std.testing.expectEqual(@as(i64, 1), audit.get("operation_count").?.integer);
+    try std.testing.expectEqualStrings("src/zz_needle.zig", audit.get("operations").?.array.items[0].object.get("file").?.string);
+    try std.testing.expect(!audit.get("scan_truncated").?.bool);
+    try std.testing.expect(audit.get("result_complete").?.bool);
+
+    const layout = (try memoryLayoutValue(arena.allocator(), ctx, .{ .limit = 5 })).object;
+    try std.testing.expect(layout.get("scan_truncated").?.bool);
+    try std.testing.expectEqual(@as(i64, 7), layout.get("omitted_file_count").?.integer);
+    try std.testing.expect(layout.get("partial_result").?.bool);
+
+    const abi = (try abiLayoutDiffValue(arena.allocator(), ctx, .{ .path = "src", .limit = 5 })).object;
+    try std.testing.expectEqual(@as(i64, 1), abi.get("unreadable_dir_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 1), abi.get("walk_errors").?.integer);
+    try std.testing.expectEqualStrings("src/private", abi.get("unreadable_dirs").?.array.items[0].string);
+    try std.testing.expect(!abi.get("result_complete").?.bool);
+    try fake_scanner.verify();
+    try fake_workspace.verify();
 }

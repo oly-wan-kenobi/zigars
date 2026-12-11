@@ -118,3 +118,22 @@ test "format zigars-json forces the zigars coverage JSON parser" {
     } else |_| {}
     try std.testing.expectError(error.InvalidCoverageEvidence, coverage_model.parse(std.testing.allocator, "   ", "content", "zigars-json"));
 }
+
+test "coverage JSON wrapped in very deep baseline objects does not recurse" {
+    // One native stack frame per `{"baseline":` level overflowed the stack at
+    // tens of thousands of levels; the unwrapping is a loop now.
+    const allocator = std.testing.allocator;
+    for ([_]usize{ 60_000, 200_000 }) |depth| {
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(allocator);
+        for (0..depth) |_| try text.appendSlice(allocator, "{\"baseline\":");
+        try text.appendSlice(allocator, "{\"coverage\":{\"files\":[{\"path\":\"src/deep.zig\",\"total_lines\":4,\"covered_lines\":3}]}}");
+        try text.appendNTimes(allocator, '}', depth);
+
+        var set = try coverage_model.parse(allocator, text.items, "fixture", "json");
+        defer set.deinit(allocator);
+        try std.testing.expectEqual(@as(usize, 4), set.total);
+        try std.testing.expectEqual(@as(usize, 3), set.covered);
+        try std.testing.expectEqualStrings("src/deep.zig", set.files.items[0].path);
+    }
+}

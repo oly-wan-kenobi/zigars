@@ -55,9 +55,15 @@ pub fn run(client: anytype) !void {
     defer client.allocator.free(workspace_map);
     try client.expectPathString(workspace_map, "kind", "zigars_workspace_map");
     try client.expectPathString(workspace_map, "workspace.path_safety", "all file tools resolve paths inside configured_root");
-    const roots_sync = try client.callTool("zigars_roots_sync", "{\"roots\":\"file://src\\n\",\"apply\":false}");
+    // Roots are newline-separated; local file URIs are percent-decoded, so the
+    // encoded space stays inside the single root path.
+    const roots_sync = try client.callTool("zigars_roots_sync", "{\"roots\":\"file:///tmp/zigars%20root/src\\n\",\"apply\":false}");
     defer client.allocator.free(roots_sync);
     try client.expectPathJson(roots_sync, "apply", .{ .bool = false });
+    try client.expectPathString(roots_sync, "preview_roots.0.path", "/tmp/zigars root/src");
+    const host_root = try client.callTool("zigars_roots_sync", "{\"roots\":\"file://src\\n\",\"apply\":false}");
+    defer client.allocator.free(host_root);
+    try client.expectPathString(host_root, "code", "invalid_argument");
     const symbols_resource = try client.callTool("zigars_resource_query", "{\"uri\":\"zigars://file/src/tests.zig/symbols\"}");
     defer client.allocator.free(symbols_resource);
     try client.expectPathString(symbols_resource, "kind", "zigars_resource_query");

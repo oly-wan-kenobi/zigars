@@ -396,7 +396,9 @@ const BundleReader = struct {
             diagnostic.source_line = try self.optionalString(try self.word(@as(usize, src_loc) + 6));
             const trace_len = try self.word(@as(usize, src_loc) + 7);
             diagnostic.reference_trace = try self.references(allocator, @as(usize, src_loc) + 8, trace_len);
-            diagnostic.line.raw = try std.fmt.allocPrint(allocator, "{s}:{d}:{d}: {s}: {s}", .{ path, line + 1, column + 1, severity, msg });
+            // `line` and `column` are zero-based u32 words read from the bundle; widen
+            // before adding so 0xFFFFFFFF cannot overflow.
+            diagnostic.line.raw = try std.fmt.allocPrint(allocator, "{s}:{d}:{d}: {s}: {s}", .{ path, @as(u64, line) + 1, @as(u64, column) + 1, severity, msg });
         } else {
             diagnostic.line.raw = try std.fmt.allocPrint(allocator, "{s}: {s}", .{ severity, msg });
         }

@@ -283,7 +283,7 @@ pub fn staticPathError(
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Preserve a single error-shaping path so callers receive consistent metadata.
     return switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => mcp_errors.workspacePath(allocator, tool_name, path, context.workspace.root, err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => mcp_errors.workspacePath(allocator, tool_name, path, context.workspace.root, err),
         else => staticToolError(allocator, tool_name, "resolve_workspace_path", "workspace_path", err),
     };
 }
@@ -293,7 +293,7 @@ pub fn staticErrorCode(err: anyerror) []const u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (err) {
         error.MissingCommandRunner => "missing_command_runner",
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
         error.FileNotFound, error.NotFound => "file_not_found",
         error.Timeout, error.RequestTimeout => "timeout",
         error.OutputLimitExceeded, error.StreamTooLong => "output_limit",
@@ -306,7 +306,7 @@ pub fn staticErrorCategory(err: anyerror) []const u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (err) {
         error.MissingCommandRunner => "configuration",
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
         error.FileNotFound, error.NotFound => "filesystem",
         error.Timeout, error.RequestTimeout => "timeout",
         error.OutputLimitExceeded, error.StreamTooLong => "output_limit",
@@ -327,7 +327,7 @@ pub fn staticErrorResolution(err: anyerror) []const u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (err) {
         error.MissingCommandRunner => "Run this tool through a runtime that supplies the command runner port.",
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "Retry with a non-empty workspace-relative path inside the configured workspace.",
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => "Retry with a non-empty workspace-relative path inside the configured workspace.",
         error.FileNotFound, error.NotFound => "Create the expected build or source file, or call a nullable project summary tool first.",
         error.Timeout, error.RequestTimeout => "Retry with a smaller scope or a larger timeout_ms value.",
         else => "Retry with a smaller limit or inspect unreadable workspace files.",
@@ -512,6 +512,39 @@ pub fn structuredGraphValue(
     return mcp_result.structured(allocator, mutable);
 }
 
+/// Checks rule-selection values and free-form `args` against the lint backend
+/// argument policy (`lint_intelligence.checkBackendArgs`): no `@file` response
+/// files, no source-mutating flags outside `zig_zlint_fix`'s apply gate, no
+/// second copy of a flag zigars sets itself, and no path operand that leaves
+/// the workspace. Returns the argument error to send, or null when every token
+/// may be forwarded. Runs before the use case so nothing is created or
+/// executed for a refused call.
+pub fn lintBackendArgsError(
+    allocator: std.mem.Allocator,
+    scratch: std.mem.Allocator,
+    context: app_context.StaticAnalysisContext,
+    tool_name: []const u8,
+    rule_lists: []const lint_intelligence.RuleList,
+    extra: []const []const u8,
+) mcp.tools.ToolError!?mcp.tools.ToolResult {
+    const rejection = (try lint_intelligence.checkBackendArgs(scratch, context, rule_lists, extra)) orelse return null;
+    return try mcp_errors.result(allocator, .{
+        .kind = "argument_error",
+        .tool = tool_name,
+        .operation = "parse_arguments",
+        .phase = "validate_argument",
+        .code = "invalid_argument",
+        .category = "argument",
+        .resolution = rejection.reason.resolution(),
+        .details = &.{
+            .{ .key = "field", .value = .{ .string = rejection.field } },
+            .{ .key = "expected", .value = .{ .string = rejection.reason.expected() } },
+            .{ .key = "actual", .value = .{ .string = rejection.arg } },
+            .{ .key = "policy_reason", .value = .{ .string = rejection.reason.code() } },
+        },
+    });
+}
+
 /// Returns the MCP tool result for ZLint diagnostics in the selected format.
 pub fn zlintDiagnosticsResult(
     allocator: std.mem.Allocator,
@@ -528,11 +561,13 @@ pub fn zlintDiagnosticsResult(
     const extra = splitArgs(scratch, raw_extra_args) catch |err| return splitToolArgsError(allocator, tool_name, "args", raw_extra_args, err);
     const path = argString(args, "path") orelse ".";
     const config = argString(args, "config");
+    const rules = argString(args, "rules");
+    if (try lintBackendArgsError(allocator, scratch, context, tool_name, &.{.{ .field = "rules", .value = rules }}, extra)) |rejected| return rejected;
     var value = lint_intelligence.runZlintDiagnostics(scratch, context, .{
         .tool_name = tool_name,
         .path = path,
         .config = config,
-        .rules = argString(args, "rules"),
+        .rules = rules,
         .extra = extra,
         .timeout_ms = timeoutMs(context, args),
         .sarif = format == .sarif,
@@ -557,13 +592,19 @@ pub fn zwanzigLintResult(
     const extra = splitArgs(scratch, raw_extra_args) catch |err| return splitToolArgsError(allocator, tool_name, "args", raw_extra_args, err);
     const path = argString(args, "path") orelse ".";
     const config = argString(args, "config");
+    const rules_do = argString(args, "rules_do");
+    const rules_skip = argString(args, "rules_skip");
+    if (try lintBackendArgsError(allocator, scratch, context, tool_name, &.{
+        .{ .field = "rules_do", .value = rules_do },
+        .{ .field = "rules_skip", .value = rules_skip },
+    }, extra)) |rejected| return rejected;
     var value = lint_intelligence.runZwanzigLint(scratch, context, .{
         .tool_name = tool_name,
         .format = format,
         .path = path,
         .config = config,
-        .rules_do = argString(args, "rules_do"),
-        .rules_skip = argString(args, "rules_skip"),
+        .rules_do = rules_do,
+        .rules_skip = rules_skip,
         .extra = extra,
         .timeout_ms = timeoutMs(context, args),
     }) catch |err| return lintToolError(allocator, context, tool_name, config orelse path, "run_zwanzig_lint", "run_backend", err);
@@ -605,7 +646,7 @@ pub fn lintToolError(
     // Preserve a single error-shaping path so callers receive consistent metadata.
     if (err == error.OutOfMemory) return error.OutOfMemory;
     return switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath, error.ProtectedSourcePath, error.UnsafeWindowsPath => mcp_errors.workspacePath(allocator, tool_name, path, context.workspace.root, err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.ProtectedSourcePath, error.UnsafeWindowsPath => mcp_errors.workspacePath(allocator, tool_name, path, context.workspace.root, err),
         error.InvalidRequest => mcp_errors.invalidArgument(
             allocator,
             tool_name,
@@ -665,7 +706,7 @@ pub fn lintErrorCode(err: anyerror) []const u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (err) {
         error.MissingCommandRunner => "missing_command_runner",
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
         error.InvalidRequest => "invalid_request",
         error.FileNotFound, error.NotFound => "file_not_found",
         error.Timeout, error.RequestTimeout => "timeout",
@@ -679,7 +720,7 @@ pub fn lintErrorCategory(err: anyerror) []const u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (err) {
         error.MissingCommandRunner => "configuration",
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => "workspace_path",
         error.InvalidRequest => "argument",
         error.FileNotFound, error.NotFound => "filesystem",
         error.Timeout, error.RequestTimeout => "timeout",
@@ -701,7 +742,7 @@ pub fn lintErrorResolution(err: anyerror) []const u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (err) {
         error.MissingCommandRunner => "Run this tool through a runtime that supplies the command runner port.",
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => "Retry with a non-empty workspace-relative path inside the configured workspace.",
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => "Retry with a non-empty workspace-relative path inside the configured workspace.",
         error.InvalidRequest => "Inspect the tools/list inputSchema and retry with valid arguments.",
         error.Timeout, error.RequestTimeout => "Retry with a smaller scope or a larger timeout_ms value.",
         error.OutputLimitExceeded, error.StreamTooLong => "Retry with narrower lint output, a smaller path scope, or backend flags that reduce output.",
@@ -720,7 +761,7 @@ pub fn exportError(
     // Preserve a single error-shaping path so callers receive consistent metadata.
     if (err == error.OutOfMemory) return error.OutOfMemory;
     return switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => mcp_errors.workspacePath(allocator, tool_name, output, context.workspace.root, err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => mcp_errors.workspacePath(allocator, tool_name, output, context.workspace.root, err),
         else => semanticToolError(allocator, tool_name, "export_index", "export_index", err),
     };
 }

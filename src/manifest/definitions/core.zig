@@ -56,7 +56,7 @@ pub const zig_test = tool(.{
     .title = "Zig Test",
     .description = "Run Zig tests. Uses `zig test <file>` when file is provided, otherwise `zig build test`.",
     .input_schema = types.schemaWithHints(&.{ .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
-        types.fieldHint("filter", .{ .description = "Test name filter passed as --test-filter (file tests) or forwarded to zig build test." }),
+        types.fieldHint("filter", .{ .description = "Test name filter passed as --test-filter to `zig test <file>`; requires file. `zig build test` has no generic filter: forward the project's own build option in args instead (for example -Dtest-filter=<text>)." }),
     }),
     .read_only = true,
     .group = .core_zig,

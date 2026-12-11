@@ -19,6 +19,13 @@ const refactor_preview = "Preview-first refactor mutation; writes only when appl
 // Catalog hints shared by all apply-gated tools in this module.
 const apply_hint = fieldHint("apply", .{ .description = "Write changes only when true.", .default_bool = false });
 const mode_hint = fieldHint("mode", .{ .description = "Validation depth.", .default_string = "standard", .enum_values = &.{ "quick", "standard", "full" } });
+/// Goal of a preview or apply; the apply stores it in the session's history
+/// record, so its length is capped (the usecase's `max_goal_len`).
+const stored_goal_hint = fieldHint("goal", .{ .description = "Short statement of what the session changes, at most 4096 bytes; it seeds the derived session id." });
+/// zig_extract_decl counts lines from 1, unlike the zero-based LSP positions
+/// the shared `start_line`/`end_line` default hint describes.
+const extract_start_line_hint = fieldHint("start_line", .{ .description = "One-based first line of the range to extract (inclusive).", .minimum = 1 });
+const extract_end_line_hint = fieldHint("end_line", .{ .description = "One-based last line of the range to extract (inclusive); at least start_line.", .minimum = 1 });
 
 /// Create a patch-session identity with current file preimages, generated-file policy, and next action guidance.
 pub const zigars_patch_session_create = tool(.{
@@ -39,7 +46,7 @@ pub const zigars_patch_session_preview = tool(.{
     .title = "Preview Patch Session",
     .description = "Preview a multi-file replacement patch session with preimage hashes, generated-file policy, and unified diffs.",
     .input_schema = types.schemaWithHints(&.{ .{ "goal", "string", false }, .{ "session_id", "string", false }, .{ "edits", "array", true } }, &.{
-        types.fieldHint("goal", .{ .description = "Short statement of what the session changes; it seeds the derived session id." }),
+        stored_goal_hint,
         types.fieldHint("session_id", .{ .description = "Session id from zigars_patch_session_create; omit to derive one from goal and edits." }),
     }),
     .output_schema = outputSchema(.patch_session),
@@ -54,7 +61,7 @@ pub const zigars_patch_session_apply = tool(.{
     .description = "Apply a previewed multi-file patch session only when expected preimages still match.",
     .input_schema = schemaWithHints(&.{ .{ "goal", "string", false }, .{ "session_id", "string", false }, .{ "edits", "array", true }, .{ "expected_preimages", "array", false }, .{ "apply", "boolean", false } }, &.{
         apply_hint,
-        types.fieldHint("goal", .{ .description = "Short statement of what the session changes; it seeds the derived session id." }),
+        stored_goal_hint,
         types.fieldHint("session_id", .{ .description = "Session id from zigars_patch_session_create; omit to derive one from goal and edits." }),
     }),
     .read_only = false,
@@ -82,21 +89,21 @@ pub const zigars_patch_session_validate = tool(.{
     .plan = .{ .dynamic_command = "Delegates to the validation workflow with session-derived changed files when edits are supplied." },
 });
 
-/// Preview or revert only files from a recorded zigars patch session whose current hashes still match the session output.
+/// Preview or revert a patch session recorded in the server-side history, restoring only files whose current hashes still match the session output.
 pub const zigars_patch_session_revert = tool(.{
     .title = "Revert Patch Session",
-    .description = "Preview or revert only files from a recorded zigars patch session whose current hashes still match the session output.",
-    .input_schema = schemaWithHints(&.{ .{ "session_id", "string", true }, .{ "history", "array", false }, .{ "history_path", "string", false }, .{ "apply", "boolean", false } }, &.{
+    .description = "Preview or revert a patch session recorded in the server-side history, restoring only files whose current hashes still match the session output.",
+    // Only the history this server wrote is trusted: there is no argument for
+    // caller-supplied records or for another history file.
+    .input_schema = schemaWithHints(&.{ .{ "session_id", "string", true }, .{ "apply", "boolean", false } }, &.{
         apply_hint,
-        fieldHint("session_id", .{ .description = "Id of the applied patch session to revert, as returned by zigars_patch_session_apply." }),
-        fieldHint("history", .{ .description = "Inline patch-session history records to search instead of reading history_path.", .items = .{ .type = "object" }, .list_encoding = .json_text }),
-        fieldHint("history_path", .{ .description = "Workspace-relative patch-session history JSONL file.", .default_string = ".zigars-cache/patch-sessions/history.jsonl", .path_kind = "input_file" }),
+        fieldHint("session_id", .{ .description = "Id of the applied patch session to revert, as returned by zigars_patch_session_apply. Letters, digits, '.', '_' and '-' only." }),
     }),
     .read_only = false,
     .group = .formatting_and_edits,
     .risk = .{ .writes_source = true, .writes_require_apply = true, .preview_by_default = true },
     .idempotent = true,
-    .plan = .{ .apply_gated_mutation = "Rollback is limited to recorded session files and refuses current-hash mismatches." },
+    .plan = .{ .apply_gated_mutation = "Rollback reads only server-written session records, re-checks edit policy and archived preimage hashes, and refuses current-hash mismatches." },
 });
 
 /// Classify a workspace path as source, generated, cache, artifact, or vendor and explain the evidence.
@@ -156,6 +163,8 @@ pub const zig_extract_decl = tool(.{
     .input_schema = schemaWithHints(&.{ .{ "file", "string", true }, .{ "target_file", "string", true }, .{ "start_line", "integer", true }, .{ "end_line", "integer", true }, .{ "apply", "boolean", false } }, &.{
         apply_hint,
         types.fieldHint("target_file", .{ .description = "Workspace-relative file to extract the line range into.", .path_kind = "input_file" }),
+        extract_start_line_hint,
+        extract_end_line_hint,
     }),
     .read_only = false,
     .group = .formatting_and_edits,

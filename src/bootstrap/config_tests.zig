@@ -305,7 +305,7 @@ test "parse rejects removed strict workspace flag" {
 test "parse accepts loopback http hosts" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const hosts = [_][]const u8{ "127.0.0.1", "localhost", "::1", "[::1]" };
+    const hosts = [_][]const u8{ "127.0.0.1", "localhost", "::1" };
     for (hosts) |host| {
         const cfg = try parse(arena.allocator(), std.testing.io, &.{
             "zigars",
@@ -317,6 +317,130 @@ test "parse accepts loopback http hosts" {
         try std.testing.expectEqual(Transport.http, cfg.transport);
         try std.testing.expectEqualStrings(host, cfg.host);
     }
+}
+test "parse normalizes the host to one lower-case, bracket-free spelling" {
+    // `LOCALHOST` and `[::1]` used to pass the loopback check verbatim and
+    // then fail at bind time, where only the exact spellings are understood.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const cases = [_]struct { given: []const u8, normalized: []const u8 }{
+        .{ .given = "LOCALHOST", .normalized = "localhost" },
+        .{ .given = "LocalHost", .normalized = "localhost" },
+        .{ .given = "[::1]", .normalized = "::1" },
+        .{ .given = "127.0.0.1", .normalized = "127.0.0.1" },
+    };
+    for (cases) |case| {
+        const cfg = try parse(arena.allocator(), std.testing.io, &.{ "zigars", "--transport", "http", "--host", case.given });
+        try std.testing.expectEqualStrings(case.normalized, cfg.host);
+        const inline_cfg = try parse(arena.allocator(), std.testing.io, &.{ "zigars", try std.fmt.allocPrint(arena.allocator(), "--host={s}", .{case.given}) });
+        try std.testing.expectEqualStrings(case.normalized, inline_cfg.host);
+    }
+    // Normalizing does not widen the loopback check.
+    for ([_][]const u8{ "[::]", "[::ffff:10.0.0.1]", "EXAMPLE.COM", "[localhost", "0.0.0.0" }) |host| {
+        try std.testing.expectError(ParseError.UnsafeHttpHost, parse(arena.allocator(), std.testing.io, &.{ "zigars", "--transport", "http", "--host", host }));
+    }
+    try std.testing.expect(subject.parseErrorHint(ParseError.UnsafeHttpHost) != null);
+
+    // No leak when the normalized copy replaces the flag value.
+    var owned = try parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--transport", "http", "--host", "[::1]" });
+    defer owned.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("::1", owned.host);
+}
+test "parse rejects --audit-log-mode without --audit-log" {
+    // The mode used to be accepted on its own and then recorded nothing.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ "full", "redacted", "metadata" }) |mode| {
+        try std.testing.expectError(ParseError.AuditLogModeWithoutLog, parse(arena.allocator(), std.testing.io, &.{ "zigars", "--audit-log-mode", mode }));
+    }
+    try std.testing.expectError(ParseError.AuditLogModeWithoutLog, parse(std.testing.allocator, std.testing.io, &.{ "zigars", "--audit-log-mode=full", "--zig-path", "/opt/zig/zig" }));
+    try std.testing.expect(std.mem.indexOf(u8, subject.parseErrorHint(ParseError.AuditLogModeWithoutLog).?, "--audit-log <workspace-path>") != null);
+    // Either order works once both are present.
+    const cfg = try parse(arena.allocator(), std.testing.io, &.{ "zigars", "--audit-log-mode", "full", "--audit-log", ".zigars-cache/audit.jsonl" });
+    try std.testing.expectEqual(.full, cfg.audit_log_mode);
+}
+test "parse resolves relative executable paths against the startup directory" {
+    // Commands run with the workspace as cwd, so `--zig-path ./tools/zig` used
+    // to execute <workspace>/tools/zig: a file the agent can write.
+    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cwd = cwd_buf[0..try std.process.currentPath(std.testing.io, &cwd_buf)];
+    const a = std.testing.allocator;
+
+    var cfg = try parse(a, std.testing.io, &.{
+        "zigars",
+        "--workspace",
+        "/tmp/project",
+        "--zig-path",
+        "./tools/zig",
+        "--zls-path=bin/zls",
+        "--zlint-path",
+        "../shared/zlint",
+        "--zwanzig-path",
+        "zwanzig-custom",
+        "--zflame-path",
+        "/opt/zflame",
+        "--diff-folded-path",
+        "tools/./diff-folded",
+        "--backend-path",
+        "lldb=./llvm/bin/lldb",
+        "--backend-path",
+        "samply=samply",
+        "--extra-zig-path",
+        "toolchains/0.16/zig",
+        "--extra-zig-path",
+        "/opt/zig-nightly/zig",
+    });
+    defer cfg.deinit(a);
+
+    const expected_zig = try std.fs.path.resolve(a, &.{ cwd, "tools/zig" });
+    defer a.free(expected_zig);
+    const expected_zls = try std.fs.path.resolve(a, &.{ cwd, "bin/zls" });
+    defer a.free(expected_zls);
+    const expected_zlint = try std.fs.path.resolve(a, &.{ cwd, "../shared/zlint" });
+    defer a.free(expected_zlint);
+    const expected_diff = try std.fs.path.resolve(a, &.{ cwd, "tools/diff-folded" });
+    defer a.free(expected_diff);
+    const expected_lldb = try std.fs.path.resolve(a, &.{ cwd, "llvm/bin/lldb" });
+    defer a.free(expected_lldb);
+    const expected_extra = try std.fs.path.resolve(a, &.{ cwd, "toolchains/0.16/zig" });
+    defer a.free(expected_extra);
+
+    try std.testing.expectEqualStrings(expected_zig, cfg.zig_path);
+    try std.testing.expect(std.fs.path.isAbsolute(cfg.zig_path));
+    try std.testing.expect(!std.mem.startsWith(u8, cfg.zig_path, "/tmp/project"));
+    try std.testing.expectEqualStrings(expected_zls, cfg.zls_path);
+    try std.testing.expectEqualStrings(expected_zlint, cfg.zlint_path);
+    try std.testing.expectEqualStrings(expected_diff, cfg.diff_folded_path);
+    try std.testing.expectEqualStrings(expected_lldb, cfg.backend_paths[0].path);
+    try std.testing.expectEqualStrings(expected_extra, cfg.extra_zig_paths[0]);
+    // Bare names stay PATH lookups; absolute paths are kept as given.
+    try std.testing.expectEqualStrings("zwanzig-custom", cfg.zwanzig_path);
+    try std.testing.expectEqualStrings("/opt/zflame", cfg.zflame_path);
+    try std.testing.expectEqualStrings("samply", cfg.backend_paths[1].path);
+    try std.testing.expectEqualStrings("/opt/zig-nightly/zig", cfg.extra_zig_paths[1]);
+
+    var defaults = try parse(a, std.testing.io, &.{"zigars"});
+    defer defaults.deinit(a);
+    try std.testing.expectEqualStrings("zig", defaults.zig_path);
+    try std.testing.expectEqualStrings("zls", defaults.zls_path);
+
+    // Allocation failures while resolving leave nothing behind.
+    try std.testing.checkAllAllocationFailures(a, parseRelativeToolPaths, .{});
+}
+
+fn parseRelativeToolPaths(allocator: std.mem.Allocator) !void {
+    var cfg = try parse(allocator, std.testing.io, &.{
+        "zigars",
+        "--zig-path",
+        "./tools/zig",
+        "--host",
+        "LOCALHOST",
+        "--backend-path",
+        "lldb=./llvm/bin/lldb",
+        "--extra-zig-path",
+        "toolchains/0.16/zig",
+    });
+    cfg.deinit(allocator);
 }
 test "parse rejects non-loopback http hosts" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

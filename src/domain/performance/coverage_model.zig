@@ -157,12 +157,15 @@ fn parseJson(allocator: std.mem.Allocator, bytes: []const u8, source_kind: []con
 }
 
 /// Selects the coverage array root from known JSON evidence shapes.
+/// Unwraps any number of `{"baseline": ...}` wrappers in a loop, so the
+/// nesting depth of client-supplied JSON never becomes native stack depth.
 fn coverageRoot(value: std.json.Value) std.json.Value {
-    if (value == .object) {
-        if (value.object.get("coverage")) |coverage| return coverage;
-        if (value.object.get("baseline")) |baseline| return coverageRoot(baseline);
+    var current = value;
+    while (current == .object) {
+        if (current.object.get("coverage")) |coverage| return coverage;
+        current = current.object.get("baseline") orelse break;
     }
-    return value;
+    return current;
 }
 
 /// Appends coverage file entries from a JSON files array; allocation failures are returned.

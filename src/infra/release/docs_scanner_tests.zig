@@ -48,3 +48,53 @@ test "docs scanner reads absolute files and scans zig and docs paths" {
     try std.testing.expect(truncated.truncated);
     try std.testing.expectEqual(@as(usize, 0), truncated.paths.len);
 }
+
+/// Number of descriptors this process has open, counted in /proc/self/fd.
+fn openDescriptorCount(io: std.Io) !usize {
+    var dir = try std.Io.Dir.openDirAbsolute(io, "/proc/self/fd", .{ .iterate = true });
+    defer dir.close(io);
+    var count: usize = 0;
+    var entries = dir.iterate();
+    while (try entries.next(io)) |_| count += 1;
+    return count;
+}
+
+test "docs scanner scans cut short by max_files close every directory they opened" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    // One chain of directories, so the walk is four levels down when it
+    // reaches the files, and stops there.
+    try tmp.dir.createDirPath(io, "root/a/b/c/d");
+    for ([_][]const u8{ "root/a/b/c/d/1.zig", "root/a/b/c/d/2.md", "root/a/b/c/d/3.zig" }) |path| {
+        try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "x" });
+    }
+    const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..], "root" });
+    defer allocator.free(base);
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(io, base, allocator);
+    defer allocator.free(root);
+
+    var workspace = try workspace_mod.Workspace.init(allocator, io, root, null);
+    defer workspace.deinit();
+    var scanner = Scanner.init(&workspace, io);
+    const port = scanner.port();
+
+    const warm_up = try port.scanWorkspacePaths(allocator, .{ .max_files = 1 });
+    warm_up.deinit(allocator);
+    const before = try openDescriptorCount(io);
+    for (0..8) |_| {
+        const docs = try port.scanWorkspacePaths(allocator, .{ .max_files = 1 });
+        defer docs.deinit(allocator);
+        try std.testing.expect(docs.truncated);
+        try std.testing.expectEqual(@as(usize, 1), docs.paths.len);
+        const zig = try port.scanAbsoluteZigPaths(allocator, .{ .root = root, .max_files = 1 });
+        defer zig.deinit(allocator);
+        try std.testing.expect(zig.truncated);
+    }
+    // Each scan used to leave a, b, c and d open: 64 descriptors here.
+    try std.testing.expectEqual(before, try openDescriptorCount(io));
+}

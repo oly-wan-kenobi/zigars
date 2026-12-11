@@ -7,6 +7,7 @@ const builtin = @import("builtin");
 
 const ports = @import("../../app/ports.zig");
 const process_env = @import("../../domain/process_env.zig");
+const process_tree = @import("process_tree.zig");
 
 /// Environment names compare case-insensitively on Windows.
 const names_case_insensitive = builtin.os.tag == .windows;
@@ -15,16 +16,46 @@ const names_case_insensitive = builtin.os.tag == .windows;
 pub const Map = std.process.Environ.Map;
 
 /// Returns an owned map holding only the allowlisted variables of `parent`.
-/// A null parent yields an empty map (fail-closed). Caller must `deinit` it.
+/// A null parent yields an empty map (fail-closed). On POSIX, PATH keeps
+/// only its absolute entries (see `putTrustedSearchPath`). Caller must
+/// `deinit` it.
 pub fn allowlisted(allocator: std.mem.Allocator, parent: ?*const Map) !Map {
     var map = Map.init(allocator);
     errdefer map.deinit();
     const source = parent orelse return map;
     var it = source.iterator();
     while (it.next()) |entry| {
-        if (process_env.isAllowedFor(entry.key_ptr.*, names_case_insensitive)) try map.put(entry.key_ptr.*, entry.value_ptr.*);
+        const name = entry.key_ptr.*;
+        if (!process_env.isAllowedFor(name, names_case_insensitive)) continue;
+        if (!names_case_insensitive and std.mem.eql(u8, name, "PATH")) {
+            try putTrustedSearchPath(allocator, &map, entry.value_ptr.*);
+            continue;
+        }
+        try map.put(name, entry.value_ptr.*);
     }
     return map;
+}
+
+/// Puts `path` into `map` as PATH without its empty and relative entries. A
+/// child runs in the workspace, so a program it looks up by name (ZLS finding
+/// `zig`, a build step running a tool) would otherwise be found inside the
+/// workspace. PATH is left out when no entry remains, because an empty PATH
+/// means "the current directory" to some program lookups.
+fn putTrustedSearchPath(allocator: std.mem.Allocator, map: *Map, path: []const u8) !void {
+    const trusted = try process_env.trustedSearchPath(allocator, path);
+    defer allocator.free(trusted);
+    if (trusted.len == 0) return;
+    try map.put("PATH", trusted);
+}
+
+/// Makes every spawn find a program given by bare name (`zig`, `zls`, a
+/// backend) in the absolute entries of the parent PATH only, or of std's
+/// default search path when the parent has none, which is the PATH std itself
+/// would search (see `process_tree.setExecutableSearchPath`). Call once at
+/// startup, before any command runs; `parent` must outlive every spawn.
+pub fn useParentSearchPath(parent: ?*const Map) void {
+    const path = if (parent) |map| map.get("PATH") else null;
+    process_tree.setExecutableSearchPath(path orelse std.Io.Threaded.default_PATH);
 }
 
 /// Returns an owned copy of `base` whose `TRACEPARENT` and `TRACESTATE` are
@@ -119,6 +150,23 @@ test "allowlisted copies only allowlisted parent variables" {
     try std.testing.expect(map.get("GITHUB_TOKEN") == null);
     try std.testing.expect(map.get("AWS_SECRET_ACCESS_KEY") == null);
     try std.testing.expect(map.get("SSH_AUTH_SOCK") == null);
+}
+
+test "allowlisted drops PATH entries a child would resolve inside the workspace" {
+    if (names_case_insensitive) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    var parent = Map.init(allocator);
+    defer parent.deinit();
+    try parent.put("PATH", "bin:/usr/local/bin:.::node_modules/.bin:/usr/bin");
+    var map = try allowlisted(allocator, &parent);
+    defer map.deinit();
+    try std.testing.expectEqualStrings("/usr/local/bin:/usr/bin", map.get("PATH").?);
+
+    // Nothing absolute left: no PATH at all rather than an empty one.
+    try parent.put("PATH", "bin:.");
+    var relative_only = try allowlisted(allocator, &parent);
+    defer relative_only.deinit();
+    try std.testing.expect(relative_only.get("PATH") == null);
 }
 
 test "allowlisted without a parent environment is empty" {

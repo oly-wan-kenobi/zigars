@@ -498,6 +498,14 @@ test "tool plans cover argv optional file required path and argument errors" {
     try std.testing.expectEqualStrings("build", denied_policy.get("zig_parse_mode").?.string);
     try std.testing.expectEqualStrings("--prefix", denied_policy.get("denied_arg").?.string);
     try std.testing.expectEqualStrings("install_output", denied_policy.get("policy_reason").?.string);
+    // `--debug-log` reads the `--` as its value, so the `--prefix` after it
+    // is still a build option and the plan must not call it allowed.
+    const bypass = try workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "zig_build", .args = "--debug-log -- --prefix /tmp/escape install" });
+    const bypass_policy = bypass.object.get("args_policy").?.object;
+    try std.testing.expect(!bypass_policy.get("allowed").?.bool);
+    try std.testing.expectEqualStrings("--", bypass_policy.get("denied_arg").?.string);
+    try std.testing.expectEqualStrings("--debug-log", bypass_policy.get("denied_flag").?.string);
+    try std.testing.expectEqualStrings("build_option_value", bypass_policy.get("policy_reason").?.string);
 
     try std.testing.expectError(error.MissingTool, workflows.toolPlanValue(arena.allocator(), context, .{}));
     try std.testing.expectError(error.UnknownTool, workflows.toolPlanValue(arena.allocator(), context, .{ .tool = "missing" }));

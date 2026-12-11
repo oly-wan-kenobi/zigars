@@ -134,6 +134,39 @@ test "core adapter maps zig version backend failure through structured error" {
     try workspace.verify();
 }
 
+test "core adapter reports a cancelled zig command as cancelled, not as a backend to fix (E7)" {
+    const allocator = std.testing.allocator;
+    var commands = fake_command.FakeCommandRunner.init(allocator);
+    defer commands.deinit();
+    var workspace = fake_workspace.FakeWorkspaceStore.init(allocator);
+    defer workspace.deinit();
+
+    try commands.expectRunError(.{
+        .argv = &.{ "/bin/zig", "version" },
+        .cwd = "/workspace",
+        .timeout_ms = 12_000,
+        .max_stdout_bytes = core_usecase.command_output_limit,
+        .max_stderr_bytes = core_usecase.command_output_limit,
+        .provenance = "zig version",
+    }, error.Cancelled);
+
+    const result = try mcp_core.zigVersion(allocator, testCoreContext(commands.port(), workspace.port()), null);
+    defer mcp_result.deinitToolResult(allocator, result);
+
+    try std.testing.expect(result.is_error);
+    const obj = result.structuredContent.?.object;
+    try std.testing.expectEqualStrings("cancelled", obj.get("kind").?.string);
+    try std.testing.expect(obj.get("cancelled").?.bool);
+    try std.testing.expect(!obj.get("ok").?.bool);
+    try std.testing.expectEqualStrings("zig", obj.get("backend").?.string);
+    try std.testing.expectEqualStrings("version", obj.get("operation").?.string);
+    try std.testing.expectEqualStrings("cancelled", obj.get("error_kind").?.string);
+    // The advice for a broken toolchain does not belong on a cancelled call.
+    try std.testing.expect(std.mem.indexOf(u8, obj.get("resolution").?.string, "--zig-path") == null);
+    try commands.verify();
+    try workspace.verify();
+}
+
 test "core adapter renders zig env and targets command wrappers" {
     const allocator = std.testing.allocator;
     var commands = fake_command.FakeCommandRunner.init(allocator);

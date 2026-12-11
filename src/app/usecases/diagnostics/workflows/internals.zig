@@ -8,6 +8,7 @@
 const std = @import("std");
 const shell_words = @import("../../../../domain/shell_words.zig");
 const result_limits = @import("../../../../domain/result_limits.zig");
+const artifact_paths = @import("../../../../domain/artifact_paths.zig");
 
 const app_context = @import("../../../context.zig");
 const support = @import("../../usecase_support.zig");
@@ -37,8 +38,10 @@ const lineNumberLocal = support.lineNumberLocal;
 const missingArgumentResult = support.missingArgumentResult;
 const recordWrittenArtifact = support.recordWrittenArtifact;
 const runCommand = support.runCommand;
+const runUserCommand = support.runUserCommand;
 const serializeAlloc = support.serializeAlloc;
 const structured = support.structured;
+const toolErrorFromError = support.toolErrorFromError;
 const toolTimeout = support.toolTimeout;
 const unixMs = support.unixMs;
 const workspacePathErrorResult = support.workspacePathErrorResult;
@@ -80,12 +83,161 @@ const BackendCommandSpec = struct {
     configured_path: []const u8,
     probe_argv: []const []const u8,
     argv: []const []const u8,
+    /// Workspace path of the evidence JSON zigars writes after the run.
     output: []const u8,
+    /// Workspace path the backend itself writes (a profile file or a results
+    /// directory), when it writes one. zigars never writes here, so `output`
+    /// must be a different path; see evidencePathBeside.
+    backend_output: ?[]const u8 = null,
+    /// Resolved absolute form of `backend_output`. Its parent directory is
+    /// created before the backend runs, because backends such as heaptrack
+    /// and callgrind do not create it and would lose the capture.
+    backend_output_abs: ?[]const u8 = null,
     artifact_kind: []const u8,
     basis: []const u8,
     notes: []const u8,
     target: []const u8 = "",
 };
+
+/// Suffix of the evidence JSON zigars writes beside a backend's own output.
+pub const evidence_suffix = ".evidence.json";
+
+/// Returns the evidence path for a run whose backend writes `backend_output`
+/// itself: the same path with `.evidence.json` appended, so the evidence never
+/// replaces the backend's profile and never lands inside its results
+/// directory. Allocator-owned.
+pub fn evidencePathBeside(allocator: std.mem.Allocator, backend_output: []const u8) ![]u8 {
+    return std.fmt.allocPrint(allocator, "{s}{s}", .{ std.mem.trimEnd(u8, backend_output, "/\\"), evidence_suffix });
+}
+
+/// Resolves an output path and applies the artifact output policy without
+/// writing anything, so a run-mode tool can refuse a bad path (outside the
+/// workspace, or protected source) before it runs a command or lets a backend
+/// write there. The caller frees the returned absolute path with
+/// `a.workspace.allocator`.
+pub fn resolveArtifactOutput(a: *App, path: []const u8) ![]u8 {
+    const resolved = try a.workspace.resolveOutput(path);
+    errdefer a.workspace.allocator.free(resolved);
+    if (artifact_paths.checkResolvedOutput(a.workspace.root, resolved, "", true) == .protected_source) return error.ProtectedSourcePath;
+    return resolved;
+}
+
+/// Checks that `path` may receive an evidence file; see resolveArtifactOutput.
+pub fn checkEvidenceOutput(a: *App, path: []const u8) !void {
+    a.workspace.allocator.free(try resolveArtifactOutput(a, path));
+}
+
+/// What a backend writes at its own output path.
+pub const BackendOutputKind = enum { file, directory };
+
+/// Most files of an existing results directory listed when looking for source.
+pub const max_results_dir_scan: usize = 10_000;
+
+/// Checks, before the preview or any probe or run, the path a backend writes
+/// itself (heaptrack's capture, callgrind's profile, afl-fuzz's results
+/// directory) beyond the artifact policy resolveArtifactOutput applied:
+/// - the workspace root is never one (error.WorkspaceRootOutput): it holds
+///   the project, and the evidence file beside it would leave the workspace;
+/// - a results directory outside the artifact roots that already holds
+///   protected source is refused (error.ProtectedSourcePath): the backend
+///   takes the directory over as its own. At most `max_results_dir_scan`
+///   files are listed; a directory that does not exist yet is fine;
+/// - a single-file output that is already a directory is refused
+///   (error.OutputIsDirectory): the backend could not write its file there,
+///   and would only say so after the whole run.
+/// `abs` is the resolved form of `path`.
+pub fn checkBackendOutput(a: *App, scratch: std.mem.Allocator, path: []const u8, abs: []const u8, kind: BackendOutputKind) !void {
+    const rel = artifact_paths.workspaceRelative(a.workspace.root, abs) orelse return error.WorkspaceRootOutput;
+    const platform: artifact_paths.Platform = if (a.context.platform.is_windows) .windows else .posix;
+    if (kind == .file) {
+        const found = a.context.workspace_store.exists(scratch, .{
+            .path = path,
+            .for_output = true,
+            .provenance = "arch111-workflow-exists",
+        }) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            // Unknown: the backend reports its own write failure.
+            else => return,
+        };
+        if (found.exists and found.kind == .directory) return error.OutputIsDirectory;
+        return;
+    }
+    if (artifact_paths.isUnderArtifactRoot(rel, platform)) return;
+    const listing = a.workspace.scanDirectory(scratch, path, max_results_dir_scan) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        // Missing, not a directory, or unreadable: nothing in it to protect
+        // that zigars can see; the backend reports its own failure.
+        else => return,
+    };
+    defer listing.deinit(scratch);
+    for (listing.entries) |entry| {
+        const entry_rel = try std.fmt.allocPrint(scratch, "{s}/{s}", .{ rel, entry.path });
+        if (artifact_paths.isProtectedSource(entry_rel, platform)) return error.ProtectedSourcePath;
+    }
+}
+
+/// Error result for a backend output refused by checkBackendOutput or by the
+/// artifact policy.
+pub fn backendOutputErrorResult(a: *App, allocator: std.mem.Allocator, tool_name: []const u8, path: []const u8, err: anyerror) !Result {
+    if (err == error.WorkspaceRootOutput) return support.invalidArgumentResult(allocator, tool_name, "output", "a file or directory path below the workspace root", path, "The workspace root cannot be a backend's output; name a path inside it, such as one under .zigars-cache/, then retry.");
+    if (err == error.OutputIsDirectory) return support.invalidArgumentResult(allocator, tool_name, "output", "a file path; this backend writes one file at output", path, "output names an existing directory; name a file, for example one inside that directory, then retry.");
+    return workspacePathErrorResult(a, allocator, tool_name, path, err);
+}
+
+/// Reads what is at the evidence path before a run replaces it. A missing
+/// file is a normal preimage; error.Unavailable means the path exists but is
+/// not a readable file (for example a directory), so the evidence write would
+/// fail after the run and the run is refused instead.
+fn evidencePreimage(a: *App, allocator: std.mem.Allocator, path: []const u8) !std.json.Value {
+    return preimageIdentityForPath(a, allocator, path) catch |err| switch (err) {
+        error.OutOfMemory, error.Unavailable => return err,
+        else => .null,
+    };
+}
+
+/// True for the refusals the workspace sandbox raises for a path it will not
+/// read or write.
+fn isSandboxRefusal(err: anyerror) bool {
+    return switch (err) {
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath, error.ProtectedSourcePath => true,
+        else => false,
+    };
+}
+
+/// Error result for a workspace input (evidence file, binary, core, corpus)
+/// that could not be read. A sandbox refusal keeps its workspace-path shape;
+/// anything else is reported as the filesystem failure it is under `code`, so
+/// a missing file is not called a path outside the workspace.
+pub fn readErrorResult(a: *App, allocator: std.mem.Allocator, tool_name: []const u8, path: []const u8, code: []const u8, err: anyerror) !Result {
+    if (err == error.OutOfMemory) return error.OutOfMemory;
+    if (isSandboxRefusal(err)) return workspacePathErrorResult(a, allocator, tool_name, path, err);
+    return toolErrorFromError(allocator, .{
+        .tool = tool_name,
+        .operation = "read_input",
+        .phase = "workspace_read",
+        .code = code,
+        .category = "filesystem",
+        .resolution = "Pass a readable workspace-relative path (evidence files go in `path`), or the evidence itself inline in `text` or `content` where the tool accepts it, then retry.",
+        .details = &.{.{ .key = "path", .value = .{ .string = path } }},
+    }, err);
+}
+
+/// Error result for an evidence file that cannot be written, or was not: a
+/// sandbox refusal keeps its workspace-path shape, anything else is reported
+/// as the filesystem failure it is.
+pub fn artifactWriteErrorResult(a: *App, allocator: std.mem.Allocator, tool_name: []const u8, path: []const u8, err: anyerror) !Result {
+    if (err == error.OutOfMemory) return error.OutOfMemory;
+    if (isSandboxRefusal(err)) return workspacePathErrorResult(a, allocator, tool_name, path, err);
+    return toolErrorFromError(allocator, .{
+        .tool = tool_name,
+        .operation = "write_artifact",
+        .phase = "workspace_write",
+        .code = "artifact_write_failed",
+        .category = "filesystem",
+        .resolution = "Choose an output path that is a writable file location inside the workspace, then retry.",
+        .details = &.{.{ .key = "path", .value = .{ .string = path } }},
+    }, err);
+}
 
 /// Implements lldb capture workflow logic using caller-owned inputs.
 pub fn lldbCapture(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value, tool_name: []const u8, binary: []const u8, core: ?[]const u8, command_expr: []const u8, basis: []const u8) !Result {
@@ -105,10 +257,10 @@ pub fn lldbCapture(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value,
     }
     try argv_list.append(scratch, try scratch.dupe(u8, binary_abs));
     const argv = argv_list.items;
-    if (!argBool(args, "apply", false)) return previewResult(a, allocator, scratch, tool_name, "lldb", lldb_path, argv, basis, argString(args, "target"), null);
+    if (!argBool(args, "apply", false)) return previewResult(a, allocator, scratch, tool_name, "lldb", lldb_path, argv, basis, argString(args, "target"), null, null);
     const probe = checkBackend(a, scratch, "lldb", &.{ lldb_path, "--version" }, @min(toolTimeout(a, args), 5000));
     if (!probe.ok) return backendUnavailableResult(allocator, "lldb", "debug_capture", lldb_path, probe.status, "Install LLDB separately and put it on PATH, or restart zigars with --backend-path lldb=<path>; zigars never installs debugger tools.");
-    const result = runCommand(allocator, a, argv, toolTimeout(a, args)) catch |err| return backendErrorResult(allocator, "lldb", "debug_capture", err, "Run the shown LLDB argv directly to inspect debugger-specific failures.");
+    const result = runUserCommand(allocator, a, argv, toolTimeout(a, args)) catch |err| return backendErrorResult(allocator, "lldb", "debug_capture", err, "Run the shown LLDB argv directly to inspect debugger-specific failures.");
     defer result.deinit(allocator);
     var obj = try baseValue(scratch, a, tool_name, "LLDB debugger capture", "medium", &.{
         "Debugger output is runtime evidence and must be fused with source, build mode, and repro data before root-cause claims.",
@@ -127,15 +279,24 @@ pub fn lldbCapture(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value,
 
 /// Runs an external diagnostic backend under the apply gate: without apply=true
 /// it returns a preview (no execution); with it, it probes the backend, runs the
-/// command, serializes findings, and writes the evidence artifact. Callers must
+/// command, serializes findings, and writes the evidence artifact to
+/// `spec.output`. The evidence path is checked, and its preimage read, before
+/// the backend is probed or run, so a path that cannot take the evidence is
+/// refused with nothing executed; the backend's own `spec.backend_output` is
+/// never written by zigars. Callers must
 /// have already rejected unsupported platforms. The probe timeout is clamped so
 /// a missing backend fails fast.
 pub fn applyGatedBackendCommand(a: *App, result_allocator: std.mem.Allocator, scratch: std.mem.Allocator, args: ?std.json.Value, spec: BackendCommandSpec) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    if (!argBool(args, "apply", false)) return previewResult(a, result_allocator, scratch, spec.tool_name, spec.backend_name, spec.configured_path, spec.argv, spec.basis, if (spec.target.len > 0) spec.target else argString(args, "target"), spec.output);
+    checkEvidenceOutput(a, spec.output) catch |err| return artifactWriteErrorResult(a, result_allocator, spec.tool_name, spec.output, err);
+    if (!argBool(args, "apply", false)) return previewResult(a, result_allocator, scratch, spec.tool_name, spec.backend_name, spec.configured_path, spec.argv, spec.basis, if (spec.target.len > 0) spec.target else argString(args, "target"), spec.backend_output orelse spec.output, spec.output);
+    const preimage = evidencePreimage(a, scratch, spec.output) catch |err| return artifactWriteErrorResult(a, result_allocator, spec.tool_name, spec.output, err);
     const probe = checkBackend(a, scratch, spec.backend_name, spec.probe_argv, @min(toolTimeout(a, args), 5000));
     if (!probe.ok) return backendUnavailableResult(result_allocator, spec.backend_name, spec.operation, spec.configured_path, probe.status, "Install the optional backend outside zigars and put it on PATH, or restart zigars with --backend-path <name>=<path>; zigars never installs external tools.");
-    const run = runCommand(result_allocator, a, spec.argv, toolTimeout(a, args)) catch |err| return backendErrorResult(result_allocator, spec.backend_name, spec.operation, err, "Run the shown backend argv directly to inspect backend-specific failures.");
+    if (spec.backend_output_abs) |backend_abs| {
+        a.workspace.ensureParentForAbsoluteOutput(backend_abs) catch |err| return artifactWriteErrorResult(a, result_allocator, spec.tool_name, spec.backend_output orelse spec.output, err);
+    }
+    const run = runUserCommand(result_allocator, a, spec.argv, toolTimeout(a, args)) catch |err| return backendErrorResult(result_allocator, spec.backend_name, spec.operation, err, "Run the shown backend argv directly to inspect backend-specific failures.");
     defer run.deinit(result_allocator);
     var obj = try baseValue(scratch, a, spec.tool_name, spec.basis, "medium", &.{
         "Runtime diagnostic evidence is backend-bound and does not prove correctness.",
@@ -144,10 +305,12 @@ pub fn applyGatedBackendCommand(a: *App, result_allocator: std.mem.Allocator, sc
     try obj.put(scratch, "command_argv", try argvValue(scratch, spec.argv));
     try obj.put(scratch, "command_result", try commandResultValue(scratch, spec.basis, spec.argv, a.workspace.root, toolTimeout(a, args), run));
     try obj.put(scratch, "findings", try memoryFindingsValue(scratch, run.stderr));
-    const preimage = preimageIdentityForPath(a, scratch, spec.output) catch .null;
-    writeEvidenceArtifact(a, scratch, spec.output, .{ .object = obj }, spec.tool_name, spec.artifact_kind, spec.argv, spec.backend_name, spec.target, spec.notes) catch |err| return workspacePathErrorResult(a, result_allocator, spec.tool_name, spec.output, err);
+    writeEvidenceArtifact(a, scratch, spec.output, .{ .object = obj }, spec.tool_name, spec.artifact_kind, spec.argv, spec.backend_name, spec.target, spec.notes) catch |err| return artifactWriteErrorResult(a, result_allocator, spec.tool_name, spec.output, err);
     const bytes = try serializeAlloc(scratch, .{ .object = obj });
-    try obj.put(scratch, "output", .{ .string = spec.output });
+    // `output` stays the path the caller chose; `evidence_output` is the JSON
+    // zigars wrote, which is the same path unless the backend owns `output`.
+    try obj.put(scratch, "output", .{ .string = spec.backend_output orelse spec.output });
+    try obj.put(scratch, "evidence_output", .{ .string = spec.output });
     try obj.put(scratch, "artifact_identity", artifactIdentityValue(scratch, a, spec.output, bytes) catch .null);
     try obj.put(scratch, "preimage_identity", preimage);
     try obj.put(scratch, "applied", .{ .bool = true });
@@ -157,12 +320,15 @@ pub fn applyGatedBackendCommand(a: *App, result_allocator: std.mem.Allocator, sc
 
 /// Runs a user-supplied project command (already split into argv, no shell)
 /// under the apply gate: preview without apply=true, otherwise execute, capture
-/// the result, and write the evidence artifact. Used for runners like libFuzzer
-/// where the command is the project's own, not a fixed backend.
+/// the result, and write the evidence artifact. The evidence path is checked
+/// before the preview or the run. Used for runners like libFuzzer where the
+/// command is the project's own, not a fixed backend.
 pub fn applyGatedUserCommand(a: *App, result_allocator: std.mem.Allocator, scratch: std.mem.Allocator, args: ?std.json.Value, tool_name: []const u8, argv: []const []const u8, output: []const u8, artifact_kind: []const u8, notes: []const u8) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    if (!argBool(args, "apply", false)) return previewResult(a, result_allocator, scratch, tool_name, "project_command", "", argv, "Project command preview", argString(args, "target"), output);
-    const run = runCommand(result_allocator, a, argv, toolTimeout(a, args)) catch |err| {
+    checkEvidenceOutput(a, output) catch |err| return artifactWriteErrorResult(a, result_allocator, tool_name, output, err);
+    if (!argBool(args, "apply", false)) return previewResult(a, result_allocator, scratch, tool_name, "project_command", "", argv, "Project command preview", argString(args, "target"), output, output);
+    const preimage = evidencePreimage(a, scratch, output) catch |err| return artifactWriteErrorResult(a, result_allocator, tool_name, output, err);
+    const run = runUserCommand(result_allocator, a, argv, toolTimeout(a, args)) catch |err| {
         const value = commandErrorValue(scratch, "project diagnostic command", argv, a.workspace.root, toolTimeout(a, args), err) catch return error.OutOfMemory;
         return structured(result_allocator, value);
     };
@@ -172,10 +338,10 @@ pub fn applyGatedUserCommand(a: *App, result_allocator: std.mem.Allocator, scrat
     });
     try obj.put(scratch, "command_argv", try argvValue(scratch, argv));
     try obj.put(scratch, "command_result", try commandResultValue(scratch, "project diagnostic command", argv, a.workspace.root, toolTimeout(a, args), run));
-    const preimage = preimageIdentityForPath(a, scratch, output) catch .null;
-    writeEvidenceArtifact(a, scratch, output, .{ .object = obj }, tool_name, artifact_kind, argv, "project_command", argString(args, "target") orelse "", notes) catch |err| return workspacePathErrorResult(a, result_allocator, tool_name, output, err);
+    writeEvidenceArtifact(a, scratch, output, .{ .object = obj }, tool_name, artifact_kind, argv, "project_command", argString(args, "target") orelse "", notes) catch |err| return artifactWriteErrorResult(a, result_allocator, tool_name, output, err);
     const bytes = try serializeAlloc(scratch, .{ .object = obj });
     try obj.put(scratch, "output", .{ .string = output });
+    try obj.put(scratch, "evidence_output", .{ .string = output });
     try obj.put(scratch, "artifact_identity", artifactIdentityValue(scratch, a, output, bytes) catch .null);
     try obj.put(scratch, "preimage_identity", preimage);
     try obj.put(scratch, "applied", .{ .bool = true });
@@ -202,7 +368,7 @@ pub fn binaryBackendTool(a: *App, allocator: std.mem.Allocator, args: ?std.json.
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const binary_abs = a.workspace.resolve(path) catch |err| return workspacePathErrorResult(a, allocator, spec.tool_name, path, err);
+    const binary_abs = a.workspace.resolve(path) catch |err| return readErrorResult(a, allocator, spec.tool_name, path, "input_read_failed", err);
     defer a.workspace.allocator.free(binary_abs);
     var prefix = std.ArrayList([]const u8).empty;
     try prefix.append(scratch, backend_path);
@@ -215,12 +381,13 @@ pub fn binaryBackendTool(a: *App, allocator: std.mem.Allocator, args: ?std.json.
 /// Implements binary apply gated command workflow logic using caller-owned inputs.
 pub fn binaryApplyGatedCommand(a: *App, result_allocator: std.mem.Allocator, scratch: std.mem.Allocator, args: ?std.json.Value, tool_name: []const u8, backend_name: []const u8, operation: []const u8, configured_path: []const u8, argv: []const []const u8, path: []const u8, basis: []const u8) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    if (!argBool(args, "apply", false)) return previewResult(a, result_allocator, scratch, tool_name, backend_name, configured_path, argv, basis, argString(args, "target"), null);
+    if (!argBool(args, "apply", false)) return previewResult(a, result_allocator, scratch, tool_name, backend_name, configured_path, argv, basis, argString(args, "target"), null, null);
+    // An unreadable binary is reported before the backend is probed or run.
+    const info = binaryInfo(a, scratch, path) catch |err| return readErrorResult(a, result_allocator, tool_name, path, "input_read_failed", err);
     const probe = checkBackend(a, scratch, backend_name, &.{ configured_path, "--version" }, @min(toolTimeout(a, args), 5000));
     if (!probe.ok) return backendUnavailableResult(result_allocator, backend_name, operation, configured_path, probe.status, "Install the LLVM binary tools separately and put them on PATH, or restart zigars with --backend-path <name>=<path>; zigars never installs them.");
     const run = runCommand(result_allocator, a, argv, toolTimeout(a, args)) catch |err| return backendErrorResult(result_allocator, backend_name, operation, err, "Run the shown backend argv directly to inspect binary-tool-specific failures.");
     defer run.deinit(result_allocator);
-    const info = binaryInfo(a, scratch, path) catch |err| return workspacePathErrorResult(a, result_allocator, tool_name, path, err);
     var obj = try baseValue(scratch, a, tool_name, basis, "medium", &.{
         "Binary tool summaries reflect backend text output and may need platform-specific review.",
     });
@@ -236,8 +403,11 @@ pub fn binaryApplyGatedCommand(a: *App, result_allocator: std.mem.Allocator, scr
     return structured(result_allocator, .{ .object = obj });
 }
 
-/// Implements preview result workflow logic using caller-owned inputs.
-pub fn previewResult(a: *App, result_allocator: std.mem.Allocator, scratch: std.mem.Allocator, tool_name: []const u8, backend: []const u8, configured_path: []const u8, argv: []const []const u8, basis: []const u8, target: ?[]const u8, output: ?[]const u8) !Result {
+/// Builds the preview a run-mode tool returns without apply=true. `output` is
+/// the path the caller chose; `evidence_output` is where apply=true would
+/// write the evidence JSON (defaults to `output`), and the reported preimage
+/// is that file's, since it is the one zigars replaces.
+pub fn previewResult(a: *App, result_allocator: std.mem.Allocator, scratch: std.mem.Allocator, tool_name: []const u8, backend: []const u8, configured_path: []const u8, argv: []const []const u8, basis: []const u8, target: ?[]const u8, output: ?[]const u8, evidence_output: ?[]const u8) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var obj = try baseValue(scratch, a, tool_name, basis, "medium", &.{
         "The backend or project command is not executed until apply=true.",
@@ -249,8 +419,10 @@ pub fn previewResult(a: *App, result_allocator: std.mem.Allocator, scratch: std.
     try obj.put(scratch, "requires_apply", .{ .bool = true });
     try obj.put(scratch, "skipped_validation", try stringArrayValue(scratch, &.{"backend execution skipped by preview"}));
     if (output) |path| {
+        const evidence_path = evidence_output orelse path;
         try obj.put(scratch, "output", .{ .string = path });
-        try obj.put(scratch, "preimage_identity", preimageIdentityForPath(a, scratch, path) catch .null);
+        try obj.put(scratch, "evidence_output", .{ .string = evidence_path });
+        try obj.put(scratch, "preimage_identity", preimageIdentityForPath(a, scratch, evidence_path) catch .null);
     }
     return structured(result_allocator, .{ .object = obj });
 }
@@ -319,11 +491,10 @@ pub fn readEvidenceInput(a: *App, allocator: std.mem.Allocator, args: ?std.json.
     _ = allocator;
     _ = tool_name;
     if (content_field) |field| if (argString(args, field)) |content| return .{ .bytes = content, .source_kind = field };
-    if (argString(args, primary)) |value| {
-        if (looksInlineEvidence(value)) return .{ .bytes = value, .source_kind = primary };
-        const bytes = try a.workspace.readFileAlloc(a.io, value, max_evidence_bytes);
-        return .{ .bytes = bytes, .source_kind = "workspace_file", .path = value, .owned = bytes, .owned_allocator = a.workspace.allocator };
-    }
+    // `primary` (`text`) is inline evidence only, as its schema says: a
+    // single line such as "Segmentation fault at address 0x0" is analyzed,
+    // never opened as a file. Evidence files are named in `path_field`.
+    if (argString(args, primary)) |value| return .{ .bytes = value, .source_kind = primary };
     if (path_field) |field| if (argString(args, field)) |path| {
         const bytes = try a.workspace.readFileAlloc(a.io, path, max_evidence_bytes);
         return .{ .bytes = bytes, .source_kind = "workspace_file", .path = path, .owned = bytes, .owned_allocator = a.workspace.allocator };
@@ -332,20 +503,13 @@ pub fn readEvidenceInput(a: *App, allocator: std.mem.Allocator, args: ?std.json.
     return error.MissingArgument;
 }
 
-/// Implements evidence input error workflow logic using caller-owned inputs.
+/// Maps an evidence-read failure to the caller-visible result: a missing
+/// argument, a sandbox refusal for the path, or an `evidence_read_failed`
+/// filesystem error when `path` is not a readable file.
 pub fn evidenceInputError(a: *App, allocator: std.mem.Allocator, tool_name: []const u8, args: ?std.json.Value, field: []const u8, err: anyerror) !Result {
     if (err == error.MissingArgument) return missingArgumentResult(allocator, tool_name, field, "inline evidence content or workspace evidence path");
-    const path = argString(args, field) orelse argString(args, "path") orelse field;
-    return workspacePathErrorResult(a, allocator, tool_name, path, err);
-}
-
-/// Heuristic deciding whether a string is inline evidence text rather than a
-/// workspace path: empty, JSON-ish opener, multi-line, or containing sanitizer
-/// (`==`) or panic markers. A single-line plain path (no markers) reads false so
-/// it is loaded from the sandbox instead of being treated as literal content.
-pub fn looksInlineEvidence(value: []const u8) bool {
-    const trimmed = std.mem.trim(u8, value, " \t\r\n");
-    return trimmed.len == 0 or trimmed[0] == '{' or trimmed[0] == '[' or std.mem.indexOfScalar(u8, trimmed, '\n') != null or std.mem.indexOf(u8, trimmed, "==") != null or std.mem.indexOf(u8, trimmed, "panic") != null;
+    const path = argString(args, "path") orelse argString(args, field) orelse field;
+    return readErrorResult(a, allocator, tool_name, path, "evidence_read_failed", err);
 }
 
 /// Serializes frame array fields into an allocator-owned JSON value; allocation failures propagate.
@@ -567,6 +731,19 @@ pub fn symbolSummaryValue(allocator: std.mem.Allocator, text: []const u8) !std.j
     return .{ .object = obj };
 }
 
+/// True for one address llvm-symbolizer can take as an input token: `0x`
+/// followed by hexadecimal digits, or decimal digits only. Anything else,
+/// such as an option (`--obj=...`) or a response file (`@file`), is not.
+pub fn isAddressToken(token: []const u8) bool {
+    const is_hex = token.len > 2 and token[0] == '0' and (token[1] == 'x' or token[1] == 'X');
+    const digits = if (is_hex) token[2..] else token;
+    if (digits.len == 0) return false;
+    for (digits) |byte| {
+        if (!(if (is_hex) std.ascii.isHex(byte) else std.ascii.isDigit(byte))) return false;
+    }
+    return true;
+}
+
 /// Serializes target plan fields into an allocator-owned JSON value; allocation failures propagate.
 fn targetPlanValue(allocator: std.mem.Allocator, target: []const u8, command_text: ?[]const u8) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
@@ -664,9 +841,32 @@ pub fn isCortexBoard(board: []const u8) bool {
     return containsAny(board, &.{ "rp2040", "pico", "stm32", "nrf", "cortex" });
 }
 
+/// True when `word` can be passed to OpenOCD as one literal Tcl word. Inside
+/// braces Tcl substitutes nothing, so spaces, `$`, `[`, `]`, `;` and quotes
+/// are safe; braces themselves, backslashes, and control characters are not
+/// (they change where the braced word ends), so such a word cannot be quoted.
+pub fn isTclBraceQuotable(word: []const u8) bool {
+    for (word) |byte| {
+        if (byte == '{' or byte == '}' or byte == '\\' or byte < 0x20 or byte == 0x7f) return false;
+    }
+    return true;
+}
+
+/// True when `word` needs no Tcl quoting at all: path-like characters only.
+fn isPlainTclWord(word: []const u8) bool {
+    if (word.len == 0) return false;
+    for (word) |byte| {
+        if (!std.ascii.isAlphanumeric(byte) and std.mem.indexOfScalar(u8, "_./+:@%,=-", byte) == null) return false;
+    }
+    return true;
+}
+
 /// Builds the suggested flash command. The tool path, board, and image are
 /// quoted as shell words (see shell_words); the `<...>` placeholders zigars
 /// writes for missing values stay as written for the caller to replace.
+/// OpenOCD reads its `-c` argument as Tcl, so the image is additionally
+/// brace-quoted as one Tcl word; an image that cannot be (see
+/// isTclBraceQuotable) is error.UnquotableTclWord.
 pub fn flashCommand(allocator: std.mem.Allocator, flash_name: []const u8, flash_tool: []const u8, board: ?[]const u8, image: ?[]const u8) ![]const u8 {
     var line: shell_words.CommandLine = try .init(allocator, "");
     errdefer line.deinit();
@@ -679,7 +879,12 @@ pub fn flashCommand(allocator: std.mem.Allocator, flash_name: []const u8, flash_
     }
     if (std.mem.eql(u8, flash_name, "openocd")) {
         // `-c` takes one OpenOCD command, so the whole command is one word.
-        const program = try std.fmt.allocPrint(allocator, "program {s} verify reset exit", .{image orelse "<firmware>"});
+        const firmware = image orelse "<firmware>";
+        if (image != null and !isTclBraceQuotable(firmware)) return error.UnquotableTclWord;
+        const program = if (image == null or isPlainTclWord(firmware))
+            try std.fmt.allocPrint(allocator, "program {s} verify reset exit", .{firmware})
+        else
+            try std.fmt.allocPrint(allocator, "program {{{s}}} verify reset exit", .{firmware});
         defer allocator.free(program);
         try line.raw("-f <interface.cfg> -f <target.cfg> -c ");
         try shell_words.appendSingleQuoted(allocator, &line.out, program);

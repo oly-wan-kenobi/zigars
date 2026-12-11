@@ -11,25 +11,76 @@ pub const CorrelationFields = struct {
     tool_name: ?[]const u8 = null,
 };
 
+/// Longest rendering of one correlation field in a log prefix.
+pub const max_prefix_field_len: usize = 64;
+
 /// Formats a compact request correlation prefix for stderr diagnostics.
 /// Writes into `buffer` and returns a slice of it; the slice is valid only
 /// while `buffer` is in scope.  Falls back to a static unavailable string on
 /// format overflow.
+///
+/// The request id, method, and tool name come from the client, so each is
+/// rendered by `prefixField`: control bytes and non-ASCII are escaped as
+/// `\xNN` and the field is cut to `max_prefix_field_len`. A request can
+/// therefore neither forge a log line nor send terminal escape sequences
+/// through this prefix.
 pub fn formatCorrelationPrefix(buffer: []u8, fields: CorrelationFields) []const u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
+    var trace_buffer: [max_prefix_field_len]u8 = undefined;
+    var request_buffer: [max_prefix_field_len]u8 = undefined;
+    var method_buffer: [max_prefix_field_len]u8 = undefined;
+    var tool_buffer: [max_prefix_field_len]u8 = undefined;
+    const trace_id = prefixField(&trace_buffer, fields.trace_id);
+    const request_id = prefixField(&request_buffer, fields.request_id);
+    const method = prefixField(&method_buffer, fields.method);
     if (fields.tool_name) |tool_name| {
         return std.fmt.bufPrint(buffer, "trace={s} req={s} method={s} tool={s}", .{
-            fields.trace_id,
-            fields.request_id,
-            fields.method,
-            tool_name,
+            trace_id,
+            request_id,
+            method,
+            prefixField(&tool_buffer, tool_name),
         }) catch "trace=unavailable req=unavailable method=unavailable";
     }
     return std.fmt.bufPrint(buffer, "trace={s} req={s} method={s}", .{
-        fields.trace_id,
-        fields.request_id,
-        fields.method,
+        trace_id,
+        request_id,
+        method,
     }) catch "trace=unavailable req=unavailable method=unavailable";
+}
+
+/// Renders caller-controlled `text` as one field of a log line: printable
+/// ASCII is kept, every other byte becomes `\xNN`, and a rendering longer
+/// than `buffer` is cut on an escape boundary and ends in "...".
+fn prefixField(buffer: *[max_prefix_field_len]u8, text: []const u8) []const u8 {
+    const ellipsis = "...";
+    var rendered_len: usize = 0;
+    for (text) |c| {
+        rendered_len += prefixByteLen(c);
+        if (rendered_len > buffer.len) break;
+    }
+    const truncated = rendered_len > buffer.len;
+    const limit = if (truncated) buffer.len - ellipsis.len else buffer.len;
+    var len: usize = 0;
+    for (text) |c| {
+        const need = prefixByteLen(c);
+        if (len + need > limit) break;
+        if (need == 1) {
+            buffer[len] = c;
+        } else {
+            const hex = "0123456789abcdef";
+            buffer[len..][0..4].* = .{ '\\', 'x', hex[c >> 4], hex[c & 0x0f] };
+        }
+        len += need;
+    }
+    if (truncated) {
+        @memcpy(buffer[len..][0..ellipsis.len], ellipsis);
+        len += ellipsis.len;
+    }
+    return buffer[0..len];
+}
+
+fn prefixByteLen(c: u8) usize {
+    return if (c >= 0x20 and c < 0x7f) 1 else 4;
 }
 
 /// Log severity threshold used by the lightweight process logger.
