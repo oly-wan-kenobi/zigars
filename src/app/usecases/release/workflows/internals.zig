@@ -1470,16 +1470,16 @@ pub fn dependencyToolError(allocator: std.mem.Allocator, tool_name: []const u8, 
 }
 
 /// Writes and register artifact fields to the provided JSON stream and propagates writer failures.
-pub fn writeAndRegisterArtifact(a: *App, allocator: std.mem.Allocator, path: []const u8, bytes: []const u8, producer: []const u8, artifact_kind: []const u8, notes: []const u8) !void {
+pub fn writeAndRegisterArtifact(a: *App, allocator: std.mem.Allocator, path: []const u8, bytes: []const u8, producer: []const u8, artifact_kind: []const u8, notes: []const u8) !?[]const u8 {
     try a.workspace.putFile(path, bytes);
     const artifact_abs = try a.workspace.resolveOutput(path);
     defer a.workspace.allocator.free(artifact_abs);
     const identity = try support.artifacts.identityFromBytes(allocator, path, artifact_abs, bytes);
     defer allocator.free(identity.sha256);
     // Best-effort registry indexing: the artifact bytes are already written and
-    // verified above, so a failure to record provenance metadata must not fail
-    // the write. Indexing errors are intentionally swallowed here.
-    support.recordWrittenArtifact(a, allocator, .{
+    // verified above, so a failure to record provenance metadata does not fail
+    // the write; it is returned for the result to report (putRegistryOutcome).
+    return support.recordWrittenArtifactBestEffort(a, allocator, .{
         .identity = identity,
         .provenance = .{
             .producer = producer,
@@ -1493,7 +1493,7 @@ pub fn writeAndRegisterArtifact(a: *App, allocator: std.mem.Allocator, path: []c
             },
         },
         .indexed_at_unix_ms = support.unixMs(a),
-    }, bytes) catch {};
+    }, bytes);
 }
 
 /// Serializes artifact preview identity fields into an allocator-owned JSON value; allocation failures propagate.

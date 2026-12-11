@@ -293,8 +293,9 @@ pub fn zigApiBaselineInit(a: *App, allocator: std.mem.Allocator, args: ?std.json
     try support.serializeValue(scratch, &bytes, baseline);
     const identity = artifactPreviewIdentityValue(scratch, a, output, bytes.items) catch |err| return apiToolError(allocator, "zig_api_baseline_init", "preview_identity", err);
     const preimage = preimageIdentityForPath(a, scratch, output) catch .null;
+    var registry_error: ?[]const u8 = null;
     if (apply) {
-        writeAndRegisterArtifact(a, scratch, output, bytes.items, "zig_api_baseline_init", "api_baseline", "public API baseline artifact") catch |err| return support.workspacePathErrorResult(a, allocator, "zig_api_baseline_init", output, err);
+        registry_error = writeAndRegisterArtifact(a, scratch, output, bytes.items, "zig_api_baseline_init", "api_baseline", "public API baseline artifact") catch |err| return support.workspacePathErrorResult(a, allocator, "zig_api_baseline_init", output, err);
     }
     var obj = std.json.ObjectMap.empty;
     try putBase(scratch, &obj, "zig_api_baseline_init", "Public declaration snapshot from source text", "medium", &.{
@@ -306,6 +307,7 @@ pub fn zigApiBaselineInit(a: *App, allocator: std.mem.Allocator, args: ?std.json
     try obj.put(scratch, "artifact_identity", identity);
     try obj.put(scratch, "preimage_identity", preimage);
     try obj.put(scratch, "applied", .{ .bool = apply });
+    if (apply) try support.putRegistryOutcome(scratch, &obj, registry_error);
     try obj.put(scratch, "requires_apply", .{ .bool = !apply });
     return support.structured(allocator, .{ .object = obj });
 }
@@ -404,8 +406,9 @@ pub fn zigSbom(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Re
     const apply = support.argBool(args, "apply", false);
     const identity = artifactPreviewIdentityValue(scratch, a, output, bytes.items) catch |err| return dependencyToolError(allocator, "zig_sbom", "preview_identity", err);
     const preimage = preimageIdentityForPath(a, scratch, output) catch .null;
+    var registry_error: ?[]const u8 = null;
     if (apply) {
-        writeAndRegisterArtifact(a, scratch, output, bytes.items, "zig_sbom", "cyclonedx_sbom", "dependency SBOM generated from build.zig.zon") catch |err| return support.workspacePathErrorResult(a, allocator, "zig_sbom", output, err);
+        registry_error = writeAndRegisterArtifact(a, scratch, output, bytes.items, "zig_sbom", "cyclonedx_sbom", "dependency SBOM generated from build.zig.zon") catch |err| return support.workspacePathErrorResult(a, allocator, "zig_sbom", output, err);
     }
     var obj = std.json.ObjectMap.empty;
     try putBase(scratch, &obj, "zig_sbom", "CycloneDX 1.5 dependency component inventory from build.zig.zon", "medium", &.{
@@ -416,6 +419,7 @@ pub fn zigSbom(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Re
     try obj.put(scratch, "artifact_identity", identity);
     try obj.put(scratch, "preimage_identity", preimage);
     try obj.put(scratch, "applied", .{ .bool = apply });
+    if (apply) try support.putRegistryOutcome(scratch, &obj, registry_error);
     try obj.put(scratch, "requires_apply", .{ .bool = !apply });
     return support.structured(allocator, .{ .object = obj });
 }
@@ -693,6 +697,11 @@ test "release workflows exercise workspace backed tools scans and artifact write
     , .{});
     const sbom = try zigSbom(&app, allocator, sbom_args.value);
     try std.testing.expect(sbom.value.object.get("applied").?.bool);
+    // This context has no artifact store: the file is written, and the result
+    // says it was not recorded in the registry instead of claiming nothing.
+    try std.testing.expect(!sbom.value.object.get("artifact_registered").?.bool);
+    try std.testing.expectEqualStrings("Unavailable", sbom.value.object.get("registry_error").?.string);
+    try std.testing.expect(!baseline.value.object.get("artifact_registered").?.bool);
 
     workspace.read_bytes = "pub fn run() void {}\n";
     const api_check_args = try std.json.parseFromSlice(std.json.Value, allocator,

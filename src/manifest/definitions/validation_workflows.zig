@@ -80,11 +80,13 @@ pub const zig_build_events = tool(.{
 pub const zig_test_events = tool(.{
     .title = "Test Events",
     .description = "Parse captured Zig test output or run a bounded Zig test command and return structured test, failure, diagnostic, and timing records.",
-    .input_schema = schemaWithHints(&.{ .{ "text", "string", false }, .{ "command", "string", false }, .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
+    // Without text or a command it runs `zig test <file>`, so one of the three
+    // is needed: say so in the schema rather than fail a schema-valid `{}`.
+    .input_schema = types.tooling.withRequireAny(schemaWithHints(&.{ .{ "text", "string", false }, .{ "command", "string", false }, .{ "file", "string", false }, .{ "filter", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
         validation_command_hint,
         types.fieldHint("text", .{ .description = "Captured zig test output to parse instead of running the tests." }),
         types.fieldHint("filter", .{ .description = "Test name filter for the test run." }),
-    }),
+    }), &.{&.{ "text", "command", "file" }}),
     .read_only = false,
     .group = .agent_workflows,
     .risk = .{ .executes_project_code = true, .executes_backend = true, .open_world = true },

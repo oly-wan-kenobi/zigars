@@ -160,6 +160,15 @@ reports the registry preimage identity and stale-entry summary, and with
 `apply=true` it rewrites registry metadata only. It never deletes artifact
 files.
 
+Tools that write an artifact with `apply=true` and then record it in the
+registry (`zig_sbom`, `zig_api_baseline_init`, `zig_toolchain_pin`,
+`zigars_env_export`, `zigars_dev_env_generate`,
+`zigars_backend_evidence_pack`, `zigars_client_config_generate`,
+`zigars_conformance_report`) treat the record as best-effort: the written file
+stands even when the record fails. Their applied results say which happened
+with `artifact_registered`, plus `registry_error` naming the failure (for
+example `Unavailable` for a registry that is a symlink or not a regular file).
+
 Artifact registry results use the shared `result_shape` fields for `mode` and
 `omitted_sections`. Compact mode can omit large collections or hash detail, but
 the omissions name the skipped section, the reason, and the recovery path.

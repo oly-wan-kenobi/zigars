@@ -1387,6 +1387,27 @@ pub fn recordWrittenArtifact(app: anytype, allocator: std.mem.Allocator, entry: 
     ref.deinit(allocator);
 }
 
+/// Records `entry` in the artifact registry as best-effort provenance for a
+/// file that is already written: returns null when it was recorded, or the
+/// name of the failure (an unavailable store, a refused or unreadable
+/// registry). OutOfMemory propagates. The caller reports the outcome with
+/// putRegistryOutcome instead of failing the write that succeeded.
+pub fn recordWrittenArtifactBestEffort(app: anytype, allocator: std.mem.Allocator, entry: artifacts.RegistryEntry, bytes: []const u8) error{OutOfMemory}!?[]const u8 {
+    recordWrittenArtifact(app, allocator, entry, bytes) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return @errorName(err),
+    };
+    return null;
+}
+
+/// Adds the outcome of a best-effort registry record to an applied result:
+/// `artifact_registered`, plus `registry_error` naming the failure when the
+/// file was written but not recorded in the artifact registry.
+pub fn putRegistryOutcome(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, registry_error: ?[]const u8) !void {
+    try obj.put(allocator, "artifact_registered", .{ .bool = registry_error == null });
+    if (registry_error) |name| try obj.put(allocator, "registry_error", .{ .string = name });
+}
+
 /// Returns current unix milliseconds from the clock port, or 0 when unavailable.
 pub fn unixMs(app: anytype) i64 {
     if (app.context.clock_and_ids) |clock| {
