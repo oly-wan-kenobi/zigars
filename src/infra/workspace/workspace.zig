@@ -262,9 +262,14 @@ pub const Workspace = struct {
     /// entry is at the name: a symlink there is replaced, never written
     /// through.
     pub fn writeResolvedArtifact(self: Workspace, io: std.Io, resolved: []const u8, bytes: []const u8) !WriteOutcome {
+        return self.writeResolvedArtifactWith(io, resolved, bytes, .{});
+    }
+
+    /// `writeResolvedArtifact` with explicit write options.
+    pub fn writeResolvedArtifactWith(self: Workspace, io: std.Io, resolved: []const u8, bytes: []const u8, options: WriteOptions) !WriteOutcome {
         if (!isInside(self.root, resolved)) return WorkspaceError.PathOutsideWorkspace;
         if (self.isProtectedSource(resolved)) return WorkspaceError.ProtectedSourcePath;
-        return self.writeResolved(io, resolved, bytes, .{});
+        return self.writeResolved(io, resolved, bytes, options);
     }
 
     /// Atomically writes a workspace-relative output file, creating parents as needed.

@@ -390,6 +390,10 @@ pub const WorkspaceReadRequest = struct {
     max_bytes: ?usize = null,
     for_output: ?bool = null,
     provenance: []const u8 = "",
+    /// Read the entry at `path` itself, for a file zigars owns such as the
+    /// artifact registry: a symlink at the final name is not followed and
+    /// fails like any entry that is not a regular file (`Unavailable`).
+    entry_only: bool = false,
 };
 
 /// Workspace path resolution request.
@@ -448,6 +452,11 @@ pub const WorkspaceWriteRequest = struct {
     /// (mode 0600 on POSIX), for copies of source such as preimage archives.
     /// A file that is replaced keeps its own mode either way.
     owner_only: bool = false,
+    /// Write the entry at `path` itself, for a file zigars owns and rewrites
+    /// such as the artifact registry: a symlink at the final name is replaced,
+    /// never written through. `.artifact` intent only; the protected-source
+    /// check applies to the entry's own path.
+    entry_only: bool = false,
 };
 
 /// Workspace write outcome.

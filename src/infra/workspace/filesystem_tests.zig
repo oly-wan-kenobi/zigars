@@ -500,3 +500,47 @@ test "filesystem workspace store honours cancellation except in committed writes
     try std.testing.expect(deleted.deleted);
     try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "root/src/a.zig", .{}));
 }
+
+test "filesystem workspace store entry-only reads refuse a symlink and writes replace it" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const owned = "{\"user\":\"data\"}\n";
+    try tmp.dir.createDirPath(io, "root/.zigars-cache/artifacts");
+    try tmp.dir.createDirPath(io, "root/data");
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/data/user.jsonl", .data = owned });
+    // A registry name planted as a link to an in-workspace file that is not
+    // protected source: a plain read or artifact write would follow it.
+    try tmp.dir.symLink(io, "../../data/user.jsonl", "root/.zigars-cache/artifacts/registry.jsonl", .{});
+    const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..], "root" });
+    defer allocator.free(base);
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(io, base, allocator);
+    defer allocator.free(root);
+
+    var workspace = try workspace_mod.Workspace.init(allocator, io, root, null);
+    defer workspace.deinit();
+    var store = Store.init(&workspace, io, .{});
+    const registry = ".zigars-cache/artifacts/registry.jsonl";
+
+    try std.testing.expectError(error.Unavailable, store.port().read(allocator, .{ .path = registry, .for_output = true, .entry_only = true }));
+    const written = try store.port().write(.{ .path = registry, .bytes = "", .entry_only = true });
+    try std.testing.expect(written.replaced_existing);
+
+    // The link was replaced by an empty file; the file it named is untouched.
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings(owned, try tmp.dir.readFile(io, "root/data/user.jsonl", &buf));
+    const stat = try tmp.dir.statFile(io, "root/" ++ registry, .{ .follow_symlinks = false });
+    try std.testing.expectEqual(std.Io.File.Kind.file, stat.kind);
+    try std.testing.expectEqual(@as(u64, 0), stat.size);
+    const reread = try store.port().read(allocator, .{ .path = registry, .for_output = true, .entry_only = true });
+    defer reread.deinit(allocator);
+    try std.testing.expectEqualStrings("", reread.bytes);
+
+    // The entry's own path still answers to the artifact policy.
+    try tmp.dir.createDirPath(io, "root/src");
+    try std.testing.expectError(error.ProtectedSourcePath, store.port().write(.{ .path = "src/new.zig", .bytes = "x", .entry_only = true }));
+}

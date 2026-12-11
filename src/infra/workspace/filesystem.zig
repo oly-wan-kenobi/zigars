@@ -94,7 +94,11 @@ pub const Store = struct {
     fn read(ptr: *anyopaque, allocator: std.mem.Allocator, request: ports.WorkspaceReadRequest) ports.PortError!ports.WorkspaceReadResult {
         const self: *Self = @ptrCast(@alignCast(ptr));
         const use_output = request.for_output orelse (self.read_resolution == .output);
-        const resolved = if (use_output)
+        // An entry-only read names the entry itself, so a final symlink is
+        // left unresolved and the no-follow open below refuses it.
+        const resolved = if (request.entry_only)
+            self.workspace.resolveEntry(request.path) catch |err| return mapPortError(err)
+        else if (use_output)
             self.workspace.resolveOutput(request.path) catch |err| return mapPortError(err)
         else
             self.workspace.resolve(request.path) catch |err| return mapPortError(err);
@@ -135,7 +139,10 @@ pub const Store = struct {
         const self: *Self = @ptrCast(@alignCast(ptr));
         const options: workspace_mod.WriteOptions = .{ .owner_only = request.owner_only };
         const written = switch (request.intent) {
-            .artifact => self.workspace.writeArtifactFileWith(self.io, request.path, request.bytes, options),
+            .artifact => if (request.entry_only)
+                self.writeArtifactEntry(request.path, request.bytes, options)
+            else
+                self.workspace.writeArtifactFileWith(self.io, request.path, request.bytes, options),
             .source_mutation => self.workspace.writeFileOutcome(self.io, request.path, request.bytes),
         };
         const outcome = written catch |err| return mapPortError(err);
@@ -143,6 +150,15 @@ pub const Store = struct {
             .bytes_written = request.bytes.len,
             .replaced_existing = outcome.replaced_existing,
         };
+    }
+
+    /// An entry-only artifact write: the entry at `path` is resolved without
+    /// following it, so the closing rename replaces a symlink planted there
+    /// instead of writing to its target.
+    fn writeArtifactEntry(self: *Self, path: []const u8, bytes: []const u8, options: workspace_mod.WriteOptions) !workspace_mod.WriteOutcome {
+        const resolved = try self.workspace.resolveArtifactEntry(path);
+        defer self.workspace.allocator.free(resolved);
+        return self.workspace.writeResolvedArtifactWith(self.io, resolved, bytes, options);
     }
 
     /// Deletes a path through this port implementation.

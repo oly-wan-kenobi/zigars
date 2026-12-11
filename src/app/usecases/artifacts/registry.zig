@@ -133,6 +133,7 @@ pub fn readRegistrySnapshot(
         .max_bytes = max_registry_bytes,
         .for_output = true,
         .provenance = "artifacts.registry.load",
+        .entry_only = true,
     }) catch |err| switch (err) {
         error.FileNotFound => return .{},
         else => return err,
@@ -239,6 +240,7 @@ pub fn preimageIdentity(
         .max_bytes = max_registry_bytes,
         .for_output = true,
         .provenance = "artifacts.prune.preimage",
+        .entry_only = true,
     }) catch |err| switch (err) {
         error.FileNotFound => return .{ .exists = false, .bytes = 0, .sha256 = null },
         else => return err,
@@ -325,6 +327,7 @@ pub fn persistRegistrySnapshot(
         .create_parent_dirs = true,
         .replace_existing = true,
         .provenance = "artifacts.prune.write_registry",
+        .entry_only = true,
     });
 }
 
@@ -604,6 +607,7 @@ test "artifact registry handles missing preimages and stream-too-long prune chec
         .max_bytes = max_registry_bytes,
         .for_output = true,
         .provenance = "artifacts.prune.preimage",
+        .entry_only = true,
     }, error.FileNotFound);
     const preimage = try preimageIdentity(std.testing.allocator, context);
     try std.testing.expect(!preimage.exists);
