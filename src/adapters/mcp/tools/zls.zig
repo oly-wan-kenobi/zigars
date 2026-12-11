@@ -172,10 +172,11 @@ fn fallbackReason(failure: code_intel.Failure, zls_running: bool) ?[]const u8 {
 }
 
 /// True for gateway errors caused by the request's file or content (sandbox
-/// rejections and document/retention limits) or by memory exhaustion rather
-/// than by ZLS itself.
+/// rejections and document/retention limits), by memory exhaustion, or by the
+/// client cancelling the call, rather than by ZLS itself. A cancelled call
+/// gets no fallback: it is answered as cancelled.
 fn callerPortError(err: anyerror) bool {
-    return err == error.OutOfMemory or err == error.PathOutsideWorkspace or err == error.PathTooLong or err == error.EmptyPath or err == error.UnsafeWindowsPath or
+    return err == error.OutOfMemory or err == error.Cancelled or err == error.PathOutsideWorkspace or err == error.PathTooLong or err == error.EmptyPath or err == error.UnsafeWindowsPath or
         err == error.DocumentTooLarge or err == error.OpenDocumentLimitExceeded or err == error.RetainedContentLimitExceeded;
 }
 
@@ -956,6 +957,15 @@ test "zig_document_symbols falls back to the parser when ZLS cannot answer" {
     try std.testing.expect(escaped.is_error);
     try std.testing.expect(escaped.structuredContent.?.object.get("degraded") == null);
 
+    // A call the client cancelled stops: no parser fallback, nothing read.
+    try expectCapability(&gateway, "documentSymbolProvider", true);
+    try gateway.expectSyncError(.{ .file = "src/main.zig", .content = null, .provenance = code_intel.provenance }, error.Cancelled);
+    const cancelled = try zigDocumentSymbols(allocator, context, file_args.value);
+    defer mcp_result.deinitToolResult(allocator, cancelled);
+    try std.testing.expect(cancelled.is_error);
+    try std.testing.expectEqualStrings("cancelled", cancelled.structuredContent.?.object.get("kind").?.string);
+    try std.testing.expect(cancelled.structuredContent.?.object.get("degraded") == null);
+
     try gateway.verify();
     try store.verify();
 }
@@ -1287,6 +1297,54 @@ test "zig_document_status and zig_document_close report tracked document state" 
     const status_without_file = try zigDocumentStatus(allocator, context, null);
     defer mcp_result.deinitToolResult(allocator, status_without_file);
     try std.testing.expect(status_without_file.is_error);
+}
+
+test "a ZLS call the client cancelled is reported as cancelled, not as a ZLS failure" {
+    const fakes = @import("../../../testing/fakes/root.zig");
+    const allocator = std.testing.allocator;
+    var gateway = fakes.FakeZlsGateway.init(allocator);
+    defer gateway.deinit();
+    const context = zlsAdapterTestContext(gateway.port());
+
+    // Cancelled while syncing the document, and while waiting for the answer.
+    try gateway.expectSyncError(.{
+        .file = "src/main.zig",
+        .content = "const a = 1;",
+        .provenance = "zig_document_open",
+    }, error.Cancelled);
+    const open_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"file\":\"src/main.zig\",\"content\":\"const a = 1;\"}", .{});
+    defer open_args.deinit();
+    const open = try zigDocumentOpen(allocator, context, open_args.value);
+    defer mcp_result.deinitToolResult(allocator, open);
+
+    try expectCapability(&gateway, "hoverProvider", true);
+    try gateway.expectSync(.{
+        .file = "src/main.zig",
+        .content = null,
+        .provenance = code_intel.provenance,
+    }, .{ .uri = "file:///repo/src/main.zig", .basis = "workspace" });
+    try gateway.expectRequestError(.{
+        .method = "textDocument/hover",
+        .uri = "file:///repo/src/main.zig",
+        .payload = "{\"textDocument\":{\"uri\":\"file:///repo/src/main.zig\"},\"position\":{\"line\":0,\"character\":0}}",
+    }, error.Cancelled);
+    const hover_args = try std.json.parseFromSlice(std.json.Value, allocator, "{\"file\":\"src/main.zig\",\"line\":0,\"character\":0}", .{});
+    defer hover_args.deinit();
+    const hover = try zigHover(allocator, context, hover_args.value);
+    defer mcp_result.deinitToolResult(allocator, hover);
+
+    for ([_]mcp.tools.ToolResult{ open, hover }, [_][]const u8{ "zig_document_open", "zig_hover" }) |result, tool_name| {
+        try std.testing.expect(result.is_error);
+        const obj = result.structuredContent.?.object;
+        try std.testing.expectEqualStrings("cancelled", obj.get("kind").?.string);
+        try std.testing.expect(obj.get("cancelled").?.bool);
+        try std.testing.expectEqualStrings("cancelled", obj.get("error_kind").?.string);
+        try std.testing.expectEqualStrings(tool_name, obj.get("tool").?.string);
+        // No advice to check or restart ZLS.
+        try std.testing.expect(std.mem.indexOf(u8, obj.get("resolution").?.string, "ZLS") == null);
+        try std.testing.expect(obj.get("code") == null);
+    }
+    try gateway.verify();
 }
 
 test "document limits are reported as document_state_limit and not as a path error" {

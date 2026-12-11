@@ -536,6 +536,38 @@ test "describeRejection keeps -32700 for bytes that are not JSON and echoes a us
     try std.testing.expect(null_id.message.error_response.id == null);
 }
 
+test "describeRejection echoes a numeric id exactly when parseMessage would accept it (-0 is not id 0)" {
+    const allocator = std.testing.allocator;
+    const spellings = [_][]const u8{
+        "0",                   "-0",                   "1",   "-1",  "9223372036854775807", "-9223372036854775808",
+        "9223372036854775808", "-9223372036854775809", "1.0", "1e3", "-0.0",                "0E0",
+        "-0e0",
+    };
+    for (spellings) |spelling| {
+        errdefer std.debug.print("id: {s}\n", .{spelling});
+        const valid_frame = try std.fmt.allocPrint(allocator, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"method\":\"ping\"}}", .{spelling});
+        defer allocator.free(valid_frame);
+        const accepted: ?i64 = if (jsonrpc.parseMessage(allocator, valid_frame)) |parsed| blk: {
+            defer parsed.deinit();
+            break :blk parsed.message.request.id.integer;
+        } else |_| null;
+
+        const invalid_frame = try std.fmt.allocPrint(allocator, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"method\":7}}", .{spelling});
+        defer allocator.free(invalid_frame);
+        const refusal = if (jsonrpc.parseMessage(allocator, invalid_frame)) |parsed| {
+            parsed.deinit();
+            return error.TestUnexpectedResult;
+        } else |parse_error| parse_error;
+        const rejection = jsonrpc.describeRejection(allocator, invalid_frame, refusal);
+        defer rejection.deinit(allocator);
+        if (accepted) |id| {
+            try std.testing.expectEqual(id, rejection.id.?.integer);
+        } else {
+            try std.testing.expect(rejection.id == null);
+        }
+    }
+}
+
 test "serializeMessage cuts values nested past max_outbound_depth instead of recursing without bound (B14)" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

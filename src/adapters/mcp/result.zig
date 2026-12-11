@@ -133,6 +133,22 @@ pub fn structuredOwned(allocator: std.mem.Allocator, value: std.json.Value) mcp.
 /// (`isError: true`) of its own kind: nothing is wrong with the backend, so it
 /// carries none of the configuration advice a backend failure does.
 pub fn cancelled(allocator: std.mem.Allocator, backend: []const u8, operation: []const u8) mcp.tools.ToolError!mcp.tools.ToolResult {
+    return cancelledCall(allocator, .{ .backend = backend, .operation = operation });
+}
+
+/// What a cancelled call was doing when it stopped.
+pub const CancelledCall = struct {
+    /// The tool, when the renderer knows it.
+    tool: ?[]const u8 = null,
+    /// The backend that was running, when there was one.
+    backend: ?[]const u8 = null,
+    operation: []const u8,
+};
+
+/// The one rendering of a call that `error.Cancelled` ended, whichever
+/// adapter or error mapper saw the error: `kind` and `error_kind`
+/// `cancelled`, `isError: true`, and no advice to fix anything.
+pub fn cancelledCall(allocator: std.mem.Allocator, call: CancelledCall) mcp.tools.ToolError!mcp.tools.ToolResult {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
@@ -140,8 +156,9 @@ pub fn cancelled(allocator: std.mem.Allocator, backend: []const u8, operation: [
     try obj.put(scratch, "kind", .{ .string = "cancelled" });
     try obj.put(scratch, "ok", .{ .bool = false });
     try obj.put(scratch, "cancelled", .{ .bool = true });
-    try obj.put(scratch, "backend", .{ .string = backend });
-    try obj.put(scratch, "operation", .{ .string = operation });
+    if (call.tool) |tool| try obj.put(scratch, "tool", .{ .string = tool });
+    if (call.backend) |backend| try obj.put(scratch, "backend", .{ .string = backend });
+    try obj.put(scratch, "operation", .{ .string = call.operation });
     try obj.put(scratch, "error", .{ .string = "Cancelled" });
     try obj.put(scratch, "error_kind", .{ .string = "cancelled" });
     try obj.put(scratch, "resolution", .{ .string = "The client cancelled this request before it finished; nothing needs fixing. Call the tool again to run it." });

@@ -543,7 +543,10 @@ pub const ToolErrorDetail = struct {
 
 /// Builds a structured tool error result from an error value.
 pub fn toolErrorFromError(allocator: std.mem.Allocator, spec: ToolErrorSpec, err: anyerror) !Result {
-    // Preserve a single error-shaping path so callers receive consistent metadata.
+    // A call the client cancelled is not a failure of `spec.operation`: the
+    // error goes on to the adapter, which renders the shared cancellation
+    // result.
+    if (err == error.Cancelled) return error.Cancelled;
     // The map only borrows its keys and values; `structuredError` deep-copies
     // it, so only the map's own storage is freed here.
     var obj = std.json.ObjectMap.empty;
@@ -606,13 +609,16 @@ pub fn backendUnavailableResult(allocator: std.mem.Allocator, backend_name: []co
 }
 
 /// Builds a structured backend error result from an error value.
+/// `error.Cancelled` is returned as is (see `backendErrorValue`).
 pub fn backendErrorResult(allocator: std.mem.Allocator, backend_name: []const u8, operation: []const u8, err: anyerror, resolution: []const u8) !Result {
     return structured(allocator, try backendErrorValue(allocator, backend_name, operation, err, resolution));
 }
 
-/// Allocates the JSON object used by backend error results.
+/// Allocates the JSON object used by backend error results. A call the client
+/// cancelled is not a backend fault: `error.Cancelled` goes on to the adapter,
+/// which renders the shared cancellation result.
 pub fn backendErrorValue(allocator: std.mem.Allocator, backend_name: []const u8, operation: []const u8, err: anyerror, resolution: []const u8) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    if (err == error.Cancelled) return error.Cancelled;
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "kind", .{ .string = "backend_error" });
     try obj.put(allocator, "ok", .{ .bool = false });
@@ -631,6 +637,7 @@ fn kindForError(err: anyerror) []const u8 {
     // Preserve a single error-shaping path so callers receive consistent metadata.
     return switch (err) {
         error.RequestTimeout, error.Timeout => "timeout",
+        error.Cancelled => "cancelled",
         error.NotConnected, error.EndOfStream, error.BrokenPipe => "unavailable",
         error.FileNotFound => "not_found",
         error.AccessDenied, error.PermissionDenied => "permission",
@@ -1576,6 +1583,11 @@ test "workflow support backend and workspace error helpers expose stable fields"
     try std.testing.expect(!backend_error.is_error);
     try std.testing.expectEqualStrings("backend_error", backend_error.value.object.get("kind").?.string);
     try std.testing.expectEqualStrings("not_found", backend_error.value.object.get("error_kind").?.string);
+
+    // A cancelled call is not rendered as a backend or tool failure here: the
+    // error goes on to the adapter, which answers with the cancellation result.
+    try std.testing.expectError(error.Cancelled, backendErrorResult(allocator, "tool", "run", error.Cancelled, "install tool"));
+    try std.testing.expectError(error.Cancelled, toolErrorFromError(allocator, .{ .tool = "zig_tool", .operation = "run", .phase = "run", .code = "failed", .category = "backend", .resolution = "retry" }, error.Cancelled));
 
     const unavailable = try backendUnavailableResult(allocator, "tool", "run", "/bin/tool", "missing", "install tool");
     try std.testing.expectEqualStrings("missing", unavailable.value.object.get("status").?.string);

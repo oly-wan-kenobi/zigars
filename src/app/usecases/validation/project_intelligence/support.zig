@@ -90,7 +90,8 @@ pub fn commandErrorKind(err: anyerror) []const u8 {
 
 /// Serializes backend error fields into an allocator-owned JSON value; allocation failures propagate.
 pub fn backendErrorValue(allocator: std.mem.Allocator, backend_name: []const u8, operation: []const u8, err: anyerror, resolution: []const u8) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    // A cancelled call is not a backend fault: the adapter renders it.
+    if (err == error.Cancelled) return error.Cancelled;
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = "backend_error" });

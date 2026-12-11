@@ -216,7 +216,9 @@ Tool handlers must not return bare expected failures. Validation, workspace-path
 rejections, optional backend failures, parsing failures, write failures, and
 known unsupported operations should return structured `argument_error`,
 `workspace_path_error`, `backend_error`, or `tool_error` payloads through the
-shared helpers. `zig build release-check` scans the public handler modules for
+shared helpers. A call the client cancelled is not a backend or tool failure:
+it returns a `cancelled` payload (`kind` and `error_kind` `"cancelled"`) and,
+for ZLS tools, no fallback result. `zig build release-check` scans the public handler modules for
 raw `InvalidArguments`, `ExecutionFailed`, `ResourceNotFound`, and unchecked
 `splitToolArgs` propagation so new tools keep the same error contract.
 

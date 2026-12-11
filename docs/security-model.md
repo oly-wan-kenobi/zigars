@@ -113,8 +113,9 @@ The primary boundary is the configured workspace:
   advertise `destructiveHint=true`.
 - stdout is reserved for MCP JSON-RPC; logs go to stderr.
 - Audit JSONL is off by default. When enabled with `--audit-log`, metadata mode
-  records payload hashes and sizes, redacted mode masks secret-like JSON fields,
-  and full mode records raw MCP payloads only with explicit
+  records payload hashes and sizes, redacted mode masks secret-like JSON fields
+  (also inside JSON carried in a string, such as a tool result's text
+  fallback), and full mode records raw MCP payloads only with explicit
   `--audit-log-mode full` plus a stderr privacy warning. `--audit-log-mode`
   without `--audit-log` stops the server at startup, so a mode that would
   record nothing is not accepted silently. The audit path is

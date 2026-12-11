@@ -606,7 +606,8 @@ fn workspaceToolError(allocator: std.mem.Allocator, tool_name: []const u8, opera
 
 /// Returns the MCP tool result for backend error.
 fn backendErrorResult(allocator: std.mem.Allocator, backend_name: []const u8, operation: []const u8, err: anyerror, resolution: []const u8) mcp.tools.ToolError!mcp.tools.ToolResult {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    // A call the client cancelled is not a backend fault: no fixing advice.
+    if (err == error.Cancelled) return mcp_result.cancelled(allocator, backend_name, operation);
     var obj = std.json.ObjectMap.empty;
     var obj_owned = true;
     defer if (obj_owned) obj.deinit(allocator);
@@ -1319,6 +1320,41 @@ test "profiling flamegraph adapter reports workspace backend and artifact failur
         try commands.verify();
         try workspace.verify();
     }
+}
+
+test "profiling adapters report a cancelled backend run as cancelled, not as a backend to fix" {
+    const backing_allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(backing_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var commands = fakes.FakeCommandRunner.init(backing_allocator);
+    defer commands.deinit();
+    var workspace = fakes.FakeWorkspaceStore.init(backing_allocator);
+    defer workspace.deinit();
+    const context = testProfilingContext(&commands, &workspace);
+
+    try workspace.expectResolve(.{ .path = "stacks.folded", .provenance = "profiling input path resolution" }, "/workspace/stacks.folded");
+    try workspace.expectResolve(.{ .path = "profile.svg", .for_output = true, .provenance = "profiling output path resolution" }, "/workspace/profile.svg");
+    try workspace.expectRead(.{ .path = "stacks.folded", .max_bytes = 0, .provenance = "zig_flamegraph input readability" }, "");
+    try commands.expectRunError(.{
+        .argv = &.{ "/bin/zflame", "recursive", "/workspace/stacks.folded" },
+        .cwd = "/workspace",
+        .timeout_ms = 5000,
+        .max_stdout_bytes = flamegraph_usecase.command_output_limit,
+        .max_stderr_bytes = flamegraph_usecase.command_output_limit,
+        .provenance = "zig_flamegraph zflame render",
+    }, error.Cancelled);
+    const result = try zigFlamegraph(allocator, context, try profilingTestArgs(allocator, "{\"format\":\"recursive\",\"input\":\"stacks.folded\",\"output\":\"profile.svg\",\"apply\":true}"));
+    defer mcp_result.deinitToolResult(allocator, result);
+    try std.testing.expect(result.is_error);
+    try expectProfilingKind(result, "cancelled");
+    const obj = result.structuredContent.?.object;
+    try std.testing.expect(obj.get("cancelled").?.bool);
+    try std.testing.expectEqualStrings("zflame", obj.get("backend").?.string);
+    try std.testing.expectEqualStrings("cancelled", obj.get("error_kind").?.string);
+    try std.testing.expect(std.mem.indexOf(u8, obj.get("resolution").?.string, "--zflame-path") == null);
+    try commands.verify();
+    try workspace.verify();
 }
 
 test "profiling adapter renders differential flamegraphs and validates arguments" {

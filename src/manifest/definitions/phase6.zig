@@ -42,6 +42,9 @@ const ci_content_hint = fieldHint("content", .{ .description = "Inline CI log, a
 const ci_evidence_any: []const []const []const u8 = &.{&.{ "content", "path" }};
 /// Input schema of zig_ci_ingest and zig_ci_failure_map.
 const ci_evidence_schema = types.tooling.withRequireAny(schemaWithHints(&.{ .{ "path", "string", false }, .{ "content", "string", false }, .{ "format", "string", false }, .{ "limit", "integer", false } }, &.{ ci_format_hint, ci_path_hint, ci_content_hint }), ci_evidence_any);
+/// The docs evidence tools read `content` (inline) or `path` (workspace
+/// file) and cannot run without one of them.
+const docs_evidence_any: []const []const []const u8 = &.{&.{ "content", "path" }};
 /// Shared field hint for the documentation corpus to inspect.
 const docs_scope_hint = fieldHint("scope", .{ .description = "Documentation corpus to inspect.", .default_string = "workspace", .enum_values = &.{ "workspace", "docs", "src", "all" } });
 /// Shared field hint: must be true to commit a workspace artifact write.
@@ -221,7 +224,7 @@ pub const zig_docs_query = tool(.{
 pub const zig_autodoc_ingest = tool(.{
     .title = "Ingest Autodoc",
     .description = "Ingest a project autodoc artifact or inline JSON/text into searchable project-doc evidence.",
-    .input_schema = schema(&.{ .{ "path", "string", false }, .{ "content", "string", false }, .{ "limit", "integer", false } }),
+    .input_schema = types.tooling.withRequireAny(schema(&.{ .{ "path", "string", false }, .{ "content", "string", false }, .{ "limit", "integer", false } }), docs_evidence_any),
     .read_only = true,
     .group = .docs,
     .plan = .{ .pure_analysis = docs_plan },
@@ -231,7 +234,7 @@ pub const zig_autodoc_ingest = tool(.{
 pub const zig_doc_example_check = tool(.{
     .title = "Check Doc Examples",
     .description = "Parse Zig examples from a docs file or inline docs content and report snippet syntax status without executing project code.",
-    .input_schema = schema(&.{ .{ "path", "string", false }, .{ "content", "string", false }, .{ "limit", "integer", false } }),
+    .input_schema = types.tooling.withRequireAny(schema(&.{ .{ "path", "string", false }, .{ "content", "string", false }, .{ "limit", "integer", false } }), docs_evidence_any),
     .read_only = true,
     .group = .docs,
     .plan = .{ .pure_analysis = docs_plan },

@@ -533,6 +533,7 @@ fn backendIdentityValue(allocator: std.mem.Allocator, configured_path: []const u
 fn dependencyHashesValue(allocator: std.mem.Allocator, a: *App) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const zon = a.workspace.readFileAlloc(a.io, "build.zig.zon", 1024 * 1024) catch |err| {
+        if (err == error.Cancelled) return error.Cancelled;
         var obj = std.json.ObjectMap.empty;
         var obj_owned = true;
         defer if (obj_owned) obj.deinit(allocator);
@@ -677,7 +678,8 @@ fn provenanceLimitationsValue(allocator: std.mem.Allocator, entry: ports.ToolMan
 
 /// Serializes clean tree backend error fields into an allocator-owned JSON value; allocation failures propagate.
 fn cleanTreeBackendErrorValue(allocator: std.mem.Allocator, workspace_root: []const u8, err: anyerror) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    // A cancelled call is not a git failure: the adapter renders it.
+    if (err == error.Cancelled) return error.Cancelled;
     var obj = std.json.ObjectMap.empty;
     var obj_owned = true;
     defer if (obj_owned) obj.deinit(allocator);

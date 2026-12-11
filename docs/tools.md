@@ -812,7 +812,8 @@ previews the exact ZLint `--fix` argv and runs it only with `apply=true`.
 `zig_lint_compare`, `zig_lint_gate`, `zig_lint_profile`, `zig_lint_fix_plan`,
 `zig_lint_baseline`, `zig_lint_suppressions`, and `zig_lint_trend` consume
 normalized findings for consensus, policy, fix planning, baselines,
-suppressions, and before/after reporting. Verify release decisions with Zig
+suppressions, and before/after reporting; `zig_lint_trend` takes `before` and
+`after` as inline findings JSON, not file paths. Verify release decisions with Zig
 compiler, ZLS, CI, or optional ZLint/zwanzig-backed tools. `zlint_backed` and
 `zwanzig_backed` tools report their tier and do not require those binaries to
 be installed for default zigars operation.

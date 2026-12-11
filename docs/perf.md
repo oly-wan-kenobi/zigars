@@ -21,9 +21,14 @@ such as tokens, passwords, cookies, and API keys. A field is masked when its
 key contains, in any letter case, one of `auth`, `cookie`, `password`,
 `passwd`, `secret`, `token`, `credential`, `api_key`, `apikey`, `api-key`,
 `private_key`, `privatekey`, or `private-key`. Matching is on key names only:
-a secret inside a string value under an unrelated key is not masked. Invalid
-JSON payloads, and payloads nested deeper than 256 levels, are not recorded
-raw in redacted mode; they keep their size and SHA-256.
+a secret inside a string value under an unrelated key is not masked. A string
+value that holds a JSON object or array is parsed and masked the same way, so
+the text fallback of a tool result (`content[0].text`, which repeats
+`structuredContent`) and inline JSON arguments do not carry a masked value in
+clear; such a string is recorded as the masked JSON, minified, when something
+in it was masked, and unchanged otherwise. Invalid JSON payloads, and payloads
+nested deeper than 256 levels, are not recorded raw in redacted mode; they keep
+their size and SHA-256.
 
 `--audit-log-mode full` records raw MCP payloads. It requires the explicit flag
 and prints a stderr privacy warning during startup. Use it only for intentional

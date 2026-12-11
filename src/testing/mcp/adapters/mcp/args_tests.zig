@@ -171,6 +171,13 @@ test "removed diagnostics wait_ms and timeout_ms are rejected as unknown" {
     try std.testing.expect(try unknownArgRejected("zig_diagnostics", "timeout_ms", .{ .integer = 1000 }));
 }
 
+test "zigars_profile_bootstrap no longer advertises a mode it ignores" {
+    // The handler takes no arguments and always proposes the same profile shape,
+    // so the advertised compact/standard/deep mode was removed from the schema.
+    try std.testing.expectEqual(@as(usize, 0), manifest.find("zigars_profile_bootstrap").?.input_schema.fields.len);
+    try std.testing.expect(try unknownArgRejected("zigars_profile_bootstrap", "mode", .{ .string = "deep" }));
+}
+
 test "advertised autodoc is honored on the docs query tool" {
     // docsQueryTool reads autodoc, so zig_docs_query must advertise it.
     try std.testing.expect(try advertisedArgAccepted("zig_docs_query", "autodoc", .{ .string = "[]" }));
@@ -446,6 +453,35 @@ test "require_any groups reject a call that supplies none of their fields" {
     const absent = (try args.validateToolArgs(allocator, manifest.find("zig_samply_import").?, null)).?.structuredContent.?.object;
     try std.testing.expectEqualStrings("missing_required_argument", absent.get("code").?.string);
     try std.testing.expectEqualStrings("content", absent.get("field").?.string);
+}
+
+test "evidence tools that cannot run on {} say which fields they need (L19)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    // Each handler refuses `{}`; the schema used to declare nothing required.
+    const cases = [_]struct { tool: []const u8, field: []const u8, expected: []const u8, enough: []const []const u8 }{
+        .{ .tool = "zig_autodoc_ingest", .field = "content", .expected = "one of: content, path", .enough = &.{"path"} },
+        .{ .tool = "zig_doc_example_check", .field = "content", .expected = "one of: content, path", .enough = &.{"content"} },
+        .{ .tool = "zig_coverage_baseline", .field = "coverage", .expected = "one of: coverage, path, content", .enough = &.{"content"} },
+        .{ .tool = "zig_coverage_merge", .field = "current", .expected = "one of: current, left", .enough = &.{ "left", "baseline" } },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("tool: {s}\n", .{case.tool});
+        const spec = manifest.find(case.tool).?;
+        const refused = (try args.validateToolArgs(allocator, spec, .{ .object = std.json.ObjectMap.empty })).?.structuredContent.?.object;
+        try std.testing.expectEqualStrings("missing_required_argument", refused.get("code").?.string);
+        try std.testing.expectEqualStrings(case.field, refused.get("field").?.string);
+        try std.testing.expectEqualStrings(case.expected, refused.get("expected").?.string);
+        var enough = std.json.ObjectMap.empty;
+        for (case.enough) |name| try enough.put(allocator, name, .{ .string = "x" });
+        try std.testing.expect((try args.validateToolArgs(allocator, spec, .{ .object = enough })) == null);
+    }
+    // Merge needs both sides: the second group is checked as well.
+    var one_side = std.json.ObjectMap.empty;
+    try one_side.put(allocator, "current", .{ .string = "x" });
+    const one_sided = (try args.validateToolArgs(allocator, manifest.find("zig_coverage_merge").?, .{ .object = one_side })).?.structuredContent.?.object;
+    try std.testing.expectEqualStrings("baseline", one_sided.get("field").?.string);
 }
 
 test "zig_samply_import advertises only the fields its handler reads" {

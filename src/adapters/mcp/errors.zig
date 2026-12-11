@@ -34,7 +34,10 @@ pub fn result(allocator: std.mem.Allocator, spec: Spec) mcp.tools.ToolError!mcp.
 }
 
 /// Builds a structured ToolResult and adds normalized Zig error metadata.
+/// `error.Cancelled` (the client cancelled the call) is not a failure of
+/// `spec.operation`: it gets the shared cancellation result instead.
 pub fn fromError(allocator: std.mem.Allocator, spec: Spec, err: anyerror) mcp.tools.ToolError!mcp.tools.ToolResult {
+    if (err == error.Cancelled) return mcp_result.cancelledCall(allocator, .{ .tool = spec.tool, .operation = spec.operation });
     var err_value = valueFromError(allocator, spec, err) catch return error.OutOfMemory;
     defer deinitTopLevel(allocator, &err_value);
     return mcp_result.structuredError(allocator, err_value);
@@ -250,6 +253,7 @@ pub fn kindForError(err: anyerror) []const u8 {
     // Preserve a single error-shaping path so callers receive consistent metadata.
     return switch (err) {
         error.RequestTimeout, error.Timeout => "timeout",
+        error.Cancelled => "cancelled",
         error.NotConnected, error.EndOfStream, error.BrokenPipe => "unavailable",
         error.FileNotFound, error.ResourceNotFound => "not_found",
         error.AccessDenied, error.PermissionDenied => "permission",

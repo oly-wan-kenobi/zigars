@@ -120,4 +120,7 @@ pub const zig_lint_suppressions = tool(.{ .description = "Apply lint suppression
     types.fieldHint("suppressions", .{ .description = "JSON array of suppression entries (rule plus path) to apply to the findings.", .default_string = "[]" }),
 }), .read_only = true, .group = .static_analysis, .plan = .{ .pure_analysis = static_plan }, .static_analysis_tier = .advisory_orientation });
 /// Compare before/after lint findings and report new, resolved, persistent, and severity-delta trend signals.
-pub const zig_lint_trend = tool(.{ .description = "Compare before/after lint findings and report new, resolved, persistent, and severity-delta trend signals.", .input_schema = schema(&.{ .{ "before", "string", true }, .{ "after", "string", true } }), .read_only = true, .group = .static_analysis, .plan = .{ .pure_analysis = static_plan }, .static_analysis_tier = .advisory_orientation });
+pub const zig_lint_trend = tool(.{ .description = "Compare before/after lint findings and report new, resolved, persistent, and severity-delta trend signals.", .input_schema = types.schemaWithHints(&.{ .{ "before", "string", true }, .{ "after", "string", true } }, &.{
+    types.fieldHint("before", .{ .description = "Earlier lint findings as inline JSON text, not a file path: a findings array, or an object with a findings, diagnostics, or results array (as zig_zlint and zig_zwanzig return)." }),
+    types.fieldHint("after", .{ .description = "Later lint findings as inline JSON text, not a file path, in the same shape as before." }),
+}), .read_only = true, .group = .static_analysis, .plan = .{ .pure_analysis = static_plan }, .static_analysis_tier = .advisory_orientation });

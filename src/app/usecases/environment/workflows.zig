@@ -1239,6 +1239,64 @@ test "environment workflow values clean up partially allocated JSON on failure" 
     }
 }
 
+test "environment identity helpers return the real sha256 owned by the result" {
+    // No arena here: the testing allocator overwrites freed memory, so a hash
+    // that was freed before the value is serialized reads back as filler bytes
+    // instead of the digest.
+    const allocator = std.testing.allocator;
+    var runtime = TestEnvironmentRuntime{};
+    var app = App.init(runtime.context(), allocator);
+
+    const profile_digest = try artifacts.sha256Hex(allocator, completeProfileJson());
+    defer allocator.free(profile_digest);
+    var preimage = try preimageIdentityForPath(&app, allocator, profile_path);
+    defer preimage.object.deinit(allocator);
+    const preimage_sha = preimage.object.get("sha256").?.string;
+    defer allocator.free(preimage_sha);
+    try std.testing.expect(preimage.object.get("exists").?.bool);
+    try std.testing.expectEqualStrings(profile_digest, preimage_sha);
+
+    const artifact_bytes = "{\"kind\":\"zigars_env_pack\"}";
+    const artifact_digest = try artifacts.sha256Hex(allocator, artifact_bytes);
+    defer allocator.free(artifact_digest);
+    var artifact = try artifactPreviewIdentityValue(allocator, &app, env_pack_path, artifact_bytes);
+    defer artifact.object.deinit(allocator);
+    const artifact_sha = artifact.object.get("sha256").?.string;
+    defer allocator.free(artifact_sha);
+    try std.testing.expectEqualStrings(artifact_digest, artifact_sha);
+
+    const exe_digest = try artifacts.sha256Hex(allocator, "fake executable bytes");
+    defer allocator.free(exe_digest);
+    const exe_hash = try internals.executableHashValue(allocator, &app, "/bin/zig");
+    defer allocator.free(exe_hash.string);
+    try std.testing.expectEqualStrings(exe_digest, exe_hash.string);
+}
+
+test "profile validation findings keep their rule and message after validation returns" {
+    // Same ownership rule as the identity helpers: the finding borrows its
+    // formatted rule and message, so freeing them before serialization left
+    // filler bytes in every missing-field finding.
+    const allocator = std.testing.allocator;
+    var profile = std.json.ObjectMap.empty;
+    defer profile.deinit(allocator);
+    try profile.put(allocator, "schema_version", .{ .integer = 2 });
+    try profile.put(allocator, "unknowns", .{ .array = std.json.Array.init(allocator) });
+
+    var result = try validateProfileValue(allocator, .{ .object = profile });
+    defer result.object.deinit(allocator);
+    const findings = result.object.get("findings").?.array;
+    defer findings.deinit();
+    try std.testing.expectEqual(@as(usize, 7), findings.items.len);
+    try std.testing.expectEqualStrings("schema.toolchain", findings.items[0].object.get("rule").?.string);
+    try std.testing.expectEqualStrings("missing required profile field `toolchain`", findings.items[0].object.get("message").?.string);
+    try std.testing.expectEqualStrings("schema.verification", findings.items[6].object.get("rule").?.string);
+    for (findings.items) |*finding| {
+        allocator.free(finding.object.get("rule").?.string);
+        allocator.free(finding.object.get("message").?.string);
+        finding.object.deinit(allocator);
+    }
+}
+
 test "ZLS pairing evidence names the validated ZLS release for each supported Zig line" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

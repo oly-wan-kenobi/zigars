@@ -276,7 +276,10 @@ fn probeTopLevel(allocator: std.mem.Allocator, json_str: []const u8) TopLevelPro
                     else => return probe,
                 };
                 defer if (token == .allocated_number) allocator.free(text);
-                if (std.mem.indexOfAny(u8, text, ".eE") == null) {
+                // The same rule `parseMessage` applies through std.json: `-0`,
+                // a fraction or an exponent makes a float id, which is refused,
+                // so it is not echoed either.
+                if (std.json.isNumberFormattedLikeAnInteger(text)) {
                     if (std.fmt.parseInt(i64, text, 10)) |integer| {
                         probe.id = .{ .integer = integer };
                     } else |_| {}
