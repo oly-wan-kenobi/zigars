@@ -472,6 +472,8 @@ pub fn zigGithubDependencySubmitPlan(a: *App, allocator: std.mem.Allocator, args
 
 const PermissiveReleaseWorkspace = struct {
     read_bytes: []const u8,
+    /// A path whose read fails with AccessDenied; every other read succeeds.
+    fail_read_path: ?[]const u8 = null,
     read_count: usize = 0,
     write_count: usize = 0,
     resolve_count: usize = 0,
@@ -498,9 +500,9 @@ const PermissiveReleaseWorkspace = struct {
 
     /// Fixture read: always returns the canned read_bytes regardless of path.
     fn read(ptr: *anyopaque, allocator: std.mem.Allocator, request: ports.WorkspaceReadRequest) ports.PortError!ports.WorkspaceReadResult {
-        _ = request;
         const self: *PermissiveReleaseWorkspace = @ptrCast(@alignCast(ptr));
         self.read_count += 1;
+        if (self.fail_read_path) |path| if (std.mem.eql(u8, path, request.path)) return error.AccessDenied;
         return .{ .bytes = try allocator.dupe(u8, self.read_bytes), .owns_bytes = true };
     }
 
@@ -722,6 +724,37 @@ test "release workflows exercise workspace backed tools scans and artifact write
     workspace.read_bytes = "pub fn run() void {}\n";
     const workspace_baseline = try apiBaselineValue(allocator, &app, null, "workspace_snapshot");
     try std.testing.expectEqual(@as(i64, 1), workspace_baseline.object.get("declaration_count").?.integer);
+    const complete_scan = workspace_baseline.object.get("scan").?.object;
+    try std.testing.expectEqual(@as(i64, 1), complete_scan.get("files_read").?.integer);
+    try std.testing.expectEqual(@as(i64, 0), complete_scan.get("skipped_file_count").?.integer);
+    try std.testing.expect(complete_scan.get("complete").?.bool);
+
+    // A file the walk cannot read is named in the snapshot's scan, and the
+    // snapshot says it is incomplete, instead of silently leaving the file's
+    // declarations out (a later comparison would report them as removed).
+    try scanner.expectScan(.{
+        .path_prefix = "",
+        .max_files = 500,
+        .provenance = "release.collect_public_decls",
+    }, &.{ "src/api.zig", "src/locked.zig" });
+    workspace.fail_read_path = "src/locked.zig";
+    const partial_baseline = try apiBaselineValue(allocator, &app, null, "workspace_snapshot");
+    workspace.fail_read_path = null;
+    try std.testing.expectEqual(@as(i64, 1), partial_baseline.object.get("declaration_count").?.integer);
+    const partial_scan = partial_baseline.object.get("scan").?.object;
+    try std.testing.expectEqual(@as(i64, 1), partial_scan.get("files_read").?.integer);
+    try std.testing.expectEqual(@as(i64, 1), partial_scan.get("skipped_file_count").?.integer);
+    try std.testing.expect(!partial_scan.get("complete").?.bool);
+    const skipped = partial_scan.get("skipped_files").?.array.items;
+    try std.testing.expectEqual(@as(usize, 1), skipped.len);
+    try std.testing.expectEqualStrings("src/locked.zig", skipped[0].object.get("path").?.string);
+    try std.testing.expectEqualStrings("AccessDenied", skipped[0].object.get("reason").?.string);
+    // A snapshot of one named file or inline content has no walk to report.
+    const content_args = try std.json.parseFromSlice(std.json.Value, allocator,
+        \\{"content":"pub fn run() void {}"}
+    , .{});
+    const content_baseline = try apiBaselineValue(allocator, &app, content_args.value, "content_snapshot");
+    try std.testing.expect(content_baseline.object.get("scan") == null);
 
     workspace.read_bytes = "{\"kind\":\"zig_api_baseline\",\"declarations\":[],\"declaration_count\":0}";
     const default_baseline = try apiBaselineFromArgs(&app, allocator, null);

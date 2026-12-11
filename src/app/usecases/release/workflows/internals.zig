@@ -584,19 +584,23 @@ pub fn apiBaselineValue(allocator: std.mem.Allocator, a: *App, args: ?std.json.V
     var declarations = std.json.Array.init(allocator);
     // One declaration allowance for the whole snapshot, however many files.
     var budget: public_api_snapshot.Budget = .{};
+    // Set for a workspace walk only: what it read, skipped and left out.
+    var coverage: ?WalkCoverage = null;
     if (support.argString(args, "content")) |content| {
         try public_api_snapshot.appendSnapshot(allocator, &declarations, support.argString(args, "file"), content, &budget);
     } else if (support.argString(args, "file")) |file| {
         const bytes = try a.workspace.readFileAlloc(a.io, file, support.source_read_limit);
         try public_api_snapshot.appendSnapshot(allocator, &declarations, file, bytes, &budget);
     } else {
-        try collectWorkspacePublicDecls(allocator, a, &declarations, @intCast(result_limits.clampLimit(support.argInt(args, "limit", 500))), &budget);
+        coverage = try collectWorkspacePublicDecls(allocator, a, &declarations, @intCast(result_limits.clampLimit(support.argInt(args, "limit", 500))), &budget);
     }
     var obj = std.json.ObjectMap.empty;
     try putBase(allocator, &obj, kind, "Heuristic public declaration snapshot", "medium", &.{
         "Captures public declaration lines only; semantic API compatibility requires release review and compiler-backed validation.",
         "Qualified names record at most 32 enclosing containers (256 bytes); deeper declarations carry qualified_name_truncated.",
+        "A workspace snapshot that skipped files or hit the file limit is incomplete: their declarations read as removed in a later comparison (see scan).",
     });
+    if (coverage) |walk| try obj.put(allocator, "scan", try walk.value(allocator));
     try obj.put(allocator, "declarations", .{ .array = declarations });
     try obj.put(allocator, "declaration_count", .{ .integer = @intCast(declarations.items.len) });
     // A cut snapshot is incomplete: a comparison against it reports every
@@ -607,22 +611,65 @@ pub fn apiBaselineValue(allocator: std.mem.Allocator, a: *App, args: ?std.json.V
     return .{ .object = obj };
 }
 
-/// Collects workspace public decls data into caller-provided output storage without taking ownership of inputs.
-fn collectWorkspacePublicDecls(allocator: std.mem.Allocator, a: *App, declarations: *std.json.Array, limit: usize, budget: *public_api_snapshot.Budget) !void {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+/// Most skipped files named in a workspace snapshot's `scan`; the count is
+/// always exact.
+pub const max_skipped_file_samples: usize = 32;
+
+/// What a workspace snapshot walk covered: the files it read, the ones it
+/// could not read (too large, unreadable, gone), and whether the file limit
+/// cut the listing.
+const WalkCoverage = struct {
+    files_read: usize = 0,
+    skipped_count: usize = 0,
+    skipped: std.json.Array,
+    files_truncated: bool = false,
+    file_limit: usize,
+
+    fn value(self: WalkCoverage, allocator: std.mem.Allocator) !std.json.Value {
+        var obj = std.json.ObjectMap.empty;
+        try obj.put(allocator, "files_read", .{ .integer = @intCast(self.files_read) });
+        try obj.put(allocator, "skipped_file_count", .{ .integer = @intCast(self.skipped_count) });
+        try obj.put(allocator, "skipped_files", .{ .array = self.skipped });
+        try obj.put(allocator, "files_truncated", .{ .bool = self.files_truncated });
+        try obj.put(allocator, "file_limit", .{ .integer = @intCast(self.file_limit) });
+        try obj.put(allocator, "complete", .{ .bool = self.skipped_count == 0 and !self.files_truncated });
+        return .{ .object = obj };
+    }
+};
+
+/// Collects workspace public decls data into caller-provided output storage
+/// without taking ownership of inputs, and reports what the walk covered: a
+/// file it could not read is named (up to max_skipped_file_samples), never
+/// silently left out of the snapshot.
+fn collectWorkspacePublicDecls(allocator: std.mem.Allocator, a: *App, declarations: *std.json.Array, limit: usize, budget: *public_api_snapshot.Budget) !WalkCoverage {
     const scan = try a.context.workspace_scanner.scanZigFiles(allocator, .{
         .path_prefix = "",
         .max_files = limit,
         .provenance = "release.collect_public_decls",
     });
     defer scan.deinit(allocator);
+    var coverage: WalkCoverage = .{ .skipped = std.json.Array.init(allocator), .files_truncated = scan.truncated, .file_limit = limit };
     for (scan.files) |entry| {
-        if (budget.truncated) return;
+        if (budget.truncated) break;
         if (!std.mem.endsWith(u8, entry.path, ".zig") or zig_analysis.skipWorkspacePath(entry.path)) continue;
-        const bytes = a.workspace.readFileAlloc(a.io, entry.path, support.source_read_limit) catch continue;
+        const bytes = a.workspace.readFileAlloc(a.io, entry.path, support.source_read_limit) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                coverage.skipped_count += 1;
+                if (coverage.skipped.items.len < max_skipped_file_samples) {
+                    var skipped = std.json.ObjectMap.empty;
+                    try skipped.put(allocator, "path", .{ .string = try allocator.dupe(u8, entry.path) });
+                    try skipped.put(allocator, "reason", .{ .string = @errorName(err) });
+                    try coverage.skipped.append(.{ .object = skipped });
+                }
+                continue;
+            },
+        };
         defer allocator.free(bytes);
+        coverage.files_read += 1;
         try public_api_snapshot.appendSnapshot(allocator, declarations, entry.path, bytes, budget);
     }
+    return coverage;
 }
 
 /// Implements api baseline from args workflow logic using caller-owned inputs.

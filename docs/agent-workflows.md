@@ -226,6 +226,12 @@ compares public declarations from supplied text or from
 signature-changed declarations as breaking change risk. The default
 `mode: "baseline"` compares against a baseline artifact from
 `zig_api_baseline_init` instead. Both API tools need `--profile standard`.
+A workspace snapshot (no `file` or `content`) carries a `scan` object:
+`files_read`, `skipped_file_count` with up to 32 `skipped_files` (path and
+reason, for example a file over the read cap), `files_truncated` when `limit`
+cut the walk, and `complete`. Declarations of a skipped or left-out file
+read as removed in a later comparison, so raise `limit` or fix the file
+before trusting an incomplete baseline.
 
 ## Project Profile
 
