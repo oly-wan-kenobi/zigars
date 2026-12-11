@@ -1615,6 +1615,36 @@ test "backend run tools refuse the workspace root and a source directory as thei
         try expectStringField(result, "actual", ".");
     }
 
+    // A single-file output (callgrind's profile, heaptrack's capture) that is
+    // already a directory is refused, preview included, before any probe: the
+    // backend could only fail to write it after the whole run.
+    const directory_cases = [_]Case{
+        .{ .tool = zigCallgrindReport, .args = "{\"apply\":true,\"command\":\"./app\",\"output\":\"out\"}" },
+        .{ .tool = zigCallgrindReport, .args = "{\"command\":\"./app\",\"output\":\"out\"}" },
+        .{ .tool = zigHeaptrackRun, .args = "{\"apply\":true,\"command\":\"./app\",\"output\":\"out\"}" },
+    };
+    for (directory_cases) |case| {
+        try workspace.expectResolve(.{ .path = "out", .for_output = true, .provenance = "arch110-workflow-resolve-output" }, "/repo/out");
+        try workspace.expectExists(.{ .path = "out", .for_output = true, .provenance = "arch111-workflow-exists" }, .{ .exists = true, .kind = .directory, .entry_count = 3 });
+        const args = try parseTestArgs(result_allocator, case.args);
+        const result = try case.tool(&app, result_allocator, args.value);
+        try std.testing.expect(result.is_error);
+        try expectStringField(result, "code", "invalid_argument");
+        try expectStringField(result, "field", "output");
+        try expectStringField(result, "actual", "out");
+    }
+    // An existing file there is the normal case: the run goes on (shown in
+    // the preview).
+    try workspace.expectResolve(.{ .path = "out/callgrind.out", .for_output = true, .provenance = "arch110-workflow-resolve-output" }, "/repo/out/callgrind.out");
+    try workspace.expectExists(.{ .path = "out/callgrind.out", .for_output = true, .provenance = "arch111-workflow-exists" }, .{ .exists = true, .kind = .file });
+    try workspace.expectReadError(.{ .path = "out/callgrind.out.evidence.json", .max_bytes = max_evidence_bytes, .provenance = "arch110-workflow-read" }, error.FileNotFound);
+    const file_args = try parseTestArgs(result_allocator,
+        \\{"command":"./app","output":"out/callgrind.out"}
+    );
+    const file_preview = try zigCallgrindReport(&app, result_allocator, file_args.value);
+    try std.testing.expect(!file_preview.is_error);
+    try std.testing.expect(!file_preview.value.object.get("applied").?.bool);
+
     // An afl-fuzz results directory outside the artifact roots that holds
     // source is refused, preview included: afl-fuzz would take it over.
     for ([_][]const u8{ "{\"apply\":true,\"command\":\"./fuzz\",\"corpus\":\"corpus\",\"output\":\"src\"}", "{\"command\":\"./fuzz\",\"corpus\":\"corpus\",\"output\":\"src\"}" }) |text| {

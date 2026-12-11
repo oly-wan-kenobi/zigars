@@ -141,12 +141,28 @@ pub const max_results_dir_scan: usize = 10_000;
 /// - a results directory outside the artifact roots that already holds
 ///   protected source is refused (error.ProtectedSourcePath): the backend
 ///   takes the directory over as its own. At most `max_results_dir_scan`
-///   files are listed; a directory that does not exist yet is fine.
+///   files are listed; a directory that does not exist yet is fine;
+/// - a single-file output that is already a directory is refused
+///   (error.OutputIsDirectory): the backend could not write its file there,
+///   and would only say so after the whole run.
 /// `abs` is the resolved form of `path`.
 pub fn checkBackendOutput(a: *App, scratch: std.mem.Allocator, path: []const u8, abs: []const u8, kind: BackendOutputKind) !void {
     const rel = artifact_paths.workspaceRelative(a.workspace.root, abs) orelse return error.WorkspaceRootOutput;
     const platform: artifact_paths.Platform = if (a.context.platform.is_windows) .windows else .posix;
-    if (kind == .file or artifact_paths.isUnderArtifactRoot(rel, platform)) return;
+    if (kind == .file) {
+        const found = a.context.workspace_store.exists(scratch, .{
+            .path = path,
+            .for_output = true,
+            .provenance = "arch111-workflow-exists",
+        }) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            // Unknown: the backend reports its own write failure.
+            else => return,
+        };
+        if (found.exists and found.kind == .directory) return error.OutputIsDirectory;
+        return;
+    }
+    if (artifact_paths.isUnderArtifactRoot(rel, platform)) return;
     const listing = a.workspace.scanDirectory(scratch, path, max_results_dir_scan) catch |err| switch (err) {
         error.OutOfMemory => return err,
         // Missing, not a directory, or unreadable: nothing in it to protect
@@ -164,6 +180,7 @@ pub fn checkBackendOutput(a: *App, scratch: std.mem.Allocator, path: []const u8,
 /// artifact policy.
 pub fn backendOutputErrorResult(a: *App, allocator: std.mem.Allocator, tool_name: []const u8, path: []const u8, err: anyerror) !Result {
     if (err == error.WorkspaceRootOutput) return support.invalidArgumentResult(allocator, tool_name, "output", "a file or directory path below the workspace root", path, "The workspace root cannot be a backend's output; name a path inside it, such as one under .zigars-cache/, then retry.");
+    if (err == error.OutputIsDirectory) return support.invalidArgumentResult(allocator, tool_name, "output", "a file path; this backend writes one file at output", path, "output names an existing directory; name a file, for example one inside that directory, then retry.");
     return workspacePathErrorResult(a, allocator, tool_name, path, err);
 }
 
