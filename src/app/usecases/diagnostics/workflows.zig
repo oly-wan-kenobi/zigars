@@ -48,10 +48,11 @@ const readErrorResult = internals.readErrorResult;
 const artifactWriteErrorResult = internals.artifactWriteErrorResult;
 const resolveArtifactOutput = internals.resolveArtifactOutput;
 const checkEvidenceOutput = internals.checkEvidenceOutput;
+const checkBackendOutput = internals.checkBackendOutput;
+const backendOutputErrorResult = internals.backendOutputErrorResult;
 const evidencePathBeside = internals.evidencePathBeside;
 const isAddressToken = internals.isAddressToken;
 const isTclBraceQuotable = internals.isTclBraceQuotable;
-const looksInlineEvidence = internals.looksInlineEvidence;
 const frameArrayValue = internals.frameArrayValue;
 const topFrameValue = internals.topFrameValue;
 const stripValgrindPrefix = internals.stripValgrindPrefix;
@@ -263,6 +264,7 @@ pub fn zigHeaptrackRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Va
     const scratch = arena.allocator();
     const output_abs = resolveArtifactOutput(a, output) catch |err| return workspacePathErrorResult(a, allocator, "zig_heaptrack_run", output, err);
     defer a.workspace.allocator.free(output_abs);
+    checkBackendOutput(a, scratch, output, output_abs, .file) catch |err| return backendOutputErrorResult(a, allocator, "zig_heaptrack_run", output, err);
     // heaptrack writes its capture at `output`; the run evidence goes beside it.
     const evidence_output = try evidencePathBeside(scratch, output);
     const argv = try concatArgv(scratch, &.{ heaptrack_path, "-o", output_abs, "--" }, command_argv);
@@ -339,6 +341,7 @@ pub fn zigCallgrindReport(a: *App, allocator: std.mem.Allocator, args: ?std.json
     const scratch = arena.allocator();
     const output_abs = resolveArtifactOutput(a, output) catch |err| return workspacePathErrorResult(a, allocator, "zig_callgrind_report", output, err);
     defer a.workspace.allocator.free(output_abs);
+    checkBackendOutput(a, scratch, output, output_abs, .file) catch |err| return backendOutputErrorResult(a, allocator, "zig_callgrind_report", output, err);
     // Valgrind writes the callgrind profile at `output`; the run evidence goes
     // beside it, so the profile stays readable by mode=report afterwards.
     const evidence_output = try evidencePathBeside(scratch, output);
@@ -399,6 +402,9 @@ pub fn zigAflRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !
     defer a.workspace.allocator.free(corpus_abs);
     const output_abs = resolveArtifactOutput(a, output) catch |err| return workspacePathErrorResult(a, allocator, "zig_afl_run", output, err);
     defer a.workspace.allocator.free(output_abs);
+    // afl-fuzz takes the directory over: never the root, and never a
+    // directory of source outside the artifact roots.
+    checkBackendOutput(a, scratch, output, output_abs, .directory) catch |err| return backendOutputErrorResult(a, allocator, "zig_afl_run", output, err);
     // afl-fuzz owns `output` as its results directory; the run evidence is a
     // file beside that directory, never a path inside or on top of it.
     const evidence_output = try evidencePathBeside(scratch, output);
@@ -765,6 +771,9 @@ test "diagnostics plans cover backend probes previews and unsupported apply gate
         .for_output = true,
         .provenance = "arch110-workflow-resolve-output",
     }, "/repo/out/afl");
+    // afl-fuzz's results directory is outside the artifact roots, so it is
+    // checked for source first; it does not exist yet.
+    try workspace.expectScanDirectoryError(.{ .path = "out/afl", .max_files = internals.max_results_dir_scan, .provenance = "arch110-workflow-scan" }, error.FileNotFound);
     try workspace.expectResolve(.{
         .path = "out/callgrind.out",
         .for_output = true,
@@ -894,7 +903,7 @@ test "diagnostics evidence readers cover inline path missing and summary parsers
     try expectStringField(repro, "failure_kind", "unknown");
 
     const heap_summary_args = try parseTestArgs(result_allocator,
-        \\{"text":"valgrind.txt"}
+        \\{"path":"valgrind.txt"}
     );
     const heap_summary = try zigHeaptrackSummary(&app, result_allocator, heap_summary_args.value);
     try expectKind(heap_summary, "zig_heaptrack_summary");
@@ -1221,7 +1230,7 @@ test "diagnostics backend apply paths cover success unavailable and command erro
     try scanner.verify();
 }
 
-test "diagnostics evidence errors report workspace read failures from path-like text" {
+test "diagnostics evidence errors report workspace read failures of the evidence path" {
     var result_arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer result_arena.deinit();
     const result_allocator = result_arena.allocator();
@@ -1241,7 +1250,7 @@ test "diagnostics evidence errors report workspace read failures from path-like 
 
     var app = diagnosticsTestApp(result_allocator, workspace.port(), scanner.port(), commands.port(), null, null, .{});
     const args = try parseTestArgs(result_allocator,
-        \\{"mode":"sanitizer","text":"logs/asan.txt"}
+        \\{"mode":"sanitizer","path":"logs/asan.txt"}
     );
     const result = try zigPanicTraceAnalyze(&app, result_allocator, args.value);
     try std.testing.expect(result.is_error);
@@ -1250,6 +1259,46 @@ test "diagnostics evidence errors report workspace read failures from path-like 
     try expectStringField(result, "error", "FileNotFound");
     try expectStringField(result, "path", "logs/asan.txt");
 
+    try workspace.verify();
+    try scanner.verify();
+    try commands.verify();
+}
+
+test "diagnostics treat single-line text as inline evidence, never as a path to open" {
+    var result_arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer result_arena.deinit();
+    const result_allocator = result_arena.allocator();
+
+    // Strict fakes with no read expected: any attempt to open `text` as a
+    // workspace file fails the verify below.
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner.deinit();
+    var commands = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer commands.deinit();
+    var app = diagnosticsTestApp(result_allocator, workspace.port(), scanner.port(), commands.port(), null, null, .{});
+
+    const Case = struct { tool: *const fn (*App, std.mem.Allocator, ?std.json.Value) anyerror!Result, args: []const u8, kind: []const u8 };
+    const cases = [_]Case{
+        .{ .tool = zigPanicTraceAnalyze, .args = "{\"mode\":\"sanitizer\",\"text\":\"Segmentation fault at address 0x0\"}", .kind = "zig_panic_trace_analyze" },
+        .{ .tool = zigPanicTraceAnalyze, .args = "{\"text\":\"src/main.zig\"}", .kind = "zig_panic_trace_analyze" },
+        .{ .tool = zigCrashReproPlan, .args = "{\"text\":\"Segmentation fault at address 0x0\"}", .kind = "zig_crash_repro_plan" },
+        .{ .tool = zigHeaptrackSummary, .args = "{\"text\":\"allocations: 7 allocations\"}", .kind = "zig_heaptrack_summary" },
+        .{ .tool = zigCallgrindReport, .args = "{\"text\":\"events: Ir\"}", .kind = "zig_callgrind_report" },
+        .{ .tool = zigFuzzCrashMinimize, .args = "{\"text\":\"Segmentation fault at address 0x0\"}", .kind = "zig_fuzz_crash_minimize" },
+    };
+    for (cases) |case| {
+        const args = try parseTestArgs(result_allocator, case.args);
+        const result = try case.tool(&app, result_allocator, args.value);
+        try std.testing.expect(!result.is_error);
+        try expectKind(result, case.kind);
+    }
+    const sanitizer_args = try parseTestArgs(result_allocator, cases[0].args);
+    const sanitizer = try zigPanicTraceAnalyze(&app, result_allocator, sanitizer_args.value);
+    try expectStringField(sanitizer, "source_kind", "text");
+
+    try std.testing.expectEqual(@as(usize, 0), workspace.read_records.items.len);
     try workspace.verify();
     try scanner.verify();
     try commands.verify();
@@ -1329,10 +1378,6 @@ test "diagnostics private helpers cover classifier and serializer edge cases" {
     defer arena.deinit();
     const allocator = arena.allocator();
 
-    try std.testing.expect(looksInlineEvidence(" \n"));
-    try std.testing.expect(looksInlineEvidence("{\"panic\":true}"));
-    try std.testing.expect(looksInlineEvidence("==1==ERROR"));
-    try std.testing.expect(!looksInlineEvidence("logs/asan.txt"));
     try std.testing.expectEqual(@as(?i64, null), firstInteger("no digits here"));
     try std.testing.expectEqual(@as(?i64, 1234567), firstInteger("bytes 1,234,567 total"));
     try std.testing.expectEqualStrings(" 1,024 bytes", stripValgrindPrefix("==77== 1,024 bytes"));
@@ -1528,6 +1573,80 @@ test "run mode diagnostics refuse a bad evidence path before probing or running 
     try expectStringField(directory, "path", "out");
 
     // Nothing was probed or run in any of the cases above.
+    try workspace.verify();
+    try scanner.verify();
+    try commands.verify();
+    try probe.verify();
+}
+
+test "backend run tools refuse the workspace root and a source directory as their own output before probing" {
+    var result_arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer result_arena.deinit();
+    const result_allocator = result_arena.allocator();
+
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner.deinit();
+    var commands = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer commands.deinit();
+    var probe = fakes.FakeBackendProbe.init(std.testing.allocator);
+    defer probe.deinit();
+    var app = diagnosticsTestApp(result_allocator, workspace.port(), scanner.port(), commands.port(), probe.port(), null, .{ .os = "linux", .arch = "x86_64", .is_linux = true });
+
+    // The workspace root: an accurate invalid-argument refusal, in the
+    // preview and with apply=true, before any probe (it used to surface as
+    // path_outside_workspace after `heaptrack --help`).
+    const Case = struct { tool: *const fn (*App, std.mem.Allocator, ?std.json.Value) anyerror!Result, args: []const u8 };
+    const root_cases = [_]Case{
+        .{ .tool = zigHeaptrackRun, .args = "{\"apply\":true,\"command\":\"./app\",\"output\":\".\"}" },
+        .{ .tool = zigHeaptrackRun, .args = "{\"command\":\"./app\",\"output\":\".\"}" },
+        .{ .tool = zigCallgrindReport, .args = "{\"apply\":true,\"command\":\"./app\",\"output\":\".\"}" },
+        .{ .tool = zigAflRun, .args = "{\"apply\":true,\"command\":\"./fuzz\",\"corpus\":\"corpus\",\"output\":\".\"}" },
+    };
+    for (root_cases) |case| {
+        if (case.tool == zigAflRun) try workspace.expectResolve(.{ .path = "corpus", .provenance = "arch110-workflow-resolve" }, "/repo/corpus");
+        try workspace.expectResolve(.{ .path = ".", .for_output = true, .provenance = "arch110-workflow-resolve-output" }, "/repo");
+        const args = try parseTestArgs(result_allocator, case.args);
+        const result = try case.tool(&app, result_allocator, args.value);
+        try std.testing.expect(result.is_error);
+        try expectStringField(result, "code", "invalid_argument");
+        try expectStringField(result, "field", "output");
+        try expectStringField(result, "actual", ".");
+    }
+
+    // An afl-fuzz results directory outside the artifact roots that holds
+    // source is refused, preview included: afl-fuzz would take it over.
+    for ([_][]const u8{ "{\"apply\":true,\"command\":\"./fuzz\",\"corpus\":\"corpus\",\"output\":\"src\"}", "{\"command\":\"./fuzz\",\"corpus\":\"corpus\",\"output\":\"src\"}" }) |text| {
+        try workspace.expectResolve(.{ .path = "corpus", .provenance = "arch110-workflow-resolve" }, "/repo/corpus");
+        try workspace.expectResolve(.{ .path = "src", .for_output = true, .provenance = "arch110-workflow-resolve-output" }, "/repo/src");
+        try workspace.expectScanDirectory(.{ .path = "src", .max_files = internals.max_results_dir_scan, .provenance = "arch110-workflow-scan" }, &.{ "README.md", "main.zig" });
+        const args = try parseTestArgs(result_allocator, text);
+        const result = try zigAflRun(&app, result_allocator, args.value);
+        try std.testing.expect(result.is_error);
+        try expectKind(result, "workspace_path_error");
+        try expectStringField(result, "code", "protected_source_path");
+    }
+
+    // A results directory without source, or one that does not exist yet,
+    // is still accepted (shown here in the preview).
+    try workspace.expectResolve(.{ .path = "corpus", .provenance = "arch110-workflow-resolve" }, "/repo/corpus");
+    try workspace.expectResolve(.{ .path = "fuzz-out", .for_output = true, .provenance = "arch110-workflow-resolve-output" }, "/repo/fuzz-out");
+    try workspace.expectScanDirectory(.{ .path = "fuzz-out", .max_files = internals.max_results_dir_scan, .provenance = "arch110-workflow-scan" }, &.{ "default/fuzzer_stats", "default/queue/id_000000" });
+    try workspace.expectResolve(.{ .path = "corpus", .provenance = "arch110-workflow-resolve" }, "/repo/corpus");
+    try workspace.expectResolve(.{ .path = "new-out", .for_output = true, .provenance = "arch110-workflow-resolve-output" }, "/repo/new-out");
+    try workspace.expectScanDirectoryError(.{ .path = "new-out", .max_files = internals.max_results_dir_scan, .provenance = "arch110-workflow-scan" }, error.FileNotFound);
+    for ([_][]const u8{ "fuzz-out", "new-out" }) |output| {
+        const evidence = try evidencePathBeside(result_allocator, output);
+        try workspace.expectReadError(.{ .path = evidence, .max_bytes = max_evidence_bytes, .provenance = "arch110-workflow-read" }, error.FileNotFound);
+        var text: std.ArrayList(u8) = .empty;
+        try text.print(result_allocator, "{{\"command\":\"./fuzz\",\"corpus\":\"corpus\",\"output\":\"{s}\"}}", .{output});
+        const args = try parseTestArgs(result_allocator, text.items);
+        const result = try zigAflRun(&app, result_allocator, args.value);
+        try std.testing.expect(!result.is_error);
+        try std.testing.expect(!result.value.object.get("applied").?.bool);
+    }
+
     try workspace.verify();
     try scanner.verify();
     try commands.verify();

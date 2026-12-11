@@ -15,6 +15,7 @@ const zig_analysis = @import("../../../../domain/zig/analysis.zig");
 const release_intelligence = @import("../release_intelligence.zig");
 const project_values = @import("../../static_analysis/project_values.zig");
 const ci = @import("../ci_evidence.zig");
+const public_api_snapshot = @import("../public_api_snapshot.zig");
 
 /// Aliases the app context wrapper used by this workflow module.
 const App = support.UsecaseApp(app_context.ReleaseWorkflowContext);
@@ -580,29 +581,33 @@ pub fn apiDiffTool(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value,
 pub fn apiBaselineValue(allocator: std.mem.Allocator, a: *App, args: ?std.json.Value, kind: []const u8) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var declarations = std.json.Array.init(allocator);
+    // One declaration allowance for the whole snapshot, however many files.
+    var budget: public_api_snapshot.Budget = .{};
     if (support.argString(args, "content")) |content| {
-        const file = support.argString(args, "file");
-        const snapshot = try publicDeclSnapshotValue(allocator, file, content);
-        try declarations.appendSlice(snapshot.array.items);
+        try public_api_snapshot.appendSnapshot(allocator, &declarations, support.argString(args, "file"), content, &budget);
     } else if (support.argString(args, "file")) |file| {
         const bytes = try a.workspace.readFileAlloc(a.io, file, support.source_read_limit);
-        const snapshot = try publicDeclSnapshotValue(allocator, file, bytes);
-        try declarations.appendSlice(snapshot.array.items);
+        try public_api_snapshot.appendSnapshot(allocator, &declarations, file, bytes, &budget);
     } else {
-        try collectWorkspacePublicDecls(allocator, a, &declarations, @intCast(result_limits.clampLimit(support.argInt(args, "limit", 500))));
+        try collectWorkspacePublicDecls(allocator, a, &declarations, @intCast(result_limits.clampLimit(support.argInt(args, "limit", 500))), &budget);
     }
     var obj = std.json.ObjectMap.empty;
     try putBase(allocator, &obj, kind, "Heuristic public declaration snapshot", "medium", &.{
         "Captures public declaration lines only; semantic API compatibility requires release review and compiler-backed validation.",
+        "Qualified names record at most 32 enclosing containers (256 bytes); deeper declarations carry qualified_name_truncated.",
     });
     try obj.put(allocator, "declarations", .{ .array = declarations });
     try obj.put(allocator, "declaration_count", .{ .integer = @intCast(declarations.items.len) });
+    // A cut snapshot is incomplete: a comparison against it reports every
+    // declaration past the cap as removed.
+    try obj.put(allocator, "declarations_truncated", .{ .bool = budget.truncated });
+    try obj.put(allocator, "declaration_limit", .{ .integer = @intCast(public_api_snapshot.max_snapshot_declarations) });
     try obj.put(allocator, "snapshot_format", .{ .string = "zigars.public_api_baseline.v1" });
     return .{ .object = obj };
 }
 
 /// Collects workspace public decls data into caller-provided output storage without taking ownership of inputs.
-fn collectWorkspacePublicDecls(allocator: std.mem.Allocator, a: *App, declarations: *std.json.Array, limit: usize) !void {
+fn collectWorkspacePublicDecls(allocator: std.mem.Allocator, a: *App, declarations: *std.json.Array, limit: usize, budget: *public_api_snapshot.Budget) !void {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const scan = try a.context.workspace_scanner.scanZigFiles(allocator, .{
         .path_prefix = "",
@@ -611,11 +616,11 @@ fn collectWorkspacePublicDecls(allocator: std.mem.Allocator, a: *App, declaratio
     });
     defer scan.deinit(allocator);
     for (scan.files) |entry| {
+        if (budget.truncated) return;
         if (!std.mem.endsWith(u8, entry.path, ".zig") or zig_analysis.skipWorkspacePath(entry.path)) continue;
         const bytes = a.workspace.readFileAlloc(a.io, entry.path, support.source_read_limit) catch continue;
         defer allocator.free(bytes);
-        const snapshot = try publicDeclSnapshotValue(allocator, entry.path, bytes);
-        try declarations.appendSlice(snapshot.array.items);
+        try public_api_snapshot.appendSnapshot(allocator, declarations, entry.path, bytes, budget);
     }
 }
 
@@ -627,241 +632,12 @@ pub fn apiBaselineFromArgs(a: *App, allocator: std.mem.Allocator, args: ?std.jso
     return parseBaselineText(allocator, bytes);
 }
 
-/// Snapshots the `pub` declaration lines of one source file. Each entry carries
-/// its file, line, kind, name, signature text, and `qualified_name`: the name
-/// prefixed with the named containers (`const X = struct {`, `fn X(...) {`)
-/// that enclose the line, so `Config.init` and `Server.init` stay distinct.
-/// Container tracking counts braces per line outside strings and comments; it
-/// is a text heuristic, not a parse.
-pub fn publicDeclSnapshotValue(allocator: std.mem.Allocator, file: ?[]const u8, contents: []const u8) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var decls = std.json.Array.init(allocator);
-    // One entry per currently open brace: the declared name that opened it, or
-    // null for blocks that do not name a container.
-    var containers: std.ArrayList(?[]const u8) = .empty;
-    defer containers.deinit(allocator);
-    var lines = std.mem.splitScalar(u8, contents, '\n');
-    var line_no: usize = 1;
-    while (lines.next()) |line| : (line_no += 1) {
-        const trimmed = std.mem.trim(u8, line, " \t");
-        const declared_name = sourceDeclName(trimmed);
-        if (std.mem.startsWith(u8, trimmed, "pub ")) {
-            if (zig_analysis.declKind(trimmed)) |kind| {
-                const name = declared_name orelse declName(trimmed, kind);
-                var obj = std.json.ObjectMap.empty;
-                if (file) |path| try obj.put(allocator, "file", try support.ownedString(allocator, path)) else try obj.put(allocator, "file", .null);
-                try obj.put(allocator, "line", .{ .integer = @intCast(line_no) });
-                try obj.put(allocator, "kind", .{ .string = kind });
-                try obj.put(allocator, "name", if (name) |text| try support.ownedString(allocator, text) else .null);
-                try obj.put(allocator, "qualified_name", if (name) |text| .{ .string = try qualifiedDeclName(allocator, containers.items, text) } else .null);
-                try obj.put(allocator, "signature", try support.ownedString(allocator, trimmed));
-                try decls.append(.{ .object = obj });
-            }
-        }
-        try applyLineBraces(allocator, &containers, trimmed, declared_name);
-    }
-    return .{ .array = decls };
-}
-
-/// Returns the name a source line declares with `fn`, `const`, or `var`, after
-/// any leading `pub`, `export`, `extern "lib"`, `inline`, `noinline`,
-/// `threadlocal`, or `comptime`; null when the line declares nothing by name.
-fn sourceDeclName(line: []const u8) ?[]const u8 {
-    const modifiers = [_][]const u8{ "pub ", "export ", "extern ", "inline ", "noinline ", "threadlocal ", "comptime " };
-    var rest = line;
-    strip: while (true) {
-        for (modifiers) |modifier| {
-            if (!std.mem.startsWith(u8, rest, modifier)) continue;
-            rest = std.mem.trimStart(u8, rest[modifier.len..], " \t");
-            if (rest.len > 0 and rest[0] == '"') {
-                // `extern "c"`: skip the library name.
-                const close = std.mem.indexOfScalarPos(u8, rest, 1, '"') orelse return null;
-                rest = std.mem.trimStart(u8, rest[close + 1 ..], " \t");
-            }
-            continue :strip;
-        }
-        break;
-    }
-    for ([_][]const u8{ "fn ", "const ", "var " }) |keyword| {
-        if (!std.mem.startsWith(u8, rest, keyword)) continue;
-        const after = std.mem.trimStart(u8, rest[keyword.len..], " \t");
-        var end: usize = 0;
-        while (end < after.len and (std.ascii.isAlphanumeric(after[end]) or after[end] == '_')) : (end += 1) {}
-        return if (end == 0) null else after[0..end];
-    }
-    return null;
-}
-
-/// Joins the named enclosing containers and `name` with dots into an
-/// allocator-owned qualified name.
-fn qualifiedDeclName(allocator: std.mem.Allocator, containers: []const ?[]const u8, name: []const u8) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    for (containers) |container| {
-        const container_name = container orelse continue;
-        try out.appendSlice(allocator, container_name);
-        try out.append(allocator, '.');
-    }
-    try out.appendSlice(allocator, name);
-    return out.toOwnedSlice(allocator);
-}
-
-/// Applies the braces a source line opens and closes, outside string
-/// literals, character literals, and comments, to the open-container stack.
-/// The first brace the line opens belongs to `declared_name`.
-fn applyLineBraces(allocator: std.mem.Allocator, containers: *std.ArrayList(?[]const u8), line: []const u8, declared_name: ?[]const u8) !void {
-    var pending = declared_name;
-    var index: usize = 0;
-    while (index < line.len) : (index += 1) {
-        switch (line[index]) {
-            '"', '\'' => |quote| {
-                index += 1;
-                while (index < line.len and line[index] != quote) : (index += 1) {
-                    if (line[index] == '\\') index += 1;
-                }
-            },
-            // A line comment or a multiline string literal runs to the end of the line.
-            '/' => if (index + 1 < line.len and line[index + 1] == '/') return,
-            '\\' => if (index + 1 < line.len and line[index + 1] == '\\') return,
-            '{' => {
-                try containers.append(allocator, pending);
-                pending = null;
-            },
-            '}' => _ = containers.pop(),
-            else => {},
-        }
-    }
-}
-
-/// How a snapshot declaration is recognised across two snapshots.
-const DeclIdentity = struct {
-    file: ?[]const u8,
-    qualified_name: ?[]const u8,
-    name: ?[]const u8,
-    signature: ?[]const u8,
-
-    /// Reads the identity fields of a snapshot declaration; null when the value
-    /// is not an object or has neither a name nor a signature to go by.
-    fn of(value: std.json.Value) ?DeclIdentity {
-        const obj = objectValue(value) orelse return null;
-        const identity: DeclIdentity = .{
-            .file = stringField(obj, "file"),
-            .qualified_name = stringField(obj, "qualified_name"),
-            .name = stringField(obj, "name"),
-            .signature = stringField(obj, "signature"),
-        };
-        if (identity.name == null and identity.qualified_name == null and identity.signature == null) return null;
-        return identity;
-    }
-
-    /// True when both describe the same declaration: the same file, when both
-    /// record one, and the same qualified name. A side written before
-    /// qualified names existed is paired by plain name, and unnamed
-    /// declarations are paired by their signature text.
-    fn matches(self: DeclIdentity, other: DeclIdentity) bool {
-        if (self.file) |self_file| {
-            if (other.file) |other_file| {
-                if (!std.mem.eql(u8, self_file, other_file)) return false;
-            }
-        }
-        if (self.qualified_name) |self_qualified| {
-            if (other.qualified_name) |other_qualified| return std.mem.eql(u8, self_qualified, other_qualified);
-        }
-        const self_name = self.name orelse self.qualified_name;
-        const other_name = other.name orelse other.qualified_name;
-        if (self_name) |a_name| {
-            const b_name = other_name orelse return false;
-            return std.mem.eql(u8, a_name, b_name);
-        }
-        if (other_name != null) return false;
-        return std.mem.eql(u8, self.signature orelse return false, other.signature orelse return false);
-    }
-};
-
-/// Diffs two public-declaration snapshots. Each `after` declaration is paired
-/// with one not yet paired `before` declaration of the same identity (file and
-/// qualified name), preferring an identical signature; a pair whose signatures
-/// differ is changed, an unpaired `after` declaration is added, and every
-/// `before` declaration left unpaired is removed. Results are appended to the
-/// caller's arrays.
-pub fn comparePublicDecls(allocator: std.mem.Allocator, before: std.json.Array, after: std.json.Array, added: *std.json.Array, removed: *std.json.Array, changed: *std.json.Array) !void {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const paired = try allocator.alloc(bool, before.items.len);
-    defer allocator.free(paired);
-    @memset(paired, false);
-    for (after.items) |after_decl| {
-        const identity = DeclIdentity.of(after_decl) orelse continue;
-        const index = findUnpairedDecl(before, paired, identity) orelse {
-            try added.append(after_decl);
-            continue;
-        };
-        paired[index] = true;
-        const before_decl = before.items[index];
-        if (!std.mem.eql(u8, declSignature(before_decl) orelse "", declSignature(after_decl) orelse "")) {
-            var item = std.json.ObjectMap.empty;
-            try item.put(allocator, "before", before_decl);
-            try item.put(allocator, "after", after_decl);
-            try changed.append(.{ .object = item });
-        }
-    }
-    for (before.items, paired) |before_decl, was_paired| {
-        if (was_paired or DeclIdentity.of(before_decl) == null) continue;
-        try removed.append(before_decl);
-    }
-}
-
-/// Returns the index of the first not yet paired declaration in `before` with
-/// the given identity, preferring one whose signature is identical so that an
-/// unchanged declaration is never reported as a change of its namesake.
-fn findUnpairedDecl(before: std.json.Array, paired: []const bool, identity: DeclIdentity) ?usize {
-    var fallback: ?usize = null;
-    for (before.items, paired, 0..) |candidate, was_paired, index| {
-        if (was_paired) continue;
-        const candidate_identity = DeclIdentity.of(candidate) orelse continue;
-        if (!candidate_identity.matches(identity)) continue;
-        if (std.mem.eql(u8, candidate_identity.signature orelse "", identity.signature orelse "")) return index;
-        if (fallback == null) fallback = index;
-    }
-    return fallback;
-}
-
-/// Extracts the identifier following the `pub <kind>` keyword on a source line
-/// (fn/const/type/var/extern/export); null when the kind has no name marker or
-/// no identifier follows. Heuristic text scan, not a parse.
-pub fn declName(line: []const u8, kind: []const u8) ?[]const u8 {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const marker = if (std.mem.eql(u8, kind, "fn") or std.mem.eql(u8, kind, "function"))
-        "fn "
-    else if (std.mem.eql(u8, kind, "const") or std.mem.eql(u8, kind, "type"))
-        "const "
-    else if (std.mem.eql(u8, kind, "var"))
-        "var "
-    else if (std.mem.eql(u8, kind, "extern"))
-        "extern "
-    else if (std.mem.eql(u8, kind, "export"))
-        "export "
-    else
-        return null;
-    const start = (std.mem.indexOf(u8, line, marker) orelse return null) + marker.len;
-    var end = start;
-    while (end < line.len and (std.ascii.isAlphanumeric(line[end]) or line[end] == '_')) : (end += 1) {}
-    if (end == start) return null;
-    return line[start..end];
-}
-
-/// Reads the "signature" string from a snapshot declaration JSON object; a
-/// difference here (for a matched name) is what apiDiffTool flags as a change.
-pub fn declSignature(value: std.json.Value) ?[]const u8 {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const obj = switch (value) {
-        .object => |o| o,
-        else => return null,
-    };
-    return switch (obj.get("signature") orelse .null) {
-        .string => |s| s,
-        else => null,
-    };
-}
+/// Public-declaration snapshots and their comparison live in
+/// public_api_snapshot.zig; re-exported for the workflow entrypoints.
+pub const publicDeclSnapshotValue = public_api_snapshot.publicDeclSnapshotValue;
+pub const comparePublicDecls = public_api_snapshot.comparePublicDecls;
+pub const declName = public_api_snapshot.declName;
+pub const declSignature = public_api_snapshot.declSignature;
 
 /// Parses baseline text input using caller-provided storage; malformed input and allocation failures propagate.
 pub fn parseBaselineText(allocator: std.mem.Allocator, text: []const u8) !std.json.Value {

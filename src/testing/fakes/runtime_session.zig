@@ -192,17 +192,15 @@ pub const FakeRuntimeSession = struct {
     }
 
     /// Synchronizes workspace roots with runtime state.
-    fn syncRoots(ptr: *anyopaque, workspace_root: []const u8, roots_text: []const u8, apply: bool) ports.PortError!void {
+    fn syncRoots(ptr: *anyopaque, workspace_root: []const u8, paths: []const []const u8, apply: bool) ports.PortError!void {
         const self: *FakeRuntimeSession = @ptrCast(@alignCast(ptr));
         if (!apply) return;
         self.roots.clearRetainingCapacity();
-        var tokens = std.mem.tokenizeAny(u8, roots_text, "\n\r\t ");
         var count: usize = 0;
-        while (tokens.next()) |token| {
+        // Paths arrive decoded, one root each, and are stored as given.
+        for (paths) |path| {
+            if (path.len == 0) continue;
             count += 1;
-            // Strip the file:// scheme when present: LSP clients send URIs
-            // but the runtime stores bare paths internally.
-            const path = if (std.mem.startsWith(u8, token, "file://")) token["file://".len..] else token;
             const id = try self.allocPrint("root-{d}", .{count});
             try self.roots.append(std.testing.allocator, try self.rootSnapshot(id, path, count == 1));
         }

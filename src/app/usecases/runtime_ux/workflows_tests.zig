@@ -78,6 +78,57 @@ test "runtime UX run job delegates command execution through ports" {
     try commands.verify();
 }
 
+test "runtime UX job start honours its result mode" {
+    var commands = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer commands.deinit();
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner.deinit();
+    var session = fakes.FakeRuntimeSession{};
+    defer session.deinit(std.testing.allocator);
+    var catalog = fakes.FakeToolCatalog.init("{}");
+    const context = testContext(&commands, &workspace, &scanner, &session, &catalog);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const modes = [_][]const u8{ "compact", "standard", "deep" };
+    for (modes) |_| try commands.expectRun(.{
+        .argv = &.{ "/bin/zig", "build" },
+        .cwd = "/repo",
+        .timeout_ms = 1000,
+        .provenance = "zigars_job_start",
+    }, .{ .exit_code = 0, .term = .{ .exited = 0 }, .stdout = "ok\n", .stderr = "warn\n", .duration_ms = 3 });
+
+    // compact: no tail bodies or events (even when asked), flags kept, and
+    // the omitted sections are named.
+    const compact = (try workflows.runJobValue(arena.allocator(), context, .{ .tool_name = "zigars_job_start", .command = "build", .timeout_ms = 1000, .include_events = true, .mode = "compact" })).object;
+    try std.testing.expectEqualStrings("compact", compact.get("mode").?.string);
+    try std.testing.expect(compact.get("stdout_tail") == null);
+    try std.testing.expect(compact.get("stderr_tail") == null);
+    try std.testing.expect(compact.get("events") == null);
+    try std.testing.expect(!compact.get("stdout_truncated").?.bool);
+    const omitted = compact.get("omitted_sections").?.array.items;
+    try std.testing.expectEqualStrings("stdout_tail", omitted[0].string);
+    try std.testing.expectEqualStrings("stderr_tail", omitted[1].string);
+    try std.testing.expectEqualStrings("events", omitted[2].string);
+
+    // standard keeps the tails and, without include_events, no events.
+    const standard = (try workflows.runJobValue(arena.allocator(), context, .{ .tool_name = "zigars_job_start", .command = "build", .timeout_ms = 1000 })).object;
+    try std.testing.expectEqualStrings("standard", standard.get("mode").?.string);
+    try std.testing.expectEqualStrings("ok\n", standard.get("stdout_tail").?.string);
+    try std.testing.expect(standard.get("events") == null);
+    try std.testing.expectEqualStrings("events", standard.get("omitted_sections").?.array.items[0].string);
+
+    // deep returns the tails and the event page, and omits nothing.
+    const deep = (try workflows.runJobValue(arena.allocator(), context, .{ .tool_name = "zigars_job_start", .command = "build", .timeout_ms = 1000, .mode = "deep" })).object;
+    try std.testing.expectEqualStrings("deep", deep.get("mode").?.string);
+    try std.testing.expectEqualStrings("warn\n", deep.get("stderr_tail").?.string);
+    try std.testing.expect(deep.get("events").?.object.get("items").?.array.items.len > 0);
+    try std.testing.expectEqual(@as(usize, 0), deep.get("omitted_sections").?.array.items.len);
+    try commands.verify();
+}
+
 test "runtime UX job lifecycle values come from runtime session port" {
     var commands = fakes.FakeCommandRunner.init(std.testing.allocator);
     defer commands.deinit();
@@ -560,6 +611,40 @@ test "runtime UX roots are newline separated and file URIs are percent-decoded" 
     try std.testing.expectEqualStrings("dir", roots[0].object.get("name").?.string);
     try std.testing.expectEqualStrings("/tmp/a b", roots[1].object.get("path").?.string);
     try std.testing.expectError(error.InvalidArguments, workflows.rootsSyncValue(allocator, context, "file:///tmp/bad%2", true));
+    try workspace.verify();
+}
+
+test "runtime UX roots sync applies exactly the roots it previews" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var commands = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer commands.deinit();
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var scanner = fakes.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner.deinit();
+    var session = fakes.FakeRuntimeSession{};
+    defer session.deinit(std.testing.allocator);
+    var catalog = fakes.FakeToolCatalog.init("{}");
+    const context = testContext(&commands, &workspace, &scanner, &session, &catalog);
+
+    // Decoded paths holding a newline or an edge space are single roots: the
+    // applied list must not split or trim them into different roots.
+    const roots = "file:///tmp/a%0Ab\nfile:///tmp/x%20\nfile:///tmp/p%0Dq";
+    for ([_]bool{ false, true }) |apply| {
+        try expectWorkspaceMapExists(&workspace);
+        const value = try workflows.rootsSyncValue(allocator, context, roots, apply);
+        const preview = value.object.get("preview_roots").?.array.items;
+        try std.testing.expectEqual(@as(usize, 3), preview.len);
+        try std.testing.expectEqualStrings("/tmp/a\nb", preview[0].object.get("path").?.string);
+        try std.testing.expectEqualStrings("/tmp/x ", preview[1].object.get("path").?.string);
+        try std.testing.expectEqualStrings("/tmp/p\rq", preview[2].object.get("path").?.string);
+    }
+    try std.testing.expectEqual(@as(usize, 3), try session.port().rootCount());
+    try std.testing.expectEqualStrings("/tmp/a\nb", (try session.port().rootAt(0)).path);
+    try std.testing.expectEqualStrings("/tmp/x ", (try session.port().rootAt(1)).path);
+    try std.testing.expectEqualStrings("/tmp/p\rq", (try session.port().rootAt(2)).path);
     try workspace.verify();
 }
 

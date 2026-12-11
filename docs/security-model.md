@@ -445,7 +445,13 @@ session. They do scope what a client can reach: a `notifications/cancelled`
 cancels only its own session's calls, an answer to an `elicitation/create`
 completes the wait only when it comes from the session that was asked, and a
 session's GET stream carries only that session's resource updates and log
-lines.
+lines. Retained jobs belong to the session whose call started them:
+`tasks/list`, `tasks/get`, `tasks/result`, `tasks/cancel`, the job tools
+(`zigars_job_status`, `zigars_job_result`, `zigars_job_cancel`,
+`zigars_cancel_status`), `zigars_run_events`, and the `zigars://jobs` and
+`zigars://run/events` resources list, read, and cancel only that session's
+jobs, and answer "not found" for another session's job id. Requests outside
+any session (2026-07-28 requests) and stdio share one job scope.
 
 Connection deadlines bound how long a client can hold a connection while idle,
 reading, writing (each SSE write included), or draining. Bodies are capped at

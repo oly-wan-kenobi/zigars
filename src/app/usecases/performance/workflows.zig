@@ -97,6 +97,7 @@ const performanceToolError = internals.performanceToolError;
 const comparisonEvidenceError = internals.comparisonEvidenceError;
 const artifactWriteErrorResult = internals.artifactWriteErrorResult;
 const resolveArtifactOutput = internals.resolveArtifactOutput;
+const outputPreimage = internals.outputPreimage;
 
 /// Invokes zig coverage run with caller-owned inputs; command and allocation failures propagate.
 pub fn zigCoverageRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !Result {
@@ -129,6 +130,12 @@ pub fn zigCoverageRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Val
         try obj.put(scratch, "skipped_validation", try stringArrayValue(scratch, &.{"coverage command execution skipped by preview"}));
         return structured(allocator, .{ .object = obj });
     }
+    // An output that cannot be a file (an existing directory) is refused
+    // before the command runs, so its evidence is not lost after the run.
+    const preimage_identity = outputPreimage(a, scratch, output) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return artifactWriteErrorResult(a, allocator, "zig_coverage_run", output, err),
+    };
     const result = runUserCommand(allocator, a, argv, timeout_ms) catch |err| {
         const value = commandErrorValue(scratch, "coverage command", argv, a.workspace.root, timeout_ms, err) catch return error.OutOfMemory;
         return structured(allocator, value);
@@ -137,7 +144,6 @@ pub fn zigCoverageRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Val
     const command_result = commandResultValue(scratch, "coverage command", argv, a.workspace.root, timeout_ms, result) catch return error.OutOfMemory;
     const artifact_value = coverageRunArtifactValue(scratch, a, args, command_result) catch return error.OutOfMemory;
     const bytes = serializeAlloc(scratch, artifact_value) catch return error.OutOfMemory;
-    const preimage_identity = preimageIdentityForPath(a, scratch, output) catch .null;
     writeAndRegisterArtifact(a, scratch, output, bytes, "zig_coverage_run", "coverage_run", argv, argString(args, "coverage_backend") orelse "caller_command", "", argString(args, "target") orelse "", "coverage run evidence") catch |err| return artifactWriteErrorResult(a, allocator, "zig_coverage_run", output, err);
 
     var obj = std.json.ObjectMap.empty;
@@ -323,6 +329,12 @@ pub fn zigBenchRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value)
         try obj.put(scratch, "preimage_identity", preimageIdentityForPath(a, scratch, output) catch .null);
         return structured(allocator, .{ .object = obj });
     }
+    // An output that cannot be a file (an existing directory) is refused
+    // before the command runs, so its evidence is not lost after the run.
+    const preimage_identity = outputPreimage(a, scratch, output) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return artifactWriteErrorResult(a, allocator, "zig_bench_run", output, err),
+    };
     const result = runUserCommand(allocator, a, argv, timeout_ms) catch |err| {
         const value = commandErrorValue(scratch, "benchmark command", argv, a.workspace.root, timeout_ms, err) catch return error.OutOfMemory;
         return structured(allocator, value);
@@ -332,7 +344,6 @@ pub fn zigBenchRun(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value)
     defer parsed.deinit(allocator);
     const value = benchRunArtifactValue(scratch, a, argv, timeout_ms, result, parsed) catch return error.OutOfMemory;
     const bytes = serializeAlloc(scratch, value) catch return error.OutOfMemory;
-    const preimage_identity = preimageIdentityForPath(a, scratch, output) catch .null;
     writeAndRegisterArtifact(a, scratch, output, bytes, "zig_bench_run", "benchmark_run", argv, "caller_command", "", "", "benchmark run evidence") catch |err| return artifactWriteErrorResult(a, allocator, "zig_bench_run", output, err);
     var obj = value.object;
     try obj.put(scratch, "artifact_identity", artifactIdentityValue(scratch, a, output, bytes) catch .null);
@@ -1771,6 +1782,37 @@ test "coverage and bench runs refuse a protected output before running the comma
     ));
     try std.testing.expect(outside.is_error);
     try std.testing.expectEqualStrings("path_outside_workspace", outside.value.object.get("code").?.string);
+    // verify() also asserts that no command was spawned.
+    try h.verify();
+}
+
+test "coverage and bench runs refuse an output that is a directory before running the command" {
+    var h = PerfHarness.init();
+    defer h.deinit();
+    var app = h.app();
+    const allocator = h.arena.allocator();
+
+    // An existing directory (the workspace root included) reads back as
+    // Unavailable: the evidence write after the run would fail, so the
+    // command must not run at all.
+    for ([_][2][]const u8{ .{ "outdir", "/repo/outdir" }, .{ ".", "/repo" } }) |case| {
+        const output = case[0];
+        try expectResolveOutput(&h.workspace, output, case[1]);
+        try h.workspace.expectReadError(.{ .path = output, .max_bytes = max_evidence_bytes, .provenance = "arch110-workflow-read" }, error.Unavailable);
+        var coverage_args: std.ArrayList(u8) = .empty;
+        try coverage_args.print(allocator, "{{\"command\":\"touch ran_cov\",\"output\":\"{s}\",\"apply\":true}}", .{output});
+        const coverage = try zigCoverageRun(&app, allocator, try h.args(coverage_args.items));
+        try std.testing.expect(coverage.is_error);
+        try std.testing.expectEqualStrings("artifact_write_failed", coverage.value.object.get("code").?.string);
+    }
+
+    try expectResolveOutput(&h.workspace, "outdir", "/repo/outdir");
+    try h.workspace.expectReadError(.{ .path = "outdir", .max_bytes = max_evidence_bytes, .provenance = "arch110-workflow-read" }, error.Unavailable);
+    const bench = try zigBenchRun(&app, allocator, try h.args(
+        \\{"command":"touch ran_bench","output":"outdir","apply":true}
+    ));
+    try std.testing.expect(bench.is_error);
+    try std.testing.expectEqualStrings("artifact_write_failed", bench.value.object.get("code").?.string);
     // verify() also asserts that no command was spawned.
     try h.verify();
 }

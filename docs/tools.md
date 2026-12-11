@@ -377,13 +377,21 @@ Runtime UX tools expose process-local state for clients that want richer MCP
 interaction without weakening the workspace guard. `zigars_job_start` runs
 allow-listed Zig commands (`build`, `build-test`, `test`, `check`, and
 `fmt-check`) without a shell, retains a bounded job record, and returns output
-tails and a job id; `include_events: true` adds the first page of run events. `zigars_job_status`,
+tails and a job id; `include_events: true` adds the first page of run events.
+Its `mode` shapes the result like `zigars_job_result`'s: `compact` leaves out
+the output tails and events (the truncation flags stay, and
+`omitted_sections` names what to read with `zigars_job_result` or
+`zigars_run_events`), `standard` is the default, and `deep` always adds the
+event page. `zigars_job_status`,
 `zigars_job_result`, `zigars_run_events`, `zigars_job_cancel`, and
 `zigars_cancel_status` read or update that retained state. Jobs and events are
-bounded, process-local, and not persisted across server restarts. Cancelling a
+bounded, process-local, and not persisted across server restarts. Over HTTP a
+job belongs to the session that started it: other sessions do not see it in
+lists, events, or task methods, and get "not found" for its id. Cancelling a
 running job (`zigars_job_cancel` or `tasks/cancel`) cancels the call that owns
 it, which stops its command; the job then stays `cancelled` and is never
-overwritten by a later completed or failed status. Cancelling a job that has
+overwritten by a later completed or failed status. Both are served while that
+call runs rather than queued behind it. Cancelling a job that has
 already finished only records the request.
 
 MCP task support is advertised for clients that use `tasks/list`, `tasks/get`,

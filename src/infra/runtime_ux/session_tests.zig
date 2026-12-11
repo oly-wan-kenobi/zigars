@@ -43,9 +43,9 @@ test "runtime UX session port covers roots subscriptions events and failures" {
     try std.testing.expectEqualStrings("/workspace", (try port.rootAt(0)).path);
     try std.testing.expectError(error.NotFound, port.rootAt(1));
 
-    try port.syncRoots("/workspace", "file:///workspace/a\n/workspace/b", false);
+    try port.syncRoots("/workspace", &.{ "/workspace/a", "/workspace/b" }, false);
     try std.testing.expectEqual(@as(usize, 1), try port.rootCount());
-    try port.syncRoots("/workspace", "file:///workspace/a\n/workspace/b", true);
+    try port.syncRoots("/workspace", &.{ "/workspace/a", "/workspace/b" }, true);
     try std.testing.expectEqual(@as(usize, 2), try port.rootCount());
     const preview = try port.selectRoot("root-2", false);
     try std.testing.expect(!preview.selected);

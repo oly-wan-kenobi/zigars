@@ -405,7 +405,7 @@ Scheduling rules while a worker runs:
 | Request | Handling |
 |---|---|
 | `ping`, `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list`, `prompts/get`, `completion/complete`, `logging/setLevel`, `resources/unsubscribe`, notifications | Answered immediately on the dispatcher. |
-| `resources/read`, `resources/subscribe`, `subscriptions/listen`, `tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel` | Need the runtime lock: answered immediately when it is free, otherwise parked FIFO and answered as soon as the worker releases it. A `subscriptions/listen` is acknowledged and registered; the open stream holds no thread. |
+| `resources/read`, `resources/subscribe`, `subscriptions/listen`, `tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel`, and a `tools/call` of `zigars_job_cancel` | Need the runtime lock: answered immediately when it is free, otherwise parked FIFO and answered as soon as the worker releases it. A `subscriptions/listen` is acknowledged and registered; the open stream holds no thread. `zigars_job_cancel` is scheduled like `tasks/cancel` (`dispatch.runtimeControlCall`) because the job it stops is usually the running call; queued behind that call it could only arrive after the job ended. |
 | `tools/call` for a read-only tool, with nothing queued and a side slot free | Started at once on a side worker. |
 | Other `tools/call`, `shutdown` | Queued FIFO and started when the running calls (main and side) finish. |
 | `notifications/cancelled` | Ends an open `subscriptions/listen` stream, flips the running call's token, or drops a still-queued call, without a response; a cancel that arrives after completion is recorded as `completed_late`. |
@@ -533,6 +533,8 @@ subprocess, as over stdio. Tool calls that are not read-only, and `shutdown`,
 take turns FIFO through a tool gate (`http_runner.ToolGate`), so two such
 calls never overlap; a read-only call skips the gate, which is safe because it
 never opens a blocking section and so runs entirely under the dispatch lock.
+`zigars_job_cancel` skips it too, for the same reason and so that, like
+`tasks/cancel`, it reaches a job whose call holds the gate.
 A session's `notifications/cancelled` is handled without the dispatch lock:
 the session link finds the call by request id and flips its token, or drops it
 while it waits at the gate; a client's answer to an `elicitation/create` is

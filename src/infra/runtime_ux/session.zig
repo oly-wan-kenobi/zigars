@@ -96,17 +96,16 @@ pub const Session = struct {
         return jobSnapshot(self.state.jobById(job_id) orelse return error.NotFound);
     }
 
-    /// Returns the number of tracked runtime jobs.
+    /// Returns the number of tracked runtime jobs the calling client sees.
     fn jobCount(ptr: *anyopaque) ports.PortError!usize {
         const self: *Self = @ptrCast(@alignCast(ptr));
-        return self.state.job_count;
+        return self.state.visibleJobCount();
     }
 
-    /// Returns a runtime job snapshot by index.
+    /// Returns a snapshot of the `index`-th job the calling client sees.
     fn jobAt(ptr: *anyopaque, index: usize) ports.PortError!ports.RuntimeJobSnapshot {
         const self: *Self = @ptrCast(@alignCast(ptr));
-        if (index >= self.state.job_count) return error.NotFound;
-        return jobSnapshot(&self.state.jobs[index]);
+        return jobSnapshot(self.state.visibleJobAt(index) orelse return error.NotFound);
     }
 
     /// Returns the number of recorded runtime events.
@@ -118,13 +117,11 @@ pub const Session = struct {
     /// Returns a runtime event by sequence number.
     /// Sequence 0 is never valid; sequences older than the ring window (max_events)
     /// are gone and return NotFound. The oldest retained sequence is
-    /// `event_count - max_events + 1` once the ring has wrapped.
+    /// `event_count - max_events + 1` once the ring has wrapped. Another
+    /// client's event is NotFound too.
     fn eventAtSequence(ptr: *anyopaque, sequence: u64) ports.PortError!ports.RuntimeEventSnapshot {
         const self: *Self = @ptrCast(@alignCast(ptr));
-        if (sequence == 0) return error.NotFound;
-        const first_available: u64 = if (self.state.event_count > runtime_ux.max_events) self.state.event_count - runtime_ux.max_events + 1 else 1;
-        if (sequence < first_available or sequence > self.state.event_count) return error.NotFound;
-        return eventSnapshot(&self.state.events[runtime_ux.ringIndex(sequence, runtime_ux.max_events)]);
+        return eventSnapshot(self.state.visibleEventAt(sequence) orelse return error.NotFound);
     }
 
     /// Registers a runtime event subscription.
@@ -140,9 +137,9 @@ pub const Session = struct {
     }
 
     /// Synchronizes workspace roots with runtime state.
-    fn syncRoots(ptr: *anyopaque, workspace_root: []const u8, roots_text: []const u8, apply: bool) ports.PortError!void {
+    fn syncRoots(ptr: *anyopaque, workspace_root: []const u8, paths: []const []const u8, apply: bool) ports.PortError!void {
         const self: *Self = @ptrCast(@alignCast(ptr));
-        self.state.syncRoots(workspace_root, roots_text, apply);
+        self.state.syncRoots(workspace_root, paths, apply);
     }
 
     /// Selects the active runtime root.

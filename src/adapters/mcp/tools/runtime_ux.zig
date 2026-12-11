@@ -167,6 +167,7 @@ fn runJobTool(allocator: std.mem.Allocator, context: app_context.RuntimeUxContex
         .extra_args = extra_args,
         .timeout_ms = timeoutMs(context, args),
         .include_events = include_events,
+        .mode = argString(args, "mode") orelse "standard",
     };
     if (runtime_ux.runJobArgsRejection(request)) |rejection| return mcp_errors.zigArgumentRejected(allocator, tool_name, rejection);
     const value = runtime_ux.runJobValue(arena.allocator(), context, request) catch |err| switch (err) {
@@ -627,7 +628,7 @@ test "runtime UX adapter helper errors and allocation failures are bounded" {
     try std.testing.expectError(error.NotFound, failing_port.eventAtSequence(1));
     try std.testing.expectError(error.UnexpectedCall, failing_port.subscribe("zigars://jobs"));
     try std.testing.expectError(error.NotFound, failing_port.unsubscribe("sub-1", null));
-    try failing_port.syncRoots("/repo", "/repo", false);
+    try failing_port.syncRoots("/repo", &.{"/repo"}, false);
     const root = try failing_port.selectRoot("/repo", false);
     try std.testing.expectEqualStrings("root-1", root.id);
     try std.testing.expectEqual(@as(usize, 1), try failing_port.rootCount());
@@ -792,7 +793,7 @@ const FailingRuntimeSession = struct {
     }
 
     /// Replaces the fake runtime workspace root list.
-    fn syncRoots(_: *anyopaque, _: []const u8, _: []const u8, _: bool) ports.PortError!void {}
+    fn syncRoots(_: *anyopaque, _: []const u8, _: []const []const u8, _: bool) ports.PortError!void {}
 
     /// Selects a fake runtime workspace root.
     fn selectRoot(ptr: *anyopaque, _: []const u8, _: bool) ports.PortError!ports.RuntimeRootSnapshot {

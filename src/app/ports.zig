@@ -1376,7 +1376,7 @@ pub const RuntimeSession = struct {
         event_at_sequence: *const fn (*anyopaque, u64) PortError!RuntimeEventSnapshot,
         subscribe: *const fn (*anyopaque, []const u8) PortError!RuntimeSubscriptionSnapshot,
         unsubscribe: *const fn (*anyopaque, []const u8, ?[]const u8) PortError!RuntimeSubscriptionSnapshot,
-        sync_roots: *const fn (*anyopaque, []const u8, []const u8, bool) PortError!void,
+        sync_roots: *const fn (*anyopaque, []const u8, []const []const u8, bool) PortError!void,
         select_root: *const fn (*anyopaque, []const u8, bool) PortError!RuntimeRootSnapshot,
         root_count: *const fn (*anyopaque) PortError!usize,
         selected_root_index: *const fn (*anyopaque) PortError!usize,
@@ -1444,8 +1444,11 @@ pub const RuntimeSession = struct {
     }
 
     /// Synchronizes runtime workspace roots, optionally applying the update.
-    pub fn syncRoots(self: RuntimeSession, workspace_root: []const u8, roots_text: []const u8, apply: bool) PortError!void {
-        return self.vtable.sync_roots(self.ptr, workspace_root, roots_text, apply);
+    /// `paths` are decoded filesystem paths, one root each, stored exactly as
+    /// given (no splitting, trimming, or URI handling); empty entries are
+    /// skipped and an empty list keeps the single `workspace_root` default.
+    pub fn syncRoots(self: RuntimeSession, workspace_root: []const u8, paths: []const []const u8, apply: bool) PortError!void {
+        return self.vtable.sync_roots(self.ptr, workspace_root, paths, apply);
     }
 
     /// Selects a runtime workspace root, optionally applying the update.

@@ -1,11 +1,14 @@
 //! Tests for MCP tasks/* method routing (tasks/list, tasks/get, tasks/result,
 //! tasks/cancel) through a server with and without task support enabled.
 //! Pins that missing task support returns a structured error, that pagination
-//! cursors advance correctly, and that cancel propagates the cancellation reason.
+//! cursors advance correctly, that cancel propagates the cancellation reason,
+//! and that each HTTP session sees and cancels only the jobs it started.
 
 const std = @import("std");
 const mcp = @import("mcp");
 
+const call_scope = @import("../../adapters/mcp/server/call_scope.zig");
+const runtime_ux_state = @import("../../infra/runtime_ux/state.zig");
 const server_mod = @import("../../adapters/mcp/server.zig");
 
 const Server = server_mod.Server;
@@ -117,6 +120,16 @@ const FixtureTaskState = struct {
     jobs: [3]FixtureJob,
     job_count: usize,
     canceled_reason: ?[]const u8 = null,
+
+    /// Every fixture job is visible to the caller.
+    pub fn visibleJobCount(self: *const FixtureTaskState) usize {
+        return self.job_count;
+    }
+
+    /// Returns the fixture job at `index`.
+    pub fn visibleJobAt(self: *FixtureTaskState, index: usize) ?*FixtureJob {
+        return if (index < self.job_count) &self.jobs[index] else null;
+    }
 
     /// Returns a runtime job snapshot by identifier.
     pub fn jobById(self: *FixtureTaskState, id: []const u8) ?*FixtureJob {
@@ -271,4 +284,57 @@ test "Server task methods reject missing task support" {
 
     const sent = try joinedSent(allocator, &transport);
     try std.testing.expect(std.mem.indexOf(u8, sent, "Tasks are not enabled") != null);
+}
+
+test "task views list, find, and cancel only the calling session's jobs" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var state: runtime_ux_state.State = .{};
+    var server: Server = .init(allocator, .{ .name = "scoped-task-server", .version = "1.0.0" });
+    defer server.deinit();
+    server.enableTasks(&state);
+    const view = server.task_state.?;
+
+    var sink: ScriptTransport = .{ .messages = &.{} };
+    defer sink.deinit(allocator);
+    var session_a: call_scope.SessionLink = .{ .uid = 11 };
+    var session_b: call_scope.SessionLink = .{ .uid = 12 };
+    var scope_a: call_scope.Scope = .{ .server = &server, .sink = sink.transport(), .session = &session_a };
+    var scope_b: call_scope.Scope = .{ .server = &server, .sink = sink.transport(), .session = &session_b };
+
+    // Session A starts a running job that its call owns.
+    var owner: @import("cancellation").State = .{};
+    const restore_a = call_scope.install(&scope_a);
+    const job_a = state.startOwnedJob("zig build", "zig build", 1000, owner.token());
+    restore_a.restore();
+    const id_a = job_a.id.slice();
+
+    // Session B neither lists, finds, nor cancels it.
+    {
+        const restore_b = call_scope.install(&scope_b);
+        defer restore_b.restore();
+        _ = state.startJob("zig test", "zig test", 1000);
+        try std.testing.expectEqual(@as(usize, 1), view.jobCount());
+        try std.testing.expectEqualStrings("job-2", view.jobAt(0).?.id);
+        try std.testing.expect(view.jobAt(1) == null);
+        try std.testing.expect(view.jobById(id_a) == null);
+        try std.testing.expect(view.cancelJob(id_a, "tasks/cancel") == null);
+        try std.testing.expect(!owner.token().isCancelled());
+    }
+
+    // stdio and sessionless requests are client 0: they see neither job.
+    try std.testing.expectEqual(@as(usize, 0), view.jobCount());
+    try std.testing.expect(view.jobById(id_a) == null);
+
+    // Session A sees and cancels its own job.
+    {
+        const restore = call_scope.install(&scope_a);
+        defer restore.restore();
+        try std.testing.expectEqual(@as(usize, 1), view.jobCount());
+        try std.testing.expectEqualStrings(id_a, view.jobById(id_a).?.id);
+        try std.testing.expectEqualStrings("cancelled", view.cancelJob(id_a, "tasks/cancel").?.status);
+        try std.testing.expect(owner.token().isCancelled());
+    }
 }

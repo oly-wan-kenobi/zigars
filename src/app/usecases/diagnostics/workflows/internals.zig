@@ -127,6 +127,46 @@ pub fn checkEvidenceOutput(a: *App, path: []const u8) !void {
     a.workspace.allocator.free(try resolveArtifactOutput(a, path));
 }
 
+/// What a backend writes at its own output path.
+pub const BackendOutputKind = enum { file, directory };
+
+/// Most files of an existing results directory listed when looking for source.
+pub const max_results_dir_scan: usize = 10_000;
+
+/// Checks, before the preview or any probe or run, the path a backend writes
+/// itself (heaptrack's capture, callgrind's profile, afl-fuzz's results
+/// directory) beyond the artifact policy resolveArtifactOutput applied:
+/// - the workspace root is never one (error.WorkspaceRootOutput): it holds
+///   the project, and the evidence file beside it would leave the workspace;
+/// - a results directory outside the artifact roots that already holds
+///   protected source is refused (error.ProtectedSourcePath): the backend
+///   takes the directory over as its own. At most `max_results_dir_scan`
+///   files are listed; a directory that does not exist yet is fine.
+/// `abs` is the resolved form of `path`.
+pub fn checkBackendOutput(a: *App, scratch: std.mem.Allocator, path: []const u8, abs: []const u8, kind: BackendOutputKind) !void {
+    const rel = artifact_paths.workspaceRelative(a.workspace.root, abs) orelse return error.WorkspaceRootOutput;
+    const platform: artifact_paths.Platform = if (a.context.platform.is_windows) .windows else .posix;
+    if (kind == .file or artifact_paths.isUnderArtifactRoot(rel, platform)) return;
+    const listing = a.workspace.scanDirectory(scratch, path, max_results_dir_scan) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        // Missing, not a directory, or unreadable: nothing in it to protect
+        // that zigars can see; the backend reports its own failure.
+        else => return,
+    };
+    defer listing.deinit(scratch);
+    for (listing.entries) |entry| {
+        const entry_rel = try std.fmt.allocPrint(scratch, "{s}/{s}", .{ rel, entry.path });
+        if (artifact_paths.isProtectedSource(entry_rel, platform)) return error.ProtectedSourcePath;
+    }
+}
+
+/// Error result for a backend output refused by checkBackendOutput or by the
+/// artifact policy.
+pub fn backendOutputErrorResult(a: *App, allocator: std.mem.Allocator, tool_name: []const u8, path: []const u8, err: anyerror) !Result {
+    if (err == error.WorkspaceRootOutput) return support.invalidArgumentResult(allocator, tool_name, "output", "a file or directory path below the workspace root", path, "The workspace root cannot be a backend's output; name a path inside it, such as one under .zigars-cache/, then retry.");
+    return workspacePathErrorResult(a, allocator, tool_name, path, err);
+}
+
 /// Reads what is at the evidence path before a run replaces it. A missing
 /// file is a normal preimage; error.Unavailable means the path exists but is
 /// not a readable file (for example a directory), so the evidence write would
@@ -160,7 +200,7 @@ pub fn readErrorResult(a: *App, allocator: std.mem.Allocator, tool_name: []const
         .phase = "workspace_read",
         .code = code,
         .category = "filesystem",
-        .resolution = "Pass a readable workspace-relative path, or inline text in `content` where the tool accepts it, then retry. Single-line text in a field that also accepts a path is read as a path.",
+        .resolution = "Pass a readable workspace-relative path (evidence files go in `path`), or the evidence itself inline in `text` or `content` where the tool accepts it, then retry.",
         .details = &.{.{ .key = "path", .value = .{ .string = path } }},
     }, err);
 }
@@ -434,11 +474,10 @@ pub fn readEvidenceInput(a: *App, allocator: std.mem.Allocator, args: ?std.json.
     _ = allocator;
     _ = tool_name;
     if (content_field) |field| if (argString(args, field)) |content| return .{ .bytes = content, .source_kind = field };
-    if (argString(args, primary)) |value| {
-        if (looksInlineEvidence(value)) return .{ .bytes = value, .source_kind = primary };
-        const bytes = try a.workspace.readFileAlloc(a.io, value, max_evidence_bytes);
-        return .{ .bytes = bytes, .source_kind = "workspace_file", .path = value, .owned = bytes, .owned_allocator = a.workspace.allocator };
-    }
+    // `primary` (`text`) is inline evidence only, as its schema says: a
+    // single line such as "Segmentation fault at address 0x0" is analyzed,
+    // never opened as a file. Evidence files are named in `path_field`.
+    if (argString(args, primary)) |value| return .{ .bytes = value, .source_kind = primary };
     if (path_field) |field| if (argString(args, field)) |path| {
         const bytes = try a.workspace.readFileAlloc(a.io, path, max_evidence_bytes);
         return .{ .bytes = bytes, .source_kind = "workspace_file", .path = path, .owned = bytes, .owned_allocator = a.workspace.allocator };
@@ -449,21 +488,11 @@ pub fn readEvidenceInput(a: *App, allocator: std.mem.Allocator, args: ?std.json.
 
 /// Maps an evidence-read failure to the caller-visible result: a missing
 /// argument, a sandbox refusal for the path, or an `evidence_read_failed`
-/// filesystem error when the text was read as a path that is not a readable
-/// file.
+/// filesystem error when `path` is not a readable file.
 pub fn evidenceInputError(a: *App, allocator: std.mem.Allocator, tool_name: []const u8, args: ?std.json.Value, field: []const u8, err: anyerror) !Result {
     if (err == error.MissingArgument) return missingArgumentResult(allocator, tool_name, field, "inline evidence content or workspace evidence path");
-    const path = argString(args, field) orelse argString(args, "path") orelse field;
+    const path = argString(args, "path") orelse argString(args, field) orelse field;
     return readErrorResult(a, allocator, tool_name, path, "evidence_read_failed", err);
-}
-
-/// Heuristic deciding whether a string is inline evidence text rather than a
-/// workspace path: empty, JSON-ish opener, multi-line, or containing sanitizer
-/// (`==`) or panic markers. A single-line plain path (no markers) reads false so
-/// it is loaded from the sandbox instead of being treated as literal content.
-pub fn looksInlineEvidence(value: []const u8) bool {
-    const trimmed = std.mem.trim(u8, value, " \t\r\n");
-    return trimmed.len == 0 or trimmed[0] == '{' or trimmed[0] == '[' or std.mem.indexOfScalar(u8, trimmed, '\n') != null or std.mem.indexOf(u8, trimmed, "==") != null or std.mem.indexOf(u8, trimmed, "panic") != null;
 }
 
 /// Serializes frame array fields into an allocator-owned JSON value; allocation failures propagate.

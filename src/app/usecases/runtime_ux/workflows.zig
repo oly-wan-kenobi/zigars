@@ -36,6 +36,40 @@ pub const RunJobRequest = struct {
     extra_args: []const []const u8 = &.{},
     timeout_ms: i64,
     include_events: bool = false,
+    /// Result shape: "compact" drops the output tails and events,
+    /// "standard" returns the tails (and events with `include_events`),
+    /// "deep" also always returns the first event page.
+    mode: []const u8 = "standard",
+};
+
+/// What a `zigars_job_start` result carries for its `mode`.
+const JobStartShape = struct {
+    mode: []const u8,
+    tails: bool,
+    events: bool,
+
+    fn of(request: RunJobRequest) JobStartShape {
+        if (std.mem.eql(u8, request.mode, "compact")) return .{ .mode = "compact", .tails = false, .events = false };
+        if (std.mem.eql(u8, request.mode, "deep")) return .{ .mode = "deep", .tails = true, .events = true };
+        return .{ .mode = "standard", .tails = true, .events = request.include_events };
+    }
+
+    /// Records the shape and what it leaves out (the same section names as
+    /// `zigars_job_result`); a compact result points at the tools that read
+    /// the omitted detail.
+    fn put(self: JobStartShape, allocator: std.mem.Allocator, obj: *std.json.ObjectMap) !void {
+        try obj.put(allocator, "mode", .{ .string = self.mode });
+        var omitted = std.json.Array.init(allocator);
+        if (!std.mem.eql(u8, self.mode, "deep")) {
+            if (!self.tails) {
+                try omitted.append(.{ .string = "stdout_tail" });
+                try omitted.append(.{ .string = "stderr_tail" });
+            }
+            if (!self.events) try omitted.append(.{ .string = "events" });
+            for ([_][]const u8{ "full_stdout", "full_stderr", "live_process_handle" }) |section| try omitted.append(.{ .string = section });
+        }
+        try obj.put(allocator, "omitted_sections", .{ .array = omitted });
+    }
 };
 
 /// Carries job result request data across use case and port boundaries.
@@ -90,7 +124,7 @@ pub fn runJobValue(allocator: std.mem.Allocator, context: app_context.RuntimeUxC
         // `cancelled` status; failJob only records how the command ended.
         _ = context.runtime_session.failJob(job.id, @errorName(err), 0) catch {};
         finalized = true;
-        return commandErrorJobValue(allocator, context, request.tool_name, job, plan.argv, request.timeout_ms, err, request.include_events);
+        return commandErrorJobValue(allocator, context, request, job, plan.argv, err);
     };
     defer result.deinit(allocator);
 
@@ -110,6 +144,7 @@ pub fn runJobValue(allocator: std.mem.Allocator, context: app_context.RuntimeUxC
     });
     finalized = true;
 
+    const shape = JobStartShape.of(request);
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = request.tool_name });
@@ -121,11 +156,14 @@ pub fn runJobValue(allocator: std.mem.Allocator, context: app_context.RuntimeUxC
     try obj.put(allocator, "cwd", .{ .string = context.workspace.root });
     try obj.put(allocator, "argv", try argvValue(allocator, plan.argv));
     try obj.put(allocator, "result_available", .{ .bool = true });
-    try obj.put(allocator, "stdout_tail", .{ .string = finished.stdout_tail });
-    try obj.put(allocator, "stderr_tail", .{ .string = finished.stderr_tail });
+    if (shape.tails) {
+        try obj.put(allocator, "stdout_tail", .{ .string = finished.stdout_tail });
+        try obj.put(allocator, "stderr_tail", .{ .string = finished.stderr_tail });
+    }
     try obj.put(allocator, "stdout_truncated", .{ .bool = finished.stdout_truncated });
     try obj.put(allocator, "stderr_truncated", .{ .bool = finished.stderr_truncated });
-    if (request.include_events) try obj.put(allocator, "events", try eventsPageValue(allocator, context, finished.id, 0, 50));
+    if (shape.events) try obj.put(allocator, "events", try eventsPageValue(allocator, context, finished.id, 0, 50));
+    try shape.put(allocator, &obj);
     try obj.put(allocator, "next_tools", try stringArrayValue(allocator, &.{ "zigars_job_status", "zigars_job_result", "zigars_run_events" }));
     try obj.put(allocator, "limitations", try runtimeLimitationsValue(allocator));
     return .{ .object = obj };
@@ -303,9 +341,10 @@ pub fn rootsSyncValue(allocator: std.mem.Allocator, context: app_context.Runtime
     const before = try context.runtime_session.rootCount();
     const paths = try parseRootPaths(allocator, roots);
     const preview = try rootsPreviewValue(allocator, paths, context.workspace.root);
-    // The session receives the decoded paths, one per line, so the applied
-    // roots are exactly the previewed ones.
-    if (apply) try context.runtime_session.syncRoots(context.workspace.root, try std.mem.join(allocator, "\n", paths), true);
+    // The session receives the decoded paths themselves, so the applied roots
+    // are exactly the previewed ones (a decoded path may hold a newline or
+    // edge spaces that a re-split text list would lose).
+    if (apply) try context.runtime_session.syncRoots(context.workspace.root, paths, true);
     const after = try context.runtime_session.rootCount();
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
@@ -689,22 +728,24 @@ fn checkedWorkspacePath(allocator: std.mem.Allocator, context: app_context.Runti
 }
 
 /// Serializes command error job fields into an allocator-owned JSON value; allocation failures propagate.
-fn commandErrorJobValue(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, tool_name: []const u8, job: ports.RuntimeJobSnapshot, argv: []const []const u8, timeout_ms: i64, err: anyerror, include_events: bool) !std.json.Value {
+fn commandErrorJobValue(allocator: std.mem.Allocator, context: app_context.RuntimeUxContext, request: RunJobRequest, job: ports.RuntimeJobSnapshot, argv: []const []const u8, err: anyerror) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const failed = context.runtime_session.jobById(job.id) catch job;
+    const shape = JobStartShape.of(request);
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
-    try obj.put(allocator, "kind", .{ .string = tool_name });
-    try obj.put(allocator, "include_events", .{ .bool = include_events });
+    try obj.put(allocator, "kind", .{ .string = request.tool_name });
+    try obj.put(allocator, "include_events", .{ .bool = request.include_events });
     try obj.put(allocator, "ok", .{ .bool = false });
     try obj.put(allocator, "job_id", .{ .string = job.id });
     try obj.put(allocator, "status", .{ .string = failed.status.text() });
     try obj.put(allocator, "job", try jobValue(allocator, failed));
     try obj.put(allocator, "argv", try argvValue(allocator, argv));
-    try obj.put(allocator, "timeout_ms", .{ .integer = timeout_ms });
+    try obj.put(allocator, "timeout_ms", .{ .integer = request.timeout_ms });
     try obj.put(allocator, "error", .{ .string = @errorName(err) });
     try obj.put(allocator, "error_kind", .{ .string = errorKind(err) });
-    if (include_events) try obj.put(allocator, "events", try eventsPageValue(allocator, context, job.id, 0, 50));
+    if (shape.events) try obj.put(allocator, "events", try eventsPageValue(allocator, context, job.id, 0, 50));
+    try shape.put(allocator, &obj);
     try obj.put(allocator, "limitations", try runtimeLimitationsValue(allocator));
     return .{ .object = obj };
 }

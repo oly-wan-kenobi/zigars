@@ -539,8 +539,10 @@ fn serveRequest(runner: anytype, slot: anytype, request: *http.Server.Request, b
     const io = runner.io;
     const is_tool_call = std.mem.eql(u8, message.method, "tools/call");
     const is_listen = session == null and std.mem.eql(u8, message.method, "subscriptions/listen");
-    // Tool calls that may write or run commands, and shutdown, take turns.
-    const barrier = (is_tool_call and !dispatch.readOnlyCall(server, message)) or std.mem.eql(u8, message.method, "shutdown");
+    // Tool calls that may write or run commands, and shutdown, take turns. A
+    // runtime control call (`zigars_job_cancel`) must reach a running call,
+    // so like `tasks/cancel` it waits only for the dispatch lock.
+    const barrier = (is_tool_call and !dispatch.readOnlyCall(server, message) and !dispatch.runtimeControlCall(message)) or std.mem.eql(u8, message.method, "shutdown");
 
     var worker: dispatch.Worker = undefined;
     dispatch.prepareWorker(&worker, server, io, runner.allocator, body, parsed);

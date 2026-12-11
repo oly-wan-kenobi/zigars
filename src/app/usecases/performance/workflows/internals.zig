@@ -542,6 +542,19 @@ pub fn preimageIdentityForPath(a: *App, allocator: std.mem.Allocator, path: []co
     return preimageValue(allocator, true, bytes.len, hash);
 }
 
+/// Reads what is at a run-mode tool's `output` before its command runs. A
+/// missing file is a normal (absent) preimage. error.Unavailable is what the
+/// workspace port reports for a path that exists but cannot be read as a
+/// file (a directory, or a path through a file), so the artifact write would
+/// fail after the command ran: the caller refuses the run instead. Other read
+/// failures leave the preimage unknown (null) for the write to report.
+pub fn outputPreimage(a: *App, allocator: std.mem.Allocator, path: []const u8) !std.json.Value {
+    return preimageIdentityForPath(a, allocator, path) catch |err| switch (err) {
+        error.OutOfMemory, error.Unavailable => return err,
+        else => .null,
+    };
+}
+
 /// Serializes preimage fields into an allocator-owned JSON value; allocation failures propagate.
 fn preimageValue(allocator: std.mem.Allocator, exists: bool, bytes: usize, sha256: []const u8) !std.json.Value {
     var obj = std.json.ObjectMap.empty;

@@ -520,7 +520,8 @@ pub fn planTool(workers_running: bool, main_running: bool, queued: usize, side_s
 const Route = enum {
     /// `tools/call` and `shutdown`: serialized FIFO behind the running worker.
     tool,
-    /// Reads shared runtime state: needs the runtime lock.
+    /// Reads shared runtime state: needs the runtime lock. Also the runtime
+    /// control tool calls (`runtimeControlCall`).
     runtime,
     /// Touches only server-owned registries: answered immediately.
     inline_request,
@@ -534,6 +535,24 @@ fn routeFor(method: []const u8) Route {
     for (tool_methods) |name| if (std.mem.eql(u8, method, name)) return .tool;
     for (runtime_methods) |name| if (std.mem.eql(u8, method, name)) return .runtime;
     return .inline_request;
+}
+
+/// Tools that act on a running job's call, as `tasks/cancel` does: a call to
+/// one is scheduled like `tasks/cancel` (under the runtime lock, which the
+/// running call releases while its command runs), never queued behind the
+/// call it must reach, and over HTTP it takes no tool-gate turn.
+const runtime_control_tools = [_][]const u8{"zigars_job_cancel"};
+
+/// Whether `request` is a `tools/call` of a runtime control tool.
+pub fn runtimeControlCall(request: jsonrpc.Request) bool {
+    if (!std.mem.eql(u8, request.method, "tools/call")) return false;
+    const tool_name = mcp.tools.getString(request.params, "name") orelse return false;
+    for (runtime_control_tools) |name| if (std.mem.eql(u8, tool_name, name)) return true;
+    return false;
+}
+
+fn requestRoute(request: jsonrpc.Request) Route {
+    return if (runtimeControlCall(request)) .runtime else routeFor(request.method);
 }
 
 /// True for methods the dispatcher serializes behind a running tool worker.
@@ -557,7 +576,7 @@ fn dispatchFrame(server: anytype, io: std.Io, allocator: std.mem.Allocator, fram
     switch (parsed.message) {
         .response, .error_response => routeResponse(server, io, parsed.message, frame),
         .notification => |notification| try server.handleNotification(io, notification, frame),
-        .request => |request| switch (routeFor(request.method)) {
+        .request => |request| switch (requestRoute(request)) {
             .tool => switch (planTool(anyWorker(d), d.worker != null, d.tool_queue.items.len, freeSideSlot(d) != null, runsAlongside(server, parsed.message))) {
                 .start => {
                     owned = false;
