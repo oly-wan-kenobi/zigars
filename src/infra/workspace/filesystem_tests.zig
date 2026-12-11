@@ -4,6 +4,7 @@
 const std = @import("std");
 const filesystem = @import("filesystem.zig");
 const workspace_mod = @import("workspace.zig");
+const cancellation = @import("cancellation");
 
 const Store = filesystem.Store;
 
@@ -430,4 +431,72 @@ test "filesystem workspace store scans cut short by max_files close every direct
     }
     // Each scan used to leave a, b, c and d open: 64 descriptors here.
     try std.testing.expectEqual(before, try openDescriptorCount(io));
+}
+
+test "filesystem workspace store keeps file modes and creates owner-only copies" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    try tmp.dir.createDirPath(io, "root/src");
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/src/private.zig", .data = "const a = 1;\n" });
+    try tmp.dir.setFilePermissions(io, "root/src/private.zig", .fromMode(0o600), .{});
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/src/tool.zig", .data = "const b = 1;\n" });
+    try tmp.dir.setFilePermissions(io, "root/src/tool.zig", .fromMode(0o755), .{});
+    const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..], "root" });
+    defer allocator.free(base);
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(io, base, allocator);
+    defer allocator.free(root);
+
+    var workspace = try workspace_mod.Workspace.init(allocator, io, root, null);
+    defer workspace.deinit();
+    var store = Store.init(&workspace, io, .{});
+
+    // A replaced source file keeps its mode instead of becoming 0644.
+    _ = try store.port().write(.{ .path = "src/private.zig", .bytes = "const a = 2;\n", .intent = .source_mutation });
+    _ = try store.port().write(.{ .path = "src/tool.zig", .bytes = "const b = 2;\n", .intent = .source_mutation });
+    try std.testing.expectEqual(@as(std.posix.mode_t, 0o600), (try tmp.dir.statFile(io, "root/src/private.zig", .{})).permissions.toMode() & 0o777);
+    try std.testing.expectEqual(@as(std.posix.mode_t, 0o755), (try tmp.dir.statFile(io, "root/src/tool.zig", .{})).permissions.toMode() & 0o777);
+
+    // A copy of source created owner-only is mode 0600 whatever the umask.
+    _ = try store.port().write(.{ .path = ".zigars-cache/copy/private.zig.preimage", .bytes = "const a = 1;\n", .owner_only = true });
+    try std.testing.expectEqual(@as(std.posix.mode_t, 0o600), (try tmp.dir.statFile(io, "root/.zigars-cache/copy/private.zig.preimage", .{})).permissions.toMode() & 0o777);
+}
+
+test "filesystem workspace store honours cancellation except in committed writes" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    try tmp.dir.createDirPath(io, "root/src");
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/src/a.zig", .data = "const a = 1;\n" });
+    const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..], "root" });
+    defer allocator.free(base);
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(io, base, allocator);
+    defer allocator.free(root);
+
+    var workspace = try workspace_mod.Workspace.init(allocator, io, root, null);
+    defer workspace.deinit();
+    var state: cancellation.State = .{};
+    var store = Store.init(&workspace, io, .{ .cancellation_token = state.token() });
+    const port = store.port();
+    try port.checkCancelled();
+
+    state.request("client cancelled");
+    try std.testing.expectError(error.Cancelled, port.checkCancelled());
+    try std.testing.expectError(error.Cancelled, port.write(.{ .path = "src/a.zig", .bytes = "const a = 2;\n", .intent = .source_mutation }));
+    try std.testing.expectError(error.Cancelled, port.delete(.{ .path = "src/a.zig" }));
+    // A source-write critical section that has begun, and its rollback,
+    // still reach the disk.
+    _ = try port.writeCommitted(.{ .path = "src/a.zig", .bytes = "const a = 2;\n", .intent = .source_mutation });
+    const written = try tmp.dir.readFileAlloc(io, "root/src/a.zig", allocator, .limited(64));
+    defer allocator.free(written);
+    try std.testing.expectEqualStrings("const a = 2;\n", written);
+    const deleted = try port.deleteCommitted(.{ .path = "src/a.zig" });
+    try std.testing.expect(deleted.deleted);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "root/src/a.zig", .{}));
 }

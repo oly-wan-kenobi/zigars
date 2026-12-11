@@ -94,6 +94,10 @@ pub fn sessionId(allocator: std.mem.Allocator, prefix: []const u8, goal: ?[]cons
 /// Longest accepted patch-session id.
 pub const max_session_id_len: usize = 128;
 
+/// Longest accepted session goal, in bytes. The goal is stored in the
+/// session's history record, and history space is bounded.
+pub const max_goal_len: usize = 4096;
+
 /// Directory, relative to the workspace, that holds patch-session history and
 /// preimage archives. Session ids become path components below it.
 pub const sessions_dir = ".zigars-cache/patch-sessions";
@@ -127,18 +131,63 @@ pub fn preimageArtifactPath(allocator: std.mem.Allocator, session_id: []const u8
 /// front already makes the name unique within one apply.
 const max_archive_name_len: usize = 96;
 
+/// Hex digits of the exact-id hash in an archive directory name.
+const archive_dir_hash_len: usize = 16;
+
+/// Returns the name of the directory below `sessions_dir` that holds a
+/// session's numbered preimage archives: the id in lower case, `+`, and the
+/// first 16 hex digits of the SHA-256 of the exact id. Ids that differ only
+/// in letter case (`Fix`, `fix`) get different names even on a filesystem
+/// that ignores case, and `+` never occurs in an id, so no session's
+/// directory is another session's directory. Caller owns the returned string.
+pub fn archiveDirName(allocator: std.mem.Allocator, session_id: []const u8) ![]const u8 {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(session_id, &digest, .{});
+    const hex = std.fmt.bytesToHex(digest, .lower);
+    const name = try std.fmt.allocPrint(allocator, "{s}+{s}", .{ session_id, hex[0..archive_dir_hash_len] });
+    _ = std.ascii.lowerString(name[0..session_id.len], name[0..session_id.len]);
+    return name;
+}
+
+/// Returns the directory that holds the preimages of apply number
+/// `apply_seq` (at least 1) of a session: `<archiveDirName>/apply-<seq>`.
+/// Caller owns the returned string.
+pub fn applyArchiveDir(allocator: std.mem.Allocator, session_id: []const u8, apply_seq: u64) ![]const u8 {
+    const dir = try archiveDirName(allocator, session_id);
+    defer allocator.free(dir);
+    return std.fmt.allocPrint(allocator, sessions_dir ++ "/{s}/apply-{d}", .{ dir, apply_seq });
+}
+
 /// Produces the archive path for the preimage of file `index` in apply number
 /// `apply_seq` of a session. Every apply gets its own directory
-/// (`<session_id>/apply-<seq>/`), so a later apply under the same session id
-/// never overwrites the preimages an earlier one needs for revert. An
-/// `apply_seq` of 0 denotes a record written before applies were numbered and
-/// maps to the old layout. Caller owns the returned string and must free it.
+/// (`applyArchiveDir`), so a later apply under the same session id never
+/// overwrites the preimages an earlier one needs for revert. An `apply_seq`
+/// of 0 denotes a record written before applies were numbered and maps to the
+/// old layout. Caller owns the returned string and must free it.
 pub fn preimageArchivePath(allocator: std.mem.Allocator, session_id: []const u8, apply_seq: u64, index: usize, file: []const u8) ![]const u8 {
     if (apply_seq == 0) return preimageArtifactPath(allocator, session_id, index, file);
+    const dir = try applyArchiveDir(allocator, session_id, apply_seq);
+    defer allocator.free(dir);
+    return archiveFilePath(allocator, dir, index, file);
+}
+
+/// Archive path that numbered applies used before archive directories were
+/// keyed by the exact id: `<session_id>/apply-<seq>/<index>-<name>.preimage`.
+/// Revert still accepts it for history records that name it. Caller owns the
+/// returned string.
+pub fn unhashedPreimageArchivePath(allocator: std.mem.Allocator, session_id: []const u8, apply_seq: u64, index: usize, file: []const u8) ![]const u8 {
+    if (apply_seq == 0) return preimageArtifactPath(allocator, session_id, index, file);
+    const dir = try std.fmt.allocPrint(allocator, sessions_dir ++ "/{s}/apply-{d}", .{ session_id, apply_seq });
+    defer allocator.free(dir);
+    return archiveFilePath(allocator, dir, index, file);
+}
+
+/// `<dir>/<index>-<sanitized file>.preimage`, the name shortened from the front.
+fn archiveFilePath(allocator: std.mem.Allocator, dir: []const u8, index: usize, file: []const u8) ![]const u8 {
     const safe = try sanitizePath(allocator, file);
     defer allocator.free(safe);
     const name = if (safe.len > max_archive_name_len) safe[safe.len - max_archive_name_len ..] else safe;
-    return std.fmt.allocPrint(allocator, sessions_dir ++ "/{s}/apply-{d}/{d}-{s}.preimage", .{ session_id, apply_seq, index, name });
+    return std.fmt.allocPrint(allocator, "{s}/{d}-{s}.preimage", .{ dir, index, name });
 }
 
 /// Replaces path separators and shell-hostile characters for cache filenames.

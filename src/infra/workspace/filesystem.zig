@@ -55,6 +55,9 @@ pub const Store = struct {
                 .exists = exists,
                 .ensure_dir = ensureDir,
                 .scan_directory = scanDirectory,
+                .write_committed = writeCommitted,
+                .delete_committed = deleteCommitted,
+                .check_cancelled = checkCancelled,
             },
         };
     }
@@ -120,11 +123,19 @@ pub const Store = struct {
     /// target is protected source; only `.source_mutation` writes, which
     /// usecases issue after their apply gate, may write source files.
     fn write(ptr: *anyopaque, request: ports.WorkspaceWriteRequest) ports.PortError!ports.WorkspaceWriteResult {
-        // Keep this logic centralized so callers observe one consistent behavior path.
         const self: *Self = @ptrCast(@alignCast(ptr));
         if (self.isCancelled()) return error.Cancelled;
+        return writeCommitted(ptr, request);
+    }
+
+    /// `write` without the cancellation check: the port's `writeCommitted`,
+    /// for a source-write critical section that has already begun.
+    fn writeCommitted(ptr: *anyopaque, request: ports.WorkspaceWriteRequest) ports.PortError!ports.WorkspaceWriteResult {
+        // Keep this logic centralized so callers observe one consistent behavior path.
+        const self: *Self = @ptrCast(@alignCast(ptr));
+        const options: workspace_mod.WriteOptions = .{ .owner_only = request.owner_only };
         const written = switch (request.intent) {
-            .artifact => self.workspace.writeArtifactFileOutcome(self.io, request.path, request.bytes),
+            .artifact => self.workspace.writeArtifactFileWith(self.io, request.path, request.bytes, options),
             .source_mutation => self.workspace.writeFileOutcome(self.io, request.path, request.bytes),
         };
         const outcome = written catch |err| return mapPortError(err);
@@ -136,9 +147,14 @@ pub const Store = struct {
 
     /// Deletes a path through this port implementation.
     fn delete(ptr: *anyopaque, request: ports.WorkspaceDeleteRequest) ports.PortError!ports.WorkspaceDeleteResult {
-        // Keep this logic centralized so callers observe one consistent behavior path.
         const self: *Self = @ptrCast(@alignCast(ptr));
         if (self.isCancelled()) return error.Cancelled;
+        return deleteCommitted(ptr, request);
+    }
+
+    /// `delete` without the cancellation check: the port's `deleteCommitted`.
+    fn deleteCommitted(ptr: *anyopaque, request: ports.WorkspaceDeleteRequest) ports.PortError!ports.WorkspaceDeleteResult {
+        const self: *Self = @ptrCast(@alignCast(ptr));
         // The entry itself, not where a symlink there points: a link is
         // removed, and its target is left alone.
         const resolved = self.workspace.resolveEntry(request.path) catch |err| return mapPortError(err);
@@ -210,6 +226,12 @@ pub const Store = struct {
     /// Returns whether the active request has been cancelled.
     fn isCancelled(self: *Self) bool {
         return if (self.cancellation_token) |token| token.isCancelled() else false;
+    }
+
+    /// The port's `checkCancelled`: error.Cancelled once the request is cancelled.
+    fn checkCancelled(ptr: *anyopaque) ports.PortError!void {
+        const self: *Self = @ptrCast(@alignCast(ptr));
+        if (self.isCancelled()) return error.Cancelled;
     }
 
     /// Scans a directory through this port implementation.

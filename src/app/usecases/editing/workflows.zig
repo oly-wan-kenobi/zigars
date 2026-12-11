@@ -280,6 +280,7 @@ pub fn formatValue(allocator: std.mem.Allocator, context: app_context.CoreComman
         .path = preview_path,
         .bytes = source.bytes,
         .provenance = "editing.format.preview.write_preview",
+        .owner_only = true,
     });
     defer _ = context.workspace_store.delete(.{ .path = preview_path, .missing_ok = true, .provenance = "editing.format.preview.cleanup" }) catch {};
     const preview_abs = try context.workspace_store.resolve(allocator, .{ .path = preview_path, .for_output = true, .provenance = "editing.format.preview.resolve_preview" });
@@ -309,14 +310,18 @@ pub fn formatValue(allocator: std.mem.Allocator, context: app_context.CoreComman
     // Apply gate: write the formatted bytes back only when the caller asked to
     // apply AND policy permits direct edits to this path (e.g. not vendored or
     // generated) AND the formatted text still parses as well as its input.
-    // Any condition false leaves the live file untouched.
+    // Any condition false leaves the live file untouched. So does an apply
+    // whose output the file already holds: rewriting it would only bump its
+    // timestamps and wake every watcher.
     const applied = apply and safe;
-    if (applied) _ = try context.workspace_store.write(.{
-        .path = rel,
-        .bytes = formatted.bytes,
-        .provenance = "editing.format.apply.write_source",
-        .intent = .source_mutation,
-    });
+    if (applied and !try fileHolds(allocator, context.workspace_store, rel, if (content == null) source.bytes else null, formatted.bytes)) {
+        _ = try context.workspace_store.write(.{
+            .path = rel,
+            .bytes = formatted.bytes,
+            .provenance = "editing.format.apply.write_source",
+            .intent = .source_mutation,
+        });
+    }
 
     var obj = std.json.ObjectMap.empty;
     var obj_owned = true;
@@ -337,6 +342,23 @@ pub fn formatValue(allocator: std.mem.Allocator, context: app_context.CoreComman
     try obj.put(allocator, "preview_retained", .{ .bool = false });
     obj_owned = false;
     return .{ .object = obj };
+}
+
+/// Reports whether the source file `rel` already holds exactly `bytes`.
+/// `known` is its content when the caller has just read it; otherwise the
+/// file is read. A file that is missing or too large to compare does not.
+fn fileHolds(allocator: std.mem.Allocator, store: ports.WorkspaceStore, rel: []const u8, known: ?[]const u8, bytes: []const u8) !bool {
+    if (known) |current| return std.mem.eql(u8, current, bytes);
+    const current = store.read(allocator, .{
+        .path = rel,
+        .max_bytes = max_session_file_bytes,
+        .provenance = "editing.format.apply.read_current",
+    }) catch |err| switch (err) {
+        error.FileNotFound, error.NotFound, error.StreamTooLong => return false,
+        else => return err,
+    };
+    defer current.deinit(allocator);
+    return std.mem.eql(u8, current.bytes, bytes);
 }
 
 /// Serializes format check fields into an allocator-owned JSON value; allocation failures propagate.
@@ -376,8 +398,9 @@ pub fn patchPreviewValue(allocator: std.mem.Allocator, context: app_context.Core
     const policy = classifyPath(rel);
     // Apply gate: both the caller's apply flag and edit policy must agree before
     // the live file is overwritten with arbitrary caller content.
+    // Content the file already holds is not written again.
     const applied = apply and policy.direct_edit_allowed;
-    if (applied) _ = try context.workspace_store.write(.{
+    if (applied and !std.mem.eql(u8, source.bytes, content)) _ = try context.workspace_store.write(.{
         .path = rel,
         .bytes = content,
         .provenance = "editing.patch_preview.write",
@@ -514,12 +537,15 @@ fn editsAreCurrent(allocator: std.mem.Allocator, context: app_context.EditingCon
 
 /// Writes the changed files, additive edits first. When a write fails, the
 /// files already written are restored and the write's error is returned;
-/// `EditPartiallyApplied` means that restore failed too.
+/// `EditPartiallyApplied` means that restore failed too. A cancelled call
+/// stops before the first write; after it the writes are a critical section
+/// that runs, or rolls back, to the end through the committed store calls.
 fn writeEdits(context: app_context.EditingContext, tool_name: []const u8, edits: []const PlannedEdit) !void {
+    try context.workspace_store.checkCancelled();
     for ([_]bool{ true, false }) |additive_pass| {
         for (edits, 0..) |planned, index| {
             if (planned.additive != additive_pass or !planned.changes()) continue;
-            _ = context.workspace_store.write(.{
+            _ = context.workspace_store.writeCommitted(.{
                 .path = planned.file,
                 .bytes = planned.content,
                 .provenance = tool_name,
@@ -542,7 +568,7 @@ fn restoreWrittenEdits(context: app_context.EditingContext, edits: []const Plann
         const written = if (planned.additive == failed_additive_pass) index < failed_index else planned.additive;
         if (!written) continue;
         if (planned.existed) {
-            _ = context.workspace_store.write(.{
+            _ = context.workspace_store.writeCommitted(.{
                 .path = planned.file,
                 .bytes = planned.before,
                 .provenance = "editing_workflow_rollback",
@@ -551,7 +577,7 @@ fn restoreWrittenEdits(context: app_context.EditingContext, edits: []const Plann
                 restored = false;
             };
         } else {
-            _ = context.workspace_store.delete(.{
+            _ = context.workspace_store.deleteCommitted(.{
                 .path = planned.file,
                 .missing_ok = true,
                 .provenance = "editing_workflow_rollback",
@@ -1369,6 +1395,210 @@ test "patchPreviewValue refuses to apply onto a vendored path and flags safe_to_
     try std.testing.expect(value.object.get("preview_only").?.bool);
     try std.testing.expectEqualStrings("vendor", value.object.get("policy").?.object.get("classification").?.string);
     try std.testing.expectEqual(@as(usize, 0), workspace.writeCalls().len);
+    try workspace.verify();
+    try runner.verify();
+}
+
+/// A fake store behind a cancellation flag, honoured the way the real store
+/// honours its cancellation token: once the flag is set, `write`, `delete`,
+/// and `checkCancelled` fail with Cancelled and only the committed calls
+/// still reach the fake. The flag trips after `trip_after_writes` committed
+/// writes, as if the client cancelled while an apply was writing.
+const CancellingStore = struct {
+    inner: ports.WorkspaceStore,
+    cancelled: bool = false,
+    trip_after_writes: ?usize = null,
+
+    const vtable = ports.WorkspaceStore.VTable{
+        .resolve = resolve,
+        .read = read,
+        .write = write,
+        .delete = delete,
+        .write_committed = writeCommitted,
+        .delete_committed = deleteCommitted,
+        .check_cancelled = checkCancelled,
+    };
+
+    fn port(self: *CancellingStore) ports.WorkspaceStore {
+        return .{ .ptr = self, .vtable = &vtable };
+    }
+
+    fn of(ptr: *anyopaque) *CancellingStore {
+        return @ptrCast(@alignCast(ptr));
+    }
+
+    fn resolve(ptr: *anyopaque, allocator: std.mem.Allocator, request: ports.WorkspaceResolveRequest) ports.PortError!ports.WorkspaceResolveResult {
+        return of(ptr).inner.resolve(allocator, request);
+    }
+
+    fn read(ptr: *anyopaque, allocator: std.mem.Allocator, request: ports.WorkspaceReadRequest) ports.PortError!ports.WorkspaceReadResult {
+        return of(ptr).inner.read(allocator, request);
+    }
+
+    fn write(ptr: *anyopaque, request: ports.WorkspaceWriteRequest) ports.PortError!ports.WorkspaceWriteResult {
+        try checkCancelled(ptr);
+        return of(ptr).inner.write(request);
+    }
+
+    fn delete(ptr: *anyopaque, request: ports.WorkspaceDeleteRequest) ports.PortError!ports.WorkspaceDeleteResult {
+        try checkCancelled(ptr);
+        return of(ptr).inner.delete(request);
+    }
+
+    fn writeCommitted(ptr: *anyopaque, request: ports.WorkspaceWriteRequest) ports.PortError!ports.WorkspaceWriteResult {
+        const self = of(ptr);
+        defer if (self.trip_after_writes) |*left| {
+            if (left.* <= 1) self.cancelled = true;
+            left.* -|= 1;
+        };
+        return self.inner.write(request);
+    }
+
+    fn deleteCommitted(ptr: *anyopaque, request: ports.WorkspaceDeleteRequest) ports.PortError!ports.WorkspaceDeleteResult {
+        return of(ptr).inner.delete(request);
+    }
+
+    fn checkCancelled(ptr: *anyopaque) ports.PortError!void {
+        if (of(ptr).cancelled) return error.Cancelled;
+    }
+};
+
+test "refactor applies cancelled after their first write still finish or roll back" {
+    // The texts of the moveDeclValue doc-comment test above.
+    const source = "const std = @import(\"std\");\n\n/// Adds two numbers.\npub fn add(a: u32, b: u32) u32 {\n    return a + b;\n}\n\n/// Subtracts two numbers.\npub fn sub(a: u32, b: u32) u32 {\n    return a - b;\n}\n";
+    const target = "const t = 1;\n";
+    const source_after = "const std = @import(\"std\");\n\n/// Subtracts two numbers.\npub fn sub(a: u32, b: u32) u32 {\n    return a - b;\n}\n";
+    const target_after = "const t = 1;\n\n/// Adds two numbers.\npub fn add(a: u32, b: u32) u32 {\n    return a + b;\n}\n";
+    for ([_]enum { before_writes, rollback, finish }{ .before_writes, .rollback, .finish }) |scenario| {
+        var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+        defer workspace.deinit();
+        var clock = fakes.FakeClockAndIds.init(std.testing.allocator);
+        defer clock.deinit();
+        var store: CancellingStore = .{ .inner = workspace.port() };
+        const context: app_context.EditingContext = .{
+            .workspace = .{ .root = "/workspace", .cache_root = "/workspace/.zigars-cache" },
+            .workspace_store = store.port(),
+            .clock_and_ids = clock.port(),
+        };
+
+        try expectCanonical(&workspace, "src/m.zig", "editing_workflow_resolve", "src/m.zig");
+        try expectCanonical(&workspace, "src/t.zig", "editing_workflow_resolve", "src/t.zig");
+        for (0..2) |_| {
+            try expectSnapshot(&workspace, "src/m.zig", source);
+            try expectSnapshot(&workspace, "src/t.zig", target);
+        }
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        switch (scenario) {
+            // Cancelled before the apply starts: it stops before any write.
+            .before_writes => {
+                store.cancelled = true;
+                try std.testing.expectError(error.Cancelled, moveDeclValue(arena.allocator(), context, "src/m.zig", "src/t.zig", "add", true));
+                try std.testing.expectEqual(@as(usize, 0), workspace.writeCalls().len);
+            },
+            // Cancelled after the target write, and the source write fails:
+            // the target is still put back.
+            .rollback => {
+                store.trip_after_writes = 1;
+                try workspace.expectWrite(.{ .path = "src/t.zig", .bytes = target_after, .provenance = "zig_move_decl", .intent = .source_mutation }, .{ .bytes_written = target_after.len });
+                try workspace.expectWriteError(.{ .path = "src/m.zig", .bytes = source_after, .provenance = "zig_move_decl", .intent = .source_mutation }, error.AccessDenied);
+                try workspace.expectWrite(.{ .path = "src/t.zig", .bytes = target, .provenance = "editing_workflow_rollback", .intent = .source_mutation }, .{ .bytes_written = target.len });
+                try std.testing.expectError(error.AccessDenied, moveDeclValue(arena.allocator(), context, "src/m.zig", "src/t.zig", "add", true));
+                try std.testing.expect(store.cancelled);
+            },
+            // Cancelled after the target write with nothing failing: the move
+            // completes instead of leaving the declaration in both files.
+            .finish => {
+                store.trip_after_writes = 1;
+                try workspace.expectWrite(.{ .path = "src/t.zig", .bytes = target_after, .provenance = "zig_move_decl", .intent = .source_mutation }, .{ .bytes_written = target_after.len });
+                try workspace.expectWrite(.{ .path = "src/m.zig", .bytes = source_after, .provenance = "zig_move_decl", .intent = .source_mutation }, .{ .bytes_written = source_after.len });
+                const value = try moveDeclValue(arena.allocator(), context, "src/m.zig", "src/t.zig", "add", true);
+                try std.testing.expect(value.object.get("applied").?.bool);
+                try std.testing.expect(store.cancelled);
+            },
+        }
+        try workspace.verify();
+        try clock.verify();
+    }
+}
+
+/// Queues what a format of `rel` holding `input` takes up to the read of
+/// the formatted preview, which returns `formatted_text`.
+fn expectFormatPreview(workspace: *fakes.FakeWorkspaceStore, runner: *fakes.FakeCommandRunner, rel: []const u8, input: []const u8, formatted_text: []const u8, from_file: bool) !void {
+    const allocator = std.testing.allocator;
+    const preview_name = try std.fmt.allocPrint(allocator, "{x:0>16}.zig", .{std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, rel), input)});
+    defer allocator.free(preview_name);
+    const preview_path = try std.fs.path.join(allocator, &.{ ".zigars-cache", "format-preview", preview_name });
+    defer allocator.free(preview_path);
+    const preview_abs = try std.fs.path.join(allocator, &.{ "/workspace", preview_path });
+    defer allocator.free(preview_abs);
+    const absolute = try std.fs.path.join(allocator, &.{ "/workspace", rel });
+    defer allocator.free(absolute);
+
+    try workspace.expectResolve(.{ .path = rel, .provenance = "editing.format" }, absolute);
+    if (from_file) try workspace.expectRead(.{ .path = rel, .max_bytes = max_session_file_bytes, .provenance = "editing.format.read_source" }, input);
+    try workspace.expectWrite(.{ .path = preview_path, .bytes = input, .provenance = "editing.format.preview.write_preview" }, .{ .bytes_written = input.len });
+    try workspace.expectResolve(.{ .path = preview_path, .for_output = true, .provenance = "editing.format.preview.resolve_preview" }, preview_abs);
+    try runner.expectRun(.{
+        .argv = &.{ "zig", "fmt", preview_abs },
+        .cwd = "/workspace",
+        .timeout_ms = 1000,
+        .max_stdout_bytes = core_commands.command_output_limit,
+        .max_stderr_bytes = core_commands.command_output_limit,
+        .provenance = "editing.format.preview.run",
+    }, .{ .exit_code = 0 });
+    try workspace.expectRead(.{ .path = preview_path, .max_bytes = max_session_file_bytes, .for_output = true, .provenance = "editing.format.preview.read_formatted" }, formatted_text);
+    try workspace.expectDelete(.{ .path = preview_path, .missing_ok = true, .provenance = "editing.format.preview.cleanup" }, .{ .deleted = true });
+}
+
+test "formatValue and patchPreviewValue applies leave a file that already holds the result untouched" {
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var runner = fakes.FakeCommandRunner.init(std.testing.allocator);
+    defer runner.deinit();
+    const context = app_context.CoreCommandContext{
+        .workspace = .{ .root = "/workspace", .cache_root = "/workspace/.zigars-cache" },
+        .tool_paths = .{ .zig = "zig" },
+        .timeouts = .{ .command_ms = 1000 },
+        .zls_state = .{},
+        .command_runner = runner.port(),
+        .workspace_store = workspace.port(),
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const tidy = "const x = 1;\n";
+
+    // An already formatted file: the apply succeeds and writes only the
+    // preview copy, never the source.
+    try expectFormatPreview(&workspace, &runner, "src/main.zig", tidy, tidy, true);
+    const formatted = try formatValue(arena.allocator(), context, "src/main.zig", null, true, 1000);
+    try std.testing.expect(formatted.object.get("applied").?.bool);
+    try std.testing.expect(!formatted.object.get("changed").?.bool);
+    try std.testing.expectEqual(@as(usize, 1), workspace.writeCalls().len);
+
+    // Supplied content that formats to what the file already holds is not
+    // written either; the file is read to tell.
+    try expectFormatPreview(&workspace, &runner, "src/main.zig", "const x=1;\n", tidy, false);
+    try workspace.expectRead(.{ .path = "src/main.zig", .max_bytes = max_session_file_bytes, .provenance = "editing.format.apply.read_current" }, tidy);
+    const same = try formatValue(arena.allocator(), context, "src/main.zig", "const x=1;\n", true, 1000);
+    try std.testing.expect(same.object.get("applied").?.bool);
+    try std.testing.expectEqual(@as(usize, 2), workspace.writeCalls().len);
+
+    // Supplied content whose result differs from the file is written.
+    try expectFormatPreview(&workspace, &runner, "src/main.zig", "const x=1;\n", tidy, false);
+    try workspace.expectRead(.{ .path = "src/main.zig", .max_bytes = max_session_file_bytes, .provenance = "editing.format.apply.read_current" }, "const y = 2;\n");
+    try workspace.expectWrite(.{ .path = "src/main.zig", .bytes = tidy, .provenance = "editing.format.apply.write_source", .intent = .source_mutation }, .{ .bytes_written = tidy.len });
+    const changed = try formatValue(arena.allocator(), context, "src/main.zig", "const x=1;\n", true, 1000);
+    try std.testing.expect(changed.object.get("applied").?.bool);
+    try std.testing.expectEqual(@as(usize, 4), workspace.writeCalls().len);
+
+    // A whole-file patch identical to the file is applied without a write.
+    try workspace.expectResolve(.{ .path = "src/main.zig", .provenance = "editing.patch_preview.resolve" }, "/workspace/src/main.zig");
+    try workspace.expectRead(.{ .path = "src/main.zig", .max_bytes = max_session_file_bytes, .provenance = "editing.patch_preview.read_source" }, tidy);
+    const patched = try patchPreviewValue(arena.allocator(), context, "src/main.zig", tidy, true);
+    try std.testing.expect(patched.object.get("applied").?.bool);
+    try std.testing.expect(!patched.object.get("changed").?.bool);
+    try std.testing.expectEqual(@as(usize, 4), workspace.writeCalls().len);
     try workspace.verify();
     try runner.verify();
 }

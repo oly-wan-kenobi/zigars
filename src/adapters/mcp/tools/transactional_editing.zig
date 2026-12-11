@@ -315,6 +315,9 @@ fn patchSessionRevertValue(allocator: std.mem.Allocator, result: editing.RevertR
     try obj.put(allocator, "remaining_records", countValue(result.remaining_records));
     try obj.put(allocator, "remaining_reason", try optionalStringValue(allocator, result.remaining_reason));
     try obj.put(allocator, "remaining_file", try optionalStringValue(allocator, result.remaining_file));
+    // The bounded history dropped the session's oldest applies: they are not
+    // in `records` and this revert cannot undo them.
+    try obj.put(allocator, "history_truncated", .{ .bool = result.history_truncated });
     try obj.put(allocator, "history_path", .{ .string = editing.history_path_default });
     try obj.put(allocator, "limitations", .{ .string = "Rollback acts only on applies recorded in the server-side history and restores only files whose current hash still equals the recorded session output hash; unrelated edits, non-editable paths, and missing or altered preimage archives block the revert. A session applied several times is undone newest apply first." });
     return .{ .object = obj };
@@ -762,6 +765,7 @@ fn transactionalError(allocator: std.mem.Allocator, tool_name: []const u8, phase
     if (err == error.OutOfMemory) return error.OutOfMemory;
     if (err == error.InvalidArguments) return mcp_errors.invalidArgument(allocator, tool_name, null, "valid transactional editing arguments", "invalid", "Inspect the tool inputSchema and retry with supported arguments.");
     if (err == error.InvalidSessionId) return invalidSessionId(allocator, tool_name);
+    if (err == error.GoalTooLong) return mcp_errors.invalidArgument(allocator, tool_name, "goal", std.fmt.comptimePrint("at most {d} bytes", .{editing.max_goal_len}), "too_long", "The goal is stored in the session's history record; shorten it and retry.");
     if (err == error.DuplicateEditTarget) return mcp_errors.invalidArgument(allocator, tool_name, "edits", "each workspace file at most once", "duplicate_file", "Two edits resolve to the same workspace file (for example src/a.zig and ./src/a.zig, or a symlink to it). Merge them into one replacement and retry.");
     if (err == error.SameSourceAndTarget) return mcp_errors.invalidArgument(allocator, tool_name, "target_file", "a file other than the source file", "same_file", "Source and target resolve to the same workspace file; choose a different target_file.");
     if (err == error.DeclarationNotFound) return mcp_errors.invalidArgument(allocator, tool_name, "name", "name of a top-level declaration in the source file", "not_found", "The source file has no top-level declaration with this name. Check the name with zig_document_symbols and retry.");
@@ -865,8 +869,12 @@ fn sessionNotRevertible(allocator: std.mem.Allocator, session_id: []const u8, fa
         .not_found => "not_found",
         .already_reverted => "already_reverted",
     } });
+    try obj.put(allocator, "history_truncated", .{ .bool = failure.historyTruncated() });
     try obj.put(allocator, "history_path", .{ .string = editing.history_path_default });
-    try obj.put(allocator, "resolution", .{ .string = switch (failure) {
+    try obj.put(allocator, "resolution", .{ .string = if (failure.historyTruncated()) switch (failure) {
+        .not_found => "The server-side history has no apply recorded under this session_id, and it has dropped its oldest records to stay within its size bound, so the session may have been recorded before. Its preimage archives, if any, are left under " ++ editing.sessions_dir ++ "; restore the files manually or from version control.",
+        .already_reverted => "Every apply still recorded under this session_id was already reverted or rolled back. The history has dropped its oldest records to stay within its size bound, so earlier applies of the session cannot be undone by this tool.",
+    } else switch (failure) {
         .not_found => "The server-side history has no apply recorded under this session_id. Only sessions written by zigars_patch_session_apply apply=true in this workspace can be reverted.",
         .already_reverted => "Every apply recorded under this session_id was already reverted or rolled back; there is nothing left to undo.",
     } });
@@ -1045,6 +1053,7 @@ test "transactional editing adapter covers create validate revert and code actio
     const missing_revert = try zigarsPatchSessionRevert(allocator, context, .{ .object = revert_args });
     defer mcp_result.deinitToolResult(allocator, missing_revert);
     try std.testing.expectEqualStrings("not_found", missing_revert.structuredContent.?.object.get("error_kind").?.string);
+    try std.testing.expect(!missing_revert.structuredContent.?.object.get("history_truncated").?.bool);
 
     try clock.pushInstant(.{ .unix_ms = 1_700_000_010_000, .monotonic_ms = 1 });
     try workspace.expectReadError(.{
@@ -1278,6 +1287,113 @@ test "apply confirmation binding changes with every bound argument" {
     };
     for (variants) |variant| try std.testing.expect(!std.mem.eql(u8, base, variant));
     try std.testing.expectEqualStrings("input_required", protocolStatusName(.input_required));
+}
+
+test "patch session revert reports a truncated history and goals over the cap are argument errors" {
+    const allocator = std.testing.allocator;
+    var commands = fakes.FakeCommandRunner.init(allocator);
+    defer commands.deinit();
+    var workspace = fakes.FakeWorkspaceStore.init(allocator);
+    defer workspace.deinit();
+    var clock = fakes.FakeClockAndIds.init(allocator);
+    defer clock.deinit();
+    const context = transactionalTestContext(&commands, &workspace, &clock);
+
+    // The history dropped its oldest lines: an unknown session may have been
+    // among them, and the refusal says so.
+    try workspace.expectRead(.{
+        .path = editing.history_path_default,
+        .max_bytes = editing.history_max_bytes,
+        .provenance = "patch_session_history_read",
+    }, "{\"kind\":\"zigars_patch_session_history_truncated\",\"schema_version\":1,\"recorded_unix_ms\":1}\n");
+    {
+        var args = std.json.ObjectMap.empty;
+        defer args.deinit(allocator);
+        try args.put(allocator, "session_id", .{ .string = "evicted" });
+        const refused = try zigarsPatchSessionRevert(allocator, context, .{ .object = args });
+        defer mcp_result.deinitToolResult(allocator, refused);
+        const obj = refused.structuredContent.?.object;
+        try std.testing.expectEqualStrings("not_found", obj.get("error_kind").?.string);
+        try std.testing.expect(obj.get("history_truncated").?.bool);
+        try std.testing.expect(std.mem.indexOf(u8, obj.get("resolution").?.string, "size bound") != null);
+    }
+
+    // A goal over the cap is refused before anything is read.
+    const long_goal: [editing.max_goal_len + 1]u8 = @splat('g');
+    for ([_]bool{ false, true }) |apply| {
+        var args = std.json.ObjectMap.empty;
+        defer args.deinit(allocator);
+        try args.put(allocator, "session_id", .{ .string = "goal-cap" });
+        try args.put(allocator, "goal", .{ .string = &long_goal });
+        try args.put(allocator, "edits", .{ .string = "[{\"file\":\"src/a.zig\",\"content\":\"const a = 2;\\n\"}]" });
+        if (apply) try args.put(allocator, "apply", .{ .bool = true });
+        const refused = if (apply) try zigarsPatchSessionApply(allocator, context, .{ .object = args }) else try zigarsPatchSessionPreview(allocator, context, .{ .object = args });
+        defer mcp_result.deinitToolResult(allocator, refused);
+        const obj = refused.structuredContent.?.object;
+        try std.testing.expectEqualStrings("argument_error", obj.get("kind").?.string);
+        try std.testing.expectEqualStrings("goal", obj.get("field").?.string);
+        try std.testing.expectEqualStrings("too_long", obj.get("actual").?.string);
+    }
+    try std.testing.expectEqual(@as(usize, 0), workspace.resolveCalls().len);
+    try std.testing.expectEqual(@as(usize, 0), workspace.writeCalls().len);
+    try workspace.verify();
+}
+
+test "zig_extract_decl publishes the one-based line range its handler enforces" {
+    const allocator = std.testing.allocator;
+    const manifest = @import("../../../manifest/mod.zig");
+    const spec = manifest.find("zig_extract_decl").?.input_schema;
+    // The published minimum is the smallest line the handler accepts, and the
+    // wording says so; the zero-based default hint of LSP tools is not used.
+    for (spec.fields) |field| {
+        if (!std.mem.eql(u8, field[0], "start_line") and !std.mem.eql(u8, field[0], "end_line")) continue;
+        const hint = manifest.tooling.hintFor(spec, field);
+        try std.testing.expectEqual(@as(?i64, 1), hint.minimum);
+        try std.testing.expect(std.mem.startsWith(u8, hint.description, "One-based"));
+        try std.testing.expect(std.mem.indexOf(u8, hint.description, "Zero-based") == null);
+    }
+    // The LSP tools keep their zero-based positions.
+    const lsp_hint = manifest.tooling.hintFor(manifest.find("zig_hover").?.input_schema, .{ "line", "integer", true });
+    try std.testing.expectEqual(@as(?i64, 0), lsp_hint.minimum);
+
+    var commands = fakes.FakeCommandRunner.init(allocator);
+    defer commands.deinit();
+    var workspace = fakes.FakeWorkspaceStore.init(allocator);
+    defer workspace.deinit();
+    var clock = fakes.FakeClockAndIds.init(allocator);
+    defer clock.deinit();
+    const context = transactionalTestContext(&commands, &workspace, &clock);
+
+    // One below the published minimum is an argument error; the minimum
+    // itself names the first line of the file.
+    const minimum = manifest.tooling.hintFor(spec, .{ "start_line", "integer", true }).minimum.?;
+    for ([_]i64{ minimum - 1, minimum }) |line| {
+        var args = std.json.ObjectMap.empty;
+        defer args.deinit(allocator);
+        try args.put(allocator, "file", .{ .string = "src/a.zig" });
+        try args.put(allocator, "target_file", .{ .string = "src/b.zig" });
+        try args.put(allocator, "start_line", .{ .integer = line });
+        try args.put(allocator, "end_line", .{ .integer = line });
+        if (line == minimum) {
+            try workspace.expectResolve(.{ .path = "src/a.zig", .for_output = true, .provenance = "editing_workflow_resolve" }, "/repo/src/a.zig");
+            try workspace.expectResolve(.{ .path = "src/b.zig", .for_output = true, .provenance = "editing_workflow_resolve" }, "/repo/src/b.zig");
+            try workspace.expectRead(.{ .path = "src/a.zig", .max_bytes = editing.max_session_file_bytes, .provenance = "editing_workflow_snapshot" }, "const one = 1;\nconst two = 2;\n");
+            try workspace.expectReadError(.{ .path = "src/b.zig", .max_bytes = editing.max_session_file_bytes, .provenance = "editing_workflow_snapshot" }, error.FileNotFound);
+        }
+        const result = try zigExtractDecl(allocator, context, .{ .object = args });
+        defer mcp_result.deinitToolResult(allocator, result);
+        const obj = result.structuredContent.?.object;
+        if (line < minimum) {
+            try std.testing.expectEqualStrings("argument_error", obj.get("kind").?.string);
+        } else {
+            try std.testing.expectEqualStrings("zig_extract_decl", obj.get("kind").?.string);
+            const target_diff = obj.get("files").?.array.items[1].object.get("diff").?.string;
+            try std.testing.expect(std.mem.indexOf(u8, target_diff, "+const one = 1;") != null);
+            try std.testing.expect(std.mem.indexOf(u8, target_diff, "two") == null);
+        }
+    }
+    try workspace.verify();
+    try std.testing.expectEqual(@as(usize, 0), workspace.writeCalls().len);
 }
 
 /// Creates transactional test context from the ports required by the adapter.

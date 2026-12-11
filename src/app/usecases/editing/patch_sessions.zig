@@ -12,6 +12,13 @@
 //! history: it re-checks the canonical path and edit policy of every recorded
 //! file, reads preimages only from the session's own archive directory, and
 //! verifies them against the recorded identity before restoring anything.
+//!
+//! The source writes of an apply or a revert are a critical section. The call
+//! may be cancelled up to the first of them (the history append is the last
+//! cancellable step of an apply); from then on every write, rollback, and
+//! history marker goes through the store's `writeCommitted` and
+//! `deleteCommitted`, so a cancelled call never stops halfway with some files
+//! written and others not, and never cancels its own rollback.
 const std = @import("std");
 
 const app_context = @import("../../context.zig");
@@ -23,17 +30,24 @@ const validation_usecase = @import("../validation/workflows.zig");
 
 /// Schema version written into this module's structured payloads.
 pub const schema_version: i64 = 1;
+/// Workspace directory of the history file and the preimage archives.
+pub const sessions_dir = session_domain.sessions_dir;
 /// Server-side history file; the only place revert looks for session records.
-pub const history_path_default = session_domain.sessions_dir ++ "/history.jsonl";
+pub const history_path_default = sessions_dir ++ "/history.jsonl";
 /// Maximum session file bytes accepted by this workflow module.
 pub const max_session_file_bytes: usize = 10 * 1024 * 1024;
-/// Upper bound of the history file; the oldest lines are dropped to stay under it.
+/// Upper bound of the history file; the oldest lines are dropped to stay under
+/// it, and a truncation marker then opens the file.
 pub const history_max_bytes: usize = 8 * 1024 * 1024;
+/// Longest accepted goal; a longer one is refused with `GoalTooLong`.
+pub const max_goal_len = session_domain.max_goal_len;
 
 /// `kind` of a history line that records one apply.
 const record_kind = "zigars_patch_session_record";
 /// `kind` of a history line that closes applies which were reverted or rolled back.
 const revert_kind = "zigars_patch_session_revert_record";
+/// `kind` of the first line of a history whose oldest lines were dropped.
+const truncated_kind = "zigars_patch_session_history_truncated";
 
 /// Path-policy type used to classify editable workspace paths.
 pub const PathPolicy = path_policy.PathPolicy;
@@ -353,6 +367,10 @@ pub const RevertResult = struct {
     remaining_reason: ?[]const u8 = null,
     /// File that keeps the first remaining apply in place.
     remaining_file: ?[]const u8 = null,
+    /// The bounded history has dropped old lines and this session's earliest
+    /// applies may have gone with them: reverting what is left may not get
+    /// back to the content the session started from.
+    history_truncated: bool = false,
 
     /// Releases allocations owned by this value; callers must not use owned slices after this returns.
     pub fn deinit(self: *RevertResult, allocator: std.mem.Allocator) void {
@@ -369,9 +387,23 @@ pub const RevertResult = struct {
 /// Represents revert failure alternatives carried across the workflow boundary.
 pub const RevertFailure = union(enum) {
     /// The server-side history holds no apply for the session id.
-    not_found,
+    not_found: Unrevertible,
     /// Every recorded apply of the session was already reverted or rolled back.
-    already_reverted,
+    already_reverted: Unrevertible,
+
+    /// Whether the session's earliest applies may have been dropped from the
+    /// bounded history (see `RevertResult.history_truncated`).
+    pub fn historyTruncated(self: RevertFailure) bool {
+        return switch (self) {
+            inline else => |detail| detail.history_truncated,
+        };
+    }
+};
+
+/// What is known about a session revert has nothing to do for.
+pub const Unrevertible = struct {
+    /// See `RevertResult.history_truncated`.
+    history_truncated: bool = false,
 };
 
 /// Represents revert outcome alternatives carried across the workflow boundary.
@@ -548,6 +580,7 @@ const Target = struct {
 /// `zigars_patch_session_revert` finishes the job.
 pub fn replacementSession(allocator: std.mem.Allocator, context: app_context.EditingContext, request: ReplacementRequest) !ReplacementResult {
     if (!session_domain.isValidSessionId(request.session_id)) return error.InvalidSessionId;
+    if (request.goal) |goal| if (goal.len > max_goal_len) return error.GoalTooLong;
 
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
@@ -608,7 +641,7 @@ pub fn replacementSession(allocator: std.mem.Allocator, context: app_context.Edi
     // Everything the write phase needs is prepared up front, so no lookup,
     // clock read, or allocation can fail once the workspace starts to change.
     const history = try readHistory(arena, context);
-    const apply_seq = try nextApplySeq(arena, history, request.session_id);
+    const apply_seq = try freshApplySeq(arena, context, history, request.session_id);
     const now = try context.clock_and_ids.now();
     const record_files = try arena.alloc(HistoryFileRecord, targets.len);
     for (targets, record_files, 0..) |*target, *record_file, index| {
@@ -628,21 +661,25 @@ pub fn replacementSession(allocator: std.mem.Allocator, context: app_context.Edi
         .files = record_files,
     });
     const rollback_line = try revertMarkerJsonLine(arena, request.session_id, &.{apply_seq}, "apply_rolled_back", now.unix_ms);
-    const history_applied = try composeHistory(arena, history, &.{record_line});
-    const history_rolled_back = try composeHistory(arena, history, &.{ record_line, rollback_line });
+    const history_applied = try composeHistory(arena, history, &.{record_line}, now.unix_ms);
+    const history_rolled_back = try composeHistory(arena, history, &.{ record_line, rollback_line }, now.unix_ms);
     var result = try buildReplacementResult(allocator, request, targets, true, false, true, false);
     errdefer result.deinit(allocator);
 
     // Archive, then history, then source: from the first source write on, the
-    // server-side record and every preimage it names already exist.
+    // server-side record and every preimage it names already exist. Archives
+    // are copies of source, so they are readable by their owner only.
     for (targets) |target| {
         const archive_path = target.archive_path orelse continue;
         _ = try context.workspace_store.write(.{
             .path = archive_path,
             .bytes = target.fresh_bytes,
             .provenance = "patch_session_preimage",
+            .owner_only = true,
         });
     }
+    // The last step a cancelled call stops at: after it, the source writes
+    // run to the end, or roll back, whatever the cancellation token says.
     _ = try context.workspace_store.write(.{
         .path = history_path_default,
         .bytes = history_applied,
@@ -650,7 +687,7 @@ pub fn replacementSession(allocator: std.mem.Allocator, context: app_context.Edi
     });
     for (targets, 0..) |target, index| {
         if (!target.changed) continue;
-        _ = context.workspace_store.write(.{
+        _ = context.workspace_store.writeCommitted(.{
             .path = target.file,
             .bytes = target.content,
             .provenance = "patch_session_apply",
@@ -660,7 +697,7 @@ pub fn replacementSession(allocator: std.mem.Allocator, context: app_context.Edi
             // The files are back to their preimages. Closing the record is
             // best effort: left open, a later revert finds nothing to undo
             // and closes it then.
-            _ = context.workspace_store.write(.{
+            _ = context.workspace_store.writeCommitted(.{
                 .path = history_path_default,
                 .bytes = history_rolled_back,
                 .provenance = "patch_session_history_append",
@@ -687,16 +724,17 @@ fn rollbackTargets(context: app_context.EditingContext, written: []const Target)
 
 /// Puts one file back to the state captured before a failed apply or revert:
 /// rewrites the captured bytes, or removes a file that did not exist then.
+/// Part of the critical section, so a cancelled call still restores.
 fn restoreFile(context: app_context.EditingContext, file: []const u8, existed: bool, bytes: []const u8) bool {
     if (existed) {
-        _ = context.workspace_store.write(.{
+        _ = context.workspace_store.writeCommitted(.{
             .path = file,
             .bytes = bytes,
             .provenance = "patch_session_rollback",
             .intent = .source_mutation,
         }) catch return false;
     } else {
-        _ = context.workspace_store.delete(.{
+        _ = context.workspace_store.deleteCommitted(.{
             .path = file,
             .missing_ok = true,
             .provenance = "patch_session_rollback_delete",
@@ -797,7 +835,11 @@ pub fn revert(allocator: std.mem.Allocator, context: app_context.EditingContext,
 
     const history = try readHistory(arena, context);
     const session = try parseSessionHistory(arena, history, request.session_id);
-    if (session.open.len == 0) return .{ .err = if (session.closed_count > 0) .already_reverted else .not_found };
+    const truncated = sessionMayBeTruncated(history, session);
+    if (session.open.len == 0) {
+        const detail: Unrevertible = .{ .history_truncated = truncated };
+        return .{ .err = if (session.closed_count > 0) .{ .already_reverted = detail } else .{ .not_found = detail } };
+    }
 
     // Plan newest to oldest. Nothing is written until the plan is complete,
     // so a preview and an apply reach the same verdict from the same checks.
@@ -831,14 +873,18 @@ pub fn revert(allocator: std.mem.Allocator, context: app_context.EditingContext,
     const applied = request.apply and safe;
     var result = try buildRevertResult(allocator, request, session.open, covered_count, states.items, newest_entries, applied, remaining_reason, remaining_file);
     errdefer result.deinit(allocator);
+    result.history_truncated = truncated;
     if (!applied) return .{ .ok = result };
 
     const now = try context.clock_and_ids.now();
     const closed = try arena.alloc(u64, covered_count);
     for (closed, 0..) |*seq, index| seq.* = session.open[session.open.len - 1 - index].apply_seq;
     const marker_line = try revertMarkerJsonLine(arena, request.session_id, closed, "revert", now.unix_ms);
-    const history_reverted = try composeHistory(arena, history, &.{marker_line});
+    const history_reverted = try composeHistory(arena, history, &.{marker_line}, now.unix_ms);
 
+    // A cancelled call stops here. Past this point the revert, or its
+    // rollback, runs to the end through the committed store calls.
+    try context.workspace_store.checkCancelled();
     for (states.items, 0..) |state, index| {
         if (!state.covered) continue;
         applyRevertState(context, state) catch |err| {
@@ -848,7 +894,7 @@ pub fn revert(allocator: std.mem.Allocator, context: app_context.EditingContext,
     }
     // The files are reverted. If closing the records fails they stay open,
     // and the next revert finds every file at its preimage and closes them.
-    _ = try context.workspace_store.write(.{
+    _ = try context.workspace_store.writeCommitted(.{
         .path = history_path_default,
         .bytes = history_reverted,
         .provenance = "patch_session_history_append",
@@ -917,10 +963,15 @@ fn planRecordFile(
 
     // The archive location follows from the session id, the apply number, and
     // the file. It is recomputed, never taken from the record, so preimage
-    // bytes can only come from the session's own archive directory.
-    const archive_path = try session_domain.preimageArchivePath(arena, session_id, record.apply_seq, index, record_file.file);
+    // bytes can only come from the session's own archive directory. Records
+    // written before archive directories were keyed by the exact id name the
+    // earlier layout, which is recomputed the same way.
     const recorded_path = record_file.preimage_content_path orelse return "archive_path_mismatch";
-    if (!std.mem.eql(u8, recorded_path, archive_path)) return "archive_path_mismatch";
+    var archive_path = try session_domain.preimageArchivePath(arena, session_id, record.apply_seq, index, record_file.file);
+    if (!std.mem.eql(u8, recorded_path, archive_path)) {
+        archive_path = try session_domain.unhashedPreimageArchivePath(arena, session_id, record.apply_seq, index, record_file.file);
+        if (!std.mem.eql(u8, recorded_path, archive_path)) return "archive_path_mismatch";
+    }
     const archive = context.workspace_store.read(arena, .{
         .path = archive_path,
         .max_bytes = max_session_file_bytes,
@@ -968,11 +1019,12 @@ fn firstBlockedEntry(entries: []const RevertEntry) ?RevertEntry {
 }
 
 /// Carries out the planned action for one file. All IO goes through the
-/// workspace store, so the path stays inside the sandbox.
+/// workspace store, so the path stays inside the sandbox; it is part of the
+/// revert's critical section, so the committed store calls are used.
 fn applyRevertState(context: app_context.EditingContext, state: RevertState) !void {
     switch (state.action()) {
         .none => {},
-        .restore => _ = try context.workspace_store.write(.{
+        .restore => _ = try context.workspace_store.writeCommitted(.{
             .path = state.file,
             .bytes = state.planned_bytes,
             .provenance = "patch_session_revert",
@@ -980,7 +1032,7 @@ fn applyRevertState(context: app_context.EditingContext, state: RevertState) !vo
         }),
         // The record shows the session created this file; missing_ok keeps the
         // revert idempotent if it disappears between the check and here.
-        .delete => _ = try context.workspace_store.delete(.{
+        .delete => _ = try context.workspace_store.deleteCommitted(.{
             .path = state.file,
             .missing_ok = true,
             .provenance = "patch_session_revert_delete",
@@ -1319,21 +1371,25 @@ fn readHistory(arena: std.mem.Allocator, context: app_context.EditingContext) ![
 /// Returns `existing` history followed by `lines`, one per line, as the new
 /// content of the history file. The file is bounded: when the result would
 /// exceed `history_max_bytes`, whole lines are dropped from the front, oldest
-/// first. Markers only ever close applies recorded before them, so dropping a
-/// prefix cannot reopen or misattribute a surviving record.
-fn composeHistory(arena: std.mem.Allocator, existing: []const u8, lines: []const []const u8) ![]const u8 {
+/// first, and a truncation marker becomes the first line, so revert can tell
+/// that a session's earliest records may be gone. A marker already at the
+/// front stays there. Markers only ever close applies recorded before them,
+/// so dropping a prefix cannot reopen or misattribute a surviving record.
+fn composeHistory(arena: std.mem.Allocator, existing: []const u8, lines: []const []const u8, unix_ms: i64) ![]const u8 {
     var added: usize = 0;
     for (lines) |line| added += line.len + 1;
-    if (added > history_max_bytes) return error.PatchSessionHistoryTooLarge;
-    var kept = existing;
-    while (kept.len > 0 and kept.len + @intFromBool(kept[kept.len - 1] != '\n') + added > history_max_bytes) {
-        const newline = std.mem.indexOfScalar(u8, kept, '\n') orelse {
-            kept = kept[kept.len..];
-            break;
-        };
-        kept = kept[newline + 1 ..];
+    var header = existing[0..truncationMarkerLen(existing)];
+    var kept = existing[header.len..];
+    if (header.len + terminatedLen(kept) + added > history_max_bytes) {
+        header = try std.fmt.allocPrint(arena, "{{\"kind\":\"" ++ truncated_kind ++ "\",\"schema_version\":{d},\"recorded_unix_ms\":{d}}}\n", .{ schema_version, unix_ms });
+        if (header.len + added > history_max_bytes) return error.PatchSessionHistoryTooLarge;
+        while (kept.len > 0 and header.len + terminatedLen(kept) + added > history_max_bytes) {
+            const newline = std.mem.indexOfScalar(u8, kept, '\n') orelse kept.len - 1;
+            kept = kept[newline + 1 ..];
+        }
     }
-    var out = try std.ArrayList(u8).initCapacity(arena, kept.len + 1 + added);
+    var out = try std.ArrayList(u8).initCapacity(arena, header.len + terminatedLen(kept) + added);
+    out.appendSliceAssumeCapacity(header);
     out.appendSliceAssumeCapacity(kept);
     if (kept.len > 0 and kept[kept.len - 1] != '\n') out.appendAssumeCapacity('\n');
     for (lines) |line| {
@@ -1343,12 +1399,36 @@ fn composeHistory(arena: std.mem.Allocator, existing: []const u8, lines: []const
     return out.items;
 }
 
+/// Length of `text` once it ends with a newline (empty text stays empty).
+fn terminatedLen(text: []const u8) usize {
+    return text.len + @intFromBool(text.len > 0 and text[text.len - 1] != '\n');
+}
+
+/// Length, newline included, of the truncation marker that opens `history`;
+/// 0 when the history has never dropped lines.
+fn truncationMarkerLen(history: []const u8) usize {
+    if (!std.mem.startsWith(u8, history, "{\"kind\":\"" ++ truncated_kind ++ "\"")) return 0;
+    const newline = std.mem.indexOfScalar(u8, history, '\n') orelse return 0;
+    return newline + 1;
+}
+
+/// Whether the session's earliest applies may have been dropped: the history
+/// has been truncated, and the oldest record it still holds for the session
+/// is not the session's first apply (or there is none at all).
+fn sessionMayBeTruncated(history: []const u8, session: SessionHistory) bool {
+    if (truncationMarkerLen(history) == 0) return false;
+    return session.first_apply_seq != 1;
+}
+
 /// A session's applies as the history file records them.
 const SessionHistory = struct {
     /// Applies not yet reverted or rolled back, oldest first.
     open: []SessionRecord,
     /// Applies a later marker closed.
     closed_count: usize,
+    /// Apply number of the oldest record of the session, open or closed;
+    /// null when the history holds none.
+    first_apply_seq: ?u64 = null,
 };
 
 /// Iterates the history lines that are JSON objects for one session id.
@@ -1401,9 +1481,9 @@ fn applySeqField(obj: std.json.ObjectMap) u64 {
     return std.math.cast(u64, integerField(obj, "apply_seq") orelse 0) orelse 0;
 }
 
-/// Returns the number the next apply under `session_id` gets: one more than
-/// the highest recorded so far. Records with a damaged file list still count,
-/// so their archive directory is never reused.
+/// Returns the number the next apply under `session_id` gets according to the
+/// history: one more than the highest recorded so far. Records with a damaged
+/// file list still count. See `freshApplySeq` for the number actually used.
 fn nextApplySeq(arena: std.mem.Allocator, history: []const u8, session_id: []const u8) !u64 {
     var highest: u64 = 0;
     var lines = SessionLines.init(history, session_id);
@@ -1413,16 +1493,40 @@ fn nextApplySeq(arena: std.mem.Allocator, history: []const u8, session_id: []con
     return std.math.add(u64, highest, 1) catch return error.CorruptSessionHistory;
 }
 
+/// Returns the number the next apply under `session_id` gets: the history's
+/// `nextApplySeq`, moved past every apply archive directory already on disk.
+/// The bounded history drops its oldest records, so the history alone could
+/// hand out a number whose directory still holds the only copy of an evicted
+/// apply's preimages; an existing archive directory is never reused.
+fn freshApplySeq(arena: std.mem.Allocator, context: app_context.EditingContext, history: []const u8, session_id: []const u8) !u64 {
+    var seq = try nextApplySeq(arena, history, session_id);
+    while (true) {
+        const dir = try session_domain.applyArchiveDir(arena, session_id, seq);
+        const found = try context.workspace_store.exists(arena, .{
+            .path = dir,
+            .for_output = true,
+            .provenance = "patch_session_archive_probe",
+        });
+        if (!found.exists) return seq;
+        seq = std.math.add(u64, seq, 1) catch return error.CorruptSessionHistory;
+    }
+}
+
 /// Replays the history for one session: records push, revert markers close
 /// the applies they name. A record of the session whose shape cannot be read
 /// fails with `CorruptSessionHistory` rather than being guessed at.
 fn parseSessionHistory(arena: std.mem.Allocator, history: []const u8, session_id: []const u8) !SessionHistory {
     var open = std.ArrayList(SessionRecord).empty;
     var closed_count: usize = 0;
+    var first_apply_seq: ?u64 = null;
     var lines = SessionLines.init(history, session_id);
     while (try lines.next(arena)) |obj| {
         switch (lineKind(obj)) {
-            .record => try open.append(arena, try recordFromObject(arena, obj, session_id)),
+            .record => {
+                const record = try recordFromObject(arena, obj, session_id);
+                if (first_apply_seq == null) first_apply_seq = record.apply_seq;
+                try open.append(arena, record);
+            },
             .revert_marker => {
                 const closed = switch (obj.get("closed_apply_seqs") orelse .null) {
                     .array => |array| array.items,
@@ -1447,7 +1551,7 @@ fn parseSessionHistory(arena: std.mem.Allocator, history: []const u8, session_id
             .other => {},
         }
     }
-    return .{ .open = open.items, .closed_count = closed_count };
+    return .{ .open = open.items, .closed_count = closed_count, .first_apply_seq = first_apply_seq };
 }
 
 /// Decodes one history record into `arena`-owned storage.
@@ -1650,23 +1754,77 @@ test "composeHistory drops the oldest lines to stay within the history bound" {
     defer arena.deinit();
     const allocator = arena.allocator();
 
-    try std.testing.expectEqualStrings("a\nb\n", try composeHistory(allocator, "a", &.{"b"}));
-    try std.testing.expectEqualStrings("a\nb\nc\n", try composeHistory(allocator, "a\n", &.{ "b", "c" }));
-    try std.testing.expectEqualStrings("b\n", try composeHistory(allocator, "", &.{"b"}));
+    try std.testing.expectEqualStrings("a\nb\n", try composeHistory(allocator, "a", &.{"b"}, 1));
+    try std.testing.expectEqualStrings("a\nb\nc\n", try composeHistory(allocator, "a\n", &.{ "b", "c" }, 1));
+    try std.testing.expectEqualStrings("b\n", try composeHistory(allocator, "", &.{"b"}, 1));
 
-    const old = try allocator.alloc(u8, history_max_bytes);
+    // Ten lines of 1 KiB short of a tenth of the bound each: the history is
+    // nearly full, so a 20 KiB append drops the oldest line, and a marker
+    // at the front says so.
+    const line_len = history_max_bytes / 10 - 1024;
+    const old = try allocator.alloc(u8, 10 * line_len);
     @memset(old, 'x');
-    old[9] = '\n';
-    old[old.len - 1] = '\n';
-    const bounded = try composeHistory(allocator, old, &.{"new"});
+    for (0..10) |index| old[(index + 1) * line_len - 1] = '\n';
+    old[0] = '0';
+    old[line_len] = '1';
+    old[2 * line_len] = '2';
+    const big = try allocator.alloc(u8, 20 * 1024);
+    @memset(big, 'n');
+    const bounded = try composeHistory(allocator, old, &.{big}, 77);
     try std.testing.expect(bounded.len <= history_max_bytes);
-    // The first (oldest) line went; the rest and the new line stayed.
-    try std.testing.expectEqual(old.len - 10 + "new\n".len, bounded.len);
-    try std.testing.expect(std.mem.endsWith(u8, bounded, "x\nnew\n"));
+    const marker_len = truncationMarkerLen(bounded);
+    try std.testing.expect(marker_len > 0);
+    try std.testing.expect(std.mem.endsWith(u8, bounded[0..marker_len], "\"recorded_unix_ms\":77}\n"));
+    // The first (oldest) line went; the second line and everything after it stayed.
+    const body = bounded[marker_len..];
+    try std.testing.expectEqual(@as(u8, '1'), body[0]);
+    try std.testing.expectEqual(9 * line_len + big.len + 1, body.len);
+
+    // An append that still fits keeps that marker as it is.
+    const fits = try composeHistory(allocator, bounded, &.{"small"}, 78);
+    try std.testing.expect(std.mem.startsWith(u8, fits, bounded[0..marker_len]));
+    // One that does not fit drops the next oldest line and renews the marker;
+    // there is only ever one, at the front.
+    const again = try composeHistory(allocator, bounded, &.{old[0 .. line_len - 1]}, 79);
+    try std.testing.expect(again.len <= history_max_bytes);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, again, truncated_kind));
+    try std.testing.expect(std.mem.endsWith(u8, again[0..truncationMarkerLen(again)], "\"recorded_unix_ms\":79}\n"));
+    try std.testing.expectEqual(@as(u8, '2'), again[truncationMarkerLen(again)]);
+    // A history that fits is left alone, marker included.
+    try std.testing.expectEqualStrings("{\"kind\":\"" ++ truncated_kind ++ "\"}\na\nb\n", try composeHistory(allocator, "{\"kind\":\"" ++ truncated_kind ++ "\"}\na\n", &.{"b"}, 79));
 
     const huge = try allocator.alloc(u8, history_max_bytes);
     @memset(huge, 'y');
-    try std.testing.expectError(error.PatchSessionHistoryTooLarge, composeHistory(allocator, "a\n", &.{huge}));
+    try std.testing.expectError(error.PatchSessionHistoryTooLarge, composeHistory(allocator, "a\n", &.{huge}, 1));
+}
+
+test "revert reports a truncated history when a session's first apply is gone" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const marker = "{\"kind\":\"" ++ truncated_kind ++ "\",\"schema_version\":1,\"recorded_unix_ms\":5}\n";
+    const second =
+        \\{"kind":"zigars_patch_session_record","schema_version":1,"session_id":"s","apply_seq":2,"goal":null,"recorded_unix_ms":6,"files":[]}
+        \\
+    ;
+    const first =
+        \\{"kind":"zigars_patch_session_record","schema_version":1,"session_id":"s","apply_seq":1,"goal":null,"recorded_unix_ms":4,"files":[]}
+        \\
+    ;
+    const cases = [_]struct { history: []const u8, truncated: bool }{
+        // Never truncated: whatever the numbers, nothing was dropped.
+        .{ .history = second, .truncated = false },
+        // Truncated, but the session's first apply survived.
+        .{ .history = marker ++ first ++ second, .truncated = false },
+        // Truncated, and the oldest surviving apply is not the first one.
+        .{ .history = marker ++ second, .truncated = true },
+        // Truncated, and nothing of the session is left.
+        .{ .history = marker, .truncated = true },
+    };
+    for (cases) |case| {
+        const session = try parseSessionHistory(allocator, case.history, "s");
+        try std.testing.expectEqual(case.truncated, sessionMayBeTruncated(case.history, session));
+    }
 }
 
 test "session history replay closes exactly the applies a marker names" {

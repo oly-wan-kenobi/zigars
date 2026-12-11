@@ -444,6 +444,10 @@ pub const WorkspaceWriteRequest = struct {
     replace_existing: bool = true,
     provenance: []const u8 = "",
     intent: WorkspaceWriteIntent = .artifact,
+    /// A file this write creates is readable and writable by its owner only
+    /// (mode 0600 on POSIX), for copies of source such as preimage archives.
+    /// A file that is replaced keeps its own mode either way.
+    owner_only: bool = false,
 };
 
 /// Workspace write outcome.
@@ -567,6 +571,15 @@ pub const WorkspaceStore = struct {
         exists: ?*const fn (*anyopaque, Allocator, WorkspaceExistsRequest) PortError!WorkspaceExistsResult = null,
         ensure_dir: ?*const fn (*anyopaque, WorkspaceEnsureDirRequest) PortError!WorkspaceEnsureDirResult = null,
         scan_directory: ?*const fn (*anyopaque, Allocator, WorkspaceDirectoryScanRequest) PortError!WorkspaceDirectoryScanResult = null,
+        /// `write` that ignores the request's cancellation token. Null for
+        /// adapters whose `write` never checks one.
+        write_committed: ?*const fn (*anyopaque, WorkspaceWriteRequest) PortError!WorkspaceWriteResult = null,
+        /// `delete` that ignores the request's cancellation token. Null for
+        /// adapters whose `delete` never checks one.
+        delete_committed: ?*const fn (*anyopaque, WorkspaceDeleteRequest) PortError!WorkspaceDeleteResult = null,
+        /// Returns error.Cancelled once the request is cancelled. Null for
+        /// adapters without a cancellation token.
+        check_cancelled: ?*const fn (*anyopaque) PortError!void = null,
     };
 
     /// Resolves a workspace path, or returns UnexpectedCall if the adapter lacks resolve support.
@@ -610,6 +623,30 @@ pub const WorkspaceStore = struct {
     pub fn scanDirectory(self: WorkspaceStore, allocator: Allocator, request: WorkspaceDirectoryScanRequest) PortError!WorkspaceDirectoryScanResult {
         const scan_directory_fn = self.vtable.scan_directory orelse return error.UnexpectedCall;
         return scan_directory_fn(self.ptr, allocator, request);
+    }
+
+    /// Returns error.Cancelled when the call this store serves was cancelled.
+    /// A multi-file source write checks this once, before its first write,
+    /// and then runs as a critical section through `writeCommitted` and
+    /// `deleteCommitted`.
+    pub fn checkCancelled(self: WorkspaceStore) PortError!void {
+        const check_fn = self.vtable.check_cancelled orelse return;
+        return check_fn(self.ptr);
+    }
+
+    /// `write` that runs even after the call was cancelled. Only for the
+    /// writes of a source-write critical section that has begun, its
+    /// rollback, and the history markers that close it: stopping halfway
+    /// would leave some files written and others not.
+    pub fn writeCommitted(self: WorkspaceStore, request: WorkspaceWriteRequest) PortError!WorkspaceWriteResult {
+        const write_fn = self.vtable.write_committed orelse self.vtable.write;
+        return write_fn(self.ptr, request);
+    }
+
+    /// `delete` counterpart of `writeCommitted`, for rollbacks.
+    pub fn deleteCommitted(self: WorkspaceStore, request: WorkspaceDeleteRequest) PortError!WorkspaceDeleteResult {
+        const delete_fn = self.vtable.delete_committed orelse self.vtable.delete orelse return error.UnexpectedCall;
+        return delete_fn(self.ptr, request);
     }
 };
 

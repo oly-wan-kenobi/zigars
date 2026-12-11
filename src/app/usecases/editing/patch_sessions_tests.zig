@@ -81,6 +81,19 @@ fn expectArchiveRead(workspace: *fakes.FakeWorkspaceStore, path: []const u8, byt
     try workspace.expectRead(.{ .path = path, .max_bytes = patch_sessions.max_session_file_bytes, .provenance = "patch_session_revert_preimage" }, bytes);
 }
 
+/// Queues the probe an apply makes for its archive directory, which must not
+/// exist yet for apply number `apply_seq` to be used.
+fn expectArchiveProbe(workspace: *fakes.FakeWorkspaceStore, session_id: []const u8, apply_seq: u64, exists: bool) !void {
+    const dir = try session_domain.applyArchiveDir(std.testing.allocator, session_id, apply_seq);
+    defer std.testing.allocator.free(dir);
+    try workspace.expectExists(.{ .path = dir, .for_output = true, .provenance = "patch_session_archive_probe" }, .{ .exists = exists });
+}
+
+/// Archive path of file `index` of apply `apply_seq` of a session, allocated in `arena`.
+fn archivePath(arena: std.mem.Allocator, session_id: []const u8, apply_seq: u64, index: usize, file: []const u8) ![]const u8 {
+    return session_domain.preimageArchivePath(arena, session_id, apply_seq, index, file);
+}
+
 /// JSON of a file identity as history records spell it; null content is a missing file.
 fn identityJson(allocator: std.mem.Allocator, content: ?[]const u8) ![]u8 {
     const bytes = content orelse return allocator.dupe(u8, "{\"exists\":false,\"bytes\":0,\"sha256\":null}");
@@ -210,7 +223,7 @@ test "patch session apply records history before the source write and revert res
 
     const before = "pub fn main() void {}\n";
     const after = "pub fn main() void {\n    _ = 1;\n}\n";
-    const archive = ".zigars-cache/patch-sessions/session-apply/apply-1/0-src_main.zig.preimage";
+    const archive = try archivePath(arena, "session-apply", 1, 0, "src/main.zig");
     const before_identity = try session_domain.identityFromBytes(arena, true, before);
     const expected = [_]patch_sessions.ExpectedPreimage{.{ .file = "src/main.zig", .identity = before_identity }};
     const record = try recordJson(arena, "session-apply", 1, "test rollback", 1_700_000_000_010, &.{try fileEntryJson(arena, "src/main.zig", before, after, archive)});
@@ -220,6 +233,7 @@ test "patch session apply records history before the source write and revert res
     try expectSnapshot(&workspace, "src/main.zig", before);
     try expectSnapshot(&workspace, "src/main.zig", before);
     try expectHistory(&workspace, null);
+    try expectArchiveProbe(&workspace, "session-apply", 1, false);
     try clock.pushInstant(.{ .unix_ms = 1_700_000_000_010, .monotonic_ms = 1 });
     // The queue order is the contract: preimage archive, then history, then source.
     try workspace.expectWrite(.{ .path = archive, .bytes = before, .provenance = "patch_session_preimage" }, .{ .bytes_written = before.len });
@@ -281,7 +295,7 @@ test "patch session apply records unchanged and created file identity shapes" {
         .{ .file = "src/same.zig", .identity = same_identity },
         .{ .file = "src/new.zig", .identity = missing_identity },
     };
-    const archive = ".zigars-cache/patch-sessions/session-shapes/apply-1/1-src_new.zig.preimage";
+    const archive = try archivePath(arena, "session-shapes", 1, 1, "src/new.zig");
     const record = try recordJson(arena, "session-shapes", 1, null, 1_700_000_000_030, &.{
         try fileEntryJson(arena, "src/same.zig", same, same, null),
         try fileEntryJson(arena, "src/new.zig", null, created, archive),
@@ -295,6 +309,7 @@ test "patch session apply records unchanged and created file identity shapes" {
     try expectSnapshot(&workspace, "src/same.zig", same);
     try expectSnapshot(&workspace, "src/new.zig", null);
     try expectHistory(&workspace, "prior");
+    try expectArchiveProbe(&workspace, "session-shapes", 1, false);
     try clock.pushInstant(.{ .unix_ms = 1_700_000_000_030, .monotonic_ms = 1 });
     try workspace.expectWrite(.{ .path = archive, .bytes = "", .provenance = "patch_session_preimage" }, .{ .bytes_written = 0 });
     try workspace.expectWrite(.{ .path = patch_sessions.history_path_default, .bytes = expected_history, .provenance = "patch_session_history_append" }, .{ .bytes_written = expected_history.len });
@@ -405,20 +420,22 @@ test "patch session revert reports unknown and already reverted sessions" {
     try expectHistory(&workspace, try std.mem.concat(arena, u8, &.{ other, "\n" }));
     var missing = try patch_sessions.revert(std.testing.allocator, context, .{ .session_id = "missing-session" });
     defer missing.deinit(std.testing.allocator);
-    try std.testing.expectEqual(patch_sessions.RevertFailure.not_found, missing.err);
+    try std.testing.expect(missing.err == .not_found);
+    // The history was never truncated, so the session really is unknown.
+    try std.testing.expect(!missing.err.historyTruncated());
 
     // No history file at all is the same: nothing to revert.
     try expectHistory(&workspace, null);
     var no_history = try patch_sessions.revert(std.testing.allocator, context, .{ .session_id = "missing-session" });
     defer no_history.deinit(std.testing.allocator);
-    try std.testing.expectEqual(patch_sessions.RevertFailure.not_found, no_history.err);
+    try std.testing.expect(no_history.err == .not_found);
 
     const record = try recordJson(arena, "closed", 1, null, 1, &.{});
     const marker = try revertMarkerJson(arena, "closed", 1, "revert", 2);
     try expectHistory(&workspace, try std.mem.concat(arena, u8, &.{ record, "\n", marker, "\n" }));
     var closed = try patch_sessions.revert(std.testing.allocator, context, .{ .session_id = "closed", .apply = true });
     defer closed.deinit(std.testing.allocator);
-    try std.testing.expectEqual(patch_sessions.RevertFailure.already_reverted, closed.err);
+    try std.testing.expect(closed.err == .already_reverted);
 
     try std.testing.expectEqual(@as(usize, 0), workspace.writeCalls().len);
     try workspace.verify();
@@ -461,6 +478,8 @@ test "patch session revert propagates archive read failures without writing" {
 
     const before = "const value = 1;\n";
     const after = "const value = 2;\n";
+    // A record from before archive directories were keyed by the exact id:
+    // revert still reads the archive it names.
     const archive = ".zigars-cache/patch-sessions/revert-read-error/apply-1/1-src_b.zig.preimage";
     const record = try recordJson(arena, "revert-read-error", 1, null, 1, &.{
         try fileEntryJson(arena, "src/a.zig", null, after, null),
@@ -564,7 +583,7 @@ test "patch session create and replacement paths tolerate allocation failures" {
             defer strings.deinit();
             const before = "const before = 1;\n";
             const after = "const before = 2;\n";
-            const archive = ".zigars-cache/patch-sessions/oom-replace/apply-1/0-src_main.zig.preimage";
+            const archive = try archivePath(strings.allocator(), "oom-replace", 1, 0, "src/main.zig");
             const before_identity = try session_domain.identityFromBytes(strings.allocator(), true, before);
             const expected = [_]patch_sessions.ExpectedPreimage{.{ .file = "src/main.zig", .identity = before_identity }};
             const record = try recordJson(strings.allocator(), "oom-replace", 1, "replace", 1_700_000_000_050, &.{try fileEntryJson(strings.allocator(), "src/main.zig", before, after, archive)});
@@ -574,6 +593,7 @@ test "patch session create and replacement paths tolerate allocation failures" {
             try expectSnapshot(&workspace, "src/main.zig", before);
             try expectSnapshot(&workspace, "src/main.zig", before);
             try expectHistory(&workspace, null);
+            try expectArchiveProbe(&workspace, "oom-replace", 1, false);
             try clock.pushInstant(.{ .unix_ms = 1_700_000_000_050, .monotonic_ms = 1 });
             try workspace.expectWrite(.{ .path = archive, .bytes = before, .provenance = "patch_session_preimage" }, .{ .bytes_written = before.len });
             try workspace.expectWrite(.{ .path = patch_sessions.history_path_default, .bytes = expected_history, .provenance = "patch_session_history_append" }, .{ .bytes_written = expected_history.len });
@@ -638,16 +658,29 @@ test "patch session revert tolerates allocation failures" {
 /// scenarios. It resolves paths the way the real store does: `.` and `..` are
 /// folded, a path that leaves the root is refused, and each `links` entry
 /// redirects an alias prefix to its canonical target, as a symlink would.
-/// Writes and deletes can be made to fail to exercise rollback.
+/// Writes and deletes can be made to fail to exercise rollback, and the call
+/// can be cancelled the way the real store's cancellation token cancels it:
+/// `write`, `delete`, and `checkCancelled` then fail with Cancelled, while
+/// the committed calls still run.
 const MemoryWorkspace = struct {
     allocator: std.mem.Allocator,
     files: std.StringArrayHashMapUnmanaged([]u8) = .empty,
+    /// Canonical paths last written with `owner_only`.
+    owner_only: std.StringArrayHashMapUnmanaged(void) = .empty,
     links: []const Link = &.{},
     /// Canonical path whose writes and deletes fail with AccessDenied.
     fail_path: ?[]const u8 = null,
     /// When set, this many more writes or deletes succeed and every later one
     /// fails with AccessDenied.
     writes_left: ?usize = null,
+    /// Set once the call is cancelled.
+    cancelled: bool = false,
+    /// When set, the call is cancelled right after this many more source
+    /// writes have succeeded, as if the client cancelled mid-apply.
+    cancel_after_source_writes: ?usize = null,
+    /// Paths that differ only in letter case name the same file, as on a
+    /// case-insensitive filesystem. Tests that set it use lower-case paths.
+    fold_case: bool = false,
 
     const root = "/repo";
 
@@ -662,6 +695,10 @@ const MemoryWorkspace = struct {
         .read = read,
         .write = write,
         .delete = delete,
+        .exists = exists,
+        .write_committed = writeCommitted,
+        .delete_committed = deleteCommitted,
+        .check_cancelled = checkCancelled,
     };
 
     fn init(allocator: std.mem.Allocator) MemoryWorkspace {
@@ -674,6 +711,8 @@ const MemoryWorkspace = struct {
             self.allocator.free(bytes);
         }
         self.files.deinit(self.allocator);
+        for (self.owner_only.keys()) |path| self.allocator.free(path);
+        self.owner_only.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -732,6 +771,7 @@ const MemoryWorkspace = struct {
             count += 1;
         }
         const joined = try std.mem.join(allocator, "/", parts[0..count]);
+        if (self.fold_case) _ = std.ascii.lowerString(joined, joined);
         for (self.links) |link| {
             const tail: []const u8 = if (std.mem.eql(u8, joined, link.alias))
                 ""
@@ -772,15 +812,37 @@ const MemoryWorkspace = struct {
     }
 
     fn write(ptr: *anyopaque, request: ports.WorkspaceWriteRequest) ports.PortError!ports.WorkspaceWriteResult {
+        try checkCancelled(ptr);
+        return writeCommitted(ptr, request);
+    }
+
+    fn writeCommitted(ptr: *anyopaque, request: ports.WorkspaceWriteRequest) ports.PortError!ports.WorkspaceWriteResult {
         const self: *MemoryWorkspace = @ptrCast(@alignCast(ptr));
         const relative = try self.canonical(self.allocator, request.path);
         defer self.allocator.free(relative);
         try self.mutationAllowed(relative);
         try self.set(relative, request.bytes);
+        if (self.owner_only.fetchSwapRemove(relative)) |entry| self.allocator.free(entry.key);
+        if (request.owner_only) {
+            const key = try self.allocator.dupe(u8, relative);
+            errdefer self.allocator.free(key);
+            try self.owner_only.put(self.allocator, key, {});
+        }
+        if (request.intent == .source_mutation) {
+            if (self.cancel_after_source_writes) |*left| {
+                if (left.* <= 1) self.cancelled = true;
+                left.* -|= 1;
+            }
+        }
         return .{ .bytes_written = request.bytes.len };
     }
 
     fn delete(ptr: *anyopaque, request: ports.WorkspaceDeleteRequest) ports.PortError!ports.WorkspaceDeleteResult {
+        try checkCancelled(ptr);
+        return deleteCommitted(ptr, request);
+    }
+
+    fn deleteCommitted(ptr: *anyopaque, request: ports.WorkspaceDeleteRequest) ports.PortError!ports.WorkspaceDeleteResult {
         const self: *MemoryWorkspace = @ptrCast(@alignCast(ptr));
         const relative = try self.canonical(self.allocator, request.path);
         defer self.allocator.free(relative);
@@ -788,6 +850,25 @@ const MemoryWorkspace = struct {
         const deleted = self.remove(relative);
         if (!deleted and !request.missing_ok) return error.FileNotFound;
         return .{ .deleted = deleted };
+    }
+
+    fn checkCancelled(ptr: *anyopaque) ports.PortError!void {
+        const self: *MemoryWorkspace = @ptrCast(@alignCast(ptr));
+        if (self.cancelled) return error.Cancelled;
+    }
+
+    /// A path exists when it is a file or a directory some file lies under.
+    fn exists(ptr: *anyopaque, allocator: std.mem.Allocator, request: ports.WorkspaceExistsRequest) ports.PortError!ports.WorkspaceExistsResult {
+        const self: *MemoryWorkspace = @ptrCast(@alignCast(ptr));
+        const relative = try self.canonical(allocator, request.path);
+        defer allocator.free(relative);
+        if (self.files.contains(relative)) return .{ .exists = true, .kind = .file };
+        for (self.files.keys()) |path| {
+            if (path.len > relative.len and std.mem.startsWith(u8, path, relative) and path[relative.len] == '/') {
+                return .{ .exists = true, .kind = .directory };
+            }
+        }
+        return .{ .exists = false };
     }
 };
 
@@ -921,10 +1002,14 @@ test "patch session revert verifies archived preimage bytes before restoring" {
 
     const v1 = "const v = 1;\n";
     const v2 = "const v = 2;\n";
-    const archive = ".zigars-cache/patch-sessions/tamper/apply-1/0-src_a.zig.preimage";
+    const archive = try archivePath(std.testing.allocator, "tamper", 1, 0, "src/a.zig");
+    defer std.testing.allocator.free(archive);
     try workspace.set("src/a.zig", v1);
     try expectApplied(context, "tamper", &.{.{ .file = "src/a.zig", .content = v2 }});
     try expectFile(&workspace, archive, v1);
+    // The archive is a copy of source, created readable by its owner only.
+    try std.testing.expect(workspace.owner_only.contains(archive));
+    try std.testing.expect(!workspace.owner_only.contains("src/a.zig"));
 
     // Same length, different bytes: only the hash tells them apart.
     try workspace.set(archive, "const s = 9;\n");
@@ -1007,7 +1092,7 @@ test "patch session revert of a session with an unchanged file agrees between pr
 
     var again = try revertSession(context, "with-unchanged", true);
     defer again.deinit(std.testing.allocator);
-    try std.testing.expectEqual(patch_sessions.RevertFailure.already_reverted, again.err);
+    try std.testing.expect(again.err == .already_reverted);
 }
 
 test "patch session apply rolls back written files when a later write fails" {
@@ -1034,7 +1119,7 @@ test "patch session apply rolls back written files when a later write fails" {
     workspace.fail_path = null;
     var outcome = try revertSession(context, "rolled-back", true);
     defer outcome.deinit(std.testing.allocator);
-    try std.testing.expectEqual(patch_sessions.RevertFailure.already_reverted, outcome.err);
+    try std.testing.expect(outcome.err == .already_reverted);
 }
 
 test "patch session apply that cannot roll back leaves a record revert finishes" {
@@ -1083,8 +1168,11 @@ test "patch session revert undoes every apply of a reused session id, newest fir
         .{ .file = "src/b.zig", .content = "const w = 2;\n" },
     });
     // Each apply keeps its own preimages; the second did not overwrite the first's.
-    try expectFile(&workspace, ".zigars-cache/patch-sessions/reused/apply-1/0-src_a.zig.preimage", "const v = 1;\n");
-    try expectFile(&workspace, ".zigars-cache/patch-sessions/reused/apply-2/0-src_a.zig.preimage", "const v = 2;\n");
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try expectFile(&workspace, try archivePath(arena, "reused", 1, 0, "src/a.zig"), "const v = 1;\n");
+    try expectFile(&workspace, try archivePath(arena, "reused", 2, 0, "src/a.zig"), "const v = 2;\n");
 
     var preview = try revertSession(context, "reused", false);
     defer preview.deinit(std.testing.allocator);
@@ -1102,11 +1190,11 @@ test "patch session revert undoes every apply of a reused session id, newest fir
 
     var again = try revertSession(context, "reused", true);
     defer again.deinit(std.testing.allocator);
-    try std.testing.expectEqual(patch_sessions.RevertFailure.already_reverted, again.err);
+    try std.testing.expect(again.err == .already_reverted);
 
     // A third apply under the same id gets a fresh number and stays revertible.
     try expectApplied(context, "reused", &.{.{ .file = "src/a.zig", .content = "const v = 4;\n" }});
-    try expectFile(&workspace, ".zigars-cache/patch-sessions/reused/apply-3/0-src_a.zig.preimage", "const v = 1;\n");
+    try expectFile(&workspace, try archivePath(arena, "reused", 3, 0, "src/a.zig"), "const v = 1;\n");
     var third = try revertSession(context, "reused", true);
     defer third.deinit(std.testing.allocator);
     try std.testing.expect(third.ok.applied);
@@ -1122,7 +1210,9 @@ test "patch session revert keeps an older apply that can no longer be undone" {
     try workspace.set("src/a.zig", "const v = 1;\n");
     try expectApplied(context, "stacked", &.{.{ .file = "src/a.zig", .content = "const v = 2;\n" }});
     try expectApplied(context, "stacked", &.{.{ .file = "src/a.zig", .content = "const v = 3;\n" }});
-    _ = workspace.remove(".zigars-cache/patch-sessions/stacked/apply-1/0-src_a.zig.preimage");
+    const first_archive = try archivePath(std.testing.allocator, "stacked", 1, 0, "src/a.zig");
+    defer std.testing.allocator.free(first_archive);
+    try std.testing.expect(workspace.remove(first_archive));
 
     // The newer apply is undone; the older one, whose archive is gone, stays.
     var outcome = try revertSession(context, "stacked", true);
@@ -1208,4 +1298,229 @@ test "patch session policy applies to the canonical path and blocks VCS metadata
     try expectFile(&workspace, "dist/d.zig", "const d = 1;\n");
     try expectFile(&workspace, "coverage/c.zig", "const c = 1;\n");
     try expectFile(&workspace, patch_sessions.history_path_default, null);
+}
+
+test "patch session apply cancelled after its first source write still finishes or rolls back" {
+    var workspace = MemoryWorkspace.init(std.testing.allocator);
+    defer workspace.deinit();
+    var clock: TestClock = .{};
+    const context = memoryContext(&workspace, &clock);
+    const edits = [_]patch_sessions.Replacement{
+        .{ .file = "src/a.zig", .content = "const a = 2;\n" },
+        .{ .file = "src/b.zig", .content = "const b = 2;\n" },
+        .{ .file = "src/c.zig", .content = "const c = 2;\n" },
+    };
+    try workspace.set("src/a.zig", "const a = 1;\n");
+    try workspace.set("src/b.zig", "const b = 1;\n");
+    try workspace.set("src/c.zig", "const c = 1;\n");
+
+    // Cancelled before the apply starts: it stops before any write at all.
+    var preview = try patch_sessions.replacementSession(std.testing.allocator, context, .{ .operation = .preview, .session_id = "cancel-early", .replacements = &edits, .apply = false });
+    defer preview.deinit(std.testing.allocator);
+    workspace.cancelled = true;
+    try std.testing.expectError(error.Cancelled, patch_sessions.replacementSession(std.testing.allocator, context, .{
+        .operation = .apply,
+        .session_id = "cancel-early",
+        .replacements = &edits,
+        .expected_preimages = preview.expected_preimages,
+        .apply = true,
+    }));
+    try std.testing.expectEqual(@as(usize, 3), workspace.files.count());
+    workspace.cancelled = false;
+
+    // The token trips after the first source write and the last write fails:
+    // the rollback still runs, so every file is back to its preimage, and the
+    // record is closed.
+    workspace.cancel_after_source_writes = 1;
+    workspace.fail_path = "src/c.zig";
+    try std.testing.expectError(error.AccessDenied, applyReplacements(context, "cancel-rollback", &edits));
+    try std.testing.expect(workspace.cancelled);
+    try expectFile(&workspace, "src/a.zig", "const a = 1;\n");
+    try expectFile(&workspace, "src/b.zig", "const b = 1;\n");
+    try expectFile(&workspace, "src/c.zig", "const c = 1;\n");
+    try std.testing.expect(std.mem.indexOf(u8, workspace.get(patch_sessions.history_path_default).?, "\"reason\":\"apply_rolled_back\"") != null);
+
+    // The token trips after the first source write and nothing fails: the
+    // apply runs to the end rather than stopping with some files written.
+    workspace.cancelled = false;
+    workspace.fail_path = null;
+    workspace.cancel_after_source_writes = 1;
+    var applied = try applyReplacements(context, "cancel-late", &edits);
+    defer applied.deinit(std.testing.allocator);
+    try std.testing.expect(applied.applied);
+    try std.testing.expect(workspace.cancelled);
+    try expectFile(&workspace, "src/a.zig", "const a = 2;\n");
+    try expectFile(&workspace, "src/b.zig", "const b = 2;\n");
+    try expectFile(&workspace, "src/c.zig", "const c = 2;\n");
+    workspace.cancel_after_source_writes = null;
+
+    // A cancelled revert stops before its first write.
+    try std.testing.expectError(error.Cancelled, revertSession(context, "cancel-late", true));
+    try expectFile(&workspace, "src/a.zig", "const a = 2;\n");
+
+    // A revert cancelled after its first restore whose last restore fails
+    // puts the files back as the apply left them.
+    workspace.cancelled = false;
+    workspace.cancel_after_source_writes = 1;
+    workspace.fail_path = "src/c.zig";
+    try std.testing.expectError(error.AccessDenied, revertSession(context, "cancel-late", true));
+    try std.testing.expect(workspace.cancelled);
+    try expectFile(&workspace, "src/a.zig", "const a = 2;\n");
+    try expectFile(&workspace, "src/b.zig", "const b = 2;\n");
+    try expectFile(&workspace, "src/c.zig", "const c = 2;\n");
+
+    // Cancelled after its first restore with nothing failing, the revert
+    // finishes and closes the record.
+    workspace.cancelled = false;
+    workspace.fail_path = null;
+    workspace.cancel_after_source_writes = 1;
+    var reverted = try revertSession(context, "cancel-late", true);
+    defer reverted.deinit(std.testing.allocator);
+    try std.testing.expect(reverted.ok.applied);
+    try expectFile(&workspace, "src/a.zig", "const a = 1;\n");
+    try expectFile(&workspace, "src/b.zig", "const b = 1;\n");
+    try expectFile(&workspace, "src/c.zig", "const c = 1;\n");
+    workspace.cancelled = false;
+    var again = try revertSession(context, "cancel-late", false);
+    defer again.deinit(std.testing.allocator);
+    try std.testing.expect(again.err == .already_reverted);
+}
+
+test "patch session history drops its oldest lines visibly and never reuses an archive" {
+    var workspace = MemoryWorkspace.init(std.testing.allocator);
+    defer workspace.deinit();
+    var clock: TestClock = .{};
+    const context = memoryContext(&workspace, &clock);
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    try workspace.set("src/a.zig", "const a = 1;\n");
+    try workspace.set("src/b.zig", "const b = 1;\n");
+    try expectApplied(context, "old", &.{.{ .file = "src/a.zig", .content = "const a = 2;\n" }});
+
+    // Other activity fills the history to just under its bound.
+    var history = std.ArrayList(u8).empty;
+    try history.appendSlice(arena, workspace.get(patch_sessions.history_path_default).?);
+    const pad: [4000]u8 = @splat('x');
+    const overhead = "{\"kind\":\"other\",\"session_id\":\"busy\",\"pad\":\"\"}\n".len;
+    while (true) {
+        const room = patch_sessions.history_max_bytes - 1 - history.items.len;
+        if (room < overhead) break;
+        const pad_len = @min(room - overhead, pad.len);
+        try history.print(arena, "{{\"kind\":\"other\",\"session_id\":\"busy\",\"pad\":\"{s}\"}}\n", .{pad[0..pad_len]});
+    }
+    try std.testing.expectEqual(patch_sessions.history_max_bytes - 1, history.items.len);
+    try workspace.set(patch_sessions.history_path_default, history.items);
+
+    // The next apply pushes the oldest lines out, the record of "old" with
+    // them, and a marker at the front says so.
+    try expectApplied(context, "new", &.{.{ .file = "src/b.zig", .content = "const b = 2;\n" }});
+    const bounded = workspace.get(patch_sessions.history_path_default).?;
+    try std.testing.expect(bounded.len <= patch_sessions.history_max_bytes);
+    try std.testing.expect(std.mem.startsWith(u8, bounded, "{\"kind\":\"zigars_patch_session_history_truncated\""));
+    try std.testing.expect(std.mem.indexOf(u8, bounded, "\"session_id\":\"old\"") == null);
+
+    // Revert of the evicted session is refused, and the refusal says the
+    // history was truncated rather than that the session never existed.
+    var lost = try revertSession(context, "old", true);
+    defer lost.deinit(std.testing.allocator);
+    try std.testing.expect(lost.err == .not_found);
+    try std.testing.expect(lost.err.historyTruncated());
+    // A session whose first apply is still recorded is not affected.
+    var kept = try revertSession(context, "new", false);
+    defer kept.deinit(std.testing.allocator);
+    try std.testing.expect(kept.ok.safe_to_revert);
+    try std.testing.expect(!kept.ok.history_truncated);
+
+    // A new apply under the evicted id gets a fresh archive directory: the
+    // one holding the evicted apply's preimage is left alone.
+    const first_archive = try archivePath(arena, "old", 1, 0, "src/a.zig");
+    try expectApplied(context, "old", &.{.{ .file = "src/a.zig", .content = "const a = 3;\n" }});
+    try expectFile(&workspace, first_archive, "const a = 1;\n");
+    try expectFile(&workspace, try archivePath(arena, "old", 2, 0, "src/a.zig"), "const a = 2;\n");
+    var partial = try revertSession(context, "old", true);
+    defer partial.deinit(std.testing.allocator);
+    try std.testing.expect(partial.ok.applied);
+    try std.testing.expect(partial.ok.history_truncated);
+    try std.testing.expectEqual(@as(u64, 2), partial.ok.records[0].apply_seq);
+    try expectFile(&workspace, "src/a.zig", "const a = 2;\n");
+}
+
+test "patch session goals longer than the cap are refused before any write" {
+    var workspace = MemoryWorkspace.init(std.testing.allocator);
+    defer workspace.deinit();
+    var clock: TestClock = .{};
+    const context = memoryContext(&workspace, &clock);
+    try workspace.set("src/a.zig", "const a = 1;\n");
+
+    const longest: [patch_sessions.max_goal_len]u8 = @splat('g');
+    const too_long: [patch_sessions.max_goal_len + 1]u8 = @splat('g');
+    var accepted = try patch_sessions.replacementSession(std.testing.allocator, context, .{
+        .operation = .preview,
+        .session_id = "goal",
+        .goal = &longest,
+        .replacements = &.{.{ .file = "src/a.zig", .content = "const a = 2;\n" }},
+        .apply = false,
+    });
+    defer accepted.deinit(std.testing.allocator);
+    for ([_]bool{ false, true }) |apply| {
+        try std.testing.expectError(error.GoalTooLong, patch_sessions.replacementSession(std.testing.allocator, context, .{
+            .operation = if (apply) .apply else .preview,
+            .session_id = "goal",
+            .goal = &too_long,
+            .replacements = &.{.{ .file = "src/a.zig", .content = "const a = 2;\n" }},
+            .apply = apply,
+        }));
+    }
+    try std.testing.expectEqual(@as(usize, 1), workspace.files.count());
+}
+
+test "patch session ids that differ only in case keep separate archives" {
+    var workspace = MemoryWorkspace.init(std.testing.allocator);
+    defer workspace.deinit();
+    // Paths compare without case, as on a default macOS or Windows volume.
+    workspace.fold_case = true;
+    var clock: TestClock = .{};
+    const context = memoryContext(&workspace, &clock);
+
+    try workspace.set("src/a.zig", "const a = 1;\n");
+    try expectApplied(context, "Fix", &.{.{ .file = "src/a.zig", .content = "const a = 2;\n" }});
+    try expectApplied(context, "fix", &.{.{ .file = "src/a.zig", .content = "const a = 3;\n" }});
+
+    // Each id still finds its own preimage, so both reverts go through.
+    var lower = try revertSession(context, "fix", true);
+    defer lower.deinit(std.testing.allocator);
+    try std.testing.expect(lower.ok.applied);
+    try expectFile(&workspace, "src/a.zig", "const a = 2;\n");
+    var upper = try revertSession(context, "Fix", true);
+    defer upper.deinit(std.testing.allocator);
+    try std.testing.expect(upper.ok.applied);
+    try std.testing.expectEqual(@as(u64, 1), upper.ok.records[0].apply_seq);
+    try expectFile(&workspace, "src/a.zig", "const a = 1;\n");
+}
+
+test "patch session revert restores records that name the pre-hash archive layout" {
+    var workspace = MemoryWorkspace.init(std.testing.allocator);
+    defer workspace.deinit();
+    var clock: TestClock = .{};
+    const context = memoryContext(&workspace, &clock);
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const before = "const a = 1;\n";
+    const after = "const a = 2;\n";
+    const old_path = try session_domain.unhashedPreimageArchivePath(arena, "older", 1, 0, "src/a.zig");
+    try std.testing.expectEqualStrings(".zigars-cache/patch-sessions/older/apply-1/0-src_a.zig.preimage", old_path);
+    try workspace.set("src/a.zig", after);
+    try workspace.set(old_path, before);
+    const record = try recordJson(arena, "older", 1, null, 1, &.{try fileEntryJson(arena, "src/a.zig", before, after, old_path)});
+    try workspace.set(patch_sessions.history_path_default, try std.mem.concat(arena, u8, &.{ record, "\n" }));
+
+    var outcome = try revertSession(context, "older", true);
+    defer outcome.deinit(std.testing.allocator);
+    try std.testing.expect(outcome.ok.applied);
+    try std.testing.expectEqualStrings(old_path, outcome.ok.files[0].preimage_content_path.?);
+    try expectFile(&workspace, "src/a.zig", before);
 }

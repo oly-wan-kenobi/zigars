@@ -581,9 +581,22 @@ duplicate detection, and results use the canonical workspace-relative path, so
 `./src/a.zig` and a symlink to it are the same file, and version-control
 metadata such as `.git/` is never editable. Before the first source write, an
 applied session archives its preimages under
-`.zigars-cache/patch-sessions/<session_id>/apply-<n>/` and appends a bounded
-JSONL history record; if a later write fails, the files already written are
-restored. Session ids may contain only letters, digits, `.`, `_`, and `-`.
+`.zigars-cache/patch-sessions/<id>+<hash>/apply-<n>/` (the session id in lower
+case plus 16 hex digits of the SHA-256 of the exact id, so ids that differ
+only in case never share a directory, even on a case-insensitive filesystem)
+and appends a JSONL history record. Archives are created readable by their
+owner only, and an apply never reuses an archive directory that already
+exists. Once the source writes begin they run to the end, or roll back,
+even if the call is cancelled meanwhile: a cancellation is honoured only
+before the first source write. If a later write fails, the files already
+written are restored. Every write keeps the replaced file's permission bits,
+and a file that already holds the new content is not rewritten. Session ids
+may contain only letters, digits, `.`, `_`, and `-`, and a `goal` is at most
+4096 bytes. The history is bounded at 8 MiB: when it would outgrow that, its
+oldest lines are dropped and a `zigars_patch_session_history_truncated` marker
+opens the file, so a revert whose session lost its earliest applies reports
+`history_truncated: true` (on its result, or on its `not_found` /
+`already_reverted` refusal) instead of silently ignoring them.
 `zigars_patch_session_revert` reads only that server-side history (it takes no
 inline history), undoes every recorded apply of the session newest first, and
 restores only files whose current hash still matches the recorded session
@@ -605,13 +618,17 @@ Refactor helpers are intentionally conservative and diff-first.
 computed imports stay in place), `zig_update_imports` performs exact
 `@import("...")` path replacements, `zig_move_decl` moves a parsed top-level
 declaration with its own doc comments between two different files, and
-`zig_extract_decl` extracts an explicit line range to another file. A file
+`zig_extract_decl` extracts an explicit line range to another file
+(`start_line` and `end_line` are one-based and inclusive). A file
 being rewritten must already exist (a missing one is a `file_not_found` error
 and nothing is created); only the receiving file of a move or extraction may be
 new. Each writes only with
 `apply=true`, refuses a rewrite whose Zig or ZON output has parse errors its
 input did not have (`syntax_check`), and returns limitations plus validation
-guidance.
+guidance. Like a patch session, a refactor that has started writing finishes
+or restores every file even if the call is cancelled meanwhile.
+`zig_format` and `zig_patch_preview` with `apply=true` leave a file that
+already holds the result untouched.
 Batched code actions are not offered: inspect actions with `zig_code_actions`
 and preview them one at a time with `zig_code_action_preview`, which returns
 the selected action's edits without writing source.

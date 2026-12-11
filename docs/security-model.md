@@ -71,8 +71,15 @@ The primary boundary is the configured workspace:
 - Patch-session writes additionally require matching preimage hashes from the
   preview. An apply archives its preimages and appends its history record under
   `.zigars-cache/patch-sessions/` before the first source write, and restores
-  the files it already wrote if a later write fails. Session ids are a single
-  path component (letters, digits, `.`, `_`, `-`; no `..`).
+  the files it already wrote if a later write fails. A cancellation is
+  honoured only before the first source write; after that the writes, any
+  rollback, and the history marker closing a rolled-back apply complete even
+  if the call is cancelled, so a cancelled apply never stops with only some
+  files written. Refactor tools follow the same rule. Session ids are a single
+  path component (letters, digits, `.`, `_`, `-`; no `..`); each id archives
+  into its own directory (lower-cased id plus a hash of the exact id), and
+  preimage archives are created with mode 0600. Source writes keep the
+  replaced file's permission bits.
 - Rollback acts only on session records the server wrote to its own history
   file; the revert tool takes no caller-supplied history. Every recorded file
   is re-checked before anything is written: its path must still be canonical

@@ -58,6 +58,13 @@ pub const ResolvedParent = struct {
 /// The host's path syntax, for the pure path policies in src/domain.
 const path_platform: artifact_paths.Platform = if (builtin.os.tag == .windows) .windows else .posix;
 
+/// How a write sets the mode of the file it puts in place (POSIX only).
+pub const WriteOptions = struct {
+    /// A file the write creates gets mode 0600 instead of the umask default.
+    /// A regular file the write replaces keeps its own mode either way.
+    owner_only: bool = false,
+};
+
 /// Owns canonical workspace roots and resolves all file access through them.
 pub const Workspace = struct {
     allocator: std.mem.Allocator,
@@ -257,7 +264,7 @@ pub const Workspace = struct {
     pub fn writeResolvedArtifact(self: Workspace, io: std.Io, resolved: []const u8, bytes: []const u8) !WriteOutcome {
         if (!isInside(self.root, resolved)) return WorkspaceError.PathOutsideWorkspace;
         if (self.isProtectedSource(resolved)) return WorkspaceError.ProtectedSourcePath;
-        return self.writeResolved(io, resolved, bytes);
+        return self.writeResolved(io, resolved, bytes, .{});
     }
 
     /// Atomically writes a workspace-relative output file, creating parents as needed.
@@ -278,7 +285,7 @@ pub const Workspace = struct {
     pub fn writeFileOutcome(self: Workspace, io: std.Io, path: []const u8, bytes: []const u8) !WriteOutcome {
         const resolved = try self.resolveOutput(path);
         defer self.allocator.free(resolved);
-        return self.writeResolved(io, resolved, bytes);
+        return self.writeResolved(io, resolved, bytes, .{});
     }
 
     /// Atomically writes a generated artifact like `writeFile`, but refuses a
@@ -289,13 +296,21 @@ pub const Workspace = struct {
 
     /// `writeArtifactFile`, also reporting whether an existing entry was replaced.
     pub fn writeArtifactFileOutcome(self: Workspace, io: std.Io, path: []const u8, bytes: []const u8) !WriteOutcome {
-        const resolved = try self.resolveArtifactOutput(path);
-        defer self.allocator.free(resolved);
-        return self.writeResolved(io, resolved, bytes);
+        return self.writeArtifactFileWith(io, path, bytes, .{});
     }
 
-    /// Writes `bytes` to an already-resolved canonical output path.
-    fn writeResolved(self: Workspace, io: std.Io, resolved: []const u8, bytes: []const u8) !WriteOutcome {
+    /// `writeArtifactFileOutcome` with explicit write options.
+    pub fn writeArtifactFileWith(self: Workspace, io: std.Io, path: []const u8, bytes: []const u8, options: WriteOptions) !WriteOutcome {
+        const resolved = try self.resolveArtifactOutput(path);
+        defer self.allocator.free(resolved);
+        return self.writeResolved(io, resolved, bytes, options);
+    }
+
+    /// Writes `bytes` to an already-resolved canonical output path. The new
+    /// file takes the place of the old one, so it is given the old file's
+    /// permission bits first: an atomic replace must not widen a 0600 file to
+    /// the umask default or drop a script's execute bit.
+    fn writeResolved(self: Workspace, io: std.Io, resolved: []const u8, bytes: []const u8, options: WriteOptions) !WriteOutcome {
         // Keep this logic centralized so callers observe one consistent behavior path.
         var contained = try openContainedFinalComponent(io, self.root, resolved, true);
         defer contained.parent.close(io);
@@ -304,6 +319,9 @@ pub const Workspace = struct {
             .replace = true,
         });
         defer atomic.deinit(io);
+        if (writePermissions(io, contained.parent, contained.name, options)) |permissions| {
+            try atomic.file.setPermissions(io, permissions);
+        }
         var buffer: [1024]u8 = undefined;
         var writer = atomic.file.writer(io, &buffer);
         try writer.interface.writeAll(bytes);
@@ -478,6 +496,19 @@ fn requireAbsent(io: std.Io, absolute_path: []const u8) WorkspaceError!void {
         else => return WorkspaceError.PathOutsideWorkspace,
     };
     return WorkspaceError.PathOutsideWorkspace;
+}
+
+/// Mode for the file a write puts at `name` in `dir`: the permission bits of
+/// the regular file it replaces (without setuid, setgid or sticky, which a
+/// content change drops anyway), 0600 for a new file when `owner_only` is
+/// set, or null for the creation default. POSIX only; null elsewhere.
+fn writePermissions(io: std.Io, dir: std.Io.Dir, name: []const u8, options: WriteOptions) ?std.Io.File.Permissions {
+    const Permissions = std.Io.File.Permissions;
+    if (comptime builtin.os.tag == .windows or !@hasDecl(Permissions, "fromMode")) return null;
+    const new_file: ?Permissions = if (options.owner_only) .fromMode(0o600) else null;
+    const stat = dir.statFile(io, name, .{ .follow_symlinks = false }) catch return new_file;
+    if (stat.kind != .file) return new_file;
+    return .fromMode(stat.permissions.toMode() & 0o777);
 }
 
 /// True when an entry of any kind, including a symlink, exists at `name` in

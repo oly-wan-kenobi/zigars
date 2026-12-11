@@ -35,12 +35,25 @@ test "session artifact paths are stable and sanitized" {
 
 test "numbered applies archive preimages in their own directory" {
     const allocator = std.testing.allocator;
+    // The directory is the id in lower case plus a hash of the exact id.
+    const dir_name = try patch_session.archiveDirName(allocator, "s8");
+    defer allocator.free(dir_name);
+    try std.testing.expectEqualStrings("s8+1cb7637b6957ac5d", dir_name);
+    const dir = try patch_session.applyArchiveDir(allocator, "s8", 1);
+    defer allocator.free(dir);
+    try std.testing.expectEqualStrings(".zigars-cache/patch-sessions/s8+1cb7637b6957ac5d/apply-1", dir);
+
     const first = try patch_session.preimageArchivePath(allocator, "s8", 1, 0, "src/a.zig");
     defer allocator.free(first);
-    try std.testing.expectEqualStrings(".zigars-cache/patch-sessions/s8/apply-1/0-src_a.zig.preimage", first);
+    try std.testing.expectEqualStrings(".zigars-cache/patch-sessions/s8+1cb7637b6957ac5d/apply-1/0-src_a.zig.preimage", first);
     const second = try patch_session.preimageArchivePath(allocator, "s8", 2, 0, "src/a.zig");
     defer allocator.free(second);
-    try std.testing.expectEqualStrings(".zigars-cache/patch-sessions/s8/apply-2/0-src_a.zig.preimage", second);
+    try std.testing.expectEqualStrings(".zigars-cache/patch-sessions/s8+1cb7637b6957ac5d/apply-2/0-src_a.zig.preimage", second);
+
+    // Records written before the hashed layout name `<id>/apply-<n>/`.
+    const old = try patch_session.unhashedPreimageArchivePath(allocator, "s8", 1, 0, "src/a.zig");
+    defer allocator.free(old);
+    try std.testing.expectEqualStrings(".zigars-cache/patch-sessions/s8/apply-1/0-src_a.zig.preimage", old);
 
     // Sequence 0 is a record from before applies were numbered.
     const legacy = try patch_session.preimageArchivePath(allocator, "s8", 0, 0, "src/a.zig");
@@ -58,6 +71,30 @@ test "numbered applies archive preimages in their own directory" {
     try std.testing.expect(std.fs.path.basename(long).len < 128);
     try std.testing.expect(std.mem.startsWith(u8, std.fs.path.basename(long), "7-"));
     try std.testing.expect(std.mem.endsWith(u8, long, "deep.zig.preimage"));
+}
+
+test "session ids that differ only in case get distinct archive directories" {
+    const allocator = std.testing.allocator;
+    const ids = [_][]const u8{ "Fix", "fix", "FIX", "fIx" };
+    var names: [ids.len][]const u8 = undefined;
+    var made: usize = 0;
+    defer for (names[0..made]) |name| allocator.free(name);
+    for (ids, &names) |id, *name| {
+        name.* = try patch_session.archiveDirName(allocator, id);
+        made += 1;
+    }
+    for (names, 0..) |name, index| {
+        // Every name is already lower case, so a filesystem that folds case
+        // cannot merge two of them, and each is a plain path component.
+        for (name) |ch| try std.testing.expect(!std.ascii.isUpper(ch));
+        try std.testing.expect(std.mem.indexOfAny(u8, name, "/\\") == null);
+        try std.testing.expect(std.mem.startsWith(u8, name, "fix+"));
+        for (names[index + 1 ..]) |other| try std.testing.expect(!std.ascii.eqlIgnoreCase(name, other));
+    }
+    // The name is a function of the exact id alone.
+    const again = try patch_session.archiveDirName(allocator, "Fix");
+    defer allocator.free(again);
+    try std.testing.expectEqualStrings(names[0], again);
 }
 
 test "session ids are a single safe path component" {
