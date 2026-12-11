@@ -1530,9 +1530,12 @@ fn expectFormatPreview(workspace: *fakes.FakeWorkspaceStore, runner: *fakes.Fake
     defer allocator.free(preview_name);
     const preview_path = try std.fs.path.join(allocator, &.{ ".zigars-cache", "format-preview", preview_name });
     defer allocator.free(preview_path);
-    const preview_abs = try std.fs.path.join(allocator, &.{ "/workspace", preview_path });
+    // The fake root is POSIX-style on every host, so the absolute paths the
+    // fake resolves to are joined with `/` (std.fs.path.join would use `\`
+    // on Windows, which a POSIX-style root does not treat as a separator).
+    const preview_abs = try std.fmt.allocPrint(allocator, "/workspace/{s}", .{preview_path});
     defer allocator.free(preview_abs);
-    const absolute = try std.fs.path.join(allocator, &.{ "/workspace", rel });
+    const absolute = try std.fmt.allocPrint(allocator, "/workspace/{s}", .{rel});
     defer allocator.free(absolute);
 
     try workspace.expectResolve(.{ .path = rel, .provenance = "editing.format" }, absolute);
