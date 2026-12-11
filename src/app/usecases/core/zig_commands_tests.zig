@@ -225,12 +225,15 @@ test "test and translate-c report workspace path failures before running" {
     try std.testing.expectEqual(.err, std.meta.activeTag(test_outcome));
     try std.testing.expectEqual(.workspace_path, std.meta.activeTag(test_outcome.err));
     try std.testing.expectEqual(error.EmptyPath, test_outcome.err.workspace_path.err);
+    try std.testing.expectEqualStrings("empty_path", test_outcome.err.workspace_path.error_info.code);
 
     var translate_outcome = try zig_commands.translateC(allocator, context(commands.port(), workspace.port()), .{ .file = "../ffi.h" });
     defer translate_outcome.deinit(allocator);
     try std.testing.expectEqual(.err, std.meta.activeTag(translate_outcome));
     try std.testing.expectEqual(.workspace_path, std.meta.activeTag(translate_outcome.err));
     try std.testing.expectEqual(error.PathOutsideWorkspace, translate_outcome.err.workspace_path.err);
+    try std.testing.expectEqualStrings("path_outside_workspace", translate_outcome.err.workspace_path.error_info.code);
+    try std.testing.expectEqualStrings("workspace_boundary", translate_outcome.err.workspace_path.error_info.phase);
 
     try commands.verify();
     try workspace.verify();
@@ -257,6 +260,31 @@ test "check use case reports workspace path failures before command execution" {
     try std.testing.expectEqual(.workspace_path, std.meta.activeTag(outcome.err));
     try std.testing.expectEqual(error.PathOutsideWorkspace, outcome.err.workspace_path.err);
     try std.testing.expectEqualStrings("../outside.zig", outcome.err.workspace_path.path);
+    try commands.verify();
+    try workspace.verify();
+}
+
+test "core resolve failures keep the workspace-path code only for sandbox refusals" {
+    const allocator = std.testing.allocator;
+    var commands = fake_command.FakeCommandRunner.init(allocator);
+    defer commands.deinit();
+    var workspace = fake_workspace.FakeWorkspaceStore.init(allocator);
+    defer workspace.deinit();
+
+    try workspace.expectResolveError(.{ .path = "src/locked.zig", .provenance = "zig_check source file" }, error.AccessDenied);
+    try workspace.expectResolveError(.{ .path = "src/deep.zig", .provenance = "zig_check source file" }, error.PathTooLong);
+
+    var denied = try zig_commands.check(allocator, context(commands.port(), workspace.port()), .{ .file = "src/locked.zig" });
+    defer denied.deinit(allocator);
+    try std.testing.expectEqual(error.AccessDenied, denied.err.workspace_path.err);
+    try std.testing.expectEqualStrings("path_resolution_failed", denied.err.workspace_path.error_info.code);
+    try std.testing.expectEqualStrings("resolve_path", denied.err.workspace_path.error_info.phase);
+
+    var too_long = try zig_commands.check(allocator, context(commands.port(), workspace.port()), .{ .file = "src/deep.zig" });
+    defer too_long.deinit(allocator);
+    try std.testing.expectEqualStrings("path_too_long", too_long.err.workspace_path.error_info.code);
+    try std.testing.expectEqualStrings("validate_path", too_long.err.workspace_path.error_info.phase);
+
     try commands.verify();
     try workspace.verify();
 }

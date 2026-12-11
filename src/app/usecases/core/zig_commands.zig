@@ -1,6 +1,7 @@
 //! Core Zig command workflows with explicit argument parsing, workspace
 //! boundary checks, and normalized app error mapping.
 const std = @import("std");
+const artifact_paths = @import("../../../domain/artifact_paths.zig");
 const build_flags = @import("../../../domain/zig/build_flags.zig");
 const command_timeouts = @import("../../../domain/command_timeouts.zig");
 
@@ -537,17 +538,31 @@ fn resolveWorkspacePath(
         .path = path,
         .provenance = provenance,
     }) catch |err| return .{ .err = .{
-        .error_info = app_errors.workspacePathRejected(
-            path,
-            context.workspace.root,
-            if (err == error.EmptyPath) "empty_path" else "path_resolution_failed",
-            @errorName(err),
-            "Confirm the path exists inside the configured zigars workspace and retry.",
-        ),
+        .error_info = resolveFailureInfo(path, context.workspace.root, err),
         .err = err,
         .path = path,
     } };
     return .{ .ok = resolved };
+}
+
+/// The error a failed `resolveWorkspacePath` carries. A sandbox refusal gets
+/// the shared workspace-path shape the MCP adapter renders for it (empty,
+/// outside the workspace, too long, unsafe on Windows); any other failure is
+/// a plain resolution failure, not a boundary violation.
+fn resolveFailureInfo(path: []const u8, root: []const u8, err: anyerror) app_errors.AppError {
+    const sandbox_refusal = switch (err) {
+        error.EmptyPath, error.PathOutsideWorkspace, error.PathTooLong, error.UnsafeWindowsPath, error.ProtectedSourcePath => true,
+        else => false,
+    };
+    if (!sandbox_refusal) {
+        var info = app_errors.workspacePathRejected(path, root, "path_resolution_failed", @errorName(err), "Confirm the path exists inside the configured zigars workspace and retry.");
+        info.phase = "resolve_path";
+        return info;
+    }
+    const shape = artifact_paths.pathErrorShape(@errorName(err));
+    var info = app_errors.workspacePathRejected(path, root, shape.code, @errorName(err), shape.resolution);
+    info.phase = shape.phase;
+    return info;
 }
 
 /// Returns `requested` when provided, otherwise falls back to the context
