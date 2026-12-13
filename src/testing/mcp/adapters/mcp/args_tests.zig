@@ -171,6 +171,13 @@ test "removed diagnostics wait_ms and timeout_ms are rejected as unknown" {
     try std.testing.expect(try unknownArgRejected("zig_diagnostics", "timeout_ms", .{ .integer = 1000 }));
 }
 
+test "zigars_profile_bootstrap no longer advertises a mode it ignores" {
+    // The handler takes no arguments and always proposes the same profile shape,
+    // so the advertised compact/standard/deep mode was removed from the schema.
+    try std.testing.expectEqual(@as(usize, 0), manifest.find("zigars_profile_bootstrap").?.input_schema.fields.len);
+    try std.testing.expect(try unknownArgRejected("zigars_profile_bootstrap", "mode", .{ .string = "deep" }));
+}
+
 test "advertised autodoc is honored on the docs query tool" {
     // docsQueryTool reads autodoc, so zig_docs_query must advertise it.
     try std.testing.expect(try advertisedArgAccepted("zig_docs_query", "autodoc", .{ .string = "[]" }));
@@ -448,6 +455,35 @@ test "require_any groups reject a call that supplies none of their fields" {
     try std.testing.expectEqualStrings("content", absent.get("field").?.string);
 }
 
+test "evidence tools that cannot run on {} say which fields they need (L19)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    // Each handler refuses `{}`; the schema used to declare nothing required.
+    const cases = [_]struct { tool: []const u8, field: []const u8, expected: []const u8, enough: []const []const u8 }{
+        .{ .tool = "zig_autodoc_ingest", .field = "content", .expected = "one of: content, path", .enough = &.{"path"} },
+        .{ .tool = "zig_doc_example_check", .field = "content", .expected = "one of: content, path", .enough = &.{"content"} },
+        .{ .tool = "zig_coverage_baseline", .field = "coverage", .expected = "one of: coverage, path, content", .enough = &.{"content"} },
+        .{ .tool = "zig_coverage_merge", .field = "current", .expected = "one of: current, left", .enough = &.{ "left", "baseline" } },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("tool: {s}\n", .{case.tool});
+        const spec = manifest.find(case.tool).?;
+        const refused = (try args.validateToolArgs(allocator, spec, .{ .object = std.json.ObjectMap.empty })).?.structuredContent.?.object;
+        try std.testing.expectEqualStrings("missing_required_argument", refused.get("code").?.string);
+        try std.testing.expectEqualStrings(case.field, refused.get("field").?.string);
+        try std.testing.expectEqualStrings(case.expected, refused.get("expected").?.string);
+        var enough = std.json.ObjectMap.empty;
+        for (case.enough) |name| try enough.put(allocator, name, .{ .string = "x" });
+        try std.testing.expect((try args.validateToolArgs(allocator, spec, .{ .object = enough })) == null);
+    }
+    // Merge needs both sides: the second group is checked as well.
+    var one_side = std.json.ObjectMap.empty;
+    try one_side.put(allocator, "current", .{ .string = "x" });
+    const one_sided = (try args.validateToolArgs(allocator, manifest.find("zig_coverage_merge").?, .{ .object = one_side })).?.structuredContent.?.object;
+    try std.testing.expectEqualStrings("baseline", one_sided.get("field").?.string);
+}
+
 test "zig_samply_import advertises only the fields its handler reads" {
     // It used to share the profiler capture schema and advertise command,
     // timeout, backend-path, address, port, seconds, and limit fields it ignored.
@@ -466,7 +502,6 @@ test "list arguments are JSON arrays that still accept their string form" {
     const cases = [_]struct { []const u8, []const u8, tooling.ListEncoding }{
         .{ "zigars_patch_session_preview", "edits", .json_text },
         .{ "zigars_patch_session_apply", "expected_preimages", .json_text },
-        .{ "zigars_patch_session_revert", "history", .json_text },
         .{ "zigars_validation_history", "history", .json_text },
         .{ "zig_lint_gate", "findings", .json_text },
         .{ "zig_lint_compare", "zlint_findings", .json_text },
@@ -488,6 +523,15 @@ test "list arguments are JSON arrays that still accept their string form" {
         try std.testing.expect(try advertisedArgAccepted(case[0], case[1], .{ .array = std.json.Array.init(allocator) }));
         try std.testing.expect(try advertisedArgAccepted(case[0], case[1], .{ .string = "[]" }));
     }
+}
+
+test "patch session revert takes no caller-supplied history" {
+    // Revert trusts only the server-written history; a forged inline record
+    // or another history file must not even reach the handler.
+    for ([_][]const u8{ "history", "history_path" }) |field| {
+        try std.testing.expect(try unknownArgRejected("zigars_patch_session_revert", field, .{ .string = "{}" }));
+    }
+    try std.testing.expect(try advertisedArgAccepted("zigars_patch_session_revert", "session_id", .{ .string = "session-0123" }));
 }
 
 test "real list arguments reach handlers in the string form they parse" {
@@ -588,5 +632,142 @@ test "bounded integer arguments reject out-of-range values" {
     for (cases) |case| {
         errdefer std.debug.print("{s}.{s}={d}\n", .{ case[0], case[1], case[2] });
         try std.testing.expectEqualStrings(case[3], (try singleArgCode(allocator, case[0], case[1], .{ .integer = case[2] })).?);
+    }
+}
+
+/// Fixture spec whose array fields carry the object item schemas real tools
+/// publish for `edits` and `expected_preimages`.
+fn itemFixtureSpec() manifest.ToolMeta {
+    const base = manifest.find("zig_check").?;
+    return .{
+        .id = base.id,
+        .name = "item_tool",
+        .title = "Item Tool",
+        .description = "item fixture",
+        .input_schema = tooling.schemaWithHints(&.{
+            .{ "edits", "array", false },
+            .{ "expected_preimages", "array", false },
+        }, &.{
+            .{ .field_name = "edits", .hint = .{ .description = "Edits.", .items = tooling.edit_items, .list_encoding = .json_text } },
+            .{ .field_name = "expected_preimages", .hint = .{ .description = "Preimages.", .items = tooling.preimage_items, .list_encoding = .json_text } },
+        }),
+        .output_schema = null,
+        .read_only = true,
+    };
+}
+
+/// Validates `arguments_json` against `spec` and returns the error object, or
+/// null when the arguments are accepted.
+fn itemArgsError(allocator: std.mem.Allocator, spec: manifest.ToolMeta, arguments_json: []const u8) !?std.json.ObjectMap {
+    const value = try std.json.parseFromSliceLeaky(std.json.Value, allocator, arguments_json, .{});
+    const rejected = (try args.validateToolArgs(allocator, spec, value)) orelse return null;
+    try std.testing.expect(rejected.is_error);
+    return rejected.structuredContent.?.object;
+}
+
+test "array items must carry their required properties with the declared types (F11)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const spec = itemFixtureSpec();
+
+    const Case = struct { arguments: []const u8, code: []const u8, field: []const u8, expected: []const u8, actual: []const u8 };
+    const rejected = [_]Case{
+        // The two shapes that used to reach the handler and come back as
+        // `unexpected_tool_handler_error`.
+        .{ .arguments = "{\"edits\":[{}]}", .code = "missing_required_argument", .field = "edits[0].content", .expected = "string", .actual = "missing" },
+        .{ .arguments = "{\"edits\":[{\"file\":\"a.zig\",\"content\":\"\"},{\"a\":1}]}", .code = "missing_required_argument", .field = "edits[1].content", .expected = "string", .actual = "missing" },
+        .{ .arguments = "{\"edits\":[{\"content\":7}]}", .code = "invalid_type", .field = "edits[0].content", .expected = "string", .actual = "integer" },
+        .{ .arguments = "{\"edits\":[{\"content\":null}]}", .code = "invalid_type", .field = "edits[0].content", .expected = "string", .actual = "null" },
+        .{ .arguments = "{\"edits\":[{\"file\":7,\"content\":\"\"}]}", .code = "invalid_type", .field = "edits[0].file", .expected = "string", .actual = "integer" },
+        .{ .arguments = "{\"expected_preimages\":[{\"exists\":true}]}", .code = "missing_required_argument", .field = "expected_preimages[0].file", .expected = "string", .actual = "missing" },
+        .{ .arguments = "{\"expected_preimages\":[{\"file\":\"a.zig\",\"bytes\":\"3\"}]}", .code = "invalid_type", .field = "expected_preimages[0].bytes", .expected = "integer", .actual = "string" },
+    };
+    for (rejected) |case| {
+        errdefer std.debug.print("arguments: {s}\n", .{case.arguments});
+        const err = (try itemArgsError(allocator, spec, case.arguments)).?;
+        try std.testing.expectEqualStrings("argument_error", err.get("kind").?.string);
+        try std.testing.expectEqualStrings(case.code, err.get("code").?.string);
+        try std.testing.expectEqualStrings(case.field, err.get("field").?.string);
+        try std.testing.expectEqualStrings(case.expected, err.get("expected").?.string);
+        try std.testing.expectEqualStrings(case.actual, err.get("actual").?.string);
+    }
+
+    const accepted = [_][]const u8{
+        "{\"edits\":[]}",
+        "{\"edits\":[{\"file\":\"a.zig\",\"content\":\"const x = 1;\\n\"}]}",
+        // An optional property set to null is absent; unlisted properties pass.
+        "{\"edits\":[{\"file\":null,\"content\":\"\",\"path\":\"a.zig\"}]}",
+        "{\"expected_preimages\":[{\"file\":\"a.zig\",\"exists\":true,\"bytes\":3,\"sha256\":\"ab\"},{\"file\":\"b.zig\",\"sha256\":null}]}",
+    };
+    for (accepted) |arguments| {
+        errdefer std.debug.print("arguments: {s}\n", .{arguments});
+        try std.testing.expect((try itemArgsError(allocator, spec, arguments)) == null);
+    }
+
+    // The registered patch-session tools publish the same item schema, so
+    // the reported call is refused by name, before its handler runs.
+    for ([_][]const u8{ "zigars_patch_session_create", "zigars_patch_session_preview", "zigars_patch_session_validate", "zigars_patch_session_apply" }) |tool_name| {
+        errdefer std.debug.print("tool: {s}\n", .{tool_name});
+        const tool_spec = manifest.find(tool_name).?;
+        if (args.findSchemaField(tool_spec.input_schema, "edits") == null) continue;
+        const err = (try itemArgsError(allocator, tool_spec, "{\"edits\":[{},{\"a\":1}]}")).?;
+        try std.testing.expectEqualStrings("edits[0].content", err.get("field").?.string);
+    }
+}
+
+/// `levels` arrays nested inside each other around the integer 1.
+fn nestedArrayValue(allocator: std.mem.Allocator, levels: usize) !std.json.Value {
+    var value: std.json.Value = .{ .integer = 1 };
+    for (0..levels) |_| {
+        var array = std.json.Array.init(allocator);
+        try array.append(value);
+        value = .{ .array = array };
+    }
+    return value;
+}
+
+test "arguments nested past the depth limit are refused before anything walks them (B3)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const spec = itemFixtureSpec();
+
+    // `{"edits":[{"content":"","extra":<nested arrays>}]}`: the arguments
+    // object, the edits array, and the edit object are three levels.
+    const outer_levels = 3;
+    const buildArguments = struct {
+        fn call(gpa: std.mem.Allocator, nested_levels: usize) !std.json.Value {
+            var edit = std.json.ObjectMap.empty;
+            try edit.put(gpa, "content", .{ .string = "" });
+            try edit.put(gpa, "extra", try nestedArrayValue(gpa, nested_levels));
+            var edits = std.json.Array.init(gpa);
+            try edits.append(.{ .object = edit });
+            var arguments = std.json.ObjectMap.empty;
+            try arguments.put(gpa, "edits", .{ .array = edits });
+            return .{ .object = arguments };
+        }
+    }.call;
+
+    // At the limit the call is prepared as before: the array becomes the
+    // JSON text the handler parses.
+    switch (try args.prepareToolArgs(allocator, spec, try buildArguments(allocator, args.max_argument_depth - outer_levels))) {
+        .rejected => return error.TestUnexpectedResult,
+        .ready => |ready| try std.testing.expect(ready.?.object.get("edits").? == .string),
+    }
+
+    // One level more, 300 levels (past the 256 std's JSON writer asserts on),
+    // and a depth that would overflow the stack of an unbounded walk.
+    for ([_]usize{ args.max_argument_depth - outer_levels + 1, 300, 200_000 }) |nested_levels| {
+        errdefer std.debug.print("nested levels: {d}\n", .{nested_levels});
+        switch (try args.prepareToolArgs(allocator, spec, try buildArguments(allocator, nested_levels))) {
+            .rejected => |result| {
+                try std.testing.expect(result.is_error);
+                const err = result.structuredContent.?.object;
+                try std.testing.expectEqualStrings("argument_error", err.get("kind").?.string);
+                try std.testing.expectEqualStrings("arguments_too_deep", err.get("code").?.string);
+            },
+            .ready => return error.TestUnexpectedResult,
+        }
     }
 }

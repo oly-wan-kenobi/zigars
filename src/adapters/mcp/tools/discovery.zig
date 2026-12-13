@@ -121,7 +121,7 @@ fn planError(allocator: std.mem.Allocator, tool_name: []const u8, args: ?std.jso
         error.MissingFile => missingPlanningArgument(allocator, tool_name, "file"),
         error.MissingPath => missingPlanningArgument(allocator, tool_name, "path"),
         error.InvalidExtraArgs => mcp_errors.invalidArgument(allocator, tool_name, "args", "shell-style argument string", argString(args, "args") orelse "", "Quote arguments the same way you would in a shell command, or omit the field when no extra arguments are needed."),
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => mcp_errors.workspacePath(allocator, tool_name, argString(args, "file") orelse argString(args, "path") orelse "", "", err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => mcp_errors.workspacePath(allocator, tool_name, argString(args, "file") orelse argString(args, "path") orelse "", "", err),
         error.MissingPort => portToolError(allocator, tool_name, "build_app_context", err),
         else => portToolError(allocator, tool_name, "plan_tool", err),
     };
@@ -194,6 +194,9 @@ test "discovery adapter planning errors map to structured MCP errors" {
 
     const empty = try planError(allocator, "zig_tool_plan", args_value, error.EmptyPath);
     try expectToolErrorCode(empty, "empty_path");
+
+    const too_long = try planError(allocator, "zig_tool_plan", args_value, error.PathTooLong);
+    try expectToolErrorCode(too_long, "path_too_long");
 
     const missing_port = try planError(allocator, "zig_tool_plan", args_value, error.MissingPort);
     try expectToolErrorCode(missing_port, "discovery_failed");

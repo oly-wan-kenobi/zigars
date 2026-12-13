@@ -115,16 +115,26 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8) !Model {
         };
     };
 
+    // Line numbers are counted forward from the previous entry. Counting from
+    // the start of the text for every entry made a large manifest quadratic.
+    var line_counter: LineCounter = .{};
     var cursor = block.open_brace + 1;
     while (cursor < block.close_brace) {
         cursor = skipSpaceAndComments(text, cursor, block.close_brace);
         if (cursor >= block.close_brace) break;
+        // A string between entries (a value this parser does not model) is
+        // skipped whole, so text inside it never reads as an entry.
+        const skipped = skipStringOrComment(text, cursor);
+        if (skipped != cursor) {
+            cursor = skipped;
+            continue;
+        }
         if (text[cursor] != '.') {
             cursor += 1;
             continue;
         }
 
-        const line = lineNumber(text, cursor);
+        const line = line_counter.lineAt(text, cursor);
         const parsed_name = parseName(text, cursor) orelse {
             try appendDiagnostic(allocator, &diagnostics, "unsupported_dependency_name", "dependency entry uses an unsupported name literal", line);
             cursor += 1;
@@ -201,20 +211,21 @@ pub fn replaceHash(allocator: std.mem.Allocator, model: Model, name: []const u8,
     if (entry.hash) |hash| {
         return replaceRange(allocator, model.text, hash.value_start, hash.value_end, new_hash);
     }
-    const insert_at = entry.body_end;
-    const indent = try detectFieldIndent(allocator, model.text, entry);
-    defer allocator.free(indent);
-    const fragment = try std.fmt.allocPrint(allocator, "\n{s}.hash = \"{s}\",", .{ indent, new_hash });
-    defer allocator.free(fragment);
-    return insertRange(allocator, model.text, insert_at, fragment);
+    const item = try std.fmt.allocPrint(allocator, ".hash = \"{s}\"", .{new_hash});
+    defer allocator.free(item);
+    return insertLiteralItem(allocator, model.text, entry.body_start, entry.body_end, item);
 }
 
 /// Inserts a new dependency entry into the `.dependencies` block.
 ///
 /// Exactly one of `url` or `path` must be non-null; supplying both or neither
-/// returns `error.UnsupportedDependencyShape`. `name` must match `[A-Za-z_][A-Za-z0-9_]*`.
+/// returns `error.UnsupportedDependencyShape`. `name` must match `[A-Za-z_][A-Za-z0-9_]*`;
+/// a Zig keyword is written in `@"..."` form.
 /// All string values are validated against injection characters before insertion.
-/// The returned buffer is caller-owned; `model.text` is unchanged.
+/// A URL must pass `checkFetchUrl`, the policy `zig fetch` callers apply, and a
+/// path must be relative; either failure is `error.InvalidDependencyField`.
+/// The entry is laid out the way `zig fmt` leaves it, so a formatted manifest
+/// stays formatted. The returned buffer is caller-owned; `model.text` is unchanged.
 pub fn addDependency(
     allocator: std.mem.Allocator,
     model: Model,
@@ -223,31 +234,75 @@ pub fn addDependency(
     hash: ?[]const u8,
     path: ?[]const u8,
 ) EditError![]u8 {
-    if (model.dependencies_end == null) return error.MissingDependenciesBlock;
+    const block_open = model.dependencies_start orelse return error.MissingDependenciesBlock;
+    const block_close = model.dependencies_end orelse return error.MissingDependenciesBlock;
     try requireSafeDependencyName(name);
     if (model.find(name) != null) return error.DependencyAlreadyExists;
     if ((url == null and path == null) or (url != null and path != null)) return error.UnsupportedDependencyShape;
-    if (url) |dep_url| try requireSafeStringLiteralField(dep_url);
+    if (url) |dep_url| {
+        try requireSafeStringLiteralField(dep_url);
+        if (checkFetchUrl(dep_url) != null) return error.InvalidDependencyField;
+    }
     if (hash) |hash_value| try requireSafeStringLiteralField(hash_value);
-    if (path) |dep_path| try requireSafeStringLiteralField(dep_path);
-    const indent = try detectBlockIndent(allocator, model.text, model.dependencies_end.?);
-    defer allocator.free(indent);
-    const fragment = if (url) |dep_url|
-        try std.fmt.allocPrint(allocator, "\n{s}.{s} = .{{ .url = \"{s}\", .hash = \"{s}\" }},", .{ indent, name, dep_url, hash orelse "" })
+    if (path) |dep_path| {
+        try requireSafeStringLiteralField(dep_path);
+        if (checkDependencyPath("", dep_path)) |rejection| {
+            // Without the manifest's directory only the forms that are wrong
+            // from every directory are refused here; the caller that knows
+            // the directory checks the rest.
+            if (rejection != .escapes_workspace) return error.InvalidDependencyField;
+        }
+    }
+    // A keyword (`test`, `error`, `fn`) is a valid package name but not a
+    // field name: it is written `.@"test"`, which `parse` reads back as `test`.
+    const field = std.zig.fmtIdPU(name);
+    const item = if (url) |dep_url|
+        try std.fmt.allocPrint(allocator, ".{f} = .{{ .url = \"{s}\", .hash = \"{s}\" }}", .{ field, dep_url, hash orelse "" })
     else
-        try std.fmt.allocPrint(allocator, "\n{s}.{s} = .{{ .path = \"{s}\" }},", .{ indent, name, path.? });
-    defer allocator.free(fragment);
-    return insertRange(allocator, model.text, model.dependencies_end.?, fragment);
+        try std.fmt.allocPrint(allocator, ".{f} = .{{ .path = \"{s}\" }}", .{ field, path.? });
+    defer allocator.free(item);
+    return insertLiteralItem(allocator, model.text, block_open, block_close, item);
 }
 
 /// Returns a new manifest with the named dependency entry deleted.
 ///
-/// The entry span (`entry_start`..`entry_end`) is replaced with an empty
-/// string, removing the trailing comma and newline captured during parsing.
+/// An entry on its own lines is removed with its indentation, trailing comma,
+/// and line ending, so the lines around it keep their layout. An entry that
+/// shares a line with others is removed with the separator that belonged to
+/// it. Removing the only entry leaves `.dependencies = .{}`. A manifest that
+/// `zig fmt` accepts is still accepted afterwards.
 /// The returned buffer is caller-owned; `model.text` is unchanged.
 pub fn removeDependency(allocator: std.mem.Allocator, model: Model, name: []const u8) EditError![]u8 {
     const entry = model.find(name) orelse return error.DependencyNotFound;
-    return replaceRange(allocator, model.text, entry.entry_start, entry.entry_end, "");
+    const text = model.text;
+    const block_open = model.dependencies_start orelse return error.MissingDependenciesBlock;
+    const block_close = model.dependencies_end orelse return error.MissingDependenciesBlock;
+
+    // The only member: collapse the block, as `zig fmt` would.
+    if (isAllWhitespace(text[block_open + 1 .. entry.entry_start]) and isAllWhitespace(text[entry.entry_end..block_close])) {
+        return replaceRange(allocator, text, block_open + 1, block_close, "");
+    }
+
+    const line_start = lineStart(text, entry.entry_start);
+    const own_line_before = isHorizontalSpace(text[line_start..entry.entry_start]);
+    const ends_line = entry.entry_end > 0 and text[entry.entry_end - 1] == '\n';
+    if (own_line_before and ends_line) {
+        return replaceRange(allocator, text, line_start, entry.entry_end, "");
+    }
+
+    const after = skipHorizontal(text, entry.entry_end, block_close);
+    if (after >= block_close) {
+        // Last member of a one-line block: the separator before it goes too.
+        var start = entry.entry_start;
+        while (start > block_open + 1 and (text[start - 1] == ' ' or text[start - 1] == '\t')) start -= 1;
+        if (start > block_open + 1 and text[start - 1] == ',') start -= 1;
+        var end = entry.entry_end;
+        while (end > start and (text[end - 1] == ' ' or text[end - 1] == '\t')) end -= 1;
+        return replaceRange(allocator, text, start, end, "");
+    }
+    // Something follows on the entry's last line: the next member of a
+    // one-line block, or a comment, which keeps the entry's indentation.
+    return replaceRange(allocator, text, entry.entry_start, after, "");
 }
 
 /// Returns a new manifest with the URL (and optionally hash) of an existing
@@ -262,6 +317,7 @@ pub fn upgradeDependency(allocator: std.mem.Allocator, model: Model, name: []con
     const url = entry.url orelse return error.MissingUrl;
     if (entry.path != null) return error.UnsupportedDependencyShape;
     try requireSafeStringLiteralField(new_url);
+    if (checkFetchUrl(new_url) != null) return error.InvalidDependencyField;
     if (new_hash) |hash_value| try requireSafeStringLiteralField(hash_value);
     var updated = try replaceRange(allocator, model.text, url.value_start, url.value_end, new_url);
     errdefer allocator.free(updated);
@@ -414,6 +470,65 @@ pub fn checkFetchUrl(url: []const u8) ?FetchUrlRejection {
         if (std.ascii.eqlIgnoreCase(scheme, allowed)) return null;
     }
     return .unsupported_scheme;
+}
+
+/// Why a `.path` dependency value was refused before it reached the manifest.
+pub const DependencyPathRejection = enum {
+    /// The path is empty.
+    empty,
+    /// The path is absolute. Zig itself refuses these ("expected path relative
+    /// to build root; found absolute path").
+    absolute,
+    /// The path climbs out of the workspace with `..` components (or, as the
+    /// dependency workflow finds through the sandbox, through a symlink or
+    /// from a manifest that is not in the workspace).
+    escapes_workspace,
+
+    /// Stable snake_case code for structured results.
+    pub fn code(self: DependencyPathRejection) []const u8 {
+        return @tagName(self);
+    }
+
+    /// One-sentence explanation for the structured error `resolution`.
+    pub fn message(self: DependencyPathRejection) []const u8 {
+        return switch (self) {
+            .empty => "The dependency path is empty.",
+            .absolute => "The dependency path is absolute; a .path dependency is relative to the directory of build.zig.zon, and Zig refuses an absolute one.",
+            .escapes_workspace => "The dependency path leaves the workspace (through '..' components, from a manifest outside it, or through a symlink); a .path dependency must stay inside the workspace.",
+        };
+    }
+};
+
+/// Checks a `.path` dependency value before it is written to a manifest.
+/// `manifest_dir` is the workspace-relative directory that holds the manifest
+/// (`""` for the workspace root); the path is relative to it. The check is
+/// lexical: `a/../b` is accepted, `../x` from the root is not. Returns null
+/// when the path is acceptable.
+pub fn checkDependencyPath(manifest_dir: []const u8, path: []const u8) ?DependencyPathRejection {
+    if (path.len == 0) return .empty;
+    if (path[0] == '/' or path[0] == '\\') return .absolute;
+    if (path.len >= 2 and std.ascii.isAlphabetic(path[0]) and path[1] == ':') return .absolute;
+    var depth: usize = 0;
+    var dir_parts = std.mem.tokenizeAny(u8, manifest_dir, "/\\");
+    while (dir_parts.next()) |part| {
+        if (std.mem.eql(u8, part, ".")) continue;
+        if (std.mem.eql(u8, part, "..")) {
+            depth -|= 1;
+            continue;
+        }
+        depth += 1;
+    }
+    var parts = std.mem.tokenizeAny(u8, path, "/\\");
+    while (parts.next()) |part| {
+        if (std.mem.eql(u8, part, ".")) continue;
+        if (std.mem.eql(u8, part, "..")) {
+            if (depth == 0) return .escapes_workspace;
+            depth -= 1;
+            continue;
+        }
+        depth += 1;
+    }
+    return null;
 }
 
 const Block = struct {
@@ -574,9 +689,29 @@ fn findMatchingBrace(text: []const u8, open: usize) ?usize {
     return null;
 }
 
+/// Returns the offset just past the string, character literal, or comment
+/// that starts at `cursor`, or `cursor` itself when none starts there. A `\\`
+/// multiline string line runs to the end of its line, like a `//` comment:
+/// text inside it, `.dependencies = .{` included, is never manifest syntax.
 fn skipStringOrComment(text: []const u8, cursor: usize) usize {
     if (cursor >= text.len) return cursor;
     const c = text[cursor];
+    if (c == '\\' and cursor + 1 < text.len and text[cursor + 1] == '\\') {
+        return std.mem.indexOfScalarPos(u8, text, cursor + 2, '\n') orelse text.len;
+    }
+    if (c == '\'') {
+        // A character literal (`'"'`, `'\\''`) ends at its closing quote or,
+        // when malformed, at the end of the line.
+        var i = cursor + 1;
+        while (i < text.len and text[i] != '\n') : (i += 1) {
+            if (text[i] == '\\') {
+                i += 1;
+                continue;
+            }
+            if (text[i] == '\'') return i + 1;
+        }
+        return @min(i, text.len);
+    }
     if (c == '"') {
         var i = cursor + 1;
         var escaping = false;
@@ -624,6 +759,7 @@ fn skipSpaceAndComments(text: []const u8, start: usize, end: usize) usize {
 
 // Rejects names that do not match `[A-Za-z_][A-Za-z0-9_]*` to prevent the
 // generated `.name = .{ ... }` literal from being syntactically malformed.
+// Keywords match this shape; `addDependency` quotes them as `.@"name"`.
 fn requireSafeDependencyName(name: []const u8) EditError!void {
     if (name.len == 0) return error.InvalidDependencyField;
     if (!std.ascii.isAlphabetic(name[0]) and name[0] != '_') return error.InvalidDependencyField;
@@ -640,13 +776,21 @@ fn requireSafeStringLiteralField(value: []const u8) EditError!void {
     }
 }
 
-fn lineNumber(text: []const u8, offset: usize) usize {
-    var line: usize = 1;
-    for (text[0..@min(offset, text.len)]) |c| {
-        if (c == '\n') line += 1;
+/// Line numbers for offsets that only move forward, in one pass over the text.
+const LineCounter = struct {
+    offset: usize = 0,
+    line: usize = 1,
+
+    /// The 1-based line of `offset`, which must not be before the last one asked for.
+    fn lineAt(self: *LineCounter, text: []const u8, offset: usize) usize {
+        const end = @min(offset, text.len);
+        if (end > self.offset) {
+            self.line += std.mem.count(u8, text[self.offset..end], "\n");
+            self.offset = end;
+        }
+        return self.line;
     }
-    return line;
-}
+};
 
 fn lineStart(text: []const u8, offset: usize) usize {
     var cursor = @min(offset, text.len);
@@ -654,29 +798,113 @@ fn lineStart(text: []const u8, offset: usize) usize {
     return cursor;
 }
 
-// Infers the indentation to use when inserting a new field into an existing
-// entry. Prefers the leading whitespace from the URL field line when present;
-// falls back to the entry's own indentation plus four spaces.
-fn detectFieldIndent(allocator: std.mem.Allocator, text: []const u8, entry: Dependency) ![]u8 {
-    if (entry.url) |field| {
-        const start = lineStart(text, field.value_start);
-        var end = start;
-        while (end < text.len and (text[end] == ' ' or text[end] == '\t')) : (end += 1) {}
-        if (end > start) return allocator.dupe(u8, text[start..end]);
+fn isHorizontalSpace(text: []const u8) bool {
+    for (text) |c| {
+        if (c != ' ' and c != '\t') return false;
     }
-    const entry_line = lineStart(text, entry.entry_start);
-    var end = entry_line;
-    while (end < text.len and (text[end] == ' ' or text[end] == '\t')) : (end += 1) {}
-    return std.fmt.allocPrint(allocator, "{s}    ", .{text[entry_line..end]});
+    return true;
 }
 
-// Infers the indentation for a new entry by reading the closing-brace line's
-// leading whitespace and adding four spaces to match the block's inner indent.
-fn detectBlockIndent(allocator: std.mem.Allocator, text: []const u8, close_brace: usize) ![]u8 {
-    const block_line = lineStart(text, close_brace);
-    var end = block_line;
-    while (end < text.len and (text[end] == ' ' or text[end] == '\t')) : (end += 1) {}
-    return std.fmt.allocPrint(allocator, "{s}    ", .{text[block_line..end]});
+fn isAllWhitespace(text: []const u8) bool {
+    for (text) |c| {
+        if (!std.ascii.isWhitespace(c)) return false;
+    }
+    return true;
+}
+
+/// Where the members of a `.{ ... }` literal end.
+const LiteralTail = struct {
+    /// Offset just past the last token between the braces; null when there is none.
+    last_token_end: ?usize = null,
+    /// That token's last byte.
+    last_token: u8 = 0,
+};
+
+fn literalTail(text: []const u8, open: usize, close: usize) LiteralTail {
+    var tail: LiteralTail = .{};
+    var cursor = open + 1;
+    while (cursor < close) {
+        const skipped = @min(skipStringOrComment(text, cursor), close);
+        if (skipped != cursor) {
+            // A comment is not a member; a string or character literal is.
+            // A `\\` line string is recorded as `\\`: it runs to the end of
+            // its line, so nothing can follow it there.
+            switch (text[cursor]) {
+                '"', '\'', '\\' => tail = .{ .last_token_end = skipped, .last_token = text[cursor] },
+                else => {},
+            }
+            cursor = skipped;
+            continue;
+        }
+        if (!std.ascii.isWhitespace(text[cursor])) tail = .{ .last_token_end = cursor + 1, .last_token = text[cursor] };
+        cursor += 1;
+    }
+    return tail;
+}
+
+/// Returns `text` with `item` (`.name = value`, no comma) added as the last
+/// member of the `.{ ... }` literal whose braces are at `open` and `close`,
+/// laid out the way `zig fmt` leaves a literal:
+///
+/// - closing brace on its own line: the item gets its own line, one level
+///   deeper than the brace, with a trailing comma (and the member before it
+///   gets the comma it needs);
+/// - empty `.{}`: the literal is opened onto three lines;
+/// - one line with members: the item joins the line after a `, `.
+fn insertLiteralItem(allocator: std.mem.Allocator, text: []const u8, open: usize, close: usize, item: []const u8) EditError![]u8 {
+    const tail = literalTail(text, open, close);
+    // A comma after a `\\` line string would land inside the string.
+    if (tail.last_token == '\\') return error.UnsupportedDependencyShape;
+    const close_line = lineStart(text, close);
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.ensureTotalCapacity(allocator, text.len + item.len + 2 * (close - close_line) + 16);
+
+    if (close_line > open and isHorizontalSpace(text[close_line..close])) {
+        const indent = text[close_line..close];
+        if (tail.last_token_end) |end| {
+            try out.appendSlice(allocator, text[0..end]);
+            if (tail.last_token != ',') try out.append(allocator, ',');
+            try out.appendSlice(allocator, text[end..close_line]);
+        } else {
+            try out.appendSlice(allocator, text[0..close_line]);
+        }
+        try out.appendSlice(allocator, indent);
+        try out.appendSlice(allocator, "    ");
+        try out.appendSlice(allocator, item);
+        try out.appendSlice(allocator, ",\n");
+        try out.appendSlice(allocator, text[close_line..]);
+        return out.toOwnedSlice(allocator);
+    }
+
+    const end = tail.last_token_end orelse {
+        if (!isAllWhitespace(text[open + 1 .. close])) return error.UnsupportedDependencyShape;
+        const open_line = lineStart(text, open);
+        var indent_end = open_line;
+        while (indent_end < open and (text[indent_end] == ' ' or text[indent_end] == '\t')) indent_end += 1;
+        const indent = text[open_line..indent_end];
+        try out.appendSlice(allocator, text[0 .. open + 1]);
+        try out.append(allocator, '\n');
+        try out.appendSlice(allocator, indent);
+        try out.appendSlice(allocator, "    ");
+        try out.appendSlice(allocator, item);
+        try out.appendSlice(allocator, ",\n");
+        try out.appendSlice(allocator, indent);
+        try out.appendSlice(allocator, text[close..]);
+        return out.toOwnedSlice(allocator);
+    };
+
+    try out.appendSlice(allocator, text[0..end]);
+    if (tail.last_token == ',') {
+        try out.append(allocator, ' ');
+        try out.appendSlice(allocator, item);
+        try out.append(allocator, ',');
+    } else {
+        try out.appendSlice(allocator, ", ");
+        try out.appendSlice(allocator, item);
+    }
+    try out.appendSlice(allocator, text[end..]);
+    return out.toOwnedSlice(allocator);
 }
 
 fn replaceRange(allocator: std.mem.Allocator, text: []const u8, start: usize, end: usize, replacement: []const u8) ![]u8 {
@@ -686,10 +914,6 @@ fn replaceRange(allocator: std.mem.Allocator, text: []const u8, start: usize, en
     try out.appendSlice(allocator, replacement);
     try out.appendSlice(allocator, text[end..]);
     return out.toOwnedSlice(allocator);
-}
-
-fn insertRange(allocator: std.mem.Allocator, text: []const u8, at: usize, fragment: []const u8) ![]u8 {
-    return replaceRange(allocator, text, at, at, fragment);
 }
 
 fn appendDiagnostic(allocator: std.mem.Allocator, diagnostics: *std.ArrayList(Diagnostic), code: []const u8, message: []const u8, line: usize) !void {

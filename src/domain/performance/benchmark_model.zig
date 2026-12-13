@@ -168,53 +168,125 @@ fn parseJson(allocator: std.mem.Allocator, bytes: []const u8, source_kind: []con
 
 /// Selects the benchmark array root from known JSON evidence shapes.
 /// Handles {"benchmarks":[...]}, {"results":{...}}, and {"baseline":{...}}
-/// wrappers by recursing until a non-object or an unrecognized key is found.
+/// wrappers by unwrapping until a non-object or an unrecognized key is found.
+/// The unwrapping is a loop, so the nesting depth of client-supplied JSON
+/// never becomes native stack depth.
 fn benchRoot(value: std.json.Value) std.json.Value {
-    if (value == .object) {
-        if (value.object.get("benchmarks")) |benchmarks| return benchmarks;
-        if (value.object.get("results")) |results| return benchRoot(results);
-        if (value.object.get("baseline")) |baseline| return benchRoot(baseline);
+    var current = value;
+    while (current == .object) {
+        if (current.object.get("benchmarks")) |benchmarks| return benchmarks;
+        current = current.object.get("results") orelse current.object.get("baseline") orelse break;
     }
-    return value;
+    return current;
 }
 
 /// Borrowed benchmark timing parsed from one text output line.
 const Timing = struct { name: []const u8, ns_per_iter: f64 };
 
 /// Parses a text benchmark timing line into borrowed name and numeric timing fields.
-/// Uses the last numeric token on the line as the timing value, so the benchmark
-/// name may contain digits (e.g. "test_16kb: 4.5 ns" extracts 4.5).
-/// Scales the value to nanoseconds based on the unit suffix that follows it.
-/// Returns null for lines with no recognizable unit or an empty name.
+/// The timing is the first number that is directly followed (optionally after
+/// spaces) by a whole-word time unit, so digits inside the benchmark name
+/// ("test_16kb: 4.5 ns"), counts with other words ("100 samples") and trailing
+/// spreads ("1,500 ns/iter (+/- 5)") are not mistaken for it. Numbers may use
+/// `,` thousands separators. Returns null for lines with no such number or an
+/// empty name.
 fn parseTimingLine(line: []const u8) ?Timing {
-    var last_number_start: ?usize = null;
     var i: usize = 0;
-    while (i < line.len) : (i += 1) {
-        if ((line[i] >= '0' and line[i] <= '9') or line[i] == '.') {
-            const start = i;
-            while (i < line.len and ((line[i] >= '0' and line[i] <= '9') or line[i] == '.')) i += 1;
-            last_number_start = start;
+    while (i < line.len) {
+        if (!std.ascii.isDigit(line[i])) {
+            i += 1;
+            continue;
         }
+        const start = i;
+        const end = numberEnd(line, start);
+        i = end;
+        // Digits glued to a word ("utf8", "test_16kb") belong to the name.
+        if (start > 0 and isWordByte(line[start - 1])) continue;
+        const unit_start = std.mem.indexOfNonePos(u8, line, end, " \t") orelse continue;
+        const scale = unitScale(line[unit_start..]) orelse continue;
+        const value = parseGroupedNumber(line[start..end]) orelse continue;
+        const name = std.mem.trim(u8, line[0..start], " \t:-");
+        if (name.len == 0) return null;
+        return .{ .name = name, .ns_per_iter = value * scale };
     }
-    const start = last_number_start orelse return null;
+    return null;
+}
+
+/// Time units accepted after a timing value, with their scale to nanoseconds.
+/// Longer spellings come first so a prefix never shadows them.
+const time_units = [_]struct { text: []const u8, scale: f64 }{
+    .{ .text = "nanoseconds", .scale = 1 },
+    .{ .text = "nanosecond", .scale = 1 },
+    .{ .text = "nsec", .scale = 1 },
+    .{ .text = "ns", .scale = 1 },
+    .{ .text = "microseconds", .scale = 1_000 },
+    .{ .text = "microsecond", .scale = 1_000 },
+    .{ .text = "usec", .scale = 1_000 },
+    .{ .text = "us", .scale = 1_000 },
+    // MICRO SIGN and GREEK SMALL LETTER MU.
+    .{ .text = "\u{00b5}s", .scale = 1_000 },
+    .{ .text = "\u{03bc}s", .scale = 1_000 },
+    .{ .text = "milliseconds", .scale = 1_000_000 },
+    .{ .text = "millisecond", .scale = 1_000_000 },
+    .{ .text = "msec", .scale = 1_000_000 },
+    .{ .text = "ms", .scale = 1_000_000 },
+    .{ .text = "seconds", .scale = 1_000_000_000 },
+    .{ .text = "second", .scale = 1_000_000_000 },
+    .{ .text = "secs", .scale = 1_000_000_000 },
+    .{ .text = "sec", .scale = 1_000_000_000 },
+    .{ .text = "s", .scale = 1_000_000_000 },
+};
+
+/// Scale of the whole-word time unit that `text` starts with, if any.
+fn unitScale(text: []const u8) ?f64 {
+    for (time_units) |unit| {
+        if (!std.mem.startsWith(u8, text, unit.text)) continue;
+        if (text.len > unit.text.len and isWordByte(text[unit.text.len])) continue;
+        return unit.scale;
+    }
+    return null;
+}
+
+/// Letters, digits, `_` and non-ASCII bytes continue a word.
+fn isWordByte(byte: u8) bool {
+    return std.ascii.isAlphanumeric(byte) or byte == '_' or byte >= 0x80;
+}
+
+/// End of the number starting at `start`: digits, `,` separators that are
+/// followed by exactly three digits, and one fractional part.
+fn numberEnd(line: []const u8, start: usize) usize {
     var end = start;
-    while (end < line.len and ((line[end] >= '0' and line[end] <= '9') or line[end] == '.')) end += 1;
-    const value = std.fmt.parseFloat(f64, line[start..end]) catch return null;
-    const unit = std.mem.trim(u8, line[end..], " \t:/");
-    // Scale multipliers convert the unit suffix to nanoseconds.
-    const scale: f64 = if (std.mem.startsWith(u8, unit, "ns"))
-        1.0
-    else if (std.mem.startsWith(u8, unit, "us") or std.mem.startsWith(u8, unit, "micro"))
-        1000.0
-    else if (std.mem.startsWith(u8, unit, "ms"))
-        1_000_000.0
-    else if (std.mem.startsWith(u8, unit, "s"))
-        1_000_000_000.0
-    else
-        return null;
-    const name = std.mem.trim(u8, line[0..start], " \t:-");
-    if (name.len == 0) return null;
-    return .{ .name = name, .ns_per_iter = value * scale };
+    while (end < line.len) {
+        const byte = line[end];
+        if (std.ascii.isDigit(byte)) {
+            end += 1;
+        } else if (byte == ',' and digitRunLength(line, end + 1) == 3) {
+            end += 4;
+        } else break;
+    }
+    if (end + 1 < line.len and line[end] == '.' and std.ascii.isDigit(line[end + 1])) {
+        end += 1 + digitRunLength(line, end + 1);
+    }
+    return end;
+}
+
+fn digitRunLength(line: []const u8, start: usize) usize {
+    var end = start;
+    while (end < line.len and std.ascii.isDigit(line[end])) end += 1;
+    return end - start;
+}
+
+/// Parses a number that may contain `,` thousands separators.
+fn parseGroupedNumber(text: []const u8) ?f64 {
+    var buffer: [64]u8 = undefined;
+    var len: usize = 0;
+    for (text) |byte| {
+        if (byte == ',') continue;
+        if (len == buffer.len) return null;
+        buffer[len] = byte;
+        len += 1;
+    }
+    return std.fmt.parseFloat(f64, buffer[0..len]) catch null;
 }
 
 /// Builds an owned benchmark delta, duplicating the benchmark name.

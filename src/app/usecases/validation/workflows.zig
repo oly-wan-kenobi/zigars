@@ -9,7 +9,10 @@ const types = @import("workflows/types.zig");
 pub const schema_version = types.schema_version;
 pub const history_path_default = types.history_path_default;
 pub const history_max_bytes = types.history_max_bytes;
+pub const history_retain_bytes = types.history_retain_bytes;
 pub const command_output_limit = types.command_output_limit;
+pub const RunStatus = types.RunStatus;
+pub const HistoryRotation = types.HistoryRotation;
 pub const PhaseKind = types.PhaseKind;
 pub const OwnedStringList = types.OwnedStringList;
 pub const OwnedArgv = types.OwnedArgv;
@@ -46,8 +49,11 @@ const appendSkipped = internals.appendSkipped;
 const appendOwnedString = internals.appendOwnedString;
 const runPhase = internals.runPhase;
 const buildHistoryRecord = internals.buildHistoryRecord;
-const preimageForPath = internals.preimageForPath;
-const existingHistoryBytes = internals.existingHistoryBytes;
+const readHistoryFile = internals.readHistoryFile;
+const preimageOf = internals.preimageOf;
+const appendHistory = internals.appendHistory;
+const buildDeclaresStep = internals.buildDeclaresStep;
+const buildSourceDeclaresStep = internals.buildSourceDeclaresStep;
 const workspacePathExists = internals.workspacePathExists;
 const parseHistoryRuns = internals.parseHistoryRuns;
 const buildFailureGroups = internals.buildFailureGroups;
@@ -175,14 +181,23 @@ pub fn plan(allocator: std.mem.Allocator, context: app_context.ValidationContext
     } else {
         try appendSkipped(allocator, &skipped, "build_test", "quick mode skipped the project build test; do not treat this as pass evidence.");
     }
-    if (saw_docs) try appendPhase(allocator, &phases, .{
-        .id = "docs_check",
-        .kind = .command,
-        .argv = &.{ context.tool_paths.zig, "build", "docs-check" },
-        .reason = "Product documentation changed.",
-        .required = true,
-        .risk = "project_code",
-    });
+    if (saw_docs) {
+        // `docs-check` is a step a project may or may not define. Planning it
+        // for a project without one would add a required phase that can only
+        // fail with "no step named 'docs-check'".
+        if (try buildDeclaresStep(allocator, context, "docs-check")) {
+            try appendPhase(allocator, &phases, .{
+                .id = "docs_check",
+                .kind = .command,
+                .argv = &.{ context.tool_paths.zig, "build", "docs-check" },
+                .reason = "Product documentation changed and build.zig declares a docs-check step.",
+                .required = true,
+                .risk = "project_code",
+            });
+        } else {
+            try appendSkipped(allocator, &skipped, "docs_check", "Documentation changed, but build.zig declares no docs-check step (b.step(\"docs-check\", ...)); no documentation check was planned.");
+        }
+    }
     if (request.changed_paths.len == 0) try appendOwnedString(allocator, &unknowns, "No changed_files or diff were supplied; plan uses workspace-level fallback checks.");
 
     // Convert working lists into owned slices only after all phase decisions have succeeded.
@@ -231,9 +246,13 @@ pub fn plan(allocator: std.mem.Allocator, context: app_context.ValidationContext
 }
 
 /// Plans then executes the command phases (tool-only phases are recorded as
-/// skipped), building a history record and a preimage of the history file. The
-/// JSONL history is appended only when request.apply is true; a write failure
-/// returns a typed RunFailure rather than throwing. Returns an allocator-owned
+/// skipped), building a history record and a preimage of the history file. A
+/// run in which no command phase ran is `no_evidence`, not a pass. The JSONL
+/// history is appended only when request.apply is true. The append never
+/// drops earlier records: a history file that exists but cannot be read is
+/// left untouched (typed `history_unreadable` failure), and a file that would
+/// outgrow its bound is rotated into an archive file. A write failure returns
+/// a typed RunFailure rather than throwing. Returns an allocator-owned
 /// RunOutcome the caller must deinit.
 pub fn run(allocator: std.mem.Allocator, context: app_context.ValidationContext, request: RunRequest) !RunOutcome {
     var planned = try plan(allocator, context, request.plan);
@@ -268,59 +287,47 @@ pub fn run(allocator: std.mem.Allocator, context: app_context.ValidationContext,
         try phases.append(allocator, phase_run);
         if (!phase_run.ok and request.stop_on_failure) break;
     }
-    if (executed_count == 0) {
-        try appendSkipped(allocator, &skipped, "commands", "No command phases were selected by the validation plan.");
+    // Zero executed commands prove nothing about the workspace, so the run is
+    // not a pass and its history record must not read as one.
+    const no_evidence = executed_count == 0;
+    if (no_evidence) {
+        ok = false;
+        try appendSkipped(allocator, &skipped, "commands", "No command phases were selected by the validation plan; nothing was validated.");
     }
 
     const instant = try context.clock_and_ids.now();
     var history_record = try buildHistoryRecord(allocator, instant.unix_ms, planned.plan_id, ok, phases.items, skipped.items);
     errdefer history_record.deinit(allocator);
-    var preimage = try preimageForPath(allocator, context, request.output);
+    // One read serves the preimage identity and the append, so the bytes that
+    // are hashed are the bytes that are kept.
+    var existing = try readHistoryFile(allocator, context, request.output);
+    defer existing.deinit(allocator);
+    var preimage = try preimageOf(allocator, existing);
     errdefer preimage.deinit(allocator);
 
+    var rotation: ?HistoryRotation = null;
+    errdefer if (rotation) |*rotated| rotated.deinit(allocator);
+    var output_elided = false;
     if (request.apply) {
-        const line = try historyLineForRun(allocator, history_record, phases.items, skipped.items);
-        defer allocator.free(line);
-        const existing = existingHistoryBytes(allocator, context, request.output);
-        defer if (existing) |bytes| allocator.free(bytes);
-        var bytes: std.ArrayList(u8) = .empty;
-        defer bytes.deinit(allocator);
-        if (existing) |old| {
-            try bytes.appendSlice(allocator, old);
-            if (old.len > 0 and old[old.len - 1] != '\n') try bytes.append(allocator, '\n');
+        switch (try appendHistory(allocator, context, request.output, existing, instant.unix_ms, history_record, phases.items, skipped.items)) {
+            .written => |written| {
+                rotation = written.rotation;
+                output_elided = written.output_elided;
+            },
+            .failed => |failure| {
+                // This early return returns a typed failure (not an error), so the
+                // errdefers above will not fire; free everything accumulated so far
+                // by hand before returning the RunFailure.
+                preimage.deinit(allocator);
+                history_record.deinit(allocator);
+                for (phases.items) |*item| item.deinit(allocator);
+                phases.deinit(allocator);
+                for (skipped.items) |*item| item.deinit(allocator);
+                skipped.deinit(allocator);
+                planned.deinit(allocator);
+                return .{ .err = failure };
+            },
         }
-        try bytes.appendSlice(allocator, line);
-        try bytes.append(allocator, '\n');
-        _ = context.workspace_store.write(.{
-            .path = request.output,
-            .bytes = bytes.items,
-            .create_parent_dirs = true,
-            .replace_existing = true,
-            .provenance = "zigars_validation_run history",
-        }) catch |err| {
-            const failure = WorkspaceFailure{
-                .error_info = app_errors.toolFailure(
-                    "validation_workflow",
-                    "write_history",
-                    "validation_history_write_failed",
-                    @errorName(err),
-                    "Choose a writable validation history path inside the workspace or run with apply=false.",
-                ),
-                .err = err,
-                .path = request.output,
-            };
-            // This early return returns a typed failure (not an error), so the
-            // errdefers above will not fire; free everything accumulated so far
-            // by hand before returning the RunFailure.
-            preimage.deinit(allocator);
-            history_record.deinit(allocator);
-            for (phases.items) |*item| item.deinit(allocator);
-            phases.deinit(allocator);
-            for (skipped.items) |*item| item.deinit(allocator);
-            skipped.deinit(allocator);
-            planned.deinit(allocator);
-            return .{ .err = .{ .history_write_failed = failure } };
-        };
     }
 
     const phase_runs = try phases.toOwnedSlice(allocator);
@@ -338,6 +345,7 @@ pub fn run(allocator: std.mem.Allocator, context: app_context.ValidationContext,
 
     return .{ .ok = .{
         .ok = ok,
+        .no_evidence = no_evidence,
         .plan = planned,
         .phases = phase_runs,
         .skipped_phases = skipped_runs,
@@ -346,13 +354,17 @@ pub fn run(allocator: std.mem.Allocator, context: app_context.ValidationContext,
         .history_applied = request.apply,
         .requires_apply_for_history = !request.apply,
         .preimage_identity = preimage,
+        .history_rotation = rotation,
+        .history_output_elided = output_elided,
     } };
 }
 
 /// Loads validation history from inline text or the history file (a missing file
 /// is reported as history_available=false, not an error; other read failures
-/// return a typed err), parses up to `limit` runs, and derives failure groups
-/// for the requested view. Returns an allocator-owned HistoryOutcome to deinit.
+/// return a typed err), returns the newest `limit` runs in file order, and
+/// derives failure groups from them for the requested view. A line that is not
+/// a JSON object is skipped and counted in `malformed_records`. Returns an
+/// allocator-owned HistoryOutcome to deinit.
 pub fn history(allocator: std.mem.Allocator, context: app_context.ValidationContext, request: HistoryRequest) !HistoryOutcome {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const limit = @max(@as(usize, 1), request.limit);
@@ -402,18 +414,24 @@ pub fn history(allocator: std.mem.Allocator, context: app_context.ValidationCont
         }
     }
 
-    const runs = try parseHistoryRuns(allocator, text orelse "", limit);
+    const parsed = try parseHistoryRuns(allocator, text orelse "", limit);
+    const runs = parsed.runs;
     errdefer deinitHistoryRuns(allocator, runs);
     const groups = try buildFailureGroups(allocator, runs);
     errdefer deinitFailureGroups(allocator, groups);
-    return .{ .ok = .{
-        .view = request.view,
-        .history_available = !unavailable,
-        .runs = runs,
-        .last_run_index = if (runs.len == 0) null else runs.len - 1,
-        .last_good_index = lastGoodIndex(runs),
-        .failure_groups = groups,
-    } };
+    return .{
+        .ok = .{
+            .view = request.view,
+            .history_available = !unavailable,
+            .runs = runs,
+            // `runs` ends with the newest record of the source.
+            .last_run_index = if (runs.len == 0) null else runs.len - 1,
+            .last_good_index = lastGoodIndex(runs),
+            .failure_groups = groups,
+            .total_runs = parsed.total,
+            .malformed_records = parsed.malformed,
+        },
+    };
 }
 
 test "validation workflow private classifiers serializers and cleanup helpers cover edge cases" {
@@ -433,10 +451,23 @@ test "validation workflow private classifiers serializers and cleanup helpers co
 
     try std.testing.expectEqualStrings("compiler_error", classifyEventLine("error: root cause"));
     try std.testing.expectEqualStrings("compiler_warning", classifyEventLine("src/main.zig:2:1: warning: style"));
-    try std.testing.expectEqualStrings("test_failure", classifyEventLine("FAIL test.case"));
-    try std.testing.expectEqualStrings("test_pass", classifyEventLine("passed 12 tests"));
+    // Test events follow the Zig test runner's grammar, not substrings.
+    try std.testing.expectEqualStrings("test_failure", classifyEventLine("3/6 mixed.test.returns error...FAIL (Boom)"));
+    try std.testing.expectEqualStrings("test_failure", classifyEventLine("error: 'mixed.test.mismatch' failed:"));
+    try std.testing.expectEqualStrings("test_pass", classifyEventLine("1/6 mixed.test.passes...OK"));
+    try std.testing.expectEqualStrings("test_pass", classifyEventLine("1/2 main.test.FAIL token is parsed...OK"));
+    try std.testing.expectEqualStrings("test_summary", classifyEventLine("All 6 tests passed."));
+    try std.testing.expectEqualStrings("output", classifyEventLine("failed command: ./.zig-cache/o/abc/test --listen=-"));
+    try std.testing.expectEqualStrings("output", classifyEventLine("FAIL test.case"));
+    try std.testing.expectEqualStrings("output", classifyEventLine("passed 12 tests"));
     try std.testing.expectEqualStrings("build_step", classifyEventLine("Step 1/2"));
     try std.testing.expectEqualStrings("output", classifyEventLine("plain output"));
+
+    try std.testing.expect(buildSourceDeclaresStep("const s = b.step(\"docs-check\", \"Check docs\");", "docs-check"));
+    try std.testing.expect(buildSourceDeclaresStep("const s = b.step(\n    \"docs-check\",\n    \"Check docs\",\n);", "docs-check"));
+    try std.testing.expect(!buildSourceDeclaresStep("const s = b.step(\"docs-check-all\", \"x\");", "docs-check"));
+    try std.testing.expect(!buildSourceDeclaresStep("// const s = b.step(\"docs-check\", \"x\");", "docs-check"));
+    try std.testing.expect(!buildSourceDeclaresStep("const s = b.step(\"test\", \"Run tests\");", "docs-check"));
 
     try std.testing.expectEqualStrings("timeout", commandErrorKind(error.RequestTimeout));
     try std.testing.expectEqualStrings("output_limit", commandErrorKind(error.OutputLimitExceeded));
@@ -545,11 +576,31 @@ test "validation workflow consumes owned workspace reads" {
     try workspace.expectRead(.{
         .path = "history.jsonl",
         .max_bytes = history_max_bytes,
-        .provenance = "zigars_validation_run history append",
+        .provenance = "zigars_validation_run history preimage",
     }, "old\n");
-    const existing = existingHistoryBytes(allocator, context, "history.jsonl").?;
-    defer allocator.free(existing);
-    try std.testing.expectEqualStrings("old\n", existing);
+    var existing = try readHistoryFile(allocator, context, "history.jsonl");
+    defer existing.deinit(allocator);
+    try std.testing.expectEqualStrings("old\n", existing.bytes());
+    var preimage = try preimageOf(allocator, existing);
+    defer preimage.deinit(allocator);
+    try std.testing.expect(preimage.exists);
+    try std.testing.expectEqual(@as(usize, 4), preimage.bytes);
+    try std.testing.expect(preimage.read_error == null);
+
+    // A file that is there but cannot be read has an unknown identity; it is
+    // not reported as absent.
+    try workspace.expectReadError(.{
+        .path = "history.jsonl",
+        .max_bytes = history_max_bytes,
+        .provenance = "zigars_validation_run history preimage",
+    }, error.StreamTooLong);
+    var oversized = try readHistoryFile(allocator, context, "history.jsonl");
+    defer oversized.deinit(allocator);
+    var oversized_preimage = try preimageOf(allocator, oversized);
+    defer oversized_preimage.deinit(allocator);
+    try std.testing.expect(oversized_preimage.exists);
+    try std.testing.expectEqualStrings("StreamTooLong", oversized_preimage.read_error.?);
+    try std.testing.expect(oversized_preimage.sha256 == null);
 
     try workspace.verify();
     try command.verify();
@@ -862,8 +913,8 @@ test "validation workflow cleans partial allocations across planning running and
             defer backing.deinit();
             var failing = std.testing.FailingAllocator.init(backing.allocator(), .{ .fail_index = fail_index });
             const allocator = failing.allocator();
-            if (parseHistoryRuns(allocator, "[{\"ok\":false,\"failures\":[{\"fingerprint\":\"a\"}]},{\"ok\":true,\"failures\":[]}]", 4)) |runs| {
-                deinitHistoryRuns(allocator, runs);
+            if (parseHistoryRuns(allocator, "[{\"ok\":false,\"failures\":[{\"fingerprint\":\"a\"}]},{\"ok\":true,\"failures\":[]}]", 4)) |parsed| {
+                deinitHistoryRuns(allocator, parsed.runs);
             } else |err| try std.testing.expectEqual(error.OutOfMemory, err);
         }
 
@@ -876,8 +927,8 @@ test "validation workflow cleans partial allocations across planning running and
                 \\{"ok":false,"failures":[{"phase":"fmt"}]}
                 \\{"ok":true,"failures":[]}
                 \\
-            , 4)) |runs| {
-                deinitHistoryRuns(allocator, runs);
+            , 4)) |parsed| {
+                deinitHistoryRuns(allocator, parsed.runs);
             } else |err| try std.testing.expectEqual(error.OutOfMemory, err);
         }
 
@@ -912,7 +963,28 @@ test "validation workflow cleans partial allocations across planning running and
                 .failures = failures[0..],
                 .slow_phases = slow_phases[0..],
             };
-            if (historyLineForRun(allocator, record, &.{sample_phase}, &.{skipped_phase})) |line| {
+            if (historyLineForRun(allocator, record, &.{sample_phase}, &.{skipped_phase}, .full)) |line| {
+                allocator.free(line);
+            } else |err| try std.testing.expectEqual(error.OutOfMemory, err);
+        }
+
+        {
+            var backing = std.heap.ArenaAllocator.init(std.testing.allocator);
+            defer backing.deinit();
+            var failing = std.testing.FailingAllocator.init(backing.allocator(), .{ .fail_index = fail_index });
+            const allocator = failing.allocator();
+            var no_failures = [_]FailureRecord{};
+            var no_slow_phases = [_]SlowPhase{};
+            const record = HistoryRecord{
+                .recorded_unix_ms = 1,
+                .ok = false,
+                .plan_id = "plan",
+                .phase_count = 1,
+                .skipped_count = 1,
+                .failures = no_failures[0..],
+                .slow_phases = no_slow_phases[0..],
+            };
+            if (historyLineForRun(allocator, record, &.{sample_phase}, &.{skipped_phase}, .elided)) |line| {
                 allocator.free(line);
             } else |err| try std.testing.expectEqual(error.OutOfMemory, err);
         }

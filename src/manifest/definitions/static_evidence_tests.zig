@@ -33,3 +33,17 @@ test "zig_zlint selects json or sarif output with format" {
     try std.testing.expectEqual(@as(usize, 2), hint.hint.enum_values.len);
     try std.testing.expect(zig_zlint.risk.executes_backend);
 }
+
+test "reference and call-site scans declare the ZLint backend they run" {
+    // Regression: both tools run `zlint --print-ast` per scanned file but were
+    // declared pure analysis, so clients saw readOnlyHint=true on tools that
+    // start processes.
+    for ([_]@TypeOf(zig_semantic_refs){ zig_semantic_refs, zig_semantic_callers }) |definition| {
+        try std.testing.expect(definition.risk.executes_backend);
+        const reason = switch (definition.plan) {
+            .dynamic_command => |text| text,
+            else => return error.ScanPlanMustNameTheBackendCommand,
+        };
+        try std.testing.expect(std.mem.indexOf(u8, reason, "zlint --print-ast") != null);
+    }
+}

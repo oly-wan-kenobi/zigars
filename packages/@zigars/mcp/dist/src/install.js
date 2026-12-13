@@ -102,9 +102,19 @@ function markerPath(installDir) {
 // for a shim that ultimately execs a file from disk.
 async function verifiedCachedExecutable(installDir, version, target, fsp = node_fs_1.default.promises, stderr) {
     const executablePath = node_path_1.default.join(installDir, target.executableName);
+    let markerText;
     try {
-        const [markerText, executableStat, executableBytes] = await Promise.all([
-            fsp.readFile(markerPath(installDir), "utf8"),
+        markerText = await fsp.readFile(markerPath(installDir), "utf8");
+    }
+    catch (error) {
+        // No marker is the normal state before the first install of a version.
+        if (!isNotFoundError(error)) {
+            stderr?.write(`zigars-mcp: cached install marker at ${markerPath(installDir)} was unreadable (${error instanceof Error ? error.message : String(error)}); re-downloading.\n`);
+        }
+        return null;
+    }
+    try {
+        const [executableStat, executableBytes] = await Promise.all([
             fsp.stat(executablePath),
             fsp.readFile(executablePath),
         ]);
@@ -121,10 +131,13 @@ async function verifiedCachedExecutable(installDir, version, target, fsp = node_
         }
     }
     catch (error) {
-        stderr?.write(`zigars-mcp: cached install marker at ${markerPath(installDir)} was unreadable (${error instanceof Error ? error.message : String(error)}); re-downloading.\n`);
+        stderr?.write(`zigars-mcp: cached install at ${installDir} was unreadable (${error instanceof Error ? error.message : String(error)}); re-downloading.\n`);
         return null;
     }
     return null;
+}
+function isNotFoundError(error) {
+    return typeof error === "object" && error !== null && error.code === "ENOENT";
 }
 const MAX_FETCH_ATTEMPTS = 3;
 const FETCH_BACKOFF_BASE_MS = 200;
@@ -430,7 +443,24 @@ async function installZigars(target, options = {}) {
             sha256: executableSha,
         }, null, 2)}\n`);
         await fsp.mkdir(node_path_1.default.dirname(installDir), { recursive: true });
-        await replaceDir(stagedDir, installDir, fsp);
+        // Another launcher may have installed this version while we downloaded.
+        // Its install is verified the same way, so keep it: replacing it would
+        // rename a directory whose executable may already be running, which
+        // Windows refuses and which briefly removes the path on other hosts.
+        const concurrent = await verifiedCachedExecutable(installDir, version, target, fsp);
+        if (concurrent) {
+            return concurrent;
+        }
+        try {
+            await replaceDir(stagedDir, installDir, fsp);
+        }
+        catch (error) {
+            const raced = await verifiedCachedExecutable(installDir, version, target, fsp);
+            if (raced) {
+                return raced;
+            }
+            throw error;
+        }
         return node_path_1.default.join(installDir, target.executableName);
     }
     finally {

@@ -697,6 +697,7 @@ pub const FakeWorkspaceStore = struct {
             .max_bytes = request.max_bytes,
             .for_output = request.for_output,
             .provenance = provenance,
+            .entry_only = request.entry_only,
         };
     }
 
@@ -728,6 +729,8 @@ pub const FakeWorkspaceStore = struct {
             .replace_existing = request.replace_existing,
             .provenance = provenance,
             .intent = request.intent,
+            .owner_only = request.owner_only,
+            .entry_only = request.entry_only,
         };
     }
 
@@ -852,6 +855,7 @@ pub const FakeWorkspaceStore = struct {
         return std.mem.eql(u8, expected.path, actual.path) and
             expected.max_bytes == actual.max_bytes and
             expected.for_output == actual.for_output and
+            expected.entry_only == actual.entry_only and
             std.mem.eql(u8, expected.provenance, actual.provenance);
     }
 
@@ -862,6 +866,7 @@ pub const FakeWorkspaceStore = struct {
             expected.create_parent_dirs == actual.create_parent_dirs and
             expected.replace_existing == actual.replace_existing and
             expected.intent == actual.intent and
+            expected.entry_only == actual.entry_only and
             std.mem.eql(u8, expected.provenance, actual.provenance);
     }
 

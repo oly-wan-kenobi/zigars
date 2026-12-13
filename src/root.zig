@@ -16,6 +16,7 @@ test {
     _ = @import("testing/mcp/core_adapter_tests.zig");
     _ = @import("infra/observability/state_tests.zig");
     _ = @import("testing/mcp/server_tests.zig");
+    _ = @import("testing/mcp/server_framing_tests.zig");
     _ = @import("testing/mcp/server_internal_tests.zig");
     _ = @import("testing/mcp/server_protocol_tests.zig");
     _ = @import("testing/mcp/server_era_tests.zig");
@@ -28,10 +29,13 @@ test {
     _ = @import("testing/mcp/handler_invariants.zig");
     _ = @import("testing/mcp/meta_tools_tests.zig");
     _ = @import("testing/mcp/output_schema_conformance_tests.zig");
+    _ = @import("testing/mcp/pure_analysis_process_tests.zig");
     _ = @import("testing/mcp/merged_tool_tests.zig");
     _ = @import("testing/coverage_imports.zig");
     _ = @import("testing/manifest/static_analysis_contracts.zig");
     _ = @import("testing/infra/backend_probe_tests.zig");
+    _ = @import("testing/infra/editing_filesystem_tests.zig");
+    _ = @import("testing/infra/artifact_registry_filesystem_tests.zig");
     _ = @import("infra/zls/documents_tests.zig");
     _ = @import("infra/zls/document_retained_tests.zig");
     _ = @import("infra/zls/client_tests.zig");

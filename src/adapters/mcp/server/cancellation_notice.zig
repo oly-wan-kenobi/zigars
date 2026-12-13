@@ -22,12 +22,35 @@ const types = mcp.types;
 
 /// Recently completed request id retained to classify late cancellation notifications.
 pub const CompletedRequest = struct {
-    request_id: correlation.RequestId = .{},
-    request_id_string: [128]u8 = @splat(0),
-    request_id_string_len: usize = 0,
+    kind: correlation.RequestId.Kind = .absent,
+    integer: i64 = 0,
+    /// SHA-256 of a string id. String ids have no length cap, so the slot keeps
+    /// a digest of the whole id: a truncated copy would miss a late cancel of a
+    /// long id and match a different id that shares its prefix.
+    string_digest: [string_digest_len]u8 = @splat(0),
     method: [64]u8 = @splat(0),
     method_len: usize = 0,
+
+    const string_digest_len = std.crypto.hash.sha2.Sha256.digest_length;
+
+    /// Whether this slot records `request_id`, without conflating integer and
+    /// string forms; `digest` is `stringIdDigest` of the id when it is a string.
+    fn matches(self: *const CompletedRequest, request_id: correlation.RequestId, digest: *const [string_digest_len]u8) bool {
+        if (self.kind != request_id.kind) return false;
+        return switch (self.kind) {
+            .integer => self.integer == request_id.integer,
+            .string => std.mem.eql(u8, &self.string_digest, digest),
+            .absent => false,
+        };
+    }
 };
+
+/// Digest the ring stores for a string request id (all zero for other kinds).
+fn stringIdDigest(request_id: correlation.RequestId) [CompletedRequest.string_digest_len]u8 {
+    var digest: [CompletedRequest.string_digest_len]u8 = @splat(0);
+    if (request_id.kind == .string) std.crypto.hash.sha2.Sha256.hash(request_id.string, &digest, .{});
+    return digest;
+}
 
 /// Classifies and applies an MCP cancellation notification: to the running
 /// tool worker or a queued call (via the dispatcher), else to the request
@@ -100,21 +123,12 @@ pub fn handleCancellationNotification(server: anytype, io: std.Io, notification:
 pub fn rememberCompletedRequest(server: anytype, request_id: correlation.RequestId, method: []const u8) void {
     // Keep this logic centralized so callers observe one consistent behavior path.
     if (request_id.kind == .absent) return;
+    const digest = stringIdDigest(request_id);
     dispatch.lockProtocol(server);
     defer dispatch.unlockProtocol(server);
     const index: usize = @intCast(server.completed_request_count % @as(u64, server.completed_requests.len));
     const slot = &server.completed_requests[index];
-    slot.* = .{};
-    slot.request_id.kind = request_id.kind;
-    slot.request_id.integer = request_id.integer;
-    slot.request_id.integer_text = request_id.integer_text;
-    slot.request_id.integer_text_len = request_id.integer_text_len;
-    if (request_id.kind == .string) {
-        const len = @min(request_id.string.len, slot.request_id_string.len);
-        @memcpy(slot.request_id_string[0..len], request_id.string[0..len]);
-        slot.request_id_string_len = len;
-        slot.request_id.string = slot.request_id_string[0..len];
-    }
+    slot.* = .{ .kind = request_id.kind, .integer = request_id.integer, .string_digest = digest };
     slot.method_len = @min(method.len, slot.method.len);
     @memcpy(slot.method[0..slot.method_len], method[0..slot.method_len]);
     server.completed_request_count +|= 1;
@@ -124,6 +138,7 @@ pub fn rememberCompletedRequest(server: anytype, request_id: correlation.Request
 /// copying it into `buf` because a worker may reuse the ring slot afterwards.
 fn completedRequestMethod(server: anytype, request_id: correlation.RequestId, buf: *[64]u8) ?[]const u8 {
     // Keep this logic centralized so callers observe one consistent behavior path.
+    const digest = stringIdDigest(request_id);
     dispatch.lockProtocol(server);
     defer dispatch.unlockProtocol(server);
     const retained: usize = @intCast(@min(server.completed_request_count, @as(u64, server.completed_requests.len)));
@@ -131,7 +146,7 @@ fn completedRequestMethod(server: anytype, request_id: correlation.RequestId, bu
     while (offset < retained) : (offset += 1) {
         const index: usize = @intCast((server.completed_request_count - 1 - @as(u64, offset)) % @as(u64, server.completed_requests.len));
         const slot = &server.completed_requests[index];
-        if (requestIdEqual(slot.request_id, request_id)) {
+        if (slot.matches(request_id, &digest)) {
             @memcpy(buf[0..slot.method_len], slot.method[0..slot.method_len]);
             return buf[0..slot.method_len];
         }

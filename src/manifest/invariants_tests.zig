@@ -421,6 +421,39 @@ test "client and backend selectors share one value set" {
     }
 }
 
+test "a pure_analysis plan is never combined with a process-starting risk" {
+    // `pure_analysis` promises that calling the tool starts no process; a
+    // tool that runs a backend, project code, or a caller command declares
+    // that risk and a command plan instead, which also keeps it off the
+    // read-only meta-call and the side workers. The handlers themselves are
+    // held to the promise by src/testing/mcp/pure_analysis_process_tests.zig,
+    // which runs every pure_analysis tool and fails when one spawns.
+    for (manifest.entries) |entry| {
+        errdefer std.debug.print("{s} declares a process-starting risk with a pure_analysis plan\n", .{entry.name});
+        const starts_process = entry.risk.executes_backend or entry.risk.executes_project_code or entry.risk.executes_user_command;
+        if (starts_process) try std.testing.expect(entry.plan != .pure_analysis);
+    }
+
+    // The reference and call-site scans confirm matches with ZLint.
+    for ([_]manifest.ToolId{ .zig_semantic_refs, .zig_semantic_callers }) |id| {
+        const entry = manifest.entryFor(id);
+        errdefer std.debug.print("{s} must declare the ZLint backend it runs\n", .{entry.name});
+        try std.testing.expect(entry.risk.executes_backend);
+        try std.testing.expect(entry.plan == .dynamic_command);
+        try std.testing.expect(!manifest.readOnlyHintFor(entry.meta));
+        try std.testing.expect(!manifest.callableViaToolCall(id));
+    }
+
+    // The offline docs tools read the `zig env` snapshot and spawn nothing.
+    for ([_]manifest.ToolId{ .zig_builtin_list, .zig_builtin_doc, .zig_std_search, .zig_std_item, .zig_lang_ref_search }) |id| {
+        const entry = manifest.entryFor(id);
+        errdefer std.debug.print("{s} must stay a process-free read-only tool\n", .{entry.name});
+        try std.testing.expect(entry.plan == .pure_analysis);
+        try std.testing.expect(!entry.risk.executes_backend and !entry.risk.executes_project_code and !entry.risk.executes_user_command);
+        try std.testing.expect(manifest.readOnlyHintFor(entry.meta));
+    }
+}
+
 test "ZLS tools that sync or query the session never overlap one another" {
     // The stdio dispatcher releases its runtime lock while a ZLS request waits
     // (src/infra/zls/client.zig), so resources/read, tasks/*, and read-only
@@ -428,9 +461,11 @@ test "ZLS tools that sync or query the session never overlap one another" {
     // that syncs documents, sends a ZLS request, or may restart ZLS is
     // cancellable (executes_backend): the dispatcher runs at most one such
     // call, never on a side worker. The ZLS-group tools a side worker may run
-    // read only the diagnostics cache (under its own lock) or the request's
-    // status snapshot; a new one must be checked the same way.
-    const side_worker_zls_tools = [_][]const u8{ "zig_document_close", "zig_document_status", "zig_diagnostics_workspace" };
+    // read only the diagnostics cache or the tracked-document map (each under
+    // its own lock) and never sync, close, or restart; a new one must be
+    // checked the same way. zig_document_close sends didClose and drops
+    // tracked state, so it is cancellable like the other session-changing tools.
+    const side_worker_zls_tools = [_][]const u8{ "zig_document_status", "zig_diagnostics_workspace" };
     for (manifest.entries) |entry| {
         errdefer std.debug.print("{s} breaks the ZLS concurrency invariant\n", .{entry.name});
         switch (entry.plan) {

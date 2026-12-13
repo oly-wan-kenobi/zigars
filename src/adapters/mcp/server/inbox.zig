@@ -14,6 +14,9 @@ pub const Inbox = struct {
     /// Owned frames in arrival order; `head` indexes the next frame to pop.
     frames: std.ArrayListUnmanaged([]const u8) = .empty,
     head: usize = 0,
+    /// Lines the producer had to drop for their length that the consumer has
+    /// not answered yet. They carry no bytes, so they are counted, not queued.
+    dropped_lines: usize = 0,
     /// Set once the producer can deliver no further frames (EOF or read error).
     closed: bool = false,
     /// Incremented on every push, close, or wake; waiters futex-wait on it.
@@ -59,6 +62,26 @@ pub const Inbox = struct {
         self.wake(io);
     }
 
+    /// Records that the producer dropped one over-long line and wakes waiters,
+    /// so the consumer can tell the client (`takeDroppedLine`).
+    pub fn noteDroppedLine(self: *Inbox, io: std.Io) void {
+        {
+            self.mutex.lockUncancelable(io);
+            defer self.mutex.unlock(io);
+            self.dropped_lines += 1;
+        }
+        self.wake(io);
+    }
+
+    /// Claims one dropped-line notice; false when none is waiting.
+    pub fn takeDroppedLine(self: *Inbox, io: std.Io) bool {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        if (self.dropped_lines == 0) return false;
+        self.dropped_lines -= 1;
+        return true;
+    }
+
     /// Marks the inbox closed; queued frames stay poppable.
     pub fn close(self: *Inbox, io: std.Io) void {
         {
@@ -98,11 +121,12 @@ pub const Inbox = struct {
         return self.popLocked();
     }
 
-    /// True once the producer closed the inbox and every frame was consumed.
+    /// True once the producer closed the inbox and every frame and every
+    /// dropped-line notice was consumed.
     pub fn drained(self: *Inbox, io: std.Io) bool {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
-        return self.closed and self.head == self.frames.items.len;
+        return self.closed and self.head == self.frames.items.len and self.dropped_lines == 0;
     }
 
     /// Pops the oldest frame, waiting up to `timeout_ms` (null waits forever)

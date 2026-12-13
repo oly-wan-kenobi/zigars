@@ -71,10 +71,95 @@ pub fn Copied(comptime capacity: usize) type {
     };
 }
 
+/// True when `head`, the raw bytes of one request head as `std.http.Server`
+/// hands them over, has the line structure RFC 9112 requires: a request line
+/// and zero or more `name: value` field lines, each ended by CRLF, closed by one
+/// empty line that is also the end of the buffer.
+///
+/// std's `HeadParser` reports heads complete that do not have this shape (a
+/// bare LF, a line without a colon, an empty line that is not the last), and
+/// std's `HeaderIterator` then unwraps a failed `\r\n` search and aborts the
+/// process. The exchange therefore runs this check before anything walks the
+/// head, and answers 400 when it fails. Rejecting bare CR and LF also keeps one
+/// peer-chosen field value from carrying a second, smuggled field line.
+pub fn headWellFormed(head: []const u8) bool {
+    const terminator = "\r\n\r\n";
+    if (!std.mem.endsWith(u8, head, terminator)) return false;
+    var lines = std.mem.splitSequence(u8, head[0 .. head.len - terminator.len], "\r\n");
+    const request_line = lines.first();
+    if (request_line.len == 0) return false;
+    for (request_line) |c| {
+        if (c < 0x20 or c == 0x7f) return false;
+    }
+    while (lines.next()) |line| {
+        // An empty line here is a `\r\n\r\n` before the end of the buffer.
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse return false;
+        if (colon == 0) return false;
+        for (line[0..colon]) |c| {
+            if (!isFieldNameChar(c)) return false;
+        }
+        for (line[colon + 1 ..]) |c| {
+            if (!isFieldValueChar(c)) return false;
+        }
+    }
+    return true;
+}
+
+/// RFC 9110 `tchar`: the characters a field name may contain. Space and tab
+/// are excluded, which also rejects obsolete line folding.
+fn isFieldNameChar(c: u8) bool {
+    return switch (c) {
+        'a'...'z', 'A'...'Z', '0'...'9' => true,
+        '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~' => true,
+        else => false,
+    };
+}
+
+/// RFC 9110 `field-vchar`, space, and tab. Control bytes (CR, LF, and NUL
+/// among them) are never part of a field value.
+fn isFieldValueChar(c: u8) bool {
+    return c == '\t' or (c >= 0x20 and c != 0x7f);
+}
+
+/// One field line of a request head.
+pub const HeaderField = struct {
+    name: []const u8,
+    /// The field value without surrounding spaces and tabs.
+    value: []const u8,
+};
+
+/// Walks the field lines of a raw request head. Unlike std's `HeaderIterator`
+/// it has no assertion to trip: on bytes that are not `headWellFormed` it stops
+/// early instead of aborting.
+pub const HeaderFields = struct {
+    bytes: []const u8,
+    index: usize,
+
+    /// Starts after the request line of `head`.
+    pub fn init(head: []const u8) HeaderFields {
+        const request_line_end = std.mem.indexOf(u8, head, "\r\n") orelse return .{ .bytes = head, .index = head.len };
+        return .{ .bytes = head, .index = request_line_end + 2 };
+    }
+
+    /// The next field, or null at the empty line that ends the head (and at
+    /// the first line that is not a field).
+    pub fn next(self: *HeaderFields) ?HeaderField {
+        if (self.index >= self.bytes.len) return null;
+        const rest = self.bytes[self.index..];
+        const end = std.mem.indexOf(u8, rest, "\r\n") orelse return null;
+        const line = rest[0..end];
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse return null;
+        self.index += end + 2;
+        return .{ .name = line[0..colon], .value = std.mem.trim(u8, line[colon + 1 ..], " \t") };
+    }
+};
+
 /// Header facts the exchange needs, gathered in one pass before the body read.
 pub const RequestHeaders = struct {
-    /// Every `Host` header names a loopback host (vacuously true when absent).
-    host_ok: bool = true,
+    /// Exactly one `Host` header is present and it names a loopback host. A
+    /// request without `Host`, or with two of them, is refused: the name the
+    /// client was told to reach is the whole DNS-rebinding check.
+    host_ok: bool = false,
     /// Every `Origin` header is this server's own origin (true when absent).
     origin_ok: bool = true,
     /// The `Authorization` check (always `ok` when authentication is disabled).
@@ -95,16 +180,20 @@ pub const RequestHeaders = struct {
 /// Collects the policy-relevant headers of `request`. `port` is the port the
 /// server listens on; a present `Origin` must name it. `auth` decides the
 /// `Authorization` verdict, which is computed here because header values are
-/// only valid until the body is read.
+/// only valid until the body is read. The caller has checked `headWellFormed`;
+/// on other bytes the walk stops early rather than aborting.
 pub fn collect(request: *const http.Server.Request, port: u16, auth: *const http_auth.Auth) RequestHeaders {
     var headers: RequestHeaders = .{};
     var auth_check: http_auth.Check = .{ .auth = auth };
-    var it = request.iterateHeaders();
+    var host_count: usize = 0;
+    var hosts_loopback = true;
+    var it: HeaderFields = .init(request.head_buffer);
     while (it.next()) |header| {
         if (std.ascii.eqlIgnoreCase(header.name, "authorization")) {
             auth_check.add(header.value);
         } else if (std.ascii.eqlIgnoreCase(header.name, "host")) {
-            if (!hostHeaderIsLoopback(header.value)) headers.host_ok = false;
+            host_count += 1;
+            if (!hostHeaderIsLoopback(header.value)) hosts_loopback = false;
         } else if (std.ascii.eqlIgnoreCase(header.name, "origin")) {
             if (!originMatchesServer(header.value, port)) headers.origin_ok = false;
         } else if (std.ascii.eqlIgnoreCase(header.name, "content-type")) {
@@ -121,6 +210,7 @@ pub fn collect(request: *const http.Server.Request, port: u16, auth: *const http
             headers.mcp_name.set(header.value);
         }
     }
+    headers.host_ok = host_count == 1 and hosts_loopback;
     headers.auth = auth_check.verdict();
     return headers;
 }
@@ -132,15 +222,9 @@ pub fn collect(request: *const http.Server.Request, port: u16, auth: *const http
 pub fn originMatchesServer(origin: []const u8, port: u16) bool {
     const scheme = "http://";
     if (origin.len < scheme.len or !std.ascii.eqlIgnoreCase(origin[0..scheme.len], scheme)) return false;
-    const authority = origin[scheme.len..];
-    if (authority.len == 0 or std.mem.indexOfAny(u8, authority, "/?#@") != null) return false;
-    const host = hostWithoutPort(authority);
-    if (!isLoopbackHost(host)) return false;
-    const rest = authority[host.len..];
-    if (rest.len == 0) return port == 80;
-    if (rest[0] != ':') return false;
-    const origin_port = std.fmt.parseInt(u16, rest[1..], 10) catch return false;
-    return origin_port == port;
+    const authority = parseAuthority(origin[scheme.len..]) orelse return false;
+    if (!isLoopbackHost(authority.host)) return false;
+    return (authority.port orelse 80) == port;
 }
 
 /// True when a `Content-Type` value's media type is `application/json`,
@@ -201,21 +285,50 @@ pub fn sessionIdWellFormed(value: []const u8) bool {
     return true;
 }
 
-/// True when a `Host`/authority value (`host[:port]`) names a loopback host.
+/// True when a `Host`/authority value is exactly `host[:port]` with a loopback
+/// host. Anything `parseAuthority` refuses is not loopback.
 pub fn hostHeaderIsLoopback(authority: []const u8) bool {
-    return isLoopbackHost(hostWithoutPort(authority));
+    const parsed = parseAuthority(authority) orelse return false;
+    return isLoopbackHost(parsed.host);
 }
 
-/// Strips an optional `:port` suffix from an authority, preserving bracketed
-/// IPv6 literals (`[::1]:8080` -> `[::1]`).
-pub fn hostWithoutPort(authority: []const u8) []const u8 {
-    if (authority.len == 0) return authority;
-    if (authority[0] == '[') {
-        const close = std.mem.indexOfScalar(u8, authority, ']') orelse return authority;
-        return authority[0 .. close + 1];
+/// The two parts of an authority.
+pub const Authority = struct {
+    /// The host as written; a bracketed IPv6 literal keeps its brackets.
+    host: []const u8,
+    port: ?u16,
+};
+
+/// Splits an authority into host and port, accepting only `host`,
+/// `host:digits`, `[v6]`, and `[v6]:digits`: the port is one to five decimal
+/// digits that fit a `u16`, and nothing may follow a closing bracket except
+/// `:digits`. Returns null for every other shape (an empty host or port, a
+/// sign or separator in the port, a second colon, trailing bytes), so a value
+/// such as `[::1]evil.example` or `127.0.0.1:x` is never judged by its prefix.
+pub fn parseAuthority(authority: []const u8) ?Authority {
+    if (authority.len == 0) return null;
+    const host_end = if (authority[0] == '[')
+        (std.mem.indexOfScalar(u8, authority, ']') orelse return null) + 1
+    else
+        std.mem.indexOfScalar(u8, authority, ':') orelse authority.len;
+    const host = authority[0..host_end];
+    if (host.len == 0) return null;
+    for (host) |c| {
+        // Visible ASCII only, and none of the URI delimiters that would start
+        // userinfo, a path, a query, or a fragment.
+        if (c <= 0x20 or c >= 0x7f) return null;
+        if (std.mem.indexOfScalar(u8, "/?#@\\", c) != null) return null;
     }
-    if (std.mem.lastIndexOfScalar(u8, authority, ':')) |idx| return authority[0..idx];
-    return authority;
+    const rest = authority[host_end..];
+    if (rest.len == 0) return .{ .host = host, .port = null };
+    if (rest[0] != ':') return null;
+    const digits = rest[1..];
+    if (digits.len == 0 or digits.len > 5) return null;
+    for (digits) |c| {
+        if (!std.ascii.isDigit(c)) return null;
+    }
+    const port = std.fmt.parseInt(u16, digits, 10) catch return null;
+    return .{ .host = host, .port = port };
 }
 
 /// True only for loopback hosts the built-in HTTP transport may bind or accept.

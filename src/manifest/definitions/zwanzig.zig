@@ -20,9 +20,10 @@ pub const zig_zwanzig = tool(.{
     .description = "Run the optional zwanzig static-analysis backend on a workspace path. format=json (default) returns zwanzig JSON output; format=sarif returns zwanzig SARIF output.",
     .input_schema = schemaWithHints(&.{ .{ "path", "string", false }, .{ "format", "string", false }, .{ "rules_do", "string", false }, .{ "rules_skip", "string", false }, .{ "config", "string", false }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false } }, &.{
         lint_format_hint,
-        types.fieldHint("rules_do", .{ .description = "zwanzig rules to run, passed as --do." }),
-        types.fieldHint("rules_skip", .{ .description = "zwanzig rules to skip, passed as --skip." }),
+        types.fieldHint("rules_do", .{ .description = "zwanzig rules to run, passed as --do: comma-separated rule names (letters, digits, '_', '-', '.', ':')." }),
+        types.fieldHint("rules_skip", .{ .description = "zwanzig rules to skip, passed as --skip: comma-separated rule names (letters, digits, '_', '-', '.', ':')." }),
         types.fieldHint("config", .{ .description = "zwanzig configuration file passed as --config." }),
+        types.fieldHint("args", .{ .description = "Extra zwanzig arguments appended after the path, split on whitespace without a shell. Refused: --fix* and other source-mutating flags, @file response files, flags zigars sets itself (--format, --config, --do, --skip, --dump-* and output flags), and paths outside the workspace." }),
     }),
     .read_only = true,
     .group = .zwanzig,
@@ -48,6 +49,7 @@ pub const zig_analysis_graphs = tool(.{
     .input_schema = schemaWithHints(&.{ .{ "mode", "string", true }, .{ "path", "string", true }, .{ "output", "string", true }, .{ "args", "string", false }, .{ "timeout_ms", "integer", false }, .{ "apply", "boolean", false } }, &.{
         fieldHint("mode", .{ .description = "zwanzig graph dump mode.", .enum_values = backend_contracts.zwanzig_graph_mode_names[0..] }),
         fieldHint("output", .{ .description = "Workspace-relative graph output directory, for example .zigars-cache/graphs. Without apply=true it must be under .zigars-cache/ or zig-out/; .git/ is always refused.", .path_kind = "output_path" }),
+        fieldHint("args", .{ .description = "Extra zwanzig arguments appended after the source path, split on whitespace without a shell. Refused: further --dump-* or output flags (graphs go to `output` only), --fix* and other source-mutating flags, @file response files, --format, --config, --do, --skip, and paths outside the workspace." }),
         fieldHint("apply", .{ .description = "Set true to write DOT files to a directory outside .zigars-cache/ and zig-out/; existing .dot files there may be replaced.", .default_bool = false }),
     }),
     .read_only = false,

@@ -13,8 +13,6 @@ const schemaWithHints = types.schemaWithHints;
 const tool = types.tool;
 const fieldHint = types.fieldHint;
 
-/// Shared field hint for result-shape depth or setup workflow mode.
-const mode_hint = fieldHint("mode", .{ .description = "Result shape depth or setup workflow mode.", .default_string = "standard", .enum_values = &.{ "compact", "standard", "deep" } });
 /// Shared field hint for selecting a backend; "all" covers all configured backends.
 const backend_hint = fieldHint("backend", .{ .description = "Optional backend to plan, verify, or check, or all.", .default_string = "all", .enum_values = &types.tooling.backend_selector_names, .accepted_aliases = &.{"diff_folded"} });
 /// Shared field hint for the generated dev-environment artifact format.
@@ -43,9 +41,10 @@ pub const zigars_profile_validate = tool(.{
 });
 
 /// Inspect the workspace and propose a profile v2 with detected facts, inferences, unknowns, and confidence.
+/// Takes no arguments: the proposal always has the same shape.
 pub const zigars_profile_bootstrap = tool(.{
     .description = "Inspect the workspace and propose a profile v2 with detected facts, inferences, unknowns, and confidence.",
-    .input_schema = schemaWithHints(&.{.{ "mode", "string", false }}, &.{mode_hint}),
+    .input_schema = schema(&.{}),
     .read_only = true,
     .group = .environment_profiles,
     .plan = .{ .pure_analysis = "Workspace inspection only; generates a proposed profile without writing it." },
@@ -133,7 +132,11 @@ pub const zigars_zvm_switch_plan = tool(.{
 /// Check configured Zig and ZLS versions against project hints and each other.
 pub const zig_zls_match_check = tool(.{
     .description = "Check configured Zig and ZLS versions against project hints and each other with explicit compatibility evidence.",
-    .input_schema = schema(&.{ .{ "probe_backends", "boolean", false }, .{ "timeout_ms", "integer", false } }),
+    // The check is the version probes, so probe_backends defaults to true here
+    // (the generic hint's false would describe a call that compares nothing).
+    .input_schema = schemaWithHints(&.{ .{ "probe_backends", "boolean", false }, .{ "timeout_ms", "integer", false } }, &.{
+        fieldHint("probe_backends", .{ .description = "Run the bounded `zig version` and `zls --version` probes the comparison is based on; false reports both versions as unknown.", .default_bool = true }),
+    }),
     .read_only = true,
     .group = .environment_profiles,
     .risk = .{ .executes_backend = true },

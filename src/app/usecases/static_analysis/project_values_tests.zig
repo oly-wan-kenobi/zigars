@@ -7,6 +7,7 @@ const std = @import("std");
 
 const app_context = @import("../../context.zig");
 const project_values = @import("project_values.zig");
+const workspace_scans = @import("workspace_scans.zig");
 const command_runner_fake = @import("../../../testing/fakes/command_runner.zig");
 const static_cache_fake = @import("../../../testing/fakes/static_cache.zig");
 const workspace_store_fake = @import("../../../testing/fakes/workspace_store.zig");
@@ -61,7 +62,7 @@ test "typed test map scans and reads through static ports" {
     var scanner_fake = workspace_scanner_fake.FakeWorkspaceScanner.init(std.testing.allocator);
     defer scanner_fake.deinit();
 
-    try scanner_fake.expectScan(.{ .max_files = null, .provenance = "static_analysis.test_map" }, &.{"src/main.zig"});
+    try scanner_fake.expectScan(.{ .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.test_map" }, &.{"src/main.zig"});
     try store_fake.expectRead(.{ .path = "src/main.zig", .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" },
         \\test "Build Graph" {}
     );
@@ -99,20 +100,62 @@ test "typed dependency inspection checks cache path through workspace exists por
     try store_fake.verify();
 }
 
+test "dependency inspection reads single-line entries like multi-line ones" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var store_fake = workspace_store_fake.FakeWorkspaceStore.init(std.testing.allocator);
+    defer store_fake.deinit();
+    var scanner_fake = workspace_scanner_fake.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner_fake.deinit();
+    try store_fake.expectResolve(.{ .path = "zig-pkg", .provenance = "static_analysis.cache_path_status" }, "/workspace/zig-pkg");
+    try store_fake.expectExists(.{ .path = "zig-pkg", .provenance = "static_analysis.cache_path_status" }, .{ .exists = false });
+
+    const value = try project_values.dependencyInspectionValue(arena.allocator(), testContext(&store_fake, &scanner_fake),
+        \\.{
+        \\    .name = .demo,
+        \\    .dependencies = .{
+        \\        .remote = .{ .url = "https://example.invalid/remote.tar.gz", .hash = "remote-0.1.0-AAAA" },
+        \\        .local = .{ .path = "libs/local" },
+        \\        .multi = .{
+        \\            .url = "https://example.invalid/multi.tar.gz",
+        \\            .hash = "multi-0.1.0-BBBB",
+        \\        },
+        \\    },
+        \\}
+    );
+    const deps = value.object.get("dependencies").?.array.items;
+    try std.testing.expectEqual(@as(usize, 3), deps.len);
+    try std.testing.expectEqualStrings("remote", deps[0].object.get("name").?.string);
+    try std.testing.expectEqualStrings("https://example.invalid/remote.tar.gz", deps[0].object.get("url").?.string);
+    try std.testing.expectEqualStrings("remote-0.1.0-AAAA", deps[0].object.get("hash").?.string);
+    try std.testing.expectEqual(@as(i64, 4), deps[0].object.get("line").?.integer);
+    try std.testing.expectEqualStrings("local", deps[1].object.get("name").?.string);
+    try std.testing.expectEqualStrings("libs/local", deps[1].object.get("path").?.string);
+    try std.testing.expect(deps[1].object.get("url").? == .null);
+    try std.testing.expectEqualStrings("multi-0.1.0-BBBB", deps[2].object.get("hash").?.string);
+    // Every url has its hash, so there is nothing to report.
+    try std.testing.expectEqual(@as(usize, 0), value.object.get("issues").?.array.items.len);
+    try std.testing.expectEqual(@as(usize, 0), value.object.get("manifest_diagnostics").?.array.items.len);
+    try store_fake.verify();
+}
+
 test "typed test failure triage preserves compiler and test clues" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
     const value = try project_values.testFailureTriageValue(
         arena.allocator(),
-        "src/main.zig:1:1: error: expected type\nFAIL expected 1 actual 2\n",
+        "src/main.zig:1:1: error: expected type\n1/2 main.test.adds...expected 1, found 2\nFAIL (TestExpectedEqual)\n2/2 main.test.FAIL token...OK\n1 passed; 0 skipped; 1 failed.\n",
         "",
         &.{ "zig", "test" },
         false,
     );
 
+    // One failing test, read from the test runner's grammar; a passing test
+    // whose name contains "FAIL" is not a failure.
     try std.testing.expectEqual(@as(usize, 1), value.object.get("failures").?.array.items.len);
-    try std.testing.expectEqual(@as(usize, 2), value.object.get("expected_actual").?.array.items.len);
+    try std.testing.expectEqual(@as(usize, 1), value.object.get("expected_actual").?.array.items.len);
     try std.testing.expect(value.object.get("compile_diagnostics").? == .object);
 }
 
@@ -375,7 +418,7 @@ test "typed command backed static plans cover status triage symbols and selectio
         .provenance = "static_analysis.test_failure_triage",
     }, .{
         .exit_code = 1,
-        .stderr = "src/main.zig:3:4: error: missing import\nthread panic\nexpected 1 actual 2\n",
+        .stderr = "src/main.zig:3:4: error: missing import\nthread 4242 panic: reached unreachable code\nexpected 1, found 2\n",
     });
     const triage = try project_values.testFailureTriageFromWorkspaceValue(allocator, context, .{
         .file = "src/main.zig",
@@ -399,7 +442,7 @@ test "typed command backed static plans cover status triage symbols and selectio
     try std.testing.expect(symbols.object.get("matches").?.array.items.len >= 1);
     try std.testing.expect(symbols.object.get("cache").?.object.get("cached").?.bool);
 
-    try scanner_fake.expectScan(.{ .max_files = null, .provenance = "static_analysis.test_map" }, &.{"src/main_test.zig"});
+    try scanner_fake.expectScan(.{ .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.test_map" }, &.{"src/main_test.zig"});
     try store_fake.expectRead(.{ .path = "src/main_test.zig", .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" },
         \\test "Smoke Thing" {}
         \\test namedSmoke {}
@@ -725,7 +768,7 @@ test "typed static project value builders release partial objects on allocation 
             defer store_fake.deinit();
             var scanner_fake = workspace_scanner_fake.FakeWorkspaceScanner.init(std.testing.allocator);
             defer scanner_fake.deinit();
-            try scanner_fake.expectScan(.{ .max_files = null, .provenance = "static_analysis.test_map" }, &.{"src/main_test.zig"});
+            try scanner_fake.expectScan(.{ .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.test_map" }, &.{"src/main_test.zig"});
             try store_fake.expectRead(.{ .path = "src/main_test.zig", .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" },
                 \\test "main smoke" {}
             );
@@ -768,7 +811,7 @@ test "suggested commands quote hostile workspace paths, step names, and filters"
     defer scanner_fake.deinit();
     const context = testContext(&store_fake, &scanner_fake);
 
-    try scanner_fake.expectScan(.{ .max_files = null, .provenance = "static_analysis.test_map" }, &.{ hostile, "src/plain.zig" });
+    try scanner_fake.expectScan(.{ .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.test_map" }, &.{ hostile, "src/plain.zig" });
     try store_fake.expectRead(.{ .path = hostile, .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" }, "test \"it's $(id)\" {}\n");
     try store_fake.expectRead(.{ .path = "src/plain.zig", .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" }, "test \"plain\" {}\n");
     const map = try project_values.testMapValue(allocator, context, 10);
@@ -777,7 +820,7 @@ test "suggested commands quote hostile workspace paths, step names, and filters"
     // A plain path stays byte-identical.
     try std.testing.expectEqualStrings("zig test src/plain.zig", tests[1].object.get("command").?.string);
 
-    try scanner_fake.expectScan(.{ .max_files = null, .provenance = "static_analysis.test_map" }, &.{hostile});
+    try scanner_fake.expectScan(.{ .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.test_map" }, &.{hostile});
     try store_fake.expectRead(.{ .path = hostile, .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" }, "test \"it's $(id)\" {}\n");
     const selected = try project_values.testSelectValue(allocator, context, null, "it's", 10);
     try std.testing.expectEqualStrings("zig test " ++ hostile_word ++ " --test-filter 'it'\\''s'", selected.object.get("commands").?.array.items[0].string);
@@ -794,11 +837,56 @@ test "suggested commands quote hostile workspace paths, step names, and filters"
     try std.testing.expectEqualStrings("zig build install", rows[0].object.get("commands").?.array.items[0].string);
     try std.testing.expectEqualStrings("zig build install '-Dtarget=aarch64-linux$(id)'", rows[1].object.get("commands").?.array.items[0].string);
 
+    // The next command is the original argv, whatever file the diagnostic names;
+    // the narrower ast-check hint quotes the checkout-derived path as one word.
     const next = try project_values.compilerNextCommand(allocator, .{ .severity = "error", .path = hostile, .line = 1, .column = 1, .message = "m", .raw = "r" }, &.{ "/opt/my zig/zig", "test", "x.zig" });
-    try std.testing.expectEqualStrings("'/opt/my zig/zig' test " ++ hostile_word, next.string);
+    try std.testing.expectEqualStrings("'/opt/my zig/zig' test x.zig", next.string);
+    const narrow = try project_values.compilerNarrowCommand(allocator, .{ .severity = "error", .path = hostile, .line = 1, .column = 1, .message = "unused local constant", .raw = "r" }, &.{ "/opt/my zig/zig", "test", "x.zig" });
+    try std.testing.expectEqualStrings("'/opt/my zig/zig' ast-check " ++ hostile_word, narrow.string);
+    const no_narrow = try project_values.compilerNarrowCommand(allocator, .{ .severity = "error", .path = hostile, .line = 1, .column = 1, .message = "expected type 'u8', found 'u16'", .raw = "r" }, &.{ "/opt/my zig/zig", "test", "x.zig" });
+    try std.testing.expect(no_narrow == .null);
     const rerun = try project_values.compilerNextCommand(allocator, .{ .severity = "error", .message = "m", .raw = "r" }, &.{ "zig", "build", "test", "-Dtest-filter=a b" });
     try std.testing.expectEqualStrings("zig build test '-Dtest-filter=a b'", rerun.string);
 
+    try scanner_fake.verify();
+    try store_fake.verify();
+}
+
+test "test map and symbol index scans are capped and report what they left out" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var store_fake = workspace_store_fake.FakeWorkspaceStore.init(std.testing.allocator);
+    defer store_fake.deinit();
+    var scanner_fake = workspace_scanner_fake.FakeWorkspaceScanner.init(std.testing.allocator);
+    defer scanner_fake.deinit();
+    const context = testContext(&store_fake, &scanner_fake);
+
+    // The test map used to walk the whole workspace with no cap at all.
+    try scanner_fake.expectTruncatedScan(.{ .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.test_map" }, &.{ "src/a.zig", "src/zz_needle.zig" }, workspace_scans.record_scan_floor + 500);
+    try store_fake.expectRead(.{ .path = "src/a.zig", .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" }, "pub fn a() void {}\n");
+    try store_fake.expectRead(.{ .path = "src/zz_needle.zig", .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" }, "test \"needle\" {}\n");
+    const map = (try project_values.testMapValue(allocator, context, 1)).object;
+    try std.testing.expectEqualStrings("needle", map.get("tests").?.array.items[0].object.get("name").?.string);
+    try std.testing.expect(map.get("scan_truncated").?.bool);
+    try std.testing.expectEqual(@as(i64, 500), map.get("omitted_file_count").?.integer);
+    try std.testing.expect(map.get("partial_result").?.bool);
+    try std.testing.expectEqual(@as(i64, 0), map.get("walk_errors").?.integer);
+
+    try scanner_fake.expectScanWithUnreadableDirs(.{ .max_files = 3, .provenance = "static_analysis.workspace_symbol_cache" }, &.{"src/a.zig"}, &.{"private"}, 2);
+    try store_fake.expectRead(.{ .path = "src/a.zig", .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.workspace_symbol_cache" }, "pub fn a() void {}\n");
+    const index = (try project_values.workspaceSymbolIndexValue(allocator, context, 3)).object;
+    try std.testing.expect(!index.get("scan_truncated").?.bool);
+    try std.testing.expectEqual(@as(i64, 2), index.get("unreadable_dir_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 2), index.get("walk_errors").?.integer);
+    try std.testing.expect(!index.get("result_complete").?.bool);
+
+    try scanner_fake.expectTruncatedScan(.{ .max_files = 1, .provenance = "static_analysis.workspace_symbol_cache" }, &.{"src/a.zig"}, 4);
+    try store_fake.expectRead(.{ .path = "src/a.zig", .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.workspace_symbol_cache" }, "pub fn a() void {}\n");
+    const capped = (try project_values.workspaceSymbolIndexValue(allocator, context, 1)).object;
+    try std.testing.expect(capped.get("scan_truncated").?.bool);
+    try std.testing.expectEqual(@as(i64, 4), capped.get("matched_file_count").?.integer);
+    try std.testing.expect(capped.get("partial_result").?.bool);
     try scanner_fake.verify();
     try store_fake.verify();
 }

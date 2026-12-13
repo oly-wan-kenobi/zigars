@@ -25,10 +25,22 @@ pub const PathPolicy = struct {
 };
 
 /// Classifies `path` by applying policy rules in priority order:
-/// cache → zigars artifact → vendor → generated name → workspace skip → source.
+/// VCS metadata → cache → zigars artifact → vendor → generated name →
+/// workspace skip → source.
 /// The first matching rule wins; a path that matches none is treated as editable source.
 /// Path matching is boundary-safe: "zig-out" does not accidentally match "zig-outbound".
+/// Callers pass the canonical workspace-relative path (after sandbox
+/// resolution), so a symlink, `./`, or `..` spelling cannot dodge a rule.
 pub fn classify(path: []const u8) PathPolicy {
+    if (isVcsMetadataPath(path)) return .{
+        .classification = "vcs_metadata",
+        .direct_edit_allowed = false,
+        .reason = "vcs_metadata_path",
+        .route = "change repository state with the version-control tool itself; editing tools never write VCS metadata",
+        .sources = &.{"version-control commands"},
+        .commands = &.{},
+        .confidence = "high",
+    };
     if (isCachePath(path)) return .{
         .classification = "cache",
         .direct_edit_allowed = false,
@@ -84,6 +96,26 @@ pub fn classify(path: []const u8) PathPolicy {
         .commands = &.{"zigars_patch_session_validate"},
         .confidence = "high",
     };
+}
+
+/// Directory (or gitfile) names that hold version-control metadata. Matched
+/// case-insensitively because the common desktop filesystems fold case.
+const vcs_metadata_names = [_][]const u8{ ".git", ".hg", ".svn", ".jj", ".bzr", ".pijul", ".sl", "_darcs" };
+
+/// True when any component of `path` names version-control metadata, at any
+/// depth: `.git/config`, `sub/.git/HEAD`, a worktree's `.git` file. Files that
+/// merely start with the name (`.gitignore`, `.gitattributes`) are ordinary
+/// tracked files and stay editable.
+fn isVcsMetadataPath(path: []const u8) bool {
+    var components = std.mem.tokenizeAny(u8, path, "/\\");
+    while (components.next()) |component| {
+        for (vcs_metadata_names) |name| {
+            if (std.ascii.eqlIgnoreCase(component, name)) return true;
+        }
+        // CVS keeps an upper-case directory; a lower-case `cvs` is a normal name.
+        if (std.mem.eql(u8, component, "CVS")) return true;
+    }
+    return false;
 }
 
 /// Matches top-level cache/output directories that are always regeneration targets.

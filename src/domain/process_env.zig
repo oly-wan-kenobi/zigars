@@ -84,6 +84,29 @@ fn namesEqual(a: []const u8, b: []const u8, case_insensitive: bool) bool {
     return if (case_insensitive) std.ascii.eqlIgnoreCase(a, b) else std.mem.eql(u8, a, b);
 }
 
+/// True for a POSIX PATH entry a program lookup may use: an absolute
+/// directory. Every command runs with the workspace as its working directory,
+/// so an empty or relative entry (`bin`, `.`, `node_modules/.bin`) would name
+/// a directory inside the workspace, where an agent can plant a `zig`.
+pub fn isTrustedSearchDir(entry: []const u8) bool {
+    return entry.len > 0 and entry[0] == '/';
+}
+
+/// Returns the POSIX `:`-separated search path `path` with every entry that
+/// `isTrustedSearchDir` refuses dropped and the rest in their order. The
+/// result is empty when no entry is left. Caller owns it.
+pub fn trustedSearchPath(allocator: std.mem.Allocator, path: []const u8) std.mem.Allocator.Error![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    var entries = std.mem.splitScalar(u8, path, ':');
+    while (entries.next()) |entry| {
+        if (!isTrustedSearchDir(entry)) continue;
+        if (out.items.len > 0) try out.append(allocator, ':');
+        try out.appendSlice(allocator, entry);
+    }
+    return out.toOwnedSlice(allocator);
+}
+
 test "allowlist keeps toolchain, locale, and platform variables" {
     for (allowed_names) |name| try std.testing.expect(isAllowedFor(name, false));
     try std.testing.expect(isAllowedFor("LC_ALL", false));
@@ -119,4 +142,25 @@ test "allowlist name matching follows platform case rules" {
     try std.testing.expect(isAllowedFor("SYSTEMROOT", true));
     try std.testing.expect(isAllowedFor("zig_global_cache_dir", true));
     try std.testing.expect(!isAllowedFor("zig_global_cache_dir", false));
+}
+
+test "trusted search path keeps only absolute directories" {
+    const allocator = std.testing.allocator;
+    const cases = [_]struct { path: []const u8, expected: []const u8 }{
+        .{ .path = "/usr/local/bin:/usr/bin:/bin", .expected = "/usr/local/bin:/usr/bin:/bin" },
+        .{ .path = "bin:/usr/bin:/bin", .expected = "/usr/bin:/bin" },
+        .{ .path = ".:/usr/bin::./tools:node_modules/.bin:/opt/zig/", .expected = "/usr/bin:/opt/zig/" },
+        .{ .path = "/usr/bin:", .expected = "/usr/bin" },
+        .{ .path = "bin:.", .expected = "" },
+        .{ .path = "", .expected = "" },
+    };
+    for (cases) |case| {
+        const trusted = try trustedSearchPath(allocator, case.path);
+        defer allocator.free(trusted);
+        try std.testing.expectEqualStrings(case.expected, trusted);
+    }
+    try std.testing.expect(isTrustedSearchDir("/usr/bin"));
+    for ([_][]const u8{ "", ".", "..", "bin", "./bin", "../bin", "~/bin", "node_modules/.bin" }) |entry| {
+        try std.testing.expect(!isTrustedSearchDir(entry));
+    }
 }

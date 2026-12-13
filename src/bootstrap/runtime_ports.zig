@@ -37,6 +37,9 @@ pub const RuntimePorts = struct {
     /// tool's own default for long-running tools.
     command_timeout_ms: i64,
     command_runner: infra.process.command_runner.Runner,
+    /// `command_runner` plus the `zig env` snapshot upkeep; this is the
+    /// CommandRunner port app code receives.
+    snapshot_keeper: infra.toolchain.env.SnapshotKeeper,
     interactive_runner: infra.process.interactive.Runner,
     workspace_store: infra.workspace.filesystem.Store,
     workspace_scanner: infra.workspace.scanner.Scanner,
@@ -76,6 +79,8 @@ pub const RuntimePorts = struct {
                 .child_env = app.childEnv(),
                 .trace = app.active_trace,
             }),
+            // assigned below once command_runner.port() is available
+            .snapshot_keeper = undefined,
             .interactive_runner = infra.process.interactive.Runner.init(.{
                 .io = app.io,
                 .default_cwd = app.workspace.root,
@@ -96,7 +101,11 @@ pub const RuntimePorts = struct {
             .backend_probe = undefined,
             .analysis_cache = infra.backends.static_cache.Cache.init(app.allocator, &app.analysis_cache),
             .semantic_index_cache = infra.backends.static_cache.Cache.init(app.allocator, &app.semantic_index_cache),
-            .toolchain_env = infra.toolchain.env.Env.init(app.io, app.workspace.root, app.config.zig_path, app.config.timeout_ms, managedEnviron(app)),
+            .toolchain_env = infra.toolchain.env.Env.initCached(app.io, app.workspace.root, app.config.zig_path, app.config.timeout_ms, managedEnviron(app), .{
+                .state = &app.toolchain_env_cache,
+                .allocator = app.allocator,
+                .path_env = app.managedPath(),
+            }),
             // assigned below once command_runner.port() is available
             .toolchain_version = undefined,
             .release_docs_scanner = infra.release.docs_scanner.Scanner.init(&app.workspace, app.io),
@@ -127,7 +136,7 @@ pub const RuntimePorts = struct {
                 .request_counter = &app.zls_requests,
                 .cancellation_token = app.active_cancellation,
             }),
-            .runtime_session = infra.runtime_ux.session.Session.init(&app.runtime_ux),
+            .runtime_session = infra.runtime_ux.session.Session.initForCall(&app.runtime_ux, app.active_cancellation),
             .tool_catalog = .{},
             .tool_manifest = .{},
         };
@@ -136,15 +145,16 @@ pub const RuntimePorts = struct {
     }
 
     /// Rebinds ports whose dependencies can change after construction.
-    /// Re-initialises backend_probe and toolchain_version so they hold a
-    /// command_runner port that points at this value (it moves on return
-    /// from `init`) and pick up workspace changes.
+    /// Re-initialises snapshot_keeper, backend_probe and toolchain_version so
+    /// they hold a command_runner port that points at this value (it moves on
+    /// return from `init`) and pick up workspace changes.
     pub fn refreshDerivedPorts(self: *Self) void {
-        self.backend_probe = infra.backends.probe.Runner.init(self.command_runner.port(), self.app.workspace.root, self.app.config.timeout_ms);
+        self.snapshot_keeper = .{ .inner = self.command_runner.port(), .env = &self.toolchain_env };
+        self.backend_probe = infra.backends.probe.Runner.init(self.snapshot_keeper.port(), self.app.workspace.root, self.app.config.timeout_ms);
         self.toolchain_version = infra.toolchain.version_cache.Probe.init(
             self.app.allocator,
             &self.app.toolchain_version_cache,
-            self.command_runner.port(),
+            self.snapshot_keeper.port(),
             self.app.io,
             self.app.workspace.root,
             self.app.config.zig_path,
@@ -152,12 +162,19 @@ pub const RuntimePorts = struct {
         );
     }
 
+    /// Takes the `zig env` snapshot of the configured Zig now (one `zig env`
+    /// run). Startup calls this once so the read-only docs tools, which never
+    /// start a process, can answer from it.
+    pub fn snapshotToolchainEnv(self: *Self, scratch: std.mem.Allocator) void {
+        self.toolchain_env.refresh(scratch);
+    }
+
     /// Returns the app-facing port table for the current runtime state.
     pub fn portSet(self: *Self) app_context.PortSet {
         // Keep this logic centralized so callers observe one consistent behavior path.
         self.refreshDerivedPorts();
         return .{
-            .command_runner = self.command_runner.port(),
+            .command_runner = self.snapshot_keeper.port(),
             .interactive_process = self.interactive_runner.port(),
             .workspace = self.workspace_store.port(),
             .workspace_scanner = self.workspace_scanner.port(),

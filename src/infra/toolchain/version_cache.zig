@@ -8,6 +8,11 @@
 //! size, and mtime, following symlinks). A version manager that re-points a
 //! symlink, a new `--zig-path`, or a different PATH therefore invalidates the
 //! entry on the next lookup without any explicit flush.
+//!
+//! The executable is looked up the way the command runner finds it: commands
+//! run with the workspace root as their working directory, so a relative zig
+//! path (or a relative PATH entry) is resolved against that directory, not
+//! against the directory the server was started from.
 const std = @import("std");
 
 const ports = @import("../../app/ports.zig");
@@ -136,7 +141,7 @@ pub const Probe = struct {
 
     /// Current cache key for the configured zig path, PATH, and executable identity.
     pub fn currentKey(self: *const Self) u64 {
-        return cacheKey(self.zig_path, self.path_env, resolveIdentity(self.io, self.zig_path, self.path_env));
+        return cacheKey(self.zig_path, self.path_env, resolveIdentity(self.io, self.cwd, self.zig_path, self.path_env));
     }
 
     /// Answers from the cache when the key matches; otherwise runs `zig
@@ -179,11 +184,12 @@ pub const Probe = struct {
 };
 
 /// Seeds the cache with a version observed outside the port (the startup
-/// preflight), keyed exactly as a later port lookup would be.
-pub fn seed(cache_allocator: std.mem.Allocator, state: *State, io: std.Io, zig_path: []const u8, path_env: ?[]const u8, version: []const u8) !void {
+/// preflight), keyed exactly as a later port lookup would be. `cwd` is the
+/// working directory commands run in (the workspace root).
+pub fn seed(cache_allocator: std.mem.Allocator, state: *State, io: std.Io, cwd: []const u8, zig_path: []const u8, path_env: ?[]const u8, version: []const u8) !void {
     const trimmed = std.mem.trim(u8, version, " \t\r\n");
     if (trimmed.len == 0) return;
-    const key = cacheKey(zig_path, path_env, resolveIdentity(io, zig_path, path_env));
+    const key = cacheKey(zig_path, path_env, resolveIdentity(io, cwd, zig_path, path_env));
     try state.store(cache_allocator, key, trimmed, null);
 }
 
@@ -230,27 +236,39 @@ pub fn cacheKey(zig_path: []const u8, path_env: ?[]const u8, identity: Identity)
 /// Resolves `zig_path` the way a process spawn would (a path with a separator
 /// is used as is; a bare name is searched on PATH) and returns the identity
 /// of the first regular file found. Symlinks are followed, so re-pointing a
-/// version-manager shim changes the identity.
-pub fn resolveIdentity(io: std.Io, zig_path: []const u8, path_env: ?[]const u8) Identity {
+/// version-manager shim changes the identity. `cwd` is the working directory
+/// the command runs in: relative paths are resolved against it, because that
+/// is where the spawned process looks them up. An empty `cwd` means the
+/// server's own working directory.
+pub fn resolveIdentity(io: std.Io, cwd: []const u8, zig_path: []const u8, path_env: ?[]const u8) Identity {
     if (zig_path.len == 0) return .{};
-    if (hasSeparator(zig_path)) return statIdentity(io, zig_path);
+    if (hasSeparator(zig_path)) return statIdentity(io, cwd, zig_path);
     const search = path_env orelse return .{};
     var dirs = std.mem.tokenizeScalar(u8, search, std.fs.path.delimiter);
     var buffer: [std.fs.max_path_bytes]u8 = undefined;
     while (dirs.next()) |dir| {
         const candidate = std.fmt.bufPrint(&buffer, "{s}{c}{s}", .{ dir, std.fs.path.sep, zig_path }) catch continue;
-        const identity = statIdentity(io, candidate);
+        const identity = statIdentity(io, cwd, candidate);
         if (identity.resolved) return identity;
     }
     return .{};
 }
 
-/// Stats one candidate path; returns a resolved identity only for regular files.
-fn statIdentity(io: std.Io, path: []const u8) Identity {
-    const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch return .{};
+/// Stats one candidate path; returns a resolved identity only for regular
+/// files. A relative `path` names a file under `cwd` (the command's working
+/// directory), so it is joined with `cwd` before the stat: the server's own
+/// working directory can be a different directory with a different file, or
+/// no file, at that relative path.
+fn statIdentity(io: std.Io, cwd: []const u8, path: []const u8) Identity {
+    var joined: [std.fs.max_path_bytes]u8 = undefined;
+    const target = if (cwd.len == 0 or std.fs.path.isAbsolute(path))
+        path
+    else
+        std.fmt.bufPrint(&joined, "{s}{c}{s}", .{ cwd, std.fs.path.sep, path }) catch return .{};
+    const stat = std.Io.Dir.cwd().statFile(io, target, .{}) catch return .{};
     if (stat.kind != .file) return .{};
     var hasher = std.hash.Wyhash.init(0);
-    hasher.update(path);
+    hasher.update(target);
     hasher.update(std.mem.asBytes(&stat.inode));
     hasher.update(std.mem.asBytes(&stat.size));
     hasher.update(std.mem.asBytes(&stat.mtime.nanoseconds));

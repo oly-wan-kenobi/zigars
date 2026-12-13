@@ -33,6 +33,9 @@ pub const PortError = error{
     BrokenPipe,
     Cancelled,
     PathOutsideWorkspace,
+    /// A workspace path was 4096 bytes or longer (as given or joined to the
+    /// root), or named a component longer than the file system allows.
+    PathTooLong,
     EmptyPath,
     /// An artifact write targeted protected source (see WorkspaceWriteIntent).
     ProtectedSourcePath,
@@ -151,8 +154,10 @@ pub const EnvPolicy = enum {
     /// allowlisted environment, or the full parent environment when the
     /// operator started zigars with --inherit-env.
     managed,
-    /// Agent-chosen command (zig_profile_run): always the allowlisted
-    /// environment, even under --inherit-env.
+    /// Agent-chosen command (the free-form argv of zig_profile_run,
+    /// zig_bench_run, zig_coverage_run, zig_libfuzzer_run, zig_samply_record,
+    /// or a caller-named binary run under a debugger, emulator, or memory
+    /// tool): always the allowlisted environment, even under --inherit-env.
     untrusted,
 };
 
@@ -385,6 +390,10 @@ pub const WorkspaceReadRequest = struct {
     max_bytes: ?usize = null,
     for_output: ?bool = null,
     provenance: []const u8 = "",
+    /// Read the entry at `path` itself, for a file zigars owns such as the
+    /// artifact registry: a symlink at the final name is not followed and
+    /// fails like any entry that is not a regular file (`Unavailable`).
+    entry_only: bool = false,
 };
 
 /// Workspace path resolution request.
@@ -439,6 +448,15 @@ pub const WorkspaceWriteRequest = struct {
     replace_existing: bool = true,
     provenance: []const u8 = "",
     intent: WorkspaceWriteIntent = .artifact,
+    /// A file this write creates is readable and writable by its owner only
+    /// (mode 0600 on POSIX), for copies of source such as preimage archives.
+    /// A file that is replaced keeps its own mode either way.
+    owner_only: bool = false,
+    /// Write the entry at `path` itself, for a file zigars owns and rewrites
+    /// such as the artifact registry: a symlink at the final name is replaced,
+    /// never written through. `.artifact` intent only; the protected-source
+    /// check applies to the entry's own path.
+    entry_only: bool = false,
 };
 
 /// Workspace write outcome.
@@ -530,15 +548,34 @@ pub const WorkspaceScanFile = struct {
 };
 
 /// Workspace scan result; file paths are borrowed unless owns_memory is set.
+/// `files` is sorted by path, so a capped listing is the same on every run.
 pub const WorkspaceScanResult = struct {
     files: []WorkspaceScanFile,
     owns_memory: bool = false,
+    /// True when `max_files` cut the listing: matching files were left out.
+    truncated: bool = false,
+    /// Matching files found before the cap was applied; null when the adapter
+    /// did not count them.
+    matched_file_count: ?usize = null,
+    /// Directories the walk could not open or read (for example permission
+    /// denied) and skipped; files under them are missing from `files` and
+    /// from `matched_file_count`. Zero means every directory was read.
+    unreadable_dir_count: usize = 0,
+    /// Paths of the first skipped directories, relative to the scanned
+    /// directory like `files`; at most `max_unreadable_dir_samples`, and a
+    /// directory that could not be named is only counted. Owned like `files`.
+    unreadable_dirs: []const []const u8 = &.{},
+
+    /// Most skipped-directory paths a scanner keeps in `unreadable_dirs`.
+    pub const max_unreadable_dir_samples: usize = 16;
 
     /// Frees file paths and the files slice when owned by the result.
     pub fn deinit(self: WorkspaceScanResult, allocator: Allocator) void {
         if (!self.owns_memory) return;
         for (self.files) |file| allocator.free(file.path);
         allocator.free(self.files);
+        for (self.unreadable_dirs) |dir| allocator.free(dir);
+        allocator.free(self.unreadable_dirs);
     }
 };
 
@@ -556,6 +593,15 @@ pub const WorkspaceStore = struct {
         exists: ?*const fn (*anyopaque, Allocator, WorkspaceExistsRequest) PortError!WorkspaceExistsResult = null,
         ensure_dir: ?*const fn (*anyopaque, WorkspaceEnsureDirRequest) PortError!WorkspaceEnsureDirResult = null,
         scan_directory: ?*const fn (*anyopaque, Allocator, WorkspaceDirectoryScanRequest) PortError!WorkspaceDirectoryScanResult = null,
+        /// `write` that ignores the request's cancellation token. Null for
+        /// adapters whose `write` never checks one.
+        write_committed: ?*const fn (*anyopaque, WorkspaceWriteRequest) PortError!WorkspaceWriteResult = null,
+        /// `delete` that ignores the request's cancellation token. Null for
+        /// adapters whose `delete` never checks one.
+        delete_committed: ?*const fn (*anyopaque, WorkspaceDeleteRequest) PortError!WorkspaceDeleteResult = null,
+        /// Returns error.Cancelled once the request is cancelled. Null for
+        /// adapters without a cancellation token.
+        check_cancelled: ?*const fn (*anyopaque) PortError!void = null,
     };
 
     /// Resolves a workspace path, or returns UnexpectedCall if the adapter lacks resolve support.
@@ -599,6 +645,30 @@ pub const WorkspaceStore = struct {
     pub fn scanDirectory(self: WorkspaceStore, allocator: Allocator, request: WorkspaceDirectoryScanRequest) PortError!WorkspaceDirectoryScanResult {
         const scan_directory_fn = self.vtable.scan_directory orelse return error.UnexpectedCall;
         return scan_directory_fn(self.ptr, allocator, request);
+    }
+
+    /// Returns error.Cancelled when the call this store serves was cancelled.
+    /// A multi-file source write checks this once, before its first write,
+    /// and then runs as a critical section through `writeCommitted` and
+    /// `deleteCommitted`.
+    pub fn checkCancelled(self: WorkspaceStore) PortError!void {
+        const check_fn = self.vtable.check_cancelled orelse return;
+        return check_fn(self.ptr);
+    }
+
+    /// `write` that runs even after the call was cancelled. Only for the
+    /// writes of a source-write critical section that has begun, its
+    /// rollback, and the history markers that close it: stopping halfway
+    /// would leave some files written and others not.
+    pub fn writeCommitted(self: WorkspaceStore, request: WorkspaceWriteRequest) PortError!WorkspaceWriteResult {
+        const write_fn = self.vtable.write_committed orelse self.vtable.write;
+        return write_fn(self.ptr, request);
+    }
+
+    /// `delete` counterpart of `writeCommitted`, for rollbacks.
+    pub fn deleteCommitted(self: WorkspaceStore, request: WorkspaceDeleteRequest) PortError!WorkspaceDeleteResult {
+        const delete_fn = self.vtable.delete_committed orelse self.vtable.delete orelse return error.UnexpectedCall;
+        return delete_fn(self.ptr, request);
     }
 };
 
@@ -819,11 +889,72 @@ pub const ZlsSyncResult = struct {
     uri: []const u8,
     basis: []const u8 = "",
     owns_uri: bool = false,
+    /// LSP version ZLS holds for the document after the sync (1 after the
+    /// first open, one more per change); 0 when the adapter does not track it.
+    version: i64 = 0,
 
     /// Frees the URI only when ownership was transferred by the port.
     pub fn deinit(self: ZlsSyncResult, allocator: Allocator) void {
         if (self.owns_uri) allocator.free(self.uri);
     }
+};
+
+/// Names one workspace file whose tracked ZLS document is read or closed.
+pub const ZlsDocumentRequest = struct {
+    file: []const u8,
+    provenance: []const u8 = "",
+};
+
+/// Tracked state of one document in the ZLS session; uri is borrowed unless
+/// owns_uri is set.
+pub const ZlsDocumentStatus = struct {
+    uri: []const u8,
+    /// True while the document is open in the ZLS session.
+    open: bool = false,
+    /// LSP version last sent to ZLS; 0 when the document is not open.
+    version: i64 = 0,
+    /// True when the document holds unsaved text a client supplied rather
+    /// than the file's content.
+    dirty: bool = false,
+    /// Hash of the text last sent to ZLS; 0 when the document is not open.
+    content_hash: u64 = 0,
+    /// Bytes of unsaved text retained for this document.
+    retained_bytes: usize = 0,
+    /// Documents currently open in the session and the session's limit.
+    open_documents: usize = 0,
+    max_open_documents: usize = 0,
+    /// Whether the ZLS session is running.
+    session_running: bool = false,
+    owns_uri: bool = false,
+
+    /// Frees the URI only when ownership was transferred by the port.
+    pub fn deinit(self: ZlsDocumentStatus, allocator: Allocator) void {
+        if (self.owns_uri) allocator.free(self.uri);
+    }
+};
+
+/// Outcome of closing a document; uri is borrowed unless owns_uri is set.
+pub const ZlsDocumentCloseResult = struct {
+    uri: []const u8,
+    /// True when the document was open and has now been closed.
+    was_open: bool = false,
+    /// True when ZLS was told (`textDocument/didClose`); false when the
+    /// session was down and the document was only dropped locally.
+    notified: bool = false,
+    owns_uri: bool = false,
+
+    /// Frees the URI only when ownership was transferred by the port.
+    pub fn deinit(self: ZlsDocumentCloseResult, allocator: Allocator) void {
+        if (self.owns_uri) allocator.free(self.uri);
+    }
+};
+
+/// Live ZLS session state; the strings are static or owned by the adapter.
+pub const ZlsSessionStatus = struct {
+    status: []const u8 = "not started",
+    last_failure: ?[]const u8 = null,
+    restart_attempts: usize = 0,
+    running: bool = false,
 };
 
 /// Raw LSP request passed through the ZLS gateway.
@@ -881,6 +1012,12 @@ pub const ZlsGateway = struct {
         request: *const fn (*anyopaque, Allocator, ZlsRequest) PortError!ZlsResponse,
         diagnostics: *const fn (*anyopaque, Allocator) PortError!ZlsDiagnosticsSnapshot,
         published_diagnostics: *const fn (*anyopaque, Allocator, ZlsSyncRequest) PortError!ZlsResponse,
+        /// Document tracking is optional: an adapter that keeps none leaves
+        /// these null and the gateway answers `error.Unavailable`.
+        document_status: ?*const fn (*anyopaque, Allocator, ZlsDocumentRequest) PortError!ZlsDocumentStatus = null,
+        close: ?*const fn (*anyopaque, Allocator, ZlsDocumentRequest) PortError!ZlsDocumentCloseResult = null,
+        /// Null when the adapter has no live session to report.
+        session_status: ?*const fn (*anyopaque) ZlsSessionStatus = null,
     };
 
     /// Checks whether a named ZLS capability is available.
@@ -908,6 +1045,28 @@ pub const ZlsGateway = struct {
     /// for a ZLS that does not answer pull diagnostics requests.
     pub fn publishedDiagnostics(self: ZlsGateway, allocator: Allocator, sync_request: ZlsSyncRequest) PortError!ZlsResponse {
         return self.vtable.published_diagnostics(self.ptr, allocator, sync_request);
+    }
+
+    /// Reports what the session tracks for one document, without syncing it,
+    /// restarting ZLS, or sending anything to ZLS.
+    pub fn documentStatus(self: ZlsGateway, allocator: Allocator, document: ZlsDocumentRequest) PortError!ZlsDocumentStatus {
+        const call = self.vtable.document_status orelse return error.Unavailable;
+        return call(self.ptr, allocator, document);
+    }
+
+    /// Closes one document: drops its tracked state and any retained unsaved
+    /// text, and tells ZLS when the session is running. Closing a document
+    /// that is not open succeeds with `was_open == false`.
+    pub fn close(self: ZlsGateway, allocator: Allocator, document: ZlsDocumentRequest) PortError!ZlsDocumentCloseResult {
+        const call = self.vtable.close orelse return error.Unavailable;
+        return call(self.ptr, allocator, document);
+    }
+
+    /// Live session state (after any restart this call triggered), or null
+    /// when the adapter cannot report it.
+    pub fn sessionStatus(self: ZlsGateway) ?ZlsSessionStatus {
+        const call = self.vtable.session_status orelse return null;
+        return call(self.ptr);
     }
 };
 
@@ -1239,7 +1398,7 @@ pub const RuntimeSession = struct {
         event_at_sequence: *const fn (*anyopaque, u64) PortError!RuntimeEventSnapshot,
         subscribe: *const fn (*anyopaque, []const u8) PortError!RuntimeSubscriptionSnapshot,
         unsubscribe: *const fn (*anyopaque, []const u8, ?[]const u8) PortError!RuntimeSubscriptionSnapshot,
-        sync_roots: *const fn (*anyopaque, []const u8, []const u8, bool) PortError!void,
+        sync_roots: *const fn (*anyopaque, []const u8, []const []const u8, bool) PortError!void,
         select_root: *const fn (*anyopaque, []const u8, bool) PortError!RuntimeRootSnapshot,
         root_count: *const fn (*anyopaque) PortError!usize,
         selected_root_index: *const fn (*anyopaque) PortError!usize,
@@ -1307,8 +1466,11 @@ pub const RuntimeSession = struct {
     }
 
     /// Synchronizes runtime workspace roots, optionally applying the update.
-    pub fn syncRoots(self: RuntimeSession, workspace_root: []const u8, roots_text: []const u8, apply: bool) PortError!void {
-        return self.vtable.sync_roots(self.ptr, workspace_root, roots_text, apply);
+    /// `paths` are decoded filesystem paths, one root each, stored exactly as
+    /// given (no splitting, trimming, or URI handling); empty entries are
+    /// skipped and an empty list keeps the single `workspace_root` default.
+    pub fn syncRoots(self: RuntimeSession, workspace_root: []const u8, paths: []const []const u8, apply: bool) PortError!void {
+        return self.vtable.sync_roots(self.ptr, workspace_root, paths, apply);
     }
 
     /// Selects a runtime workspace root, optionally applying the update.

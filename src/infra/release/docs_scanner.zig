@@ -95,7 +95,9 @@ fn scanPaths(
     maybe_limit: ?usize,
 ) ports.PortError!ports.DocsPathScanResult {
     var walker = dir.walk(allocator) catch return error.OutOfMemory;
-    defer walker.deinit();
+    // Closes the subdirectories still open when the limit or an error stops
+    // the walk early; `deinit` alone frees memory only.
+    defer filesystem.closeWalker(io, &walker);
 
     var paths: std.ArrayList(ports.DocsPath) = .empty;
     var paths_owned = true;

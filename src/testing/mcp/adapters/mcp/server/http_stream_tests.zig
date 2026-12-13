@@ -48,6 +48,8 @@ const Fixture = struct {
     observed: std.atomic.Value(u32) = .init(0),
     /// Rendered by `test://counter`; bumped by `bump`.
     counter: std.atomic.Value(u32) = .init(0),
+    /// Token of the latest `wait_cancel` call, set before `started` counts it.
+    job_token: ?@import("cancellation").Token = null,
 };
 
 fn fixtureFrom(user_data: ?*anyopaque) *Fixture {
@@ -77,6 +79,7 @@ fn progressTool(_: ?*anyopaque, server: *Server, io: Io, _: std.mem.Allocator, _
 fn waitCancelTool(user_data: ?*anyopaque, server: *Server, io: Io, _: std.mem.Allocator, _: ?std.json.Value) ToolError!ToolResult {
     const fixture = fixtureFrom(user_data);
     const token = server.currentCancellationToken() orelse return textResult("no-token");
+    fixture.job_token = token;
     _ = fixture.started.fetchAdd(1, .acq_rel);
     token.beginBlocking();
     defer token.endBlocking();
@@ -94,6 +97,14 @@ fn waitCancelTool(user_data: ?*anyopaque, server: *Server, io: Io, _: std.mem.Al
 fn bumpTool(user_data: ?*anyopaque, _: *Server, _: Io, _: std.mem.Allocator, _: ?std.json.Value) ToolError!ToolResult {
     _ = fixtureFrom(user_data).counter.fetchAdd(1, .acq_rel);
     return textResult("bumped");
+}
+
+/// Stands in for `zigars_job_cancel`: stops the running `wait_cancel` call.
+fn jobCancelTool(user_data: ?*anyopaque, _: *Server, _: Io, _: std.mem.Allocator, _: ?std.json.Value) ToolError!ToolResult {
+    const fixture = fixtureFrom(user_data);
+    if (fixture.started.load(.acquire) == 0) return textResult("no-running-job");
+    _ = fixture.job_token.?.request("zigars_job_cancel");
+    return textResult("job-cancel-delivered");
 }
 
 fn readOnlyTool(_: ?*anyopaque, _: *Server, _: Io, _: std.mem.Allocator, _: ?std.json.Value) ToolError!ToolResult {
@@ -145,6 +156,7 @@ const Running = struct {
         try server.addTool(.{ .name = "progress", .handler = progressTool, .cancellable = true });
         try server.addTool(.{ .name = "wait_cancel", .handler = waitCancelTool, .user_data = &self.fixture, .cancellable = true });
         try server.addTool(.{ .name = "bump", .handler = bumpTool, .user_data = &self.fixture });
+        try server.addTool(.{ .name = "zigars_job_cancel", .handler = jobCancelTool, .user_data = &self.fixture });
         try server.addTool(.{ .name = "read_only", .handler = readOnlyTool, .annotations = .{ .readOnlyHint = true, .destructiveHint = false } });
         try server.addTool(.{ .name = "elicit", .handler = elicitTool });
     }
@@ -486,6 +498,36 @@ test "ping and read-only calls are answered while a call waits, and cancels stop
     try first.readToEnd();
     try expectContains(first.received.items, "observed-cancellation");
     try std.testing.expectEqual(@as(u32, 1), running.fixture.observed.load(.acquire));
+    try running.stop(io, session);
+}
+
+test "zigars_job_cancel stops a running call without waiting for the tool gate" {
+    const io = std.testing.io;
+    var running: Running = undefined;
+    try running.init();
+    defer running.deinit();
+    try running.start(io);
+    defer running.abort(io);
+    const session = try running.openSession(io);
+    defer std.testing.allocator.free(session);
+    const port = running.port;
+
+    // The running call holds the tool gate; the cancel tool, like
+    // tasks/cancel, must still reach it.
+    var first: Conn = undefined;
+    try openPost(&first, io, port, session, "", "{\"jsonrpc\":\"2.0\",\"id\":30,\"method\":\"tools/call\",\"params\":{\"name\":\"wait_cancel\",\"arguments\":{}}}");
+    defer first.deinit();
+    try std.testing.expect(waitFor(io, &running.fixture.started, 1));
+    {
+        const started = nowMs(io);
+        const reply = try post(io, port, session, "", "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"tools/call\",\"params\":{\"name\":\"zigars_job_cancel\",\"arguments\":{\"job_id\":\"job-1\"}}}");
+        defer std.testing.allocator.free(reply);
+        try expectStatus(reply, 200);
+        try expectContains(reply, "job-cancel-delivered");
+        try std.testing.expect(nowMs(io) - started < wait_budget_ms / 2);
+    }
+    try first.readToEnd();
+    try expectContains(first.received.items, "observed-cancellation");
     try running.stop(io, session);
 }
 

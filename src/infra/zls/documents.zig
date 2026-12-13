@@ -2,6 +2,18 @@
 //! Tracks which files are open in ZLS, sends didOpen/didChange/didClose
 //! notifications, enforces per-document and aggregate retained-byte limits,
 //! and replays retained unsaved content when the session reconnects.
+//!
+//! Two kinds of document are tracked:
+//! - Clean (disk-backed) documents mirror the file. Every `ensureOpen` re-reads
+//!   the file and sends a full-text didChange with a new version when its
+//!   content differs from what ZLS was last sent, so ZLS never answers from a
+//!   stale copy of a file that was edited on disk.
+//! - Dirty documents hold unsaved text a client supplied (`syncText`). They
+//!   stay as supplied, whatever happens on disk, until they are replaced or
+//!   closed.
+//! At the open-document limit the least recently used clean document is
+//! closed (didClose) to make room; dirty documents are never evicted, so the
+//! limit is only reported when every tracked document is dirty.
 //! Logs go to the project logger (never to the raw debug output channel).
 const std = @import("std");
 const LspClient = @import("client.zig").LspClient;
@@ -11,6 +23,8 @@ const lsp_types = @import("types.zig");
 const uri_util = @import("uri.zig");
 const Mutex = @import("../process/sync.zig").Mutex;
 const retained = @import("document_retained.zig");
+const document_disk = @import("document_disk.zig");
+const document_reopen = @import("document_reopen.zig");
 
 /// Mutable document tracking state for a single ZLS session.
 /// Access to open_docs and retained_content_bytes is guarded by `mutex`.
@@ -34,6 +48,10 @@ pub const DocumentState = struct {
     max_retained_content_bytes: usize = default_max_retained_content_bytes,
     max_open_documents: usize = default_max_open_documents,
     last_reopen: ReopenSummary = .{},
+    /// Monotonic use stamp handed to `DocInfo.last_used`; guarded by `mutex`.
+    use_counter: u64 = 0,
+    /// Clean documents closed to make room at the open-document limit.
+    evicted_documents: usize = 0,
 
     /// Metadata retained for a document currently open in ZLS.
     /// `content` is non-null only for dirty (unsaved) documents; clean
@@ -43,6 +61,9 @@ pub const DocumentState = struct {
         content_hash: u64,
         dirty: bool,
         content: ?[]u8 = null,
+        /// `use_counter` value of the latest sync; the lowest clean one is
+        /// evicted first.
+        last_used: u64 = 0,
     };
 
     /// Detailed status for a single open document.
@@ -68,6 +89,8 @@ pub const DocumentState = struct {
         max_retained_content_bytes: usize,
         max_open_documents: usize,
         last_reopen: ReopenSummary,
+        /// Clean documents closed so far to make room at the limit.
+        evicted_documents: usize = 0,
     };
 
     /// Counts outcomes from replaying tracked documents into a new ZLS session.
@@ -106,10 +129,17 @@ pub const DocumentState = struct {
         self.logger = logger;
     }
 
-    /// Ensures a file is open in ZLS, reading it from disk and sending didOpen if needed.
+    /// Ensures ZLS holds the current text of a file. A file that is not open
+    /// is read from disk and sent with didOpen. A clean document is re-read
+    /// and, when the file changed since ZLS was last sent it, re-sent with a
+    /// full-text didChange and the next version; when the file is gone it is
+    /// closed and FileNotFound is returned. A dirty document (unsaved text
+    /// from `syncText`) is left as it is.
     /// `file_path` may be relative (resolved against workspace) or absolute.
     /// Returns an allocator-owned URI; caller must free.
-    /// Errors: OpenDocumentLimitExceeded, DocumentTooLarge, FileNotFound, FileReadError, NotConnected.
+    /// Errors: OpenDocumentLimitExceeded, DocumentTooLarge, FileNotFound,
+    /// NotRegularFile (a directory, FIFO, or device), AccessDenied,
+    /// FileReadError, NotConnected, RequestTimeout (ZLS did not read in time).
     pub fn ensureOpen(self: *DocumentState, lsp_client: *LspClient, file_path: []const u8, ret_allocator: std.mem.Allocator) ![]const u8 {
         const abs_path = try uri_util.resolvePath(self.allocator, self.workspace_path, file_path);
         defer self.allocator.free(abs_path);
@@ -117,56 +147,93 @@ pub const DocumentState = struct {
         const file_uri = try uri_util.pathToUri(self.allocator, abs_path);
         defer self.allocator.free(file_uri);
 
-        // Fast path: check under lock, return immediately if already open
-        {
+        // Unsaved text wins over the file until the document is closed.
+        const Tracked = enum { absent, clean, dirty };
+        const tracked: Tracked = blk: {
             self.mutex.lock();
             defer self.mutex.unlock();
-            if (self.open_docs.get(file_uri)) |_| {
-                return try ret_allocator.dupe(u8, file_uri);
-            }
-            if (self.open_docs.count() >= self.max_open_documents) return error.OpenDocumentLimitExceeded;
-        }
+            const info = self.open_docs.getPtr(file_uri) orelse break :blk .absent;
+            info.last_used = self.nextUseLocked();
+            break :blk if (info.dirty) .dirty else .clean;
+        };
+        if (tracked == .dirty) return try ret_allocator.dupe(u8, file_uri);
 
-        // Slow path: read file content outside the lock (no mutex held during I/O)
-        const content = try self.readDiskDocument(abs_path);
+        // Read the file outside the lock (no mutex held during I/O).
+        const content = self.readDiskDocument(abs_path) catch |err| {
+            // A tracked file that is gone (or is no longer a regular file)
+            // must not keep answering from the copy ZLS still has.
+            if (tracked == .clean and (err == error.FileNotFound or err == error.NotRegularFile)) _ = self.close(lsp_client, file_uri);
+            return err;
+        };
         defer self.allocator.free(content);
+        const content_hash = std.hash.Wyhash.hash(0, content);
 
-        // Re-acquire lock, double-check, then reserve the open document.
-        {
+        const Sync = union(enum) {
+            unchanged,
+            did_open,
+            did_change: struct { version: i64, previous: DocInfo },
+        };
+        // A document evicted below is already untracked; ZLS is told even
+        // when a later step fails.
+        var evicted_uri: ?[]const u8 = null;
+        var evicted_closed = false;
+        defer if (evicted_uri) |uri| {
+            if (!evicted_closed) self.sendDidClose(lsp_client, uri);
+            self.allocator.free(uri);
+        };
+        const sync: Sync = blk: {
             self.mutex.lock();
             defer self.mutex.unlock();
 
-            // Double-check: another thread may have opened it while we were reading
-            if (self.open_docs.get(file_uri)) |_| {
-                return try ret_allocator.dupe(u8, file_uri);
+            if (self.open_docs.getPtr(file_uri)) |info| {
+                info.last_used = self.nextUseLocked();
+                // Unsaved text may have arrived while the file was being read.
+                if (info.dirty or info.content_hash == content_hash) break :blk .unchanged;
+                const previous = info.*;
+                info.version += 1;
+                info.content_hash = content_hash;
+                break :blk .{ .did_change = .{ .version = info.version, .previous = previous } };
             }
-            if (self.open_docs.count() >= self.max_open_documents) return error.OpenDocumentLimitExceeded;
-
+            if (self.open_docs.count() >= self.max_open_documents) {
+                evicted_uri = self.evictLeastRecentlyUsedCleanLocked() orelse return error.OpenDocumentLimitExceeded;
+            }
             try self.open_docs.ensureUnusedCapacity(self.allocator, 1);
             const stored_uri = try self.allocator.dupe(u8, file_uri);
             self.open_docs.putAssumeCapacity(stored_uri, .{
                 .version = 1,
-                .content_hash = std.hash.Wyhash.hash(0, content),
+                .content_hash = content_hash,
                 .dirty = false,
                 .content = null,
+                .last_used = self.nextUseLocked(),
             });
-        }
+            break :blk .did_open;
+        };
 
-        // Send didOpen without holding the document mutex.
+        // Notify ZLS without holding the document mutex.
+        if (evicted_uri) |uri| {
+            self.sendDidClose(lsp_client, uri);
+            evicted_closed = true;
+        }
         var arena = std.heap.ArenaAllocator.init(self.allocator);
         defer arena.deinit();
-
-        lsp_client.sendNotification(arena.allocator(), "textDocument/didOpen", lsp_types.DidOpenTextDocumentParams{
-            .textDocument = .{
-                .uri = file_uri,
-                .languageId = "zig",
-                .version = 1,
-                .text = content,
+        switch (sync) {
+            .unchanged => {},
+            .did_open => lsp_client.sendNotification(arena.allocator(), "textDocument/didOpen", lsp_types.DidOpenTextDocumentParams{
+                .textDocument = .{
+                    .uri = file_uri,
+                    .languageId = "zig",
+                    .version = 1,
+                    .text = content,
+                },
+            }) catch |err| {
+                self.removeReserved(file_uri);
+                return err;
             },
-        }) catch |err| {
-            self.removeReserved(file_uri);
-            return err;
-        };
+            .did_change => |change| self.sendFullTextChange(lsp_client, arena.allocator(), file_uri, change.version, content) catch |err| {
+                self.restoreDoc(file_uri, change.previous);
+                return err;
+            },
+        }
 
         return try ret_allocator.dupe(u8, file_uri);
     }
@@ -212,6 +279,12 @@ pub const DocumentState = struct {
             if (stored_content) |retained_bytes| self.allocator.free(retained_bytes);
         };
         const retained_len: usize = if (retain_content) content.len else 0;
+        var evicted_uri: ?[]const u8 = null;
+        var evicted_closed = false;
+        defer if (evicted_uri) |uri| {
+            if (!evicted_closed) self.sendDidClose(lsp_client, uri);
+            self.allocator.free(uri);
+        };
         const notification: Notification = blk: {
             // Reserve the new document state before notifying ZLS; the saved
             // previous state lets the error path restore local ownership.
@@ -226,12 +299,15 @@ pub const DocumentState = struct {
                 info.content_hash = std.hash.Wyhash.hash(0, content);
                 info.dirty = retain_content;
                 info.content = stored_content;
+                info.last_used = self.nextUseLocked();
                 if (stored_content != null) content_moved = true;
                 break :existing Notification{ .method = "textDocument/didChange", .version = info.version, .did_open = false, .previous = previous };
             } else new_doc: {
-                if (self.open_docs.count() >= self.max_open_documents) return error.OpenDocumentLimitExceeded;
                 const next_retained = retained.retainedBytesAfterReplace(self.retained_content_bytes, 0, retained_len) orelse return error.RetainedContentLimitExceeded;
                 if (next_retained > self.max_retained_content_bytes) return error.RetainedContentLimitExceeded;
+                if (self.open_docs.count() >= self.max_open_documents) {
+                    evicted_uri = self.evictLeastRecentlyUsedCleanLocked() orelse return error.OpenDocumentLimitExceeded;
+                }
                 try self.open_docs.ensureUnusedCapacity(self.allocator, 1);
                 const stored_uri = try self.allocator.dupe(u8, file_uri);
                 self.open_docs.putAssumeCapacity(stored_uri, .{
@@ -239,6 +315,7 @@ pub const DocumentState = struct {
                     .content_hash = std.hash.Wyhash.hash(0, content),
                     .dirty = retain_content,
                     .content = stored_content,
+                    .last_used = self.nextUseLocked(),
                 });
                 self.retained_content_bytes = next_retained;
                 if (stored_content != null) content_moved = true;
@@ -246,21 +323,16 @@ pub const DocumentState = struct {
             };
         };
 
+        if (evicted_uri) |uri| {
+            self.sendDidClose(lsp_client, uri);
+            evicted_closed = true;
+        }
         var arena = std.heap.ArenaAllocator.init(self.allocator);
         defer arena.deinit();
         if (!notification.did_open) {
             // After the local mutation succeeds, transport errors roll the
             // cache back and leave previously owned content in place.
-            const Change = struct { text: []const u8 };
-            const Params = struct {
-                textDocument: lsp_types.VersionedTextDocumentIdentifier,
-                contentChanges: []const Change,
-            };
-            const changes = [_]Change{.{ .text = content }};
-            lsp_client.sendNotification(arena.allocator(), notification.method, Params{
-                .textDocument = .{ .uri = file_uri, .version = notification.version },
-                .contentChanges = &changes,
-            }) catch |err| {
+            self.sendFullTextChange(lsp_client, arena.allocator(), file_uri, notification.version, content) catch |err| {
                 if (notification.previous) |previous| self.restoreDoc(file_uri, previous);
                 return err;
             };
@@ -338,132 +410,102 @@ pub const DocumentState = struct {
             .max_retained_content_bytes = self.max_retained_content_bytes,
             .max_open_documents = self.max_open_documents,
             .last_reopen = self.last_reopen,
+            .evicted_documents = self.evicted_documents,
         };
     }
 
     /// Close a document in ZLS.
     pub fn closeDoc(self: *DocumentState, lsp_client: *LspClient, file_uri: []const u8) !void {
+        _ = self.close(lsp_client, file_uri);
+    }
+
+    /// Stops tracking `file_uri`, frees any retained unsaved text, and tells
+    /// ZLS with didClose when a client is given (a failed notification is
+    /// logged, not returned). Without a client the document is only dropped
+    /// locally, so a later session does not replay it. Returns whether the
+    /// document was open.
+    pub fn close(self: *DocumentState, lsp_client: ?*LspClient, file_uri: []const u8) bool {
         // Keep this logic centralized so callers observe one consistent behavior path.
         self.mutex.lock();
         const removed = self.open_docs.fetchRemove(file_uri);
         if (removed) |kv| retained.subtractRetainedBytesLocked(&self.retained_content_bytes, retained.contentLen(kv.value.content));
         self.mutex.unlock();
 
-        if (removed) |kv| {
-            defer self.allocator.free(kv.key);
-            defer if (kv.value.content) |content| self.allocator.free(content);
+        const kv = removed orelse return false;
+        defer self.allocator.free(kv.key);
+        defer if (kv.value.content) |content| self.allocator.free(content);
+        if (lsp_client) |client| self.sendDidClose(client, file_uri);
+        return true;
+    }
 
-            var arena = std.heap.ArenaAllocator.init(self.allocator);
-            defer arena.deinit();
-            lsp_client.sendNotification(arena.allocator(), "textDocument/didClose", lsp_types.DidCloseTextDocumentParams{
-                .textDocument = .{ .uri = file_uri },
-            }) catch |err| {
-                self.logger.warn("docs", "didClose notification failed: {}", .{err});
-            };
+    /// Sends didClose for `file_uri`; a transport failure is logged only.
+    fn sendDidClose(self: *DocumentState, lsp_client: *LspClient, file_uri: []const u8) void {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        lsp_client.sendNotification(arena.allocator(), "textDocument/didClose", lsp_types.DidCloseTextDocumentParams{
+            .textDocument = .{ .uri = file_uri },
+        }) catch |err| {
+            self.logger.warn("docs", "didClose notification failed: {}", .{err});
+        };
+    }
+
+    /// Sends a full-text didChange for `file_uri` at `version`.
+    fn sendFullTextChange(self: *DocumentState, lsp_client: *LspClient, arena: std.mem.Allocator, file_uri: []const u8, version: i64, content: []const u8) !void {
+        _ = self;
+        const Change = struct { text: []const u8 };
+        const Params = struct {
+            textDocument: lsp_types.VersionedTextDocumentIdentifier,
+            contentChanges: []const Change,
+        };
+        const changes = [_]Change{.{ .text = content }};
+        try lsp_client.sendNotification(arena, "textDocument/didChange", Params{
+            .textDocument = .{ .uri = file_uri, .version = version },
+            .contentChanges = &changes,
+        });
+    }
+
+    /// Next use stamp. Caller must hold `mutex`.
+    fn nextUseLocked(self: *DocumentState) u64 {
+        self.use_counter += 1;
+        return self.use_counter;
+    }
+
+    /// Removes the least recently used clean document and returns its URI
+    /// (allocator-owned; the caller sends didClose and frees it), or null when
+    /// every tracked document is dirty. Caller must hold `mutex`.
+    fn evictLeastRecentlyUsedCleanLocked(self: *DocumentState) ?[]const u8 {
+        var victim: ?[]const u8 = null;
+        var oldest: u64 = std.math.maxInt(u64);
+        var it = self.open_docs.iterator();
+        while (it.next()) |entry| {
+            if (entry.value_ptr.dirty) continue;
+            if (victim == null or entry.value_ptr.last_used < oldest) {
+                victim = entry.key_ptr.*;
+                oldest = entry.value_ptr.last_used;
+            }
         }
+        const key = victim orelse return null;
+        const removed = self.open_docs.fetchRemove(key) orelse return null;
+        self.evicted_documents += 1;
+        return removed.key;
     }
 
     /// Replays all tracked documents into a fresh ZLS session after reconnect.
     /// Dirty (unsaved) documents send their retained content; clean ones re-read from disk.
-    /// Best-effort: individual failures increment the failed counter without aborting others.
+    /// Afterwards the tracked state matches what the new ZLS holds; see
+    /// `document_reopen.zig` for how failed replays are handled.
     pub fn reopenAll(self: *DocumentState, lsp_client: *LspClient) ReopenSummary {
-        const ReopenDoc = struct {
-            uri: []u8,
-            version: i64,
-            content: ?[]u8,
-        };
-        var reopen_summary: ReopenSummary = .{};
-        var docs: std.ArrayList(ReopenDoc) = .empty;
-        defer {
-            for (docs.items) |doc| {
-                self.allocator.free(doc.uri);
-                if (doc.content) |content| self.allocator.free(content);
-            }
-            docs.deinit(self.allocator);
-        }
-
-        self.mutex.lock();
-        // Snapshot document state under lock, then perform LSP sends after
-        // unlocking so reopen work cannot block other cache operations.
-        var it = self.open_docs.iterator();
-        while (it.next()) |entry| {
-            const uri = self.allocator.dupe(u8, entry.key_ptr.*) catch {
-                reopen_summary.skipped += 1;
-                continue;
-            };
-            const content = if (entry.value_ptr.content) |stored|
-                self.allocator.dupe(u8, stored) catch {
-                    self.allocator.free(uri);
-                    reopen_summary.skipped += 1;
-                    continue;
-                }
-            else
-                null;
-            docs.append(self.allocator, .{ .uri = uri, .version = entry.value_ptr.version, .content = content }) catch {
-                self.allocator.free(uri);
-                if (content) |bytes| self.allocator.free(bytes);
-                reopen_summary.skipped += 1;
-                continue;
-            };
-        }
-        self.mutex.unlock();
-
-        for (docs.items) |doc| {
-            reopen_summary.attempted += 1;
-            const path = uri_util.uriToPath(self.allocator, doc.uri) catch {
-                self.logger.warn("docs", "failed to decode {s} for reopen", .{doc.uri});
-                reopen_summary.failed += 1;
-                continue;
-            };
-            defer self.allocator.free(path);
-
-            var disk_content: ?[]u8 = null;
-            defer if (disk_content) |content| self.allocator.free(content);
-            const content = doc.content orelse blk: {
-                disk_content = self.readDiskDocument(path) catch |err| {
-                    self.logger.warn("docs", "failed to re-read {s} for reopen: {}", .{ path, err });
-                    reopen_summary.failed += 1;
-                    continue;
-                };
-                break :blk disk_content.?;
-            };
-
-            var arena = std.heap.ArenaAllocator.init(self.allocator);
-            defer arena.deinit();
-
-            lsp_client.sendNotification(arena.allocator(), "textDocument/didOpen", lsp_types.DidOpenTextDocumentParams{
-                .textDocument = .{
-                    .uri = doc.uri,
-                    .languageId = "zig",
-                    .version = doc.version,
-                    .text = content,
-                },
-            }) catch |err| {
-                self.logger.warn("docs", "failed to reopen {s}: {}", .{ path, err });
-                reopen_summary.failed += 1;
-                continue;
-            };
-            reopen_summary.succeeded += 1;
-        }
-        self.mutex.lock();
-        self.last_reopen = reopen_summary;
-        self.mutex.unlock();
-        return reopen_summary;
+        return document_reopen.reopenAll(self, lsp_client);
     }
 
-    /// Reads a document from disk into allocator-owned memory.
-    /// Normalizes file system errors to FileNotFound, DocumentTooLarge, or FileReadError.
+    /// Reads a document from disk into allocator-owned memory through the
+    /// workspace sandbox (see `document_disk.zig`): a non-blocking,
+    /// no-follow open of regular files only, so a FIFO named `*.zig` fails
+    /// with NotRegularFile instead of blocking. `path` must be canonical.
     /// Errors when `io` is null (state created via init rather than initWithIo).
-    fn readDiskDocument(self: *DocumentState, path: []const u8) ![]u8 {
-        // Keep this logic centralized so callers observe one consistent behavior path.
+    pub fn readDiskDocument(self: *DocumentState, path: []const u8) document_disk.ReadError![]u8 {
         const io = self.io orelse return error.FileReadError;
-        return std.Io.Dir.cwd().readFileAlloc(io, path, self.allocator, std.Io.Limit.limited(self.max_document_bytes)) catch |err| {
-            return switch (err) {
-                error.FileNotFound => error.FileNotFound,
-                error.StreamTooLong => error.DocumentTooLarge,
-                else => error.FileReadError,
-            };
-        };
+        return document_disk.read(io, self.allocator, self.workspace_path, path, self.max_document_bytes);
     }
 
     /// Removes a previously reserved document slot on error rollback.

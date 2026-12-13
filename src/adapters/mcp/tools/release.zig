@@ -1186,6 +1186,16 @@ fn normalizedLimit(args: ?std.json.Value, name: []const u8, default: usize) usiz
     return result_limits.clampLimit(argInt(args, name, @intCast(default)));
 }
 
+/// Resolution for a docs lookup that found no `zig env` snapshot
+/// (`error.Unavailable`). The docs tools start no process, so they cannot take
+/// the snapshot themselves and retrying alone does not help.
+const env_snapshot_resolution = "zigars holds no `zig env` snapshot for the configured Zig, and the docs tools start no process. The snapshot is taken at startup and again after the next command a tool runs once the Zig executable changes: confirm --zig-path points to a working Zig, run a command tool such as zig_format_check, then retry.";
+
+/// Picks the snapshot resolution for `error.Unavailable`, else `fallback`.
+fn docsResolution(err: anyerror, fallback: []const u8) []const u8 {
+    return if (err == error.Unavailable) env_snapshot_resolution else fallback;
+}
+
 /// Maps docs error failures to structured MCP errors.
 fn docsError(
     allocator: std.mem.Allocator,
@@ -1205,7 +1215,7 @@ fn docsError(
         .phase = phase,
         .code = code,
         .category = "docs",
-        .resolution = resolution,
+        .resolution = docsResolution(err, resolution),
         .details = &.{.{ .key = "query", .value = .{ .string = query } }},
     }, err);
 }
@@ -1234,7 +1244,7 @@ fn docsBackendError(allocator: std.mem.Allocator, tool_name: []const u8, operati
         .phase = "docs",
         .code = "docs_backend_failed",
         .category = "docs",
-        .resolution = "Confirm --zig-path points to a Zig executable with local documentation paths, then retry.",
+        .resolution = docsResolution(err, "Confirm --zig-path points to a Zig executable with local documentation paths, then retry."),
         .details = &.{.{ .key = "query", .value = .{ .string = query } }},
     }, err);
 }
@@ -1247,7 +1257,7 @@ fn evidenceInputError(allocator: std.mem.Allocator, context: app_context.Release
     // Preserve a single error-shaping path so callers receive consistent metadata.
     return switch (err) {
         error.MissingEvidence => mcp_errors.missingArgument(allocator, tool_name, "content", "inline content or workspace path"),
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => if (argString(args, "path")) |path| mcp_errors.workspacePath(allocator, tool_name, path, context.workspace.root, err) else mcp_errors.missingArgument(allocator, tool_name, "path", "workspace-relative path"),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => if (argString(args, "path")) |path| mcp_errors.workspacePath(allocator, tool_name, path, context.workspace.root, err) else mcp_errors.missingArgument(allocator, tool_name, "path", "workspace-relative path"),
         error.OutOfMemory => error.OutOfMemory,
         else => mcp_errors.fromError(allocator, .{
             .tool = tool_name,
@@ -1349,6 +1359,16 @@ test "release workflow adapters and error helpers cover fallback branches" {
     defer mcp_result.deinitToolResult(allocator, backend_error);
     try std.testing.expect(backend_error.is_error);
     try std.testing.expectError(error.OutOfMemory, docsBackendError(allocator, "tool", "operation", error.OutOfMemory, "query"));
+
+    // A missing `zig env` snapshot names the snapshot, since the docs tools
+    // cannot take it themselves; any other failure keeps the caller's text.
+    try std.testing.expectEqualStrings("resolution", doc_error.structuredContent.?.object.get("resolution").?.string);
+    const no_snapshot = try docsError(allocator, "tool", "operation", "phase", "code", error.Unavailable, "query", "resolution");
+    defer mcp_result.deinitToolResult(allocator, no_snapshot);
+    try std.testing.expectEqualStrings(env_snapshot_resolution, no_snapshot.structuredContent.?.object.get("resolution").?.string);
+    const no_snapshot_backend = try docsBackendError(allocator, "tool", "operation", error.Unavailable, "query");
+    defer mcp_result.deinitToolResult(allocator, no_snapshot_backend);
+    try std.testing.expectEqualStrings(env_snapshot_resolution, no_snapshot_backend.structuredContent.?.object.get("resolution").?.string);
 
     var path_args = std.json.ObjectMap.empty;
     defer path_args.deinit(allocator);

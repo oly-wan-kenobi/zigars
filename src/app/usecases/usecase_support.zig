@@ -112,13 +112,26 @@ pub fn Workspace(comptime Context: type) type {
             return @constCast(resolved.path);
         }
 
-        /// Resolves an output path through the workspace port.
+        /// Resolves an artifact output path through the workspace port.
+        ///
+        /// Every caller hands the result to a backend or a writer as the place
+        /// for generated output (a trace, a report, a profile), so the
+        /// canonical target is held to the artifact policy here, once, for all
+        /// of them: protected source (a Zig, ZON, or C-family file outside the
+        /// artifact roots, or anything under `.git/`) fails with
+        /// ProtectedSourcePath, with or without `apply`. The check runs on the
+        /// resolved path, so `..` or a symlink that lands on source is refused
+        /// too.
         pub fn resolveOutput(self: Self, path: []const u8) ![]u8 {
             const resolved = try self.context.workspace_store.resolve(self.allocator, .{
                 .path = path,
                 .for_output = true,
                 .provenance = "arch110-workflow-resolve-output",
             });
+            if (artifact_paths.isProtectedResolved(self.root, resolved.path)) {
+                resolved.deinit(self.allocator);
+                return error.ProtectedSourcePath;
+            }
             return @constCast(resolved.path);
         }
 
@@ -230,8 +243,26 @@ pub const command = struct {
     }
 };
 
-/// Runs a command through the injected command port with shared output limits.
+/// Runs a zigars-managed command (a fixed toolchain or backend argv) through
+/// the injected command port with shared output limits. Its child environment
+/// follows the managed policy: the allowlist, or the server's full environment
+/// under `--inherit-env`.
 pub fn runCommand(allocator: std.mem.Allocator, app: anytype, argv: []const []const u8, timeout_ms: i64) !CommandRunResult {
+    return runCommandWithEnv(allocator, app, argv, timeout_ms, .managed);
+}
+
+/// Runs a command whose program the caller chose: a free-form `command` argv
+/// (zig_bench_run, zig_coverage_run, zig_libfuzzer_run, zig_samply_record) or
+/// a caller-named workspace binary executed under a debugger, emulator, or
+/// memory tool. Such a command always gets the allowlisted environment, even
+/// under `--inherit-env`, exactly as zig_profile_run does, so server secrets
+/// never reach a program the agent picked.
+pub fn runUserCommand(allocator: std.mem.Allocator, app: anytype, argv: []const []const u8, timeout_ms: i64) !CommandRunResult {
+    return runCommandWithEnv(allocator, app, argv, timeout_ms, .untrusted);
+}
+
+/// Shared body of `runCommand` and `runUserCommand`.
+fn runCommandWithEnv(allocator: std.mem.Allocator, app: anytype, argv: []const []const u8, timeout_ms: i64, env: ports.EnvPolicy) !CommandRunResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const result = try app.context.command_runner.run(allocator, .{
         .argv = argv,
@@ -239,6 +270,7 @@ pub fn runCommand(allocator: std.mem.Allocator, app: anytype, argv: []const []co
         .timeout_ms = @intCast(@max(1, timeout_ms)),
         .max_stdout_bytes = command_output_limit,
         .max_stderr_bytes = command_output_limit,
+        .env = env,
         .provenance = "arch110-workflow-command",
     });
     return .{
@@ -475,6 +507,9 @@ pub fn workspacePathErrorMessage(allocator: std.mem.Allocator, tool_name: []cons
     if (err == error.ProtectedSourcePath) {
         return std.fmt.allocPrint(allocator, "{s}: refused to write `{s}` because it is source.\n\n{s}", .{ tool_name, path, artifact_paths.protected_source_resolution });
     }
+    if (err == error.PathTooLong) {
+        return std.fmt.allocPrint(allocator, "{s}: rejected a path because it is too long.\n\n{s}", .{ tool_name, artifact_paths.pathErrorShape("PathTooLong").resolution });
+    }
     if (err == error.EmptyPath) {
         return std.fmt.allocPrint(
             allocator,
@@ -508,8 +543,14 @@ pub const ToolErrorDetail = struct {
 
 /// Builds a structured tool error result from an error value.
 pub fn toolErrorFromError(allocator: std.mem.Allocator, spec: ToolErrorSpec, err: anyerror) !Result {
-    // Preserve a single error-shaping path so callers receive consistent metadata.
+    // A call the client cancelled is not a failure of `spec.operation`: the
+    // error goes on to the adapter, which renders the shared cancellation
+    // result.
+    if (err == error.Cancelled) return error.Cancelled;
+    // The map only borrows its keys and values; `structuredError` deep-copies
+    // it, so only the map's own storage is freed here.
     var obj = std.json.ObjectMap.empty;
+    defer obj.deinit(allocator);
     try obj.put(allocator, "kind", .{ .string = "tool_error" });
     try obj.put(allocator, "ok", .{ .bool = false });
     try obj.put(allocator, "tool", .{ .string = spec.tool });
@@ -568,13 +609,16 @@ pub fn backendUnavailableResult(allocator: std.mem.Allocator, backend_name: []co
 }
 
 /// Builds a structured backend error result from an error value.
+/// `error.Cancelled` is returned as is (see `backendErrorValue`).
 pub fn backendErrorResult(allocator: std.mem.Allocator, backend_name: []const u8, operation: []const u8, err: anyerror, resolution: []const u8) !Result {
     return structured(allocator, try backendErrorValue(allocator, backend_name, operation, err, resolution));
 }
 
-/// Allocates the JSON object used by backend error results.
+/// Allocates the JSON object used by backend error results. A call the client
+/// cancelled is not a backend fault: `error.Cancelled` goes on to the adapter,
+/// which renders the shared cancellation result.
 pub fn backendErrorValue(allocator: std.mem.Allocator, backend_name: []const u8, operation: []const u8, err: anyerror, resolution: []const u8) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    if (err == error.Cancelled) return error.Cancelled;
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "kind", .{ .string = "backend_error" });
     try obj.put(allocator, "ok", .{ .bool = false });
@@ -593,11 +637,12 @@ fn kindForError(err: anyerror) []const u8 {
     // Preserve a single error-shaping path so callers receive consistent metadata.
     return switch (err) {
         error.RequestTimeout, error.Timeout => "timeout",
+        error.Cancelled => "cancelled",
         error.NotConnected, error.EndOfStream, error.BrokenPipe => "unavailable",
         error.FileNotFound => "not_found",
         error.AccessDenied, error.PermissionDenied => "permission",
         error.StreamTooLong => "output_limit",
-        error.PathOutsideWorkspace, error.EmptyPath, error.ProtectedSourcePath, error.UnsafeWindowsPath => "workspace_path",
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.ProtectedSourcePath, error.UnsafeWindowsPath => "workspace_path",
         error.InvalidArguments => "invalid_data",
         else => "execution_failed",
     };
@@ -777,6 +822,12 @@ pub fn commandString(allocator: std.mem.Allocator, argv: []const []const u8) ![]
     return shell_words.joinArgv(allocator, argv);
 }
 
+/// The insights' diagnostic category, when it is a string.
+pub fn categoryOf(insights_obj: std.json.ObjectMap) ?[]const u8 {
+    const value = insights_obj.get("category") orelse return null;
+    return if (value == .string) value.string else null;
+}
+
 /// Returns true when argv contains an exact argument.
 pub fn argvContains(argv: []const []const u8, needle: []const u8) bool {
     for (argv) |arg| {
@@ -868,7 +919,7 @@ pub fn failureSummaryValue(allocator: std.mem.Allocator, insights: std.json.Valu
         },
     };
     try obj.put(allocator, "primary", insights_obj.get("primary") orelse .null);
-    try obj.put(allocator, "error_class", insights_obj.get("category") orelse .{ .string = "none" });
+    try obj.put(allocator, "error_class", .{ .string = compiler_output.failureClass(categoryOf(insights_obj), ok, argvContains(argv, "test")) });
     try obj.put(allocator, "rerun_command", insights_obj.get("next_command") orelse .{ .string = try commandString(allocator, argv) });
     var suggested = std.json.Array.init(allocator);
     if (!ok) {
@@ -1007,9 +1058,66 @@ pub fn serializeAlloc(allocator: std.mem.Allocator, value: std.json.Value) ![]u8
     return try out.toOwnedSlice();
 }
 
-/// Appends JSON serialization to an existing byte list.
+/// Most levels of nested arrays and objects in one JSON record that a tool
+/// reads from a workspace file (project memory, validation history, session
+/// files) or parses out of a string argument. A deeper record is skipped and
+/// counted as malformed: std.json parses any depth, but the clone and
+/// serialize helpers below recurse once per level.
+pub const max_record_depth: usize = 64;
+
+/// Deepest container `cloneValue` and `serializeValue` descend into. One
+/// nested deeper is replaced by `depth_placeholder`, so no value, whatever its
+/// origin, can exhaust the stack. Records held to `max_record_depth` never
+/// reach this bound.
+pub const max_value_depth: usize = 128;
+
+/// What `cloneValue` and `serializeValue` put in place of a container nested
+/// past `max_value_depth`.
+pub const depth_placeholder = std.fmt.comptimePrint("[zigars: value nested deeper than {d} levels was omitted]", .{max_value_depth});
+
+/// Reports whether `value` nests arrays and objects at most `max_depth`
+/// levels deep: a scalar is depth 0, `[]` and `{}` are depth 1. The walk is a
+/// loop over a fixed-size stack, so it is safe on a value of any depth and
+/// allocates nothing.
+pub fn valueDepthWithin(value: std.json.Value, comptime max_depth: usize) bool {
+    const Frame = struct { items: []const std.json.Value, next: usize = 0 };
+    // One slot even for a bound of 0, which no container passes.
+    var stack: [@max(max_depth, 1)]Frame = undefined;
+    var height: usize = 0;
+    var current = value;
+    while (true) {
+        const children: ?[]const std.json.Value = switch (current) {
+            .array => |array| array.items,
+            .object => |object| object.values(),
+            else => null,
+        };
+        if (children) |items| {
+            if (height == max_depth) return false;
+            stack[height] = .{ .items = items };
+            height += 1;
+        }
+        // Move to the next unvisited child, popping finished containers.
+        while (height > 0) {
+            const top = &stack[height - 1];
+            if (top.next < top.items.len) {
+                current = top.items[top.next];
+                top.next += 1;
+                break;
+            }
+            height -= 1;
+        } else return true;
+    }
+}
+
+/// Appends JSON serialization to an existing byte list. A container nested
+/// past `max_value_depth` is written as the string `depth_placeholder`.
 pub fn serializeValue(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: std.json.Value) !void {
+    return serializeValueAt(allocator, out, value, 0);
+}
+
+fn serializeValueAt(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: std.json.Value, depth: usize) !void {
     // Keep serialization centralized so output formatting stays consistent across call sites.
+    if (depth >= max_value_depth and (value == .array or value == .object)) return serializeString(allocator, out, depth_placeholder);
     switch (value) {
         .null => try out.appendSlice(allocator, "null"),
         .bool => |b| try out.appendSlice(allocator, if (b) "true" else "false"),
@@ -1021,7 +1129,7 @@ pub fn serializeValue(allocator: std.mem.Allocator, out: *std.ArrayList(u8), val
             try out.append(allocator, '[');
             for (array.items, 0..) |item, index| {
                 if (index > 0) try out.append(allocator, ',');
-                try serializeValue(allocator, out, item);
+                try serializeValueAt(allocator, out, item, depth + 1);
             }
             try out.append(allocator, ']');
         },
@@ -1034,7 +1142,7 @@ pub fn serializeValue(allocator: std.mem.Allocator, out: *std.ArrayList(u8), val
                 first = false;
                 try serializeString(allocator, out, entry.key_ptr.*);
                 try out.append(allocator, ':');
-                try serializeValue(allocator, out, entry.value_ptr.*);
+                try serializeValueAt(allocator, out, entry.value_ptr.*, depth + 1);
             }
             try out.append(allocator, '}');
         },
@@ -1066,9 +1174,15 @@ pub fn serializeString(allocator: std.mem.Allocator, out: *std.ArrayList(u8), va
     try out.append(allocator, '"');
 }
 
-/// Deep-clones a JSON value into allocator-owned storage.
+/// Deep-clones a JSON value into allocator-owned storage. A container nested
+/// past `max_value_depth` is cloned as the string `depth_placeholder`.
 pub fn cloneValue(allocator: std.mem.Allocator, value: std.json.Value) !std.json.Value {
+    return cloneValueAt(allocator, value, 0);
+}
+
+fn cloneValueAt(allocator: std.mem.Allocator, value: std.json.Value, depth: usize) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
+    if (depth >= max_value_depth and (value == .array or value == .object)) return .{ .string = try allocator.dupe(u8, depth_placeholder) };
     return switch (value) {
         .null => .null,
         .bool => |b| .{ .bool = b },
@@ -1078,7 +1192,7 @@ pub fn cloneValue(allocator: std.mem.Allocator, value: std.json.Value) !std.json
         .string => |s| .{ .string = try allocator.dupe(u8, s) },
         .array => |array| blk: {
             var cloned = std.json.Array.init(allocator);
-            for (array.items) |item| try cloned.append(try cloneValue(allocator, item));
+            for (array.items) |item| try cloned.append(try cloneValueAt(allocator, item, depth + 1));
             break :blk .{ .array = cloned };
         },
         .object => |object| blk: {
@@ -1087,7 +1201,7 @@ pub fn cloneValue(allocator: std.mem.Allocator, value: std.json.Value) !std.json
             while (it.next()) |entry| {
                 const key = try allocator.dupe(u8, entry.key_ptr.*);
                 errdefer allocator.free(key);
-                try cloned.put(allocator, key, try cloneValue(allocator, entry.value_ptr.*));
+                try cloned.put(allocator, key, try cloneValueAt(allocator, entry.value_ptr.*, depth + 1));
             }
             break :blk .{ .object = cloned };
         },
@@ -1273,6 +1387,27 @@ pub fn recordWrittenArtifact(app: anytype, allocator: std.mem.Allocator, entry: 
     ref.deinit(allocator);
 }
 
+/// Records `entry` in the artifact registry as best-effort provenance for a
+/// file that is already written: returns null when it was recorded, or the
+/// name of the failure (an unavailable store, a refused or unreadable
+/// registry). OutOfMemory propagates. The caller reports the outcome with
+/// putRegistryOutcome instead of failing the write that succeeded.
+pub fn recordWrittenArtifactBestEffort(app: anytype, allocator: std.mem.Allocator, entry: artifacts.RegistryEntry, bytes: []const u8) error{OutOfMemory}!?[]const u8 {
+    recordWrittenArtifact(app, allocator, entry, bytes) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return @errorName(err),
+    };
+    return null;
+}
+
+/// Adds the outcome of a best-effort registry record to an applied result:
+/// `artifact_registered`, plus `registry_error` naming the failure when the
+/// file was written but not recorded in the artifact registry.
+pub fn putRegistryOutcome(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, registry_error: ?[]const u8) !void {
+    try obj.put(allocator, "artifact_registered", .{ .bool = registry_error == null });
+    if (registry_error) |name| try obj.put(allocator, "registry_error", .{ .string = name });
+}
+
 /// Returns current unix milliseconds from the clock port, or 0 when unavailable.
 pub fn unixMs(app: anytype) i64 {
     if (app.context.clock_and_ids) |clock| {
@@ -1350,6 +1485,67 @@ test "workflow support workspace facade delegates through workspace store port" 
     try workspace.ensureParentForAbsoluteOutput("/workspace/out/report.json");
 }
 
+test "workflow support workspace facade refuses protected source as an artifact output" {
+    // The port resolves every output to where it was asked for, as the real
+    // store does for a path inside the workspace; the facade applies the
+    // artifact policy to that canonical path.
+    const Stub = struct {
+        fn resolve(_: *anyopaque, allocator: std.mem.Allocator, request: ports.WorkspaceResolveRequest) ports.PortError!ports.WorkspaceResolveResult {
+            if (!request.for_output) return error.StaleArguments;
+            // A link in the cache that points at source canonicalizes to it.
+            const target = if (std.mem.eql(u8, request.path, ".zigars-cache/link.tracy")) "src/main.zig" else request.path;
+            const path = try std.fs.path.join(allocator, &.{ "/workspace", target });
+            return .{ .path = path, .owns_path = true };
+        }
+
+        fn read(_: *anyopaque, _: std.mem.Allocator, _: ports.WorkspaceReadRequest) ports.PortError!ports.WorkspaceReadResult {
+            return error.UnexpectedCall;
+        }
+
+        fn write(_: *anyopaque, _: ports.WorkspaceWriteRequest) ports.PortError!ports.WorkspaceWriteResult {
+            return error.UnexpectedCall;
+        }
+
+        const vtable = ports.WorkspaceStore.VTable{ .resolve = resolve, .read = read, .write = write };
+    };
+
+    var token: u8 = 0;
+    const Context = struct {
+        workspace: struct { root: []const u8, cache_root: []const u8 },
+        workspace_store: ports.WorkspaceStore,
+    };
+    const ctx = Context{
+        .workspace = .{ .root = "/workspace", .cache_root = "/workspace/.zigars-cache" },
+        .workspace_store = .{ .ptr = &token, .vtable = &Stub.vtable },
+    };
+    // The testing allocator fails the test if a refused path is leaked.
+    const workspace = Workspace(Context).init(ctx, std.testing.allocator);
+
+    for ([_][]const u8{
+        "src/main.zig",
+        "build.zig",
+        "build.zig.zon",
+        "include/api.h",
+        ".git/config",
+        ".git/hooks/pre-commit",
+        ".zigars-cache/link.tracy",
+    }) |protected| {
+        try std.testing.expectError(error.ProtectedSourcePath, workspace.resolveOutput(protected));
+    }
+
+    for ([_][]const u8{
+        ".zigars-cache/trace.tracy",
+        "zig-out/profile.json",
+        "reports/heap.txt",
+        // Generated source is allowed inside the artifact roots.
+        ".zigars-cache/abi-layout/probe.zig",
+    }) |allowed| {
+        const resolved = try workspace.resolveOutput(allowed);
+        defer std.testing.allocator.free(resolved);
+        try std.testing.expect(std.mem.endsWith(u8, resolved, allowed));
+    }
+}
+
 test "workflow support command and changed path helpers use command runner port" {
     const Stub = struct {
         /// Executes this workflow with caller-owned inputs; command and allocation failures propagate.
@@ -1386,6 +1582,30 @@ test "workflow support command and changed path helpers use command runner port"
 
     var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 1 });
     try std.testing.expectError(error.OutOfMemory, runCommand(failing.allocator(), app, &.{ "git", "status", "--porcelain" }, 5000));
+
+    // Managed commands follow --inherit-env; caller-chosen commands never do.
+    const EnvProbe = struct {
+        seen: ?ports.EnvPolicy = null,
+
+        fn record(ptr: *anyopaque, _: std.mem.Allocator, request: ports.CommandRequest) ports.PortError!ports.CommandResult {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.seen = request.env;
+            return .{};
+        }
+
+        const vtable = ports.CommandRunner.VTable{ .run = record };
+    };
+    var probe: EnvProbe = .{};
+    const probe_app = .{
+        .context = .{ .command_runner = ports.CommandRunner{ .ptr = &probe, .vtable = &EnvProbe.vtable } },
+        .workspace = .{ .root = "/workspace" },
+    };
+    const managed_run = try runCommand(std.testing.allocator, probe_app, &.{ "zig", "version" }, 5000);
+    defer managed_run.deinit(std.testing.allocator);
+    try std.testing.expectEqual(ports.EnvPolicy.managed, probe.seen.?);
+    const user_run = try runUserCommand(std.testing.allocator, probe_app, &.{ "./bench", "--once" }, 5000);
+    defer user_run.deinit(std.testing.allocator);
+    try std.testing.expectEqual(ports.EnvPolicy.untrusted, probe.seen.?);
 
     var changed = try changedPathList(std.testing.allocator, app, null, 5000);
     defer {
@@ -1442,11 +1662,22 @@ test "workflow support backend and workspace error helpers expose stable fields"
     try std.testing.expect(path_error.is_error);
     try std.testing.expectEqualStrings("workspace_path_error", path_error.value.object.get("kind").?.string);
     try std.testing.expectEqualStrings("path_outside_workspace", path_error.value.object.get("code").?.string);
+    // An over-long path is not reported as outside the workspace.
+    const long_error = try workspacePathErrorResult(app, allocator, "zig_tool", "a/a/a", error.PathTooLong);
+    try std.testing.expectEqualStrings("path_too_long", long_error.value.object.get("code").?.string);
+    try std.testing.expectEqualStrings("validate_path", long_error.value.object.get("phase").?.string);
+    const long_message = try workspacePathErrorMessage(allocator, "zig_tool", "a/a/a", "/workspace", error.PathTooLong);
+    try std.testing.expect(std.mem.indexOf(u8, long_message, "outside") == null);
 
     const backend_error = try backendErrorResult(allocator, "tool", "run", error.FileNotFound, "install tool");
     try std.testing.expect(!backend_error.is_error);
     try std.testing.expectEqualStrings("backend_error", backend_error.value.object.get("kind").?.string);
     try std.testing.expectEqualStrings("not_found", backend_error.value.object.get("error_kind").?.string);
+
+    // A cancelled call is not rendered as a backend or tool failure here: the
+    // error goes on to the adapter, which answers with the cancellation result.
+    try std.testing.expectError(error.Cancelled, backendErrorResult(allocator, "tool", "run", error.Cancelled, "install tool"));
+    try std.testing.expectError(error.Cancelled, toolErrorFromError(allocator, .{ .tool = "zig_tool", .operation = "run", .phase = "run", .code = "failed", .category = "backend", .resolution = "retry" }, error.Cancelled));
 
     const unavailable = try backendUnavailableResult(allocator, "tool", "run", "/bin/tool", "missing", "install tool");
     try std.testing.expectEqualStrings("missing", unavailable.value.object.get("status").?.string);
@@ -1615,4 +1846,38 @@ test "workflow support serialization and owned JSON teardown cover scalar varian
     const owned_key = try std.testing.allocator.dupe(u8, "items");
     try owned_obj.put(std.testing.allocator, owned_key, .{ .array = array });
     deinitOwnedValue(std.testing.allocator, .{ .object = owned_obj });
+}
+
+test "workflow support depth checks, clones, and serializes values of any depth" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const depth = 100_000;
+    var text: std.ArrayList(u8) = .empty;
+    try text.appendNTimes(allocator, '[', depth);
+    try text.appendNTimes(allocator, ']', depth);
+    // std.json parses iteratively, so building the value is safe.
+    const deep = try std.json.parseFromSliceLeaky(std.json.Value, allocator, text.items, .{});
+
+    try std.testing.expect(!valueDepthWithin(deep, max_record_depth));
+    try std.testing.expect(valueDepthWithin(.null, 0));
+    try std.testing.expect(!valueDepthWithin(.{ .array = std.json.Array.init(allocator) }, 0));
+    const bounded = try std.json.parseFromSliceLeaky(std.json.Value, allocator, "{\"a\":[1,{\"b\":[]}],\"c\":2}", .{});
+    try std.testing.expect(valueDepthWithin(bounded, 4));
+    try std.testing.expect(!valueDepthWithin(bounded, 3));
+
+    // Past `max_value_depth` the clone and the serialization hold the
+    // placeholder instead of recursing further.
+    const cloned = try cloneValue(allocator, deep);
+    var levels: usize = 0;
+    var cursor = cloned;
+    while (cursor == .array) : (levels += 1) cursor = cursor.array.items[0];
+    try std.testing.expectEqual(max_value_depth, levels);
+    try std.testing.expectEqualStrings(depth_placeholder, cursor.string);
+
+    var out: std.ArrayList(u8) = .empty;
+    try serializeValue(allocator, &out, deep);
+    const placeholder_json = "\"" ++ depth_placeholder ++ "\"";
+    try std.testing.expectEqual(2 * max_value_depth + placeholder_json.len, out.items.len);
+    try std.testing.expect(std.mem.indexOf(u8, out.items, placeholder_json) != null);
 }

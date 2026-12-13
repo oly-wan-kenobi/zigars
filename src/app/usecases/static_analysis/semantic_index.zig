@@ -3,20 +3,29 @@
 //! source parses and heuristic otherwise, each entry carries source/confidence/evidence,
 //! and an optional zlint --print-ast pass can upgrade reference matches to confirmed. The
 //! index is content-keyed (see `semanticSignature`) so a cache hit only reuses a build
-//! when the scanned file set and bytes are unchanged.
+//! when the scanned file set and bytes are unchanged. Files are indexed in sorted path
+//! order up to a file cap, and every result says whether the cap left files out.
 const std = @import("std");
 
 const app_context = @import("../../context.zig");
 const ports = @import("../../ports.zig");
+const workspace_scans = @import("workspace_scans.zig");
 const zig_analysis = @import("../../../domain/zig/analysis.zig");
 
 /// Index schema/version tag. Also seeds the content signature, so bumping it
 /// invalidates every cached index.
 pub const semantic_format_version = 1;
-/// Default limit used when the caller omits an explicit value.
-pub const default_limit: usize = 500;
+/// Default file cap of an index build when the caller omits an explicit value.
+pub const default_limit: usize = 2000;
 /// Default source read limit used when the caller omits an explicit value.
 pub const default_source_read_limit: usize = 512 * 1024;
+
+/// File cap of the index behind a lookup whose own `limit` bounds the records
+/// returned. It is never below `default_limit`, so asking for few records does
+/// not shrink the index the lookup searches; a larger record limit raises it.
+pub fn lookupIndexLimit(record_limit: ?usize) usize {
+    return @max(record_limit orelse 0, default_limit);
+}
 
 /// Error set returned by semantic workflow failures.
 pub const SemanticError = ports.PortError || error{
@@ -97,8 +106,10 @@ pub fn status(context: app_context.StaticAnalysisContext) SemanticError!ports.St
 
 /// Builds (or reuses) the workspace semantic index. Returns a cached index only
 /// when `refresh` is false and the stored content signature still matches the
-/// current sources; otherwise it rebuilds and re-stores. The returned value
-/// borrows the cache-owned JSON on a hit and owns freshly built JSON otherwise.
+/// current sources; otherwise it rebuilds and re-stores. The cached bytes hold
+/// no caller-specific field: `kind` is stamped with `request.tool_name` on
+/// every return, hit or miss. The returned value borrows the cache-owned JSON
+/// on a hit and owns freshly built JSON otherwise.
 pub fn buildIndex(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, request: IndexRequest) SemanticError!IndexResult {
     const cache = context.semantic_index_cache orelse return error.MissingCachePort;
     const normalized_limit = @max(request.limit, 1);
@@ -111,11 +122,11 @@ pub fn buildIndex(allocator: std.mem.Allocator, context: app_context.StaticAnaly
         if (loaded.bytes) |bytes| {
             const parsed = std.json.parseFromSlice(std.json.Value, allocator, bytes, .{}) catch return error.InvalidCache;
             const hit = try cache.recordHit();
-            return .{ .value = parsed.value, .cache = hit };
+            return .{ .value = try withKind(allocator, parsed.value, request.tool_name), .cache = hit };
         }
     }
 
-    const value = try semanticIndexValue(allocator, context, normalized_limit, request.tool_name);
+    const value = try buildIndexValue(allocator, context, normalized_limit);
     const bytes = try serializeAlloc(allocator, value);
     defer allocator.free(bytes);
     const stored = try cache.store(allocator, .{
@@ -123,7 +134,7 @@ pub fn buildIndex(allocator: std.mem.Allocator, context: app_context.StaticAnaly
         .bytes = bytes,
         .provenance = "static_analysis.semantic_index",
     });
-    return .{ .value = value, .cache = stored };
+    return .{ .value = try withKind(allocator, value, request.tool_name), .cache = stored };
 }
 
 /// Substring-matches the built index (declarations, imports, tests) against
@@ -137,27 +148,44 @@ pub fn query(allocator: std.mem.Allocator, context: app_context.StaticAnalysisCo
     try obj.put(allocator, "kind", .{ .string = "zig_semantic_query" });
     try obj.put(allocator, "query", try ownedString(allocator, request.query));
     try obj.put(allocator, "matches", matches);
+    try putIndexCoverage(allocator, &obj, index.value);
     return .{ .object = obj };
 }
 
-/// Looks up declaration matches for `request.symbol` in the built index (the
-/// declaration-only slice of `query`). Returns an allocator-owned result object.
+/// Policy text returned with every declaration lookup.
+pub const decl_match_policy = "Declarations are matched by name only: exact names first, then names that differ only in letter case, then names that contain the symbol. File paths and declaration bodies are not searched.";
+
+/// Looks up declarations named `request.symbol` in the built index. Only the
+/// declaration name is compared, never the file path or the body. Exact names
+/// come first (`match_kind: "declaration"`, `name_match: "exact"`); names that
+/// differ only in case or merely contain the symbol follow, labelled
+/// `match_kind: "fuzzy_declaration"`. Returns an allocator-owned result object.
 pub fn decl(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, request: DeclRequest) SemanticError!std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const index = try buildIndex(allocator, context, .{ .limit = request.index_limit, .refresh = request.refresh, .tool_name = "zig_semantic_decl" });
-    const matches = try semanticMatchesValue(allocator, index.value, request.symbol, "declaration", @max(request.match_limit, 1));
+    const found = try declarationMatches(allocator, index.value, request.symbol, @max(request.match_limit, 1));
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "kind", .{ .string = "zig_semantic_decl" });
     try obj.put(allocator, "symbol", try ownedString(allocator, request.symbol));
-    try obj.put(allocator, "declarations", matches);
+    try obj.put(allocator, "declarations", .{ .array = found.matches });
+    try obj.put(allocator, "exact_match_count", .{ .integer = @intCast(found.exact) });
+    try obj.put(allocator, "fuzzy_match_count", .{ .integer = @intCast(found.matches.items.len - found.exact) });
+    try obj.put(allocator, "match_policy", .{ .string = decl_match_policy });
+    try putIndexCoverage(allocator, &obj, index.value);
     return .{ .object = obj };
 }
 
+/// Says how a match in a references result came to be labelled.
+pub const refs_confirmation_basis = "A match is zlint-confirmed only when ZLint's reference count for the symbol equals the number of non-declaration identifier tokens with that name in the file, so each of them is one of ZLint's references; every other match is a textual line match.";
+
 /// Finds references (or, when `calls_only`, call sites) of `request.symbol` by
-/// scanning workspace sources line by line. Matches default to heuristic/medium
-/// confidence; when zlint --print-ast confirms the symbol for a file, that file's
-/// matches are upgraded to zlint/high and `semantic_confirmed`. Returns an
-/// allocator-owned result object.
+/// scanning workspace sources line by line. Matches are heuristic/medium
+/// confidence textual line matches. A match is upgraded to zlint/high and
+/// `semantic_confirmed` only when zlint --print-ast accounts for it
+/// individually (see `refs_confirmation_basis`); ZLint mentioning the symbol
+/// somewhere in the file confirms nothing by itself. A cancelled request
+/// returns error.Cancelled instead of being counted as a backend failure.
+/// Returns an allocator-owned result object.
 pub fn sourceRefs(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, request: SourceRefsRequest) SemanticError!std.json.Value {
     var matches = std.json.Array.init(allocator);
     var scan = try context.workspace_scanner.scanZigFiles(allocator, .{
@@ -168,6 +196,7 @@ pub fn sourceRefs(allocator: std.mem.Allocator, context: app_context.StaticAnaly
 
     var zlint_ast_files: usize = 0;
     var zlint_ast_failures: usize = 0;
+    var zlint_confirmed_count: usize = 0;
     var zlint_disabled = false;
 
     for (scan.files) |file| {
@@ -176,38 +205,53 @@ pub fn sourceRefs(allocator: std.mem.Allocator, context: app_context.StaticAnaly
             .path = file.path,
             .max_bytes = default_source_read_limit,
             .provenance = "static_analysis.semantic_refs",
-        }) catch continue;
+        }) catch |err| switch (err) {
+            error.Cancelled, error.OutOfMemory => |fatal| return fatal,
+            else => continue,
+        };
         defer read.deinit(allocator);
 
-        var zlint_confirmed = false;
+        var confirmed_lines: std.ArrayList(usize) = .empty;
+        defer confirmed_lines.deinit(allocator);
         // Only pay for the zlint AST probe when the file's text actually mentions
         // the symbol. The first probe failure latches zlint_disabled so the rest of
         // the scan stops shelling out and degrades to heuristic-only matches.
         if (!zlint_disabled and std.mem.indexOf(u8, read.bytes, request.symbol) != null) {
-            zlint_confirmed = zlintAstSymbolHasReferenceForFile(allocator, context, request, file.path) catch blk: {
-                zlint_ast_failures += 1;
-                zlint_disabled = true;
-                break :blk false;
-            };
-            if (!zlint_disabled) zlint_ast_files += 1;
+            if (zlintAstCountsForFile(allocator, context, request, file.path)) |counts| {
+                zlint_ast_files += 1;
+                if (counts.references > 0 and (!request.calls_only or counts.call_references > 0)) {
+                    try collectConfirmedLines(allocator, read.bytes, request.symbol, counts.references, request.calls_only, &confirmed_lines);
+                }
+            } else |err| switch (err) {
+                // Ending the request is not a backend failure to degrade from.
+                error.Cancelled, error.OutOfMemory => |fatal| return fatal,
+                else => {
+                    zlint_ast_failures += 1;
+                    zlint_disabled = true;
+                },
+            }
         }
 
         var lines = std.mem.splitScalar(u8, read.bytes, '\n');
         var line_no: usize = 1;
+        var next_confirmed: usize = 0;
         while (lines.next()) |line| : (line_no += 1) {
             if (matches.items.len >= request.limit) break;
+            while (next_confirmed < confirmed_lines.items.len and confirmed_lines.items[next_confirmed] < line_no) next_confirmed += 1;
             if (std.mem.indexOf(u8, line, request.symbol) == null) continue;
             if (request.calls_only and std.mem.indexOf(u8, line, "(") == null) continue;
             if (request.calls_only and zig_analysis.declKind(std.mem.trim(u8, line, " \t")) != null) continue;
+            const confirmed = next_confirmed < confirmed_lines.items.len and confirmed_lines.items[next_confirmed] == line_no;
+            if (confirmed) zlint_confirmed_count += 1;
             var item = std.json.ObjectMap.empty;
             try item.put(allocator, "file", try ownedString(allocator, file.path));
             try item.put(allocator, "line", .{ .integer = @intCast(line_no) });
             try item.put(allocator, "text", try ownedString(allocator, std.mem.trim(u8, line, " \t")));
             try item.put(allocator, "location", try locationValue(allocator, file.path, line_no, 1));
-            try item.put(allocator, "source", .{ .string = if (zlint_confirmed) "zlint" else "heuristic" });
-            try item.put(allocator, "confidence", .{ .string = if (zlint_confirmed) "high" else "medium" });
-            try item.put(allocator, "semantic_confirmed", .{ .bool = zlint_confirmed });
-            if (zlint_confirmed) try item.put(allocator, "semantic_backend", .{ .string = "zlint --print-ast" });
+            try item.put(allocator, "source", .{ .string = if (confirmed) "zlint" else "heuristic" });
+            try item.put(allocator, "confidence", .{ .string = if (confirmed) "high" else "medium" });
+            try item.put(allocator, "semantic_confirmed", .{ .bool = confirmed });
+            if (confirmed) try item.put(allocator, "semantic_backend", .{ .string = "zlint --print-ast" });
             try matches.append(.{ .object = item });
         }
     }
@@ -220,8 +264,85 @@ pub fn sourceRefs(allocator: std.mem.Allocator, context: app_context.StaticAnaly
     try obj.put(allocator, "count", .{ .integer = @intCast(matches.items.len) });
     try obj.put(allocator, "zlint_ast_files", .{ .integer = @intCast(zlint_ast_files) });
     try obj.put(allocator, "zlint_ast_failures", .{ .integer = @intCast(zlint_ast_failures) });
+    try obj.put(allocator, "zlint_confirmed_count", .{ .integer = @intCast(zlint_confirmed_count) });
+    try obj.put(allocator, "confirmation_basis", .{ .string = refs_confirmation_basis });
     try obj.put(allocator, "evidence_sources", try stringArrayValue(allocator, if (zlint_ast_files > 0) &.{ "zlint", "heuristic" } else &.{"heuristic"}));
     return .{ .object = obj };
+}
+
+/// Appends the lines that hold a zlint-confirmed reference to `symbol`, in
+/// ascending order, or nothing when the file is ambiguous.
+///
+/// ZLint reports how many references resolve to declarations named `symbol`,
+/// not where they are. Every such reference is an identifier token with that
+/// name, and a declaration's own name token is never one. So when the file has
+/// exactly `reference_count` such tokens outside declaration names, each of
+/// them is one of ZLint's references. With any other count some token is
+/// something else (a parameter, a field, text ZLint resolves elsewhere) and no
+/// line is confirmed. `calls_only` keeps the confirmed tokens that are called.
+fn collectConfirmedLines(allocator: std.mem.Allocator, contents: []const u8, symbol: []const u8, reference_count: usize, calls_only: bool, lines: *std.ArrayList(usize)) !void {
+    const source = try allocator.dupeSentinel(u8, contents, 0);
+    defer allocator.free(source);
+
+    var tokenizer = std.zig.Tokenizer.init(source);
+    var prev: std.zig.Token.Tag = .eof;
+    var prev2: std.zig.Token.Tag = .eof;
+    var line_no: usize = 1;
+    var counted_to: usize = 0;
+    var occurrences: usize = 0;
+    // Line of an occurrence whose next token decides whether it is a call.
+    var pending_line: ?usize = null;
+    while (true) {
+        const token = tokenizer.next();
+        if (pending_line) |line| {
+            if (!calls_only or token.tag == .l_paren) {
+                if (lines.items.len == 0 or lines.items[lines.items.len - 1] != line) try lines.append(allocator, line);
+            }
+            pending_line = null;
+        }
+        if (token.tag == .eof) break;
+        if (token.tag == .identifier and identifierIs(source[token.loc.start..token.loc.end], symbol) and !isDeclarationName(prev, prev2)) {
+            line_no += std.mem.count(u8, source[counted_to..token.loc.start], "\n");
+            counted_to = token.loc.start;
+            occurrences += 1;
+            pending_line = line_no;
+        }
+        prev2 = prev;
+        prev = token.tag;
+    }
+    if (occurrences != reference_count) lines.clearRetainingCapacity();
+}
+
+/// True when identifier token text names `symbol`, plain or as `@"symbol"`.
+fn identifierIs(text: []const u8, symbol: []const u8) bool {
+    if (std.mem.eql(u8, text, symbol)) return true;
+    return text.len == symbol.len + 3 and std.mem.startsWith(u8, text, "@\"") and text[text.len - 1] == '"' and std.mem.eql(u8, text[2 .. text.len - 1], symbol);
+}
+
+/// True when an identifier after `prev` (itself after `prev2`) is certainly
+/// the name a declaration introduces. `const`/`var` count only where a
+/// declaration can start, so the pointee of `*const T` stays a reference.
+fn isDeclarationName(prev: std.zig.Token.Tag, prev2: std.zig.Token.Tag) bool {
+    return switch (prev) {
+        .keyword_fn => true,
+        .keyword_const, .keyword_var => switch (prev2) {
+            .eof,
+            .semicolon,
+            .l_brace,
+            .r_brace,
+            .doc_comment,
+            .container_doc_comment,
+            .string_literal,
+            .keyword_pub,
+            .keyword_export,
+            .keyword_extern,
+            .keyword_threadlocal,
+            .keyword_comptime,
+            => true,
+            else => false,
+        },
+        else => false,
+    };
 }
 
 /// Fuses parser index matches with caller-supplied zlint/zwanzig findings for a
@@ -252,6 +373,7 @@ pub fn staticFusion(allocator: std.mem.Allocator, context: app_context.StaticAna
     try obj.put(allocator, "fusion_source", .{ .string = if (consensus) "consensus" else "disagreement_or_single_source" });
     try obj.put(allocator, "confidence", .{ .string = if (consensus) "high" else if (matches.array.items.len > 0) "medium" else "low" });
     try obj.put(allocator, "recommended_cross_check", try stringArrayValue(allocator, &.{ "zig build test", "ZLS references", "zig_lint_compare" }));
+    try putIndexCoverage(allocator, &obj, index.value);
     return .{ .object = obj };
 }
 
@@ -285,12 +407,18 @@ pub fn exportIndex(allocator: std.mem.Allocator, context: app_context.StaticAnal
     try obj.put(allocator, "wrote", .{ .bool = request.apply });
     try obj.put(allocator, "preview_bytes", .{ .integer = @intCast(bytes.len) });
     if (!request.apply) try obj.put(allocator, "artifact_preview", export_value);
+    try putIndexCoverage(allocator, &obj, index.value);
     return .{ .object = obj };
 }
 
 /// Content hash over the scanned file set (paths and bytes), seeded by the format
 /// version. Identical sources yield an identical signature, which is how the cache
-/// decides a stored index is still valid; unreadable files are skipped, not hashed.
+/// decides a stored index is still valid; an unreadable file hashes its path
+/// and a marker, not bytes. Each path and each file's bytes are hashed after
+/// their length, so moving bytes between a path and its contents (`ab` + `c`
+/// against `a` + `bc`) or between files changes the signature.
+/// A capped scan also hashes the uncapped file count, so the index is rebuilt
+/// when the number of files left out changes.
 pub fn semanticSignature(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, limit: usize) SemanticError!u64 {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var hasher = std.hash.Wyhash.init(semantic_format_version);
@@ -300,36 +428,94 @@ pub fn semanticSignature(allocator: std.mem.Allocator, context: app_context.Stat
     });
     defer scan.deinit(allocator);
     for (scan.files) |file| {
-        hasher.update(file.path);
+        hashLengthPrefixed(&hasher, file.path);
         const read = context.workspace_store.read(allocator, .{
             .path = file.path,
             .max_bytes = default_source_read_limit,
             .provenance = "static_analysis.semantic_signature",
-        }) catch continue;
+        }) catch {
+            hasher.update(&.{0});
+            continue;
+        };
         defer read.deinit(allocator);
-        hasher.update(read.bytes);
+        hasher.update(&.{1});
+        hashLengthPrefixed(&hasher, read.bytes);
+    }
+    if (scan.truncated) {
+        const matched: u64 = scan.matched_file_count orelse 0;
+        hasher.update("scan_truncated");
+        hasher.update(std.mem.asBytes(&matched));
     }
     return hasher.final();
 }
 
-/// Scans up to `limit` workspace files and builds the full index object
-/// (declarations, imports, tests, plus per-file parse status). Files that parse
+/// Hashes `bytes` after its length, so adjacent fields cannot run together.
+fn hashLengthPrefixed(hasher: *std.hash.Wyhash, bytes: []const u8) void {
+    const len: u64 = bytes.len;
+    hasher.update(std.mem.asBytes(&std.mem.nativeToLittle(u64, len)));
+    hasher.update(bytes);
+}
+
+/// `buildIndexValue` with `kind` set to `tool_name`: the index object for a
+/// caller that does not go through the cache.
+pub fn semanticIndexValue(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, limit: usize, tool_name: []const u8) SemanticError!std.json.Value {
+    return withKind(allocator, try buildIndexValue(allocator, context, limit), tool_name);
+}
+
+/// Returns `value` with `kind` as its first field. A cached index is shared by
+/// every semantic tool, so the caller's name is added here, never stored.
+fn withKind(allocator: std.mem.Allocator, value: std.json.Value, tool_name: []const u8) !std.json.Value {
+    const source = switch (value) {
+        .object => |object| object,
+        else => return value,
+    };
+    var out = std.json.ObjectMap.empty;
+    try out.ensureTotalCapacity(allocator, source.count() + 1);
+    try out.put(allocator, "kind", .{ .string = tool_name });
+    var it = source.iterator();
+    while (it.next()) |entry| {
+        if (std.mem.eql(u8, entry.key_ptr.*, "kind")) continue;
+        try out.put(allocator, entry.key_ptr.*, entry.value_ptr.*);
+    }
+    return .{ .object = out };
+}
+
+/// Copies the index's scan coverage and completeness onto a result derived
+/// from it, so a lookup that found nothing says whether files were left out.
+fn putIndexCoverage(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, index: std.json.Value) !void {
+    const root = switch (index) {
+        .object => |object| object,
+        else => return,
+    };
+    if (root.get("file_count")) |count| try obj.put(allocator, "indexed_file_count", count);
+    for ([_][]const u8{ "scan_limit", "scan_truncated", "matched_file_count", "omitted_file_count", "unreadable_dir_count", "unreadable_dirs", "partial_result", "result_complete" }) |field| {
+        if (root.get(field)) |field_value| try obj.put(allocator, field, field_value);
+    }
+}
+
+/// Scans up to `limit` workspace files in sorted path order and builds the
+/// index object (declarations, imports, tests, plus per-file parse status)
+/// without a `kind`, which is the form the cache stores. Files that parse
 /// contribute parser-sourced entries; files that fail or only partially parse fall
 /// back to heuristic declarations, and `partial_result`/`parse_error_count` record
-/// that the result is incomplete. Unreadable files are listed under `skipped_files`.
-/// Returns an allocator-owned result object.
-pub fn semanticIndexValue(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, limit: usize, tool_name: []const u8) SemanticError!std.json.Value {
+/// that the result is incomplete. Unreadable files are listed under `skipped_files`,
+/// `scan_truncated` reports files left out by the cap, and
+/// `unreadable_dir_count`/`walk_errors` count directories the walk skipped. Returns an
+/// allocator-owned result object.
+fn buildIndexValue(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, limit: usize) SemanticError!std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var files = std.json.Array.init(allocator);
     var declarations = std.json.Array.init(allocator);
     var imports = std.json.Array.init(allocator);
     var tests = std.json.Array.init(allocator);
     var skipped = std.json.Array.init(allocator);
+    const scan_limit = @max(limit, 1);
     var scan = try context.workspace_scanner.scanZigFiles(allocator, .{
-        .max_files = @max(limit, 1),
+        .max_files = scan_limit,
         .provenance = "static_analysis.semantic_index",
     });
     defer scan.deinit(allocator);
+    const coverage = workspace_scans.ScanCoverage.fromScan(scan_limit, scan);
 
     var partial_result = false;
     var parse_error_count: i64 = 0;
@@ -349,10 +535,9 @@ pub fn semanticIndexValue(allocator: std.mem.Allocator, context: app_context.Sta
         partial_result = partial_result or stats.partial_result;
         parse_error_count += stats.parse_error_count;
     }
-    partial_result = partial_result or skipped.items.len > 0;
+    partial_result = partial_result or skipped.items.len > 0 or coverage.incomplete();
 
     var obj = std.json.ObjectMap.empty;
-    try obj.put(allocator, "kind", .{ .string = tool_name });
     try obj.put(allocator, "format", .{ .string = "zigars.semantic_index" });
     try obj.put(allocator, "format_version", .{ .integer = semantic_format_version });
     try obj.put(allocator, "parse_status", .{ .string = if (parse_error_count > 0) "syntax_errors" else if (partial_result) "partial" else "ok" });
@@ -371,7 +556,8 @@ pub fn semanticIndexValue(allocator: std.mem.Allocator, context: app_context.Sta
     try obj.put(allocator, "test_count", .{ .integer = @intCast(tests.items.len) });
     try obj.put(allocator, "skipped_files", .{ .array = skipped });
     try obj.put(allocator, "skipped_file_count", .{ .integer = @intCast(skipped.items.len) });
-    try obj.put(allocator, "walk_errors", .{ .integer = 0 });
+    try workspace_scans.putScanCoverage(allocator, &obj, coverage);
+    try obj.put(allocator, "walk_errors", .{ .integer = @intCast(coverage.unreadable_dir_count) });
     return .{ .object = obj };
 }
 
@@ -471,8 +657,10 @@ fn semanticTestValue(allocator: std.mem.Allocator, file: []const u8, line: usize
     return .{ .object = out };
 }
 
-/// Implements zlint ast symbol has reference for file workflow logic using caller-owned inputs.
-fn zlintAstSymbolHasReferenceForFile(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, request: SourceRefsRequest, file: []const u8) SemanticError!bool {
+/// Runs `zlint --print-ast` on one workspace file and returns the reference
+/// counts it reports for `request.symbol`. A failed run or unreadable output
+/// counts as no references; port errors (including cancellation) propagate.
+fn zlintAstCountsForFile(allocator: std.mem.Allocator, context: app_context.StaticAnalysisContext, request: SourceRefsRequest, file: []const u8) SemanticError!ZlintReferenceCounts {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const command_runner = context.command_runner orelse return error.MissingCommandRunner;
     const resolved = try context.workspace_store.resolve(allocator, .{ .path = file, .provenance = "static_analysis.zlint_ast" });
@@ -485,27 +673,39 @@ fn zlintAstSymbolHasReferenceForFile(allocator: std.mem.Allocator, context: app_
         .provenance = "static_analysis.zlint_ast",
     });
     defer result.deinit(allocator);
-    if (result.effectiveTerm().failed()) return false;
-    return zlintAstSymbolHasReference(allocator, result.stdout, request.symbol, request.calls_only) catch false;
+    if (result.effectiveTerm().failed()) return .{};
+    return zlintAstReferenceCounts(allocator, result.stdout, request.symbol) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{},
+    };
 }
 
-/// Parses zlint --print-ast JSON output and reports whether `symbol` has any
-/// reference (or, when `calls_only`, a reference flagged "call"). Tolerates the
-/// human-readable banner zlint prints before the JSON by scanning from the first
-/// `{`. Returns false on any malformed or missing structure rather than erroring.
-pub fn zlintAstSymbolHasReference(allocator: std.mem.Allocator, text: []const u8, symbol: []const u8, calls_only: bool) !bool {
+/// Reference totals `zlint --print-ast` reports for the symbols of one name.
+pub const ZlintReferenceCounts = struct {
+    /// References to declarations with that name (shadowing gives several).
+    references: usize = 0,
+    /// The subset of `references` flagged "call".
+    call_references: usize = 0,
+};
+
+/// Parses zlint --print-ast JSON output and totals the references of every
+/// symbol named `symbol`. Tolerates the human-readable banner zlint prints
+/// before the JSON by scanning from the first `{`. Missing or malformed
+/// structure yields zero counts; only invalid JSON is an error.
+pub fn zlintAstReferenceCounts(allocator: std.mem.Allocator, text: []const u8, symbol: []const u8) !ZlintReferenceCounts {
     // zlint prefixes a non-JSON banner line; start parsing at the first object brace.
-    const start = std.mem.indexOfScalar(u8, text, '{') orelse return false;
+    const start = std.mem.indexOfScalar(u8, text, '{') orelse return .{};
     const parsed = try std.json.parseFromSlice(std.json.Value, allocator, text[start..], .{});
     defer parsed.deinit();
     const root = switch (parsed.value) {
         .object => |o| o,
-        else => return false,
+        else => return .{},
     };
     const symbols = switch (root.get("symbols") orelse .null) {
         .array => |array| array,
-        else => return false,
+        else => return .{},
     };
+    var counts: ZlintReferenceCounts = .{};
     for (symbols.items) |item| {
         const obj = switch (item) {
             .object => |o| o,
@@ -514,13 +714,22 @@ pub fn zlintAstSymbolHasReference(allocator: std.mem.Allocator, text: []const u8
         if (!std.mem.eql(u8, stringField(obj, "name") orelse "", symbol)) continue;
         const refs = switch (obj.get("references") orelse .null) {
             .array => |array| array,
-            else => return false,
+            // A same-named symbol without a reference list cannot be counted.
+            else => return .{},
         };
-        if (!calls_only) return refs.items.len > 0;
-        for (refs.items) |ref| if (zlintReferenceHasFlag(ref, "call")) return true;
-        return false;
+        counts.references += refs.items.len;
+        for (refs.items) |ref| {
+            if (zlintReferenceHasFlag(ref, "call")) counts.call_references += 1;
+        }
     }
-    return false;
+    return counts;
+}
+
+/// Reports whether zlint --print-ast lists any reference to `symbol` (or,
+/// when `calls_only`, one flagged "call"). See `zlintAstReferenceCounts`.
+pub fn zlintAstSymbolHasReference(allocator: std.mem.Allocator, text: []const u8, symbol: []const u8, calls_only: bool) !bool {
+    const counts = try zlintAstReferenceCounts(allocator, text, symbol);
+    return if (calls_only) counts.call_references > 0 else counts.references > 0;
 }
 
 /// Implements zlint reference has flag workflow logic using caller-owned inputs.
@@ -572,6 +781,60 @@ fn appendMatchesFromArray(allocator: std.mem.Allocator, matches: *std.json.Array
         try obj.put(allocator, "item", item);
         try matches.append(.{ .object = obj });
     }
+}
+
+/// Declaration matches for a name lookup, exact matches first.
+const DeclarationMatches = struct {
+    matches: std.json.Array,
+    /// Leading entries of `matches` whose name equals the symbol exactly.
+    exact: usize,
+};
+
+/// How a declaration name relates to the symbol being looked up.
+const NameMatch = enum {
+    exact,
+    case_insensitive,
+    substring,
+
+    fn of(name: []const u8, symbol: []const u8) ?NameMatch {
+        if (std.mem.eql(u8, name, symbol)) return .exact;
+        if (std.ascii.eqlIgnoreCase(name, symbol)) return .case_insensitive;
+        if (std.ascii.findIgnoreCase(name, symbol) != null) return .substring;
+        return null;
+    }
+};
+
+/// Collects up to `limit` index declarations whose name matches `symbol`,
+/// ranked exact, then case-insensitive, then substring. Only the `name` field
+/// is compared.
+fn declarationMatches(allocator: std.mem.Allocator, index: std.json.Value, symbol: []const u8, limit: usize) !DeclarationMatches {
+    var out: DeclarationMatches = .{ .matches = std.json.Array.init(allocator), .exact = 0 };
+    const declarations = switch (index) {
+        .object => |root| switch (root.get("declarations") orelse .null) {
+            .array => |array| array,
+            else => return out,
+        },
+        else => return out,
+    };
+    if (symbol.len == 0) return out;
+    for ([_]NameMatch{ .exact, .case_insensitive, .substring }) |tier| {
+        for (declarations.items) |item| {
+            if (out.matches.items.len >= limit) return out;
+            const name = switch (item) {
+                .object => |object| stringField(object, "name") orelse continue,
+                else => continue,
+            };
+            const name_match = NameMatch.of(name, symbol) orelse continue;
+            if (name_match != tier) continue;
+            var obj = std.json.ObjectMap.empty;
+            try obj.put(allocator, "match_kind", .{ .string = if (tier == .exact) "declaration" else "fuzzy_declaration" });
+            try obj.put(allocator, "name_match", .{ .string = @tagName(tier) });
+            try obj.put(allocator, "item", item);
+            try out.matches.append(.{ .object = obj });
+            if (tier == .exact) out.exact += 1;
+        }
+    }
+    return out;
 }
 
 /// Normalizes findings text data into the representation consumed by this workflow.

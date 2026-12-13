@@ -30,6 +30,12 @@ pub const Mutex = struct {
         }
     }
 
+    /// Acquires the lock only if that needs no waiting; true when acquired.
+    pub fn tryLock(self: *Mutex) bool {
+        if (self.io != null) return self.io_mutex.tryLock();
+        return self.spin_mutex.tryLock();
+    }
+
     /// Releases the lock and wakes waiters.
     pub fn unlock(self: *Mutex) void {
         if (self.io) |io| {

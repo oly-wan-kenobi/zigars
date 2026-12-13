@@ -281,10 +281,10 @@ pub fn validateProfileValue(allocator: std.mem.Allocator, profile: std.json.Valu
         for (required) |field| {
             if (obj.get(field) == null) {
                 valid = false;
+                // The finding borrows rule and message, and it is serialized
+                // after this returns, so they must not be freed here.
                 const rule = try std.fmt.allocPrint(allocator, "schema.{s}", .{field});
-                defer allocator.free(rule);
                 const message = try std.fmt.allocPrint(allocator, "missing required profile field `{s}`", .{field});
-                defer allocator.free(message);
                 try findings.append(try findingValue(allocator, rule, "error", message, "regenerate or import a complete v2 profile"));
             }
         }
@@ -358,6 +358,8 @@ fn executableStateValue(allocator: std.mem.Allocator, a: *App, name: []const u8,
     }
     if (probe) {
         const result = support.runCommand(allocator, a, argv, timeout_ms) catch |err| {
+            // A cancelled call ends here; the adapter renders it.
+            if (err == error.Cancelled) return error.Cancelled;
             try obj.put(allocator, "available", .{ .bool = false });
             try obj.put(allocator, "status", .{ .string = command.errorKind(err) });
             try obj.put(allocator, "version", .null);
@@ -650,7 +652,7 @@ pub fn loadWorkspaceJson(a: *App, allocator: std.mem.Allocator, path: []const u8
 pub fn jsonLoadErrorResult(a: *App, allocator: std.mem.Allocator, tool_name: []const u8, path: []const u8, err: anyerror) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => workspacePathErrorResult(a, allocator, tool_name, path, err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => workspacePathErrorResult(a, allocator, tool_name, path, err),
         error.InvalidJson => invalidArgumentResult(allocator, tool_name, "path", "valid JSON file", "invalid_json", "Pass a valid JSON file path inside the workspace."),
         else => toolErrorFromError(allocator, .{
             .tool = tool_name,
@@ -737,8 +739,9 @@ pub fn preimageIdentityForPath(a: *App, allocator: std.mem.Allocator, path: []co
         else => return preimageValue(allocator, false, 0, ""),
     };
     defer allocator.free(bytes);
+    // The hash is owned by the returned value, which is serialized after this
+    // returns, so it must not be freed here.
     const hash = artifacts.sha256Hex(allocator, bytes) catch return error.OutOfMemory;
-    defer allocator.free(hash);
     return preimageValue(allocator, true, bytes.len, hash);
 }
 
@@ -756,8 +759,8 @@ pub fn artifactPreviewIdentityValue(allocator: std.mem.Allocator, a: *App, path:
     // Keep this logic centralized so callers observe one consistent behavior path.
     const resolved = a.workspace.resolveOutput(path) catch path;
     defer if (resolved.ptr != path.ptr) a.workspace.allocator.free(resolved);
+    // `identity.sha256` moves into the returned value; it is not freed here.
     const identity = try artifacts.identityFromBytes(allocator, path, resolved, bytes);
-    defer allocator.free(identity.sha256);
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "path", .{ .string = path });
     try obj.put(allocator, "bytes", .{ .integer = @intCast(bytes.len) });
@@ -766,15 +769,15 @@ pub fn artifactPreviewIdentityValue(allocator: std.mem.Allocator, a: *App, path:
 }
 
 /// Writes and register artifact fields to the provided JSON stream and propagates writer failures.
-pub fn writeAndRegisterArtifact(a: *App, allocator: std.mem.Allocator, path: []const u8, bytes: []const u8, producer: []const u8, artifact_kind: []const u8, backend_name: []const u8, notes: []const u8) !void {
+pub fn writeAndRegisterArtifact(a: *App, allocator: std.mem.Allocator, path: []const u8, bytes: []const u8, producer: []const u8, artifact_kind: []const u8, backend_name: []const u8, notes: []const u8) !?[]const u8 {
     a.workspace.putFile(path, bytes) catch return error.WriteFailed;
     const artifact_abs = try a.workspace.resolveOutput(path);
     defer a.workspace.allocator.free(artifact_abs);
     const identity = try artifacts.identityFromBytes(allocator, path, artifact_abs, bytes);
     defer allocator.free(identity.sha256);
     // Registry indexing is best-effort provenance; the file is already written,
-    // so a record failure must not fail the apply.
-    support.recordWrittenArtifact(a, allocator, .{
+    // so a record failure is returned for the result to report, not raised.
+    return support.recordWrittenArtifactBestEffort(a, allocator, .{
         .identity = identity,
         .provenance = .{
             .producer = producer,
@@ -789,7 +792,7 @@ pub fn writeAndRegisterArtifact(a: *App, allocator: std.mem.Allocator, path: []c
             },
         },
         .indexed_at_unix_ms = support.unixMs(a),
-    }, bytes) catch {};
+    }, bytes);
 }
 
 /// Serializes command result probe fields into an allocator-owned JSON value; allocation failures propagate.
@@ -803,7 +806,8 @@ pub fn commandResultProbeValue(allocator: std.mem.Allocator, name: []const u8, a
 
 /// Serializes command error probe fields into an allocator-owned JSON value; allocation failures propagate.
 pub fn commandErrorProbeValue(allocator: std.mem.Allocator, name: []const u8, argv: []const []const u8, err: anyerror) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+    // A cancelled call is not a failed probe: the adapter renders it.
+    if (err == error.Cancelled) return error.Cancelled;
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "name", .{ .string = name });
     try obj.put(allocator, "ok", .{ .bool = false });
@@ -1038,13 +1042,12 @@ pub fn compatibilityStatus(zig_version: ?[]const u8, zls_version: ?[]const u8) [
 }
 
 /// Serializes executable hash fields into an allocator-owned JSON value; allocation failures propagate.
-fn executableHashValue(allocator: std.mem.Allocator, a: *App, path: []const u8) !std.json.Value {
+/// The returned string is owned by the caller's allocator.
+pub fn executableHashValue(allocator: std.mem.Allocator, a: *App, path: []const u8) !std.json.Value {
     if (!std.fs.path.isAbsolute(path)) return .null;
     const bytes = a.workspace.readFileAlloc(a.io, path, 64 * 1024 * 1024) catch return .null;
     defer allocator.free(bytes);
-    const hash = try artifacts.sha256Hex(allocator, bytes);
-    defer allocator.free(hash);
-    return .{ .string = hash };
+    return .{ .string = try artifacts.sha256Hex(allocator, bytes) };
 }
 
 /// Serializes trimmed output fields into an allocator-owned JSON value; allocation failures propagate.

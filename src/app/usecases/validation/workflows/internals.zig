@@ -5,14 +5,19 @@
 //! hashing helpers they use. Leaf layer: it never calls the entrypoints.
 const std = @import("std");
 const shell_words = @import("../../../../domain/shell_words.zig");
+const test_output = @import("../../../../domain/zig/test_output.zig");
 
 const app_context = @import("../../../context.zig");
+const app_errors = @import("../../../errors.zig");
 const ports = @import("../../../ports.zig");
+const jsonl_log = @import("../jsonl_log.zig");
+const usecase_support = @import("../../usecase_support.zig");
 
 // Shared validation types extracted to workflows/types.zig.
 const types = @import("types.zig");
 const schema_version = types.schema_version;
 const history_max_bytes = types.history_max_bytes;
+const history_retain_bytes = types.history_retain_bytes;
 const command_output_limit = types.command_output_limit;
 const command_output_limit_mode = types.command_output_limit_mode;
 const PhaseKind = types.PhaseKind;
@@ -27,6 +32,8 @@ const SlowPhase = types.SlowPhase;
 const HistoryRun = types.HistoryRun;
 const HistoryFailure = types.HistoryFailure;
 const FailureGroup = types.FailureGroup;
+const HistoryRotation = types.HistoryRotation;
+const RunFailure = types.RunFailure;
 
 /// Carries phase spec data across use case and port boundaries.
 const PhaseSpec = struct {
@@ -186,9 +193,12 @@ pub fn buildHistoryRecord(
     errdefer deinitSlowPhases(allocator, slow_items);
     const owned_plan_id = try allocator.dupe(u8, plan_id_value);
     errdefer allocator.free(owned_plan_id);
+    // A run without a command phase checked nothing; it is not a pass.
+    const no_evidence = phases.len == 0;
     return .{
         .recorded_unix_ms = recorded_unix_ms,
-        .ok = ok,
+        .ok = ok and !no_evidence,
+        .no_evidence = no_evidence,
         .plan_id = owned_plan_id,
         .phase_count = phases.len,
         .skipped_count = skipped.len,
@@ -197,35 +207,152 @@ pub fn buildHistoryRecord(
     };
 }
 
-/// Builds preimage identity metadata for the requested workspace path.
-pub fn preimageForPath(allocator: std.mem.Allocator, context: app_context.ValidationContext, path: []const u8) !Preimage {
-    // Normalize and constrain path handling here before any downstream filesystem action.
-    const read_result = context.workspace_store.read(allocator, .{
-        .path = path,
-        .max_bytes = history_max_bytes,
-        .provenance = "zigars_validation_run history preimage",
-    }) catch return .{ .exists = false, .bytes = 0, .sha256 = null };
-    defer read_result.deinit(allocator);
-    return .{
-        .exists = true,
-        .bytes = read_result.bytes.len,
-        .sha256 = try sha256Hex(allocator, read_result.bytes),
+/// Reads the history file once for a run. The same bytes give the preimage
+/// identity and the text a new record is appended to, so the two cannot
+/// disagree. Only a missing file is an empty history; the caller owns the
+/// result. The read stays inside the workspace.
+pub fn readHistoryFile(allocator: std.mem.Allocator, context: app_context.ValidationContext, path: []const u8) error{OutOfMemory}!jsonl_log.Existing {
+    return jsonl_log.readExisting(allocator, context.workspace_store, path, history_max_bytes, "zigars_validation_run history preimage");
+}
+
+/// Builds preimage identity metadata from what the history read found. A file
+/// that could not be read has an unknown identity and names the read error.
+pub fn preimageOf(allocator: std.mem.Allocator, existing: jsonl_log.Existing) error{OutOfMemory}!Preimage {
+    return switch (existing) {
+        .absent => .{ .exists = false, .bytes = 0 },
+        .present => |bytes| .{
+            .exists = true,
+            .bytes = bytes.len,
+            .sha256 = try sha256Hex(allocator, bytes),
+        },
+        .unreadable => |err| .{
+            // These errors come from a file that is there: too large for the
+            // read bound, or not readable by this process.
+            .exists = err == error.StreamTooLong or err == error.AccessDenied or err == error.PermissionDenied,
+            .bytes = 0,
+            .read_error = @errorName(err),
+        },
     };
 }
 
-/// Reads the current history file so a new run can be appended, returning
-/// caller-owned bytes or null when the file is absent/unreadable (treated as
-/// "no prior history" rather than an error). Read stays inside the workspace.
-pub fn existingHistoryBytes(allocator: std.mem.Allocator, context: app_context.ValidationContext, path: []const u8) ?[]const u8 {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const read_result = context.workspace_store.read(allocator, .{
+/// What appending one run to the history file did.
+pub const HistoryWrite = union(enum) {
+    written: Written,
+    /// Nothing was appended; the caller returns this failure.
+    failed: RunFailure,
+
+    pub const Written = struct {
+        /// Set when the oldest records moved to an archive; caller-owned.
+        rotation: ?HistoryRotation = null,
+        /// True when the stored record carries bounded output tails only.
+        output_elided: bool = false,
+    };
+};
+
+/// Appends the run to the history file at `path`, whose current content is
+/// `existing`. A file that could not be read is never rewritten: that returns
+/// a `history_unreadable` failure and leaves the file as it is. When the file
+/// would outgrow `history_max_bytes` the oldest records move to an archive
+/// next to it, so no append drops a record.
+pub fn appendHistory(
+    allocator: std.mem.Allocator,
+    context: app_context.ValidationContext,
+    path: []const u8,
+    existing: jsonl_log.Existing,
+    recorded_unix_ms: i64,
+    record: HistoryRecord,
+    phases: []const PhaseRun,
+    skipped: []const SkippedPhase,
+) error{OutOfMemory}!HistoryWrite {
+    const old_bytes = switch (existing) {
+        .absent => "",
+        .present => |bytes| bytes,
+        .unreadable => |err| return .{ .failed = .{ .history_unreadable = .{
+            .error_info = app_errors.toolFailure(
+                "validation_workflow",
+                "read_history",
+                "validation_history_unreadable",
+                @errorName(err),
+                "The existing validation history could not be read, so nothing was written and the file is untouched. Move or trim it, or choose another output path.",
+            ),
+            .err = err,
+            .path = path,
+        } } },
+    };
+
+    var written: HistoryWrite.Written = .{};
+    var line = try historyLineForRun(allocator, record, phases, skipped, .full);
+    defer allocator.free(line);
+    if (line.len + 1 > history_retain_bytes) {
+        // One record must fit the live file with room left for older ones.
+        const compact = try historyLineForRun(allocator, record, phases, skipped, .elided);
+        allocator.free(line);
+        line = compact;
+        written.output_elided = true;
+    }
+
+    const rotation = jsonl_log.append(allocator, context.workspace_store, .{
         .path = path,
-        .max_bytes = history_max_bytes,
-        .provenance = "zigars_validation_run history append",
-    }) catch return null;
-    if (!read_result.owns_bytes) return allocator.dupe(u8, read_result.bytes) catch null;
-    return read_result.bytes;
+        .existing = old_bytes,
+        .record = line,
+        .limits = .{ .max_bytes = history_max_bytes, .retain_bytes = history_retain_bytes },
+        .stamp_ms = recorded_unix_ms,
+        .provenance = "zigars_validation_run history",
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .failed = .{ .history_write_failed = .{
+            .error_info = app_errors.toolFailure(
+                "validation_workflow",
+                "write_history",
+                "validation_history_write_failed",
+                @errorName(err),
+                "Choose a writable validation history path inside the workspace or run with apply=false.",
+            ),
+            .err = err,
+            .path = path,
+        } } },
+    };
+    if (rotation) |rotated| written.rotation = .{
+        .archive_path = rotated.archive_path,
+        .archived_bytes = rotated.archived_bytes,
+        .retained_bytes = rotated.retained_bytes,
+    };
+    return .{ .written = written };
 }
+
+/// Reports whether Zig build source declares a top-level step called `name`
+/// (`b.step("name", ...)`). A static reading: a step declared through a
+/// helper in another file is not seen.
+pub fn buildSourceDeclaresStep(source: []const u8, name: []const u8) bool {
+    var pos: usize = 0;
+    while (std.mem.indexOfPos(u8, source, pos, ".step(")) |at| {
+        pos = at + ".step(".len;
+        const line_start = if (std.mem.lastIndexOfScalar(u8, source[0..at], '\n')) |newline| newline + 1 else 0;
+        if (std.mem.indexOf(u8, source[line_start..at], "//") != null) continue;
+        const args = std.mem.trimStart(u8, source[pos..], " \t\r\n");
+        if (args.len < name.len + 2 or args[0] != '"') continue;
+        if (std.mem.startsWith(u8, args[1..], name) and args[1 + name.len] == '"') return true;
+    }
+    return false;
+}
+
+/// Reports whether the workspace `build.zig` declares the build step `name`.
+/// A missing or unreadable `build.zig` declares none.
+pub fn buildDeclaresStep(allocator: std.mem.Allocator, context: app_context.ValidationContext, name: []const u8) error{OutOfMemory}!bool {
+    const read_result = context.workspace_store.read(allocator, .{
+        .path = "build.zig",
+        .max_bytes = build_source_max_bytes,
+        .provenance = "zigars_validation_plan build steps",
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return false,
+    };
+    defer read_result.deinit(allocator);
+    return buildSourceDeclaresStep(read_result.bytes, name);
+}
+
+/// Most bytes of `build.zig` read to look for a step declaration.
+pub const build_source_max_bytes: usize = 4 * 1024 * 1024;
 
 /// Reports whether the requested workspace path exists.
 pub fn workspacePathExists(allocator: std.mem.Allocator, context: app_context.ValidationContext, path: []const u8) bool {
@@ -239,46 +366,84 @@ pub fn workspacePathExists(allocator: std.mem.Allocator, context: app_context.Va
     return true;
 }
 
-/// Parses history runs input using caller-provided storage; malformed input and allocation failures propagate.
-pub fn parseHistoryRuns(allocator: std.mem.Allocator, text: []const u8, limit: usize) ![]HistoryRun {
-    // Normalize input here so downstream paths can rely on validated shape.
+/// The newest runs of a history source and how much of it they cover.
+pub const ParsedHistory = struct {
+    /// The newest `limit` runs, oldest first; caller-owned.
+    runs: []HistoryRun,
+    /// Runs in the source, including those older than `runs`.
+    total: usize,
+    /// Lines or array items that are not a JSON object; they are skipped.
+    malformed: usize,
+};
+
+/// Parses history text: JSONL (one run per line, as the run tool writes it) or
+/// one JSON array of runs. A history is appended to, so the newest runs are
+/// the last ones: this returns the last `limit` of them in file order. A line
+/// or item that is not a JSON object (a torn write, a stray value) is skipped
+/// and counted instead of failing the whole read.
+pub fn parseHistoryRuns(allocator: std.mem.Allocator, text: []const u8, limit: usize) error{OutOfMemory}!ParsedHistory {
     var out = std.ArrayList(HistoryRun).empty;
     errdefer {
         for (out.items) |*item| item.deinit(allocator);
         out.deinit(allocator);
     }
     const trimmed = std.mem.trim(u8, text, " \t\r\n");
-    if (trimmed.len == 0) return out.toOwnedSlice(allocator);
-    if (trimmed[0] == '[') {
-        var parsed = try std.json.parseFromSlice(std.json.Value, allocator, trimmed, .{});
-        defer parsed.deinit();
-        const array = switch (parsed.value) {
-            .array => |items| items,
-            else => return out.toOwnedSlice(allocator),
+    if (trimmed.len > 0 and trimmed[0] == '[') array: {
+        var parsed = std.json.parseFromSlice(std.json.Value, allocator, trimmed, history_parse_options) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // Not one JSON array after all: read it line by line.
+            else => break :array,
         };
-        for (array.items) |item| {
-            if (out.items.len >= limit) break;
+        defer parsed.deinit();
+        const items = switch (parsed.value) {
+            .array => |array| array.items,
+            else => break :array,
+        };
+        // A run nested deeper than `max_record_depth` is skipped and counted
+        // as malformed, as `jsonl_log.scanLines` does for a JSONL line.
+        var total: usize = 0;
+        for (items) |item| total += @intFromBool(isHistoryRecord(item));
+        var skip = total -| limit;
+        for (items) |item| {
+            if (!isHistoryRecord(item)) continue;
+            if (skip > 0) {
+                skip -= 1;
+                continue;
+            }
             var run_item = try historyRunFromValue(allocator, item);
             errdefer run_item.deinit(allocator);
             try out.append(allocator, run_item);
         }
-        return out.toOwnedSlice(allocator);
+        return .{ .runs = try out.toOwnedSlice(allocator), .total = total, .malformed = items.len - total };
     }
 
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |raw| {
-        if (out.items.len >= limit) break;
-        const line = std.mem.trim(u8, raw, " \t\r");
-        if (line.len == 0) continue;
-        var parsed = try std.json.parseFromSlice(std.json.Value, allocator, line, .{});
+    var lines = try jsonl_log.scanLines(allocator, text);
+    defer lines.deinit(allocator);
+    for (lines.newest(limit)) |line| {
+        var parsed = std.json.parseFromSlice(std.json.Value, allocator, line, history_parse_options) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // `scanLines` validated the syntax, so this is not expected.
+            else => continue,
+        };
         defer parsed.deinit();
         var run_item = try historyRunFromValue(allocator, parsed.value);
         errdefer run_item.deinit(allocator);
+        // Keep the stored line byte for byte rather than a re-serialization.
+        const raw_line = try allocator.dupe(u8, line);
         allocator.free(run_item.raw_json);
-        run_item.raw_json = try allocator.dupe(u8, line);
+        run_item.raw_json = raw_line;
         try out.append(allocator, run_item);
     }
-    return out.toOwnedSlice(allocator);
+    return .{ .runs = try out.toOwnedSlice(allocator), .total = lines.records.len, .malformed = lines.malformed };
+}
+
+/// A syntactically valid record always parses: a repeated key keeps its last value.
+const history_parse_options: std.json.ParseOptions = .{ .duplicate_field_behavior = .use_last };
+
+/// True for an item of a history array that is a run record: a JSON object
+/// nested at most `jsonl_log.max_record_depth` levels deep.
+fn isHistoryRecord(item: std.json.Value) bool {
+    return item == .object and usecase_support.valueDepthWithin(item, jsonl_log.max_record_depth);
 }
 
 /// Builds a HistoryRun from one parsed JSON record, preserving its serialized
@@ -362,19 +527,50 @@ pub fn buildFailureGroups(allocator: std.mem.Allocator, runs: []const HistoryRun
     return groups.toOwnedSlice(allocator);
 }
 
-/// Invokes history line for run with caller-owned inputs; command and allocation failures propagate.
-pub fn historyLineForRun(allocator: std.mem.Allocator, record: HistoryRecord, phases: []const PhaseRun, skipped: []const SkippedPhase) ![]const u8 {
+/// How much command output one history line carries.
+pub const HistoryDetail = enum {
+    /// The complete captured streams and every line event.
+    full,
+    /// The tail of each stream and the event counts, for a run whose full
+    /// record would not fit the history file.
+    elided,
+};
+
+/// Most bytes of one stream an elided history line keeps.
+const elided_stream_tail_bytes: usize = 16 * 1024;
+
+/// Bytes of each stream an elided line keeps for a run of `phase_count`
+/// phases, so that all tails together stay a small part of the history file.
+fn elidedStreamLimit(phase_count: usize) usize {
+    const budget = history_retain_bytes / 8;
+    return @min(elided_stream_tail_bytes, budget / (2 * @max(1, phase_count)));
+}
+
+/// Serializes one run as a single JSONL history line; the caller owns it.
+/// Each phase's command and output are stored once, under `phases`.
+pub fn historyLineForRun(
+    allocator: std.mem.Allocator,
+    record: HistoryRecord,
+    phases: []const PhaseRun,
+    skipped: []const SkippedPhase,
+    detail: HistoryDetail,
+) ![]const u8 {
+    const stream_limit: ?usize = switch (detail) {
+        .full => null,
+        .elided => elidedStreamLimit(phases.len),
+    };
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
     try out.append(allocator, '{');
     try jsonFieldInt(allocator, &out, "schema_version", schema_version, true);
     try jsonFieldInt(allocator, &out, "recorded_unix_ms", record.recorded_unix_ms, false);
     try jsonFieldBool(allocator, &out, "ok", record.ok, false);
+    try jsonFieldString(allocator, &out, "status", record.status().name(), false);
     try jsonFieldString(allocator, &out, "plan_id", record.plan_id, false);
     try jsonFieldInt(allocator, &out, "phase_count", @intCast(record.phase_count), false);
     try jsonFieldInt(allocator, &out, "skipped_count", @intCast(record.skipped_count), false);
-    // Embed expanded command details only for phases referenced by the compact
-    // history record so the JSONL line stays bounded but actionable.
+    // A failure names its phase and how to run it again. The command's output
+    // is under `phases` and is not repeated here.
     try out.appendSlice(allocator, ",\"failures\":[");
     for (record.failures, 0..) |failure, index| {
         if (index > 0) try out.append(allocator, ',');
@@ -382,10 +578,11 @@ pub fn historyLineForRun(allocator: std.mem.Allocator, record: HistoryRecord, ph
         try jsonFieldString(allocator, &out, "phase", failure.phase, true);
         try jsonFieldString(allocator, &out, "fingerprint", failure.fingerprint, false);
         if (phaseByName(phases, failure.phase)) |phase_item| {
+            try jsonFieldStringArray(allocator, &out, "argv", phase_item.argv.items, false);
             try out.append(allocator, ',');
-            try serializeJsonString(allocator, &out, "command");
+            try serializeJsonString(allocator, &out, "rerun_command");
             try out.append(allocator, ':');
-            try writeCommandObject(allocator, &out, phase_item);
+            try writeCommandString(allocator, &out, phase_item.argv.items);
         }
         try out.append(allocator, '}');
     }
@@ -406,11 +603,11 @@ pub fn historyLineForRun(allocator: std.mem.Allocator, record: HistoryRecord, ph
         try out.append(allocator, ',');
         try serializeJsonString(allocator, &out, "command");
         try out.append(allocator, ':');
-        try writeCommandObject(allocator, &out, phase_item);
+        try writeCommandObject(allocator, &out, phase_item, stream_limit);
         try out.append(allocator, ',');
         try serializeJsonString(allocator, &out, "events");
         try out.append(allocator, ':');
-        try writeEventsObject(allocator, &out, phase_item);
+        try writeEventsObject(allocator, &out, phase_item, detail);
         try out.append(allocator, '}');
     }
     try out.appendSlice(allocator, "],\"skipped_phases\":[");
@@ -421,12 +618,15 @@ pub fn historyLineForRun(allocator: std.mem.Allocator, record: HistoryRecord, ph
         try jsonFieldString(allocator, &out, "reason", skipped_item.reason, false);
         try out.append(allocator, '}');
     }
-    try out.appendSlice(allocator, "]}");
+    try out.append(allocator, ']');
+    if (detail == .elided) try jsonFieldBool(allocator, &out, "output_elided", true, false);
+    try out.append(allocator, '}');
     return out.toOwnedSlice(allocator);
 }
 
 /// Writes command object fields to the provided JSON stream and propagates writer failures.
-fn writeCommandObject(allocator: std.mem.Allocator, out: *std.ArrayList(u8), phase_item: *const PhaseRun) !void {
+/// With a `stream_limit`, only that many trailing bytes of each stream are stored.
+fn writeCommandObject(allocator: std.mem.Allocator, out: *std.ArrayList(u8), phase_item: *const PhaseRun, stream_limit: ?usize) !void {
     try out.append(allocator, '{');
     switch (phase_item.outcome) {
         .result => |result| {
@@ -443,8 +643,8 @@ fn writeCommandObject(allocator: std.mem.Allocator, out: *std.ArrayList(u8), pha
             try serializeJsonString(allocator, out, "term");
             try out.append(allocator, ':');
             try writeCommandTerm(allocator, out, result.term);
-            try jsonStreamFields(allocator, out, "stdout", result.stdout, false);
-            try jsonStreamFields(allocator, out, "stderr", result.stderr, false);
+            try jsonStreamFields(allocator, out, "stdout", result.stdout, stream_limit, false);
+            try jsonStreamFields(allocator, out, "stderr", result.stderr, stream_limit, false);
             try jsonFieldBool(allocator, out, "stdout_truncated", result.stdout_truncated, false);
             try jsonFieldBool(allocator, out, "stderr_truncated", result.stderr_truncated, false);
             try jsonFieldInt(allocator, out, "stdout_limit", @intCast(command_output_limit), false);
@@ -504,7 +704,8 @@ fn writeCommandObject(allocator: std.mem.Allocator, out: *std.ArrayList(u8), pha
 }
 
 /// Writes events object fields to the provided JSON stream and propagates writer failures.
-fn writeEventsObject(allocator: std.mem.Allocator, out: *std.ArrayList(u8), phase_item: *const PhaseRun) !void {
+/// An elided record keeps the counts and leaves the event list empty.
+fn writeEventsObject(allocator: std.mem.Allocator, out: *std.ArrayList(u8), phase_item: *const PhaseRun, detail: HistoryDetail) !void {
     // Keep this logic centralized so callers observe one consistent behavior path.
     try out.append(allocator, '{');
     try jsonFieldString(allocator, out, "kind", "validation_phase", true);
@@ -518,7 +719,14 @@ fn writeEventsObject(allocator: std.mem.Allocator, out: *std.ArrayList(u8), phas
             try serializeJsonString(allocator, out, "events");
             try out.append(allocator, ':');
             var counts = EventCounts{};
-            try writeLineEventsArray(allocator, out, result.stderr, result.stdout, &counts);
+            try out.append(allocator, '[');
+            var first = true;
+            const events_out: ?*std.ArrayList(u8) = if (detail == .full) out else null;
+            try writeLineEvents(allocator, events_out, result.stderr, "stderr", &first, &counts);
+            try writeLineEvents(allocator, events_out, result.stdout, "stdout", &first, &counts);
+            try out.append(allocator, ']');
+            // Test totals are the runner's own, not a count of matching lines.
+            const report = test_output.scan(&.{ result.stderr, result.stdout });
             try out.append(allocator, ',');
             try serializeJsonString(allocator, out, "compiler");
             try out.append(allocator, ':');
@@ -526,24 +734,33 @@ fn writeEventsObject(allocator: std.mem.Allocator, out: *std.ArrayList(u8), phas
             try out.append(allocator, ',');
             try serializeJsonString(allocator, out, "tests");
             try out.append(allocator, ':');
-            try writeTestSummary(allocator, out, counts);
+            try writeTestSummary(allocator, out, report);
             try out.appendSlice(allocator, ",\"timings\":[]");
             try out.append(allocator, ',');
             try serializeJsonString(allocator, out, "summary");
             try out.appendSlice(allocator, ":{");
             try jsonFieldInt(allocator, out, "event_count", counts.event_count, true);
             try jsonFieldInt(allocator, out, "compiler_error_count", counts.compiler_error_count, false);
-            try jsonFieldInt(allocator, out, "test_failure_count", counts.test_failure_count, false);
+            try jsonFieldInt(allocator, out, "test_failure_count", saturatingI64(report.counts.notPassed()), false);
+            try jsonFieldInt(allocator, out, "test_pass_count", saturatingI64(report.counts.passed), false);
+            try jsonFieldInt(allocator, out, "test_skip_count", saturatingI64(report.counts.skipped), false);
+            try jsonFieldInt(allocator, out, "test_leak_count", saturatingI64(report.leaked), false);
+            try jsonFieldString(allocator, out, "test_count_source", @tagName(report.source), false);
             try jsonFieldInt(allocator, out, "timing_count", 0, false);
             try out.append(allocator, '}');
-            try jsonFieldString(allocator, out, "confidence", "high", false);
-            try jsonFieldString(allocator, out, "limitations", "Event parsing is best-effort over Zig stdout/stderr; raw command output remains the audit source.", false);
+            // The exit status is known. A failure is explained only when the
+            // output holds a compiler diagnostic or test-runner line; zero
+            // counts otherwise mean "nothing recognised", not "nothing failed".
+            const explained = counts.compiler_error_count > 0 or report.source != .none;
+            const low = !phase_item.ok and !explained;
+            try jsonFieldString(allocator, out, "confidence", if (low) "low" else "high", false);
+            try jsonFieldString(allocator, out, "limitations", if (low)
+                "No Zig compiler diagnostic or test-runner line was recognised in the output, so the counts are zero because nothing matched, not because nothing failed; read the raw command output."
+            else
+                "Event parsing is best-effort over Zig stdout/stderr; raw command output remains the audit source.", false);
         },
         .port_error => |err| {
-            try out.append(allocator, ',');
-            try serializeJsonString(allocator, out, "command");
-            try out.append(allocator, ':');
-            try writeCommandObject(allocator, out, phase_item);
+            // The command error itself is stored once, as the phase's `command`.
             try out.appendSlice(allocator, ",\"events\":[]");
             try jsonFieldString(allocator, out, "error_kind", commandErrorKind(err), false);
             try jsonFieldString(allocator, out, "resolution", "Confirm the configured Zig executable and workspace command can run, or pass captured output as text.", false);
@@ -587,9 +804,14 @@ fn jsonFieldStringArray(allocator: std.mem.Allocator, out: *std.ArrayList(u8), k
 /// `<name>_invalid_utf8`/`_encoding`/`_byte_count` fields, sanitizing invalid
 /// UTF-8 to U+FFFD so the JSONL history line stays valid and reports the
 /// original byte count even when bytes were replaced.
-fn jsonStreamFields(allocator: std.mem.Allocator, out: *std.ArrayList(u8), name: []const u8, bytes: []const u8, first: bool) !void {
+///
+/// With a `tail_limit` only the stream's last lines within that many bytes are
+/// stored; `<name>_byte_count` still reports the whole stream and
+/// `<name>_elided_bytes` says how many leading bytes were left out.
+fn jsonStreamFields(allocator: std.mem.Allocator, out: *std.ArrayList(u8), name: []const u8, bytes: []const u8, tail_limit: ?usize, first: bool) !void {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    var safe = try safeTextAlloc(allocator, bytes);
+    const stored = if (tail_limit) |limit| streamTail(bytes, limit) else bytes;
+    var safe = try safeTextAlloc(allocator, stored);
     defer safe.deinit(allocator);
     try jsonFieldString(allocator, out, name, safe.text, first);
     try out.append(allocator, ',');
@@ -600,7 +822,24 @@ fn jsonStreamFields(allocator: std.mem.Allocator, out: *std.ArrayList(u8), name:
     try serializeJsonString(allocator, out, safe.encoding);
     try out.append(allocator, ',');
     try writeStreamKey(allocator, out, name, "byte_count");
-    try out.print(allocator, "{d}", .{safe.byte_count});
+    try out.print(allocator, "{d}", .{bytes.len});
+    if (stored.len != bytes.len) {
+        try out.append(allocator, ',');
+        try writeStreamKey(allocator, out, name, "elided_bytes");
+        try out.print(allocator, "{d}", .{bytes.len - stored.len});
+    }
+}
+
+/// The last `limit` bytes of `bytes`, moved forward to the start of a line
+/// (or, without one, of a UTF-8 sequence) so the tail does not open mid-way.
+fn streamTail(bytes: []const u8, limit: usize) []const u8 {
+    if (bytes.len <= limit) return bytes;
+    var start = bytes.len - limit;
+    if (std.mem.indexOfScalarPos(u8, bytes, start, '\n')) |newline| {
+        if (newline + 1 < bytes.len) return bytes[newline + 1 ..];
+    }
+    while (start < bytes.len and (bytes[start] & 0xc0) == 0x80) start += 1;
+    return bytes[start..];
 }
 
 /// Writes stream key fields to the provided JSON stream and propagates writer failures.
@@ -668,40 +907,35 @@ const EventCounts = struct {
     event_count: i64 = 0,
     compiler_error_count: i64 = 0,
     compiler_warning_count: i64 = 0,
-    test_failure_count: i64 = 0,
 };
 
-/// Writes line events array fields to the provided JSON stream and propagates writer failures.
-fn writeLineEventsArray(allocator: std.mem.Allocator, out: *std.ArrayList(u8), stderr: []const u8, stdout: []const u8, counts: *EventCounts) !void {
-    try out.append(allocator, '[');
-    var first = true;
-    try writeLineEvents(allocator, out, stderr, "stderr", &first, counts);
-    try writeLineEvents(allocator, out, stdout, "stdout", &first, counts);
-    try out.append(allocator, ']');
-}
-
-/// Writes line events fields to the provided JSON stream and propagates writer failures.
-fn writeLineEvents(allocator: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8, stream: []const u8, first: *bool, counts: *EventCounts) !void {
+/// Counts the line events of one stream and, when `out` is set, writes them to
+/// the JSON stream as array items; writer failures propagate.
+fn writeLineEvents(allocator: std.mem.Allocator, out: ?*std.ArrayList(u8), text: []const u8, stream: []const u8, first: *bool, counts: *EventCounts) !void {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var lines = std.mem.splitScalar(u8, text, '\n');
     var line_no: usize = 1;
     while (lines.next()) |raw| : (line_no += 1) {
-        const line = std.mem.trim(u8, raw, " \t\r");
+        // Leading whitespace is kept for classification: the compiler and the
+        // test runner start their lines at column 0, and an indented line is
+        // a source echo or a test's own output.
+        const anchored = std.mem.trimEnd(u8, raw, " \t\r");
+        const line = std.mem.trimStart(u8, anchored, " \t");
         if (line.len == 0) continue;
-        const event_type = classifyEventLine(line);
-        if (std.mem.eql(u8, event_type, "output")) continue;
-        if (!first.*) try out.append(allocator, ',');
-        first.* = false;
-        try out.append(allocator, '{');
-        try jsonFieldInt(allocator, out, "line", @intCast(line_no), true);
-        try jsonFieldString(allocator, out, "stream", stream, false);
-        try jsonFieldString(allocator, out, "event", event_type, false);
-        try jsonFieldString(allocator, out, "message", line, false);
-        try out.append(allocator, '}');
+        const kind = test_output.classifyLine(anchored);
+        if (kind == .output) continue;
         counts.event_count += 1;
-        if (std.mem.eql(u8, event_type, "compiler_error")) counts.compiler_error_count += 1;
-        if (std.mem.eql(u8, event_type, "compiler_warning")) counts.compiler_warning_count += 1;
-        if (std.mem.eql(u8, event_type, "test_failure")) counts.test_failure_count += 1;
+        if (kind == .compiler_error) counts.compiler_error_count += 1;
+        if (kind == .compiler_warning) counts.compiler_warning_count += 1;
+        const events = out orelse continue;
+        if (!first.*) try events.append(allocator, ',');
+        first.* = false;
+        try events.append(allocator, '{');
+        try jsonFieldInt(allocator, events, "line", @intCast(line_no), true);
+        try jsonFieldString(allocator, events, "stream", stream, false);
+        try jsonFieldString(allocator, events, "event", kind.eventName(), false);
+        try jsonFieldString(allocator, events, "message", line, false);
+        try events.append(allocator, '}');
     }
 }
 
@@ -721,21 +955,27 @@ fn writeCompilerSummary(allocator: std.mem.Allocator, out: *std.ArrayList(u8), c
 }
 
 /// Writes test summary fields to the provided JSON stream and propagates writer failures.
-fn writeTestSummary(allocator: std.mem.Allocator, out: *std.ArrayList(u8), counts: EventCounts) !void {
+/// The counts are the test runner's own totals (`count_source` names the
+/// line they come from; `none` when the output has no test-runner line).
+fn writeTestSummary(allocator: std.mem.Allocator, out: *std.ArrayList(u8), report: test_output.Report) !void {
     try out.append(allocator, '{');
-    try jsonFieldInt(allocator, out, "failure_count", counts.test_failure_count, true);
+    try jsonFieldInt(allocator, out, "failure_count", saturatingI64(report.counts.notPassed()), true);
+    try jsonFieldInt(allocator, out, "passed_count", saturatingI64(report.counts.passed), false);
+    try jsonFieldInt(allocator, out, "skipped_count", saturatingI64(report.counts.skipped), false);
+    try jsonFieldInt(allocator, out, "leak_count", saturatingI64(report.leaked), false);
+    try jsonFieldString(allocator, out, "count_source", @tagName(report.source), false);
     try out.appendSlice(allocator, ",\"failures\":[]");
     try out.append(allocator, '}');
 }
 
-/// Classifies a command output line for validation event summaries.
+/// Classifies a command output line for validation event summaries with the
+/// compiler and test-runner grammars (src/domain/zig/test_output.zig). Event
+/// names: `compiler_error`, `compiler_warning`, `test_failure`, `test_pass`,
+/// `test_skip`, `test_leak`, `test_summary`, `build_summary`, `build_step`,
+/// and `output` for everything else. A test named "FAIL token" or a build
+/// runner's `failed command:` line is not a test failure.
 pub fn classifyEventLine(line: []const u8) []const u8 {
-    if (std.mem.indexOf(u8, line, ": error: ") != null or std.mem.startsWith(u8, line, "error: ")) return "compiler_error";
-    if (std.mem.indexOf(u8, line, ": warning: ") != null or std.mem.startsWith(u8, line, "warning: ")) return "compiler_warning";
-    if (std.mem.indexOf(u8, line, "FAIL") != null or std.mem.indexOf(u8, line, "failed") != null) return "test_failure";
-    if (std.mem.indexOf(u8, line, "PASS") != null or std.mem.indexOf(u8, line, "passed") != null) return "test_pass";
-    if (std.mem.indexOf(u8, line, "Step ") != null) return "build_step";
-    return "output";
+    return test_output.classifyLine(line).eventName();
 }
 
 /// Classifies command failures into stable result categories.
@@ -797,8 +1037,17 @@ pub fn serializeJsonValueAlloc(allocator: std.mem.Allocator, value: std.json.Val
 
 /// Recursively serializes a JSON value into the builder `out`. Object keys are
 /// emitted in iterator order, which is insertion order, keeping output stable.
+/// The recursion is bounded: a container nested past
+/// `usecase_support.max_value_depth` is written as its placeholder string.
 fn serializeJsonValue(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: std.json.Value) !void {
+    return serializeJsonValueAt(allocator, out, value, 0);
+}
+
+fn serializeJsonValueAt(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: std.json.Value, depth: usize) !void {
     // Keep serialization centralized so output formatting stays consistent across call sites.
+    if (depth >= usecase_support.max_value_depth and (value == .array or value == .object)) {
+        return serializeJsonString(allocator, out, usecase_support.depth_placeholder);
+    }
     switch (value) {
         .null => try out.appendSlice(allocator, "null"),
         .bool => |b| try out.appendSlice(allocator, if (b) "true" else "false"),
@@ -810,7 +1059,7 @@ fn serializeJsonValue(allocator: std.mem.Allocator, out: *std.ArrayList(u8), val
             try out.append(allocator, '[');
             for (array.items, 0..) |item, index| {
                 if (index > 0) try out.append(allocator, ',');
-                try serializeJsonValue(allocator, out, item);
+                try serializeJsonValueAt(allocator, out, item, depth + 1);
             }
             try out.append(allocator, ']');
         },
@@ -823,7 +1072,7 @@ fn serializeJsonValue(allocator: std.mem.Allocator, out: *std.ArrayList(u8), val
                 first = false;
                 try serializeJsonString(allocator, out, entry.key_ptr.*);
                 try out.append(allocator, ':');
-                try serializeJsonValue(allocator, out, entry.value_ptr.*);
+                try serializeJsonValueAt(allocator, out, entry.value_ptr.*, depth + 1);
             }
             try out.append(allocator, '}');
         },

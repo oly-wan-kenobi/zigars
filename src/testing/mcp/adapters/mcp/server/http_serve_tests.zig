@@ -281,6 +281,142 @@ test "http transport issues sessions and enforces the streamable http contract" 
     try running.stop(io, first);
 }
 
+fn expectRoundTrip(io: Io, port: u16, request: []const u8, status: u16, body_contains: []const u8) !void {
+    const reply = try roundTrip(io, port, request);
+    defer std.testing.allocator.free(reply);
+    try expectStatus(reply, status);
+    if (std.mem.indexOf(u8, bodyOf(reply), body_contains) == null) {
+        std.debug.print("expected body containing \"{s}\", got:\n{s}\n", .{ body_contains, reply });
+        return error.TestUnexpectedResult;
+    }
+    // Every one of these replies gives the connection up.
+    try std.testing.expectEqualStrings("close", headerValue(reply, "connection").?);
+}
+
+test "hostile request heads and bodies are answered with 4xx, never fatal (B1, B9, B10, A17)" {
+    const io = std.testing.io;
+    var running: Running = .{ .server = .init(std.testing.allocator, .{ .name = "test-server", .version = "1.0.0" }) };
+    defer running.server.deinit();
+    try running.start(io, .{ .idle_ms = 300, .body_ms = 2_000, .write_ms = 2_000 });
+    defer running.abort(io);
+    const port = running.port;
+
+    const session = try initialize(io, port);
+    defer std.testing.allocator.free(session);
+
+    // B1: heads std's parser calls complete but std's header iterator aborts
+    // on. Each used to end the process, before any Host, Origin, or token
+    // check; now each gets 400 and the server keeps serving.
+    try expectRoundTrip(io, port, "GET / HTTP/1.1\r\na\r\n", 400, "malformed request head");
+    try expectRoundTrip(io, port, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nbroken\r\n\r\n", 400, "malformed request head");
+    try expectRoundTrip(io, port, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\nX-Smuggled: 1\r\n\r\n", 400, "malformed request head");
+    try expectPost(io, port, session, "", ping_body, 200);
+
+    // A17: no Host, two Hosts, and a loopback prefix with a tail are refused.
+    try expectRoundTrip(io, port, "GET /mcp HTTP/1.1\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n", 403, "exactly one Host");
+    try expectRoundTrip(io, port, "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nHost: localhost\r\nConnection: close\r\n\r\n", 403, "exactly one Host");
+    try expectRoundTrip(io, port, "GET /mcp HTTP/1.1\r\nHost: [::1]evil.example\r\nConnection: close\r\n\r\n", 403, "exactly one Host");
+    try expectRoundTrip(io, port, "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:x\r\nConnection: close\r\n\r\n", 403, "exactly one Host");
+
+    // B9: a GET that declares a body it never sends. The reply used to keep
+    // the connection alive, so std tried to read the body first: with no
+    // deadline, and behind an assertion that fired when the peer hung up. Now
+    // the request is refused at once and the connection closed, on the
+    // keep-alive default too.
+    try expectRoundTrip(io, port, "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\n", 400, "GET request must not carry a body");
+    try expectRoundTrip(io, port, "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n", 400, "GET request must not carry a body");
+    {
+        const request = try std.fmt.allocPrint(std.testing.allocator, "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\nMcp-Session-Id: {s}\r\nContent-Length: 5\r\n\r\n", .{session});
+        defer std.testing.allocator.free(request);
+        try expectRoundTrip(io, port, request, 400, "GET request must not carry a body");
+    }
+    // A DELETE with an unsent body still answers and closes.
+    try expectRoundTrip(io, port, "DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nMcp-Session-Id: 0123456789abcdef0123456789abcdef\r\nContent-Length: 5\r\n\r\n", 404, "Session not found");
+    try expectPost(io, port, session, "", ping_body, 200);
+
+    // B10: chunk sizes that overflowed std's chunked reader. The transport's
+    // own decoder compares the size with the body limit before reading.
+    const chunked_head = try std.fmt.allocPrint(std.testing.allocator, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nMcp-Session-Id: {s}\r\nTransfer-Encoding: chunked\r\n\r\n", .{session});
+    defer std.testing.allocator.free(chunked_head);
+    for ([_][]const u8{ "ffffffffffffffff", "fffffffffffffffe", "1ffffffffffffffff", "400001", "0000000000000000000000400001" }) |size| {
+        const request = try std.fmt.allocPrint(std.testing.allocator, "{s}{s}\r\n", .{ chunked_head, size });
+        defer std.testing.allocator.free(request);
+        try expectRoundTrip(io, port, request, 413, "Payload Too Large");
+    }
+    for ([_][]const u8{ "zz\r\n", "\r\n", "-1\r\n", "0x5\r\n", "5 \r\n", "5\n", "5\r\nhello!!", "5\r\nhello\r\n0\r\nbad\x01trailer\r\n\r\n" }) |framing| {
+        const request = try std.fmt.allocPrint(std.testing.allocator, "{s}{s}", .{ chunked_head, framing });
+        defer std.testing.allocator.free(request);
+        try expectRoundTrip(io, port, request, 400, "malformed chunked request body");
+    }
+    // A body cut off mid-chunk is a read failure, and an empty one is empty.
+    {
+        const request = try std.fmt.allocPrint(std.testing.allocator, "{s}5\r\nhel", .{chunked_head});
+        defer std.testing.allocator.free(request);
+        const reply = try roundTripHalfClosed(io, port, request);
+        defer std.testing.allocator.free(reply);
+        try expectStatus(reply, 400);
+        try std.testing.expect(std.mem.indexOf(u8, bodyOf(reply), "failed to read request body") != null);
+    }
+    {
+        const request = try std.fmt.allocPrint(std.testing.allocator, "{s}0\r\n\r\n", .{chunked_head});
+        defer std.testing.allocator.free(request);
+        try expectRoundTrip(io, port, request, 400, "empty JSON-RPC payload");
+    }
+
+    // Well-formed chunked bodies still work: uppercase hex, a chunk
+    // extension, trailer fields, and a second request on the same connection
+    // right behind the chunked one.
+    {
+        const request = try std.fmt.allocPrint(
+            std.testing.allocator,
+            "{s}A;name=value\r\n{s}\r\n{X}\r\n{s}\r\n0\r\nX-Trailer: 1\r\n\r\n" ++
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nMcp-Session-Id: {s}\r\nConnection: close\r\nContent-Length: {d}\r\n\r\n{s}",
+            .{ chunked_head, ping_body[0..10], ping_body.len - 10, ping_body[10..], session, ping_body.len, ping_body },
+        );
+        defer std.testing.allocator.free(request);
+        const reply = try roundTrip(io, port, request);
+        defer std.testing.allocator.free(reply);
+        try expectStatus(reply, 200);
+        try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, reply, "HTTP/1.1 200 "));
+        try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, reply, "\"id\":2"));
+    }
+    // A chunked body whose head also declares Content-Length is served by its
+    // chunked framing, and then the connection closes (RFC 9112 section 6.3):
+    // a request queued behind it is never read under either framing.
+    {
+        const request = try std.fmt.allocPrint(
+            std.testing.allocator,
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nMcp-Session-Id: {s}\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n{X}\r\n{s}\r\n0\r\n\r\n" ++
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nMcp-Session-Id: {s}\r\nContent-Length: {d}\r\n\r\n{s}",
+            .{ session, ping_body.len, ping_body, session, ping_body.len, ping_body },
+        );
+        defer std.testing.allocator.free(request);
+        const reply = try roundTrip(io, port, request);
+        defer std.testing.allocator.free(reply);
+        try expectStatus(reply, 200);
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, reply, "HTTP/1.1 "));
+        try std.testing.expectEqualStrings("close", headerValue(reply, "connection").?);
+    }
+
+    try running.stop(io, session);
+}
+
+/// Like `roundTrip`, but closes the sending half before reading, so the server
+/// sees the end of a request that stops short.
+fn roundTripHalfClosed(io: Io, port: u16, request: []const u8) ![]u8 {
+    const address = try Io.net.IpAddress.parse("127.0.0.1", port);
+    const stream = try address.connect(io, .{ .mode = .stream, .protocol = .tcp });
+    defer stream.close(io);
+    var write_buffer: [1024]u8 = undefined;
+    var writer = stream.writer(io, &write_buffer);
+    try writer.interface.writeAll(request);
+    try writer.interface.flush();
+    try stream.shutdown(io, .send);
+    var read_buffer: [1024]u8 = undefined;
+    var reader = stream.reader(io, &read_buffer);
+    return reader.interface.allocRemaining(std.testing.allocator, .limited(1 << 20));
+}
+
 const modern_meta = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}";
 const modern_tools_list = "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"tools/list\",\"params\":{" ++ modern_meta ++ "}}";
 const modern_headers = "MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/list\r\n";

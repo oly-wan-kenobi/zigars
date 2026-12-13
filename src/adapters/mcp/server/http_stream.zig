@@ -256,7 +256,7 @@ pub fn appendEvent(out: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocato
 
 /// Whether `json` is a JSON-RPC response or error response.
 fn isResponse(allocator: std.mem.Allocator, json: []const u8) bool {
-    const parsed = mcp.jsonrpc.parseMessage(allocator, json) catch return false;
+    const parsed = mcp.jsonrpc.parseTrustedMessage(allocator, json) catch return false;
     defer parsed.deinit();
     return switch (parsed.message) {
         .response, .error_response => true,

@@ -11,6 +11,7 @@ const logging = @import("../infra/observability/logging.zig");
 const observability = @import("../infra/observability/state.zig");
 const runtime_ux = @import("../infra/runtime_ux/state.zig");
 const static_cache = @import("../infra/backends/static_cache.zig");
+const toolchain_env = @import("../infra/toolchain/env.zig");
 const version_cache = @import("../infra/toolchain/version_cache.zig");
 const workspace_mod = @import("../infra/workspace/workspace.zig");
 const zls_session = @import("../infra/zls/session.zig");
@@ -46,6 +47,11 @@ pub const App = struct {
     /// Cached `zig version` of the configured Zig, keyed by zig path, PATH,
     /// and executable identity (see src/infra/toolchain/version_cache.zig).
     toolchain_version_cache: version_cache.State = .{},
+    /// Snapshot of the configured Zig's `zig env` output, keyed like the
+    /// version cache. Taken at startup and re-taken after a command when the
+    /// configured Zig changed; read-only docs tools only read it (see
+    /// src/infra/toolchain/env.zig).
+    toolchain_env_cache: toolchain_env.Cache = .{},
     observability: observability.State = .{},
     runtime_ux: runtime_ux.State = .{},
     protocol_client: ?app_ports.ProtocolClient = null,
@@ -71,6 +77,7 @@ pub const App = struct {
         self.analysis_cache.deinit(self.allocator);
         self.semantic_index_cache.deinit(self.allocator);
         self.toolchain_version_cache.deinit(self.allocator);
+        self.toolchain_env_cache.deinit(self.allocator);
         self.zls.deinit(self.allocator);
         if (self.child_env) |*env| env.deinit();
         self.config.deinit(self.allocator);

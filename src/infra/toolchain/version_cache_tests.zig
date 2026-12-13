@@ -150,8 +150,8 @@ test "seed stores a startup version under the same key as later lookups" {
     defer runner.deinit();
     var state: version_cache.State = .{};
     defer state.deinit(allocator);
-    try version_cache.seed(allocator, &state, std.testing.io, "zig", "/a", "0.17.1\n");
-    try version_cache.seed(allocator, &state, std.testing.io, "zig", "/a", "  ");
+    try version_cache.seed(allocator, &state, std.testing.io, "/repo", "zig", "/a", "0.17.1\n");
+    try version_cache.seed(allocator, &state, std.testing.io, "/repo", "zig", "/a", "  ");
 
     var probe = version_cache.Probe.init(allocator, &state, runner.port(), std.testing.io, "/repo", "zig", "/a");
     const result = try probe.port().zigVersion(allocator, .{ .mode = .cached_only });
@@ -177,23 +177,65 @@ test "identity resolution follows PATH and changes the cache key" {
     const path_one = try std.fmt.allocPrint(allocator, "/nonexistent-zigars{c}{s}", .{ std.fs.path.delimiter, one });
     defer allocator.free(path_one);
 
-    const first = version_cache.resolveIdentity(io, "zig", path_one);
+    const first = version_cache.resolveIdentity(io, "", "zig", path_one);
     try std.testing.expect(first.resolved);
-    const second = version_cache.resolveIdentity(io, "zig", two);
+    const second = version_cache.resolveIdentity(io, "", "zig", two);
     try std.testing.expect(second.resolved);
     try std.testing.expect(first.fingerprint != second.fingerprint);
     try std.testing.expect(version_cache.cacheKey("zig", path_one, first) != version_cache.cacheKey("zig", path_one, .{}));
 
     const zig_file = try std.fmt.allocPrint(allocator, "{s}{c}zig", .{ one, std.fs.path.sep });
     defer allocator.free(zig_file);
-    const direct = version_cache.resolveIdentity(io, zig_file, null);
+    const direct = version_cache.resolveIdentity(io, "", zig_file, null);
     try std.testing.expect(direct.resolved);
     try std.testing.expectEqual(first.fingerprint, direct.fingerprint);
 
-    try std.testing.expect(!version_cache.resolveIdentity(io, "zig", null).resolved);
-    try std.testing.expect(!version_cache.resolveIdentity(io, "", "/a").resolved);
-    try std.testing.expect(!version_cache.resolveIdentity(io, "zig", one[0..1]).resolved);
-    try std.testing.expect(!version_cache.resolveIdentity(io, one, null).resolved);
+    try std.testing.expect(!version_cache.resolveIdentity(io, "", "zig", null).resolved);
+    try std.testing.expect(!version_cache.resolveIdentity(io, "", "", "/a").resolved);
+    try std.testing.expect(!version_cache.resolveIdentity(io, "", "zig", one[0..1]).resolved);
+    try std.testing.expect(!version_cache.resolveIdentity(io, "", one, null).resolved);
+}
+
+test "relative zig paths resolve against the command working directory" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "workspace/zigars-rel-bin");
+    try tmp.dir.createDirPath(io, "elsewhere/zigars-rel-bin");
+    try tmp.dir.writeFile(io, .{ .sub_path = "workspace/zigars-rel-bin/zig", .data = "#!/bin/sh\necho 0.17.1\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "elsewhere/zigars-rel-bin/zig", .data = "#!/bin/sh\necho 0.16.0 other\n" });
+    const workspace = try tmp.dir.realPathFileAlloc(io, "workspace", allocator);
+    defer allocator.free(workspace);
+    const elsewhere = try tmp.dir.realPathFileAlloc(io, "elsewhere", allocator);
+    defer allocator.free(elsewhere);
+    const absolute = try std.fs.path.join(allocator, &.{ workspace, "zigars-rel-bin", "zig" });
+    defer allocator.free(absolute);
+
+    // A relative zig path names the file under the command's working
+    // directory. The server's own working directory has no such file, so
+    // resolving against it (cwd "") finds nothing.
+    const relative = "zigars-rel-bin" ++ std.fs.path.sep_str ++ "zig";
+    try std.testing.expect(!version_cache.resolveIdentity(io, "", relative, null).resolved);
+    const in_workspace = version_cache.resolveIdentity(io, workspace, relative, null);
+    try std.testing.expect(in_workspace.resolved);
+    try std.testing.expectEqual(version_cache.resolveIdentity(io, "", absolute, null).fingerprint, in_workspace.fingerprint);
+    // Another working directory is another executable, so another key.
+    const in_elsewhere = version_cache.resolveIdentity(io, elsewhere, relative, null);
+    try std.testing.expect(in_elsewhere.resolved);
+    try std.testing.expect(in_elsewhere.fingerprint != in_workspace.fingerprint);
+    // An absolute path is the same file whatever the working directory is.
+    try std.testing.expectEqual(in_workspace.fingerprint, version_cache.resolveIdentity(io, elsewhere, absolute, null).fingerprint);
+    // A relative PATH entry is searched from the working directory too.
+    const from_path = version_cache.resolveIdentity(io, workspace, "zig", "zigars-rel-bin");
+    try std.testing.expect(from_path.resolved);
+    try std.testing.expectEqual(in_workspace.fingerprint, from_path.fingerprint);
+
+    // Replacing the workspace-relative executable invalidates the cache key.
+    const before = version_cache.cacheKey(relative, null, in_workspace);
+    try tmp.dir.writeFile(io, .{ .sub_path = "workspace/zigars-rel-bin/zig", .data = "#!/bin/sh\necho 0.17.2 replaced\n" });
+    const after = version_cache.cacheKey(relative, null, version_cache.resolveIdentity(io, workspace, relative, null));
+    try std.testing.expect(before != after);
 }
 
 test "cache store keeps the previous entry when allocation fails" {

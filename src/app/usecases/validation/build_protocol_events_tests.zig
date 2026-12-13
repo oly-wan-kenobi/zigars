@@ -198,6 +198,17 @@ test "a compile error is answered with the error bundle's diagnostics" {
     }
     try std.testing.expect(found);
     try std.testing.expectEqualSlices(u8, note_client, h.sessions.session(0).writes.items);
+    // The reported command is the one a person runs; `--listen=-` is only
+    // meaningful to a protocol client and stays in protocol_argv.
+    try expectWords(&.{ "zig", "build", "install" }, field(value, "argv"));
+    try expectWords(&.{ "zig", "build", "--listen=-" }, field(value, "protocol_argv"));
+    try std.testing.expectEqualStrings("zig build install", field(field(value, "compiler"), "next_command").string);
+    try std.testing.expectEqualStrings("zig build install", field(field(value, "tests"), "rerun_commands").array.items[0].string);
+}
+
+fn expectWords(expected: []const []const u8, actual: std.json.Value) !void {
+    try std.testing.expectEqual(expected.len, actual.array.items.len);
+    for (expected, actual.array.items) |word, item| try std.testing.expectEqualStrings(word, item.string);
 }
 
 test "a failing unit test falls back to stderr parsing and keeps the step events" {
@@ -296,6 +307,8 @@ test "-D options reach both configuration reads and the session" {
     const value = try h.run(&.{ "-Doptimize=ReleaseFast", "test" });
     try h.verify();
     try std.testing.expectEqualStrings("used", field(field(value, "build_protocol"), "status").string);
+    try expectWords(&.{ "zig", "build", "-Doptimize=ReleaseFast", "test" }, field(value, "argv"));
+    try expectWords(&.{ "zig", "build", "--listen=-", "-Doptimize=ReleaseFast" }, field(value, "protocol_argv"));
 }
 
 test "an unknown step, another handshake version, or a changed configuration falls back" {
@@ -347,6 +360,80 @@ test "a session that times out is reported without a re-run" {
     try std.testing.expect(!field(value, "ok").bool);
     try std.testing.expectEqualStrings("timeout", field(value, "error_kind").string);
     try std.testing.expectEqualStrings("error", field(field(value, "build_protocol"), "status").string);
+}
+
+/// Queues the monotonic clock readings `commandEventsValue` takes, in order.
+fn pushClock(h: *Harness, readings: []const u64) !void {
+    for (readings) |ms| try h.clock.pushInstant(.{ .unix_ms = 0, .monotonic_ms = ms });
+}
+
+/// A configuration read with an explicit timeout.
+fn expectConfigurationRead(h: *Harness, flag: []const u8, max_stdout: usize, timeout: u64, result: ports.CommandResult) !void {
+    try h.commands.expectRun(.{
+        .argv = try h.argv(&.{ "zig", "build" }, &.{flag}),
+        .cwd = "/workspace",
+        .timeout_ms = timeout,
+        .max_stdout_bytes = max_stdout,
+        .max_stderr_bytes = build_protocol_events.max_stderr_bytes,
+        .provenance = protocol_provenance,
+    }, result);
+}
+
+test "the configuration reads, the session, and a stderr fallback share one timeout" {
+    var h = Harness.init("0.17.1");
+    defer h.deinit();
+    // Readings: the start, then one before each process. Each process gets
+    // what is left of the 4000 ms: 4000, 2500, 2000, then 400.
+    try pushClock(&h, &.{ 1_000, 1_000, 2_500, 3_000, 4_600 });
+    try expectConfigurationRead(&h, "--print-configuration", build_protocol_events.max_configuration_bytes, 4_000, .{ .stdout = init_configuration });
+    try expectConfigurationRead(&h, "--print-configuration-path", 4096, 2_500, .{ .stdout = test_fail_path ++ "\n" });
+    try h.sessions.expectSession(.{ .argv = &.{ "zig", "build", "--listen=-" }, .stdout = test_fail_server, .timeout_ms = 2_000 });
+    try h.commands.expectRun(.{
+        .argv = &.{ "zig", "build", "test" },
+        .cwd = "/workspace",
+        .timeout_ms = 400,
+        .max_stdout_bytes = validation_workflows.command_output_limit,
+        .max_stderr_bytes = validation_workflows.command_output_limit,
+        .provenance = "zig_build_events",
+    }, .{ .exit_code = 1, .term = .{ .exited = 1 }, .stderr = "error: 1 of 2 tests failed\n" });
+
+    const value = try h.run(&.{"test"});
+    try h.verify();
+    try h.clock.verify();
+    try std.testing.expectEqualStrings("executed_command", field(value, "parsing_basis").string);
+    try std.testing.expectEqualStrings("step_failed_without_error_bundle", field(field(value, "build_protocol"), "reason_code").string);
+}
+
+test "a spent timeout starts no further process" {
+    {
+        // Spent before the second configuration read: the protocol falls
+        // back, and the stderr run is reported as timed out, not started.
+        var h = Harness.init("0.17.1");
+        defer h.deinit();
+        try pushClock(&h, &.{ 1_000, 1_000, 5_000, 5_000 });
+        try expectConfigurationRead(&h, "--print-configuration", build_protocol_events.max_configuration_bytes, 4_000, .{ .stdout = init_configuration });
+        const value = try h.run(&.{"test"});
+        try h.verify();
+        try h.clock.verify();
+        try std.testing.expect(!field(value, "ok").bool);
+        try std.testing.expectEqualStrings("timeout", field(value, "error_kind").string);
+        try std.testing.expectEqualStrings("configuration_path_unavailable", field(field(value, "build_protocol"), "reason_code").string);
+    }
+    {
+        // Spent by the configuration reads: no session starts.
+        var h = Harness.init("0.17.1");
+        defer h.deinit();
+        try pushClock(&h, &.{ 1_000, 1_000, 2_000, 5_000 });
+        try expectConfigurationRead(&h, "--print-configuration", build_protocol_events.max_configuration_bytes, 4_000, .{ .stdout = init_configuration });
+        try expectConfigurationRead(&h, "--print-configuration-path", 4096, 3_000, .{ .stdout = init_path ++ "\n" });
+        const value = try h.run(&.{"test"});
+        try h.verify();
+        try h.clock.verify();
+        try std.testing.expectEqualStrings("timeout", field(value, "error_kind").string);
+        const section = field(value, "build_protocol");
+        try std.testing.expectEqualStrings("error", field(section, "status").string);
+        try std.testing.expectEqualStrings("Timeout", field(section, "reason_code").string);
+    }
 }
 
 test "only step names and -D options are planned for the protocol" {

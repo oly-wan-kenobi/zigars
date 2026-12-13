@@ -10,6 +10,9 @@ const Mutex = @import("../process/sync.zig").Mutex;
 const DiagnosticEntry = struct {
     value: []const u8,
     sequence: u64,
+    /// The document version the notification names (`params.version`), or
+    /// null when it names none.
+    version: ?i64 = null,
 };
 
 /// Owned diagnostic payload and ordering metadata returned to callers.
@@ -93,6 +96,10 @@ pub const DiagnosticsCache = struct {
             .string => |s| s,
             else => return,
         };
+        const version: ?i64 = switch (params.get("version") orelse .null) {
+            .integer => |value| value,
+            else => null,
+        };
 
         self.mutex.lock();
         defer self.mutex.unlock();
@@ -115,6 +122,7 @@ pub const DiagnosticsCache = struct {
         try self.entries.put(self.allocator, key, .{
             .value = value,
             .sequence = self.sequence,
+            .version = version,
         });
         key_owned = false;
         value_owned = false;
@@ -123,7 +131,7 @@ pub const DiagnosticsCache = struct {
 
     /// Returns an allocator-owned copy of the stored payload for `uri`, or null if absent.
     pub fn get(self: *DiagnosticsCache, allocator: std.mem.Allocator, uri: []const u8) !?[]const u8 {
-        return self.getAfter(allocator, uri, null);
+        return self.getAfter(allocator, uri, null, null);
     }
 
     /// Sequence number of the newest stored notification (0 before the first).
@@ -137,13 +145,21 @@ pub const DiagnosticsCache = struct {
     /// Returns an allocator-owned copy of the payload for `uri` when it was
     /// stored after `after_sequence` (see `latestSequence`), or the stored
     /// payload whatever its age when `after_sequence` is null; else null.
-    pub fn getAfter(self: *DiagnosticsCache, allocator: std.mem.Allocator, uri: []const u8, after_sequence: ?u64) !?[]const u8 {
+    /// With `min_version`, a payload that names an older document version
+    /// (`params.version`) is not returned either: it describes text the
+    /// document no longer has. A payload that names no version is.
+    pub fn getAfter(self: *DiagnosticsCache, allocator: std.mem.Allocator, uri: []const u8, after_sequence: ?u64, min_version: ?i64) !?[]const u8 {
         self.mutex.lock();
         defer self.mutex.unlock();
 
         const stored = self.entries.get(uri) orelse return null;
         if (after_sequence) |after| {
             if (stored.sequence <= after) return null;
+        }
+        if (min_version) |wanted| {
+            if (stored.version) |version| {
+                if (version < wanted) return null;
+            }
         }
         return try allocator.dupe(u8, stored.value);
     }

@@ -142,7 +142,8 @@ pub fn appendSnapshot(
 
 /// Reads a session JSONL file into a bounded, inspectable JSON object. Records
 /// beyond `max_records` are counted but not returned (`truncated` is set);
-/// unparseable lines bump `malformed_records` and rows with a non-matching
+/// unparseable lines and lines nested deeper than `support.max_record_depth`
+/// bump `malformed_records` and rows with a non-matching
 /// `schema_version` bump `unsupported_versions`, neither aborting the read. The
 /// last valid object is exposed as `envelope` (latest snapshot wins). The whole
 /// returned value, including cloned records and `raw_jsonl`, is owned by
@@ -179,6 +180,11 @@ pub fn view(
             continue;
         };
         defer parsed.deinit();
+        // Too deep to clone safely (see support.max_record_depth): malformed.
+        if (!support.valueDepthWithin(parsed.value, support.max_record_depth)) {
+            malformed += 1;
+            continue;
+        }
         if (versionOf(parsed.value)) |version| {
             if (version != schema_version) unsupported += 1;
         } else {
@@ -296,6 +302,26 @@ test "session view reports malformed and unsupported records" {
     try std.testing.expectEqual(@as(i64, 3), viewed.object.get("record_count").?.integer);
     try std.testing.expectEqual(@as(i64, 1), viewed.object.get("malformed_records").?.integer);
     try std.testing.expectEqual(@as(i64, 1), viewed.object.get("unsupported_versions").?.integer);
+    try std.testing.expectEqualStrings("ok", viewed.object.get("envelope").?.object.get("status").?.string);
+    try workspace.verify();
+}
+
+test "session view counts a record nested too deep to clone as malformed" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    var workspace = fakes.FakeWorkspaceStore.init(std.testing.allocator);
+    defer workspace.deinit();
+    var text: std.ArrayList(u8) = .empty;
+    try text.appendSlice(scratch, "{\"schema_version\":1,\"id\":\"s\",\"kind\":\"k\",\"status\":\"ok\"}\n{\"schema_version\":1,\"n\":");
+    try text.appendNTimes(scratch, '[', 100_000);
+    try text.appendNTimes(scratch, ']', 100_000);
+    try text.appendSlice(scratch, "}\n");
+    try workspace.expectRead(.{ .path = ".zigars-cache/sessions/k/s.jsonl", .max_bytes = max_session_bytes, .provenance = "test.view" }, text.items);
+    const viewed = try view(scratch, workspace.port(), "k", "s", "test.view");
+    try std.testing.expectEqual(@as(i64, 2), viewed.object.get("record_count").?.integer);
+    try std.testing.expectEqual(@as(i64, 1), viewed.object.get("malformed_records").?.integer);
+    try std.testing.expectEqual(@as(usize, 1), viewed.object.get("records").?.array.items.len);
     try std.testing.expectEqualStrings("ok", viewed.object.get("envelope").?.object.get("status").?.string);
     try workspace.verify();
 }

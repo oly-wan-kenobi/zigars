@@ -32,6 +32,35 @@ test "classifies generated cache artifact and vendor paths as blocked" {
     }
 }
 
+test "version-control metadata is never editable" {
+    const blocked = [_][]const u8{
+        ".git/config",
+        ".git/hooks/pre-commit",
+        ".git",
+        ".GIT/config",
+        "sub/module/.git/HEAD",
+        "sub\\.git\\config",
+        ".hg/hgrc",
+        ".svn/entries",
+        ".jj/repo/store",
+        "_darcs/prefs/prefs",
+        "legacy/CVS/Root",
+    };
+    for (blocked) |path| {
+        const policy = path_policy.classify(path);
+        try std.testing.expectEqualStrings("vcs_metadata", policy.classification);
+        try std.testing.expectEqualStrings("vcs_metadata_path", policy.reason);
+        try std.testing.expect(!policy.direct_edit_allowed);
+    }
+    // Ordinary tracked files that only share the prefix stay editable source.
+    const editable = [_][]const u8{ ".gitignore", ".gitattributes", ".github/workflows/ci.yml", "src/git.zig", "src/cvs/log.zig", "docs/.gitkeep" };
+    for (editable) |path| {
+        const policy = path_policy.classify(path);
+        try std.testing.expectEqualStrings("source", policy.classification);
+        try std.testing.expect(policy.direct_edit_allowed);
+    }
+}
+
 test "vendor paths with dot-slash prefixes are blocked" {
     const cases = [_][]const u8{
         "./vendor/lib/file.zig",

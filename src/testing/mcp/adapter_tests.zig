@@ -464,10 +464,14 @@ test "parseCompilerLine extracts located Zig errors" {
 }
 
 test "parseCompilerLine handles unlocated compiler errors" {
-    const parsed = parseCompilerLine("error: the following command failed with 1 compilation errors") orelse return error.TestUnexpectedResult;
+    const parsed = parseCompilerLine("error: unable to load 'src/missing.zig': FileNotFound") orelse return error.TestUnexpectedResult;
     try std.testing.expectEqualStrings("error", parsed.severity);
     try std.testing.expect(parsed.path == null);
-    try std.testing.expectEqualStrings("the following command failed with 1 compilation errors", parsed.message);
+    try std.testing.expectEqualStrings("unable to load 'src/missing.zig': FileNotFound", parsed.message);
+    // The compiler's closing summary restates errors already reported; it is
+    // not a diagnostic of its own.
+    try std.testing.expect(parseCompilerLine("error: the following command failed with 1 compilation errors") == null);
+    try std.testing.expect(parseCompilerLine("error: 1 compilation errors") == null);
 }
 
 test "build metadata helpers parse common build.zig patterns" {

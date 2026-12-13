@@ -52,6 +52,13 @@ output parent before accepting a path. Symlinks are allowed only when the real
 target stays inside the workspace. Paths such as `linked-dir/new/file.zig` are
 rejected when `linked-dir` is a symlink outside the workspace.
 
+The error `code` says why a path was refused: `path_outside_workspace` (it
+leaves the workspace, goes through a dangling or looping symlink, or holds a
+NUL byte), `path_too_long` (4096 bytes or more as given or once joined to the
+workspace root, or a single name longer than the file system allows),
+`empty_path`, `protected_source_path` (an artifact output that would overwrite
+source or `.git/`), and on Windows `unsafe_windows_path`.
+
 ## ZLS Tools Are Unavailable
 
 Run `zigars_doctor` and `zig_version`. Confirm `zls_path` points to a ZLS build
@@ -141,6 +148,17 @@ If ZLS requests time out, raise the dedicated timeout:
 zigars --zls-timeout-ms 60000
 ```
 
+A ZLS request that times out (or a message ZLS stopped reading part-way
+through) ends that ZLS session: the next ZLS call starts a new one and opens
+the tracked documents in it again, so expect the first call after a timeout
+to include ZLS startup time. `zigars_metrics` and the ZLS status resource show
+the restart attempts and the last failure (`WriteTimeout` when ZLS stopped
+reading its input).
+
+A ZLS tool that fails with `InvalidRequest` for a file that exists usually
+names a directory, FIFO, socket, or device rather than a regular file; ZLS
+document sync reads regular files only.
+
 If a command-backed tool reports `timeout`, pass a larger per-call `timeout_ms`
 (up to 3600000) or raise the server default with `--timeout-ms`. Long-running
 tools such as `zig_build`, `zig_test`, and `zig_translate_c` already default to
@@ -153,6 +171,22 @@ documents with `zig_document_close` when a client no longer needs unsaved state.
 Use `zig_document_status` for a specific file, or `zigars_metrics` for aggregate
 open document count, dirty document count, retained bytes, limits, and last ZLS
 replay summary.
+
+A ZLS tool that fails with `code: "document_state_limit"` could not take one
+more document: every open document holds unsaved text (documents read from
+disk are evicted automatically), the file is over the per-document size limit,
+or the retained-text budget is full. Its `resolution` names the case; close
+documents with `zig_document_close` and retry. If a ZLS result looks stale
+after a file changed on disk, check `zig_document_status`: `dirty: true` means
+unsaved text from `zig_document_open`, `zig_document_change`, or a `content`
+argument is still in place and hides the file until the document is closed.
+
+A ZLS tool that fails with `code: "zls_document_unreadable"` could not read the
+document itself: `file` names a FIFO, directory, or device rather than a
+regular file, or (while ZLS is running) a file that is missing or that zigars
+may not read. Point `file` at an existing regular Zig source file inside the
+workspace. The same missing or denied error before ZLS has started comes from
+starting ZLS itself and is reported as a ZLS failure.
 
 ## Command Output Is Too Large
 
@@ -237,14 +271,21 @@ zigars validates MCP tool arguments before running handlers. Invalid calls retur
 an `argument_error` structured result with:
 
 - `code`: `missing_required_argument`, `invalid_type`, `unknown_argument`,
-  `invalid_arguments`, `invalid_enum_value`, `below_minimum`, `above_maximum`,
-  or `invalid_argument` (a value the tool's own checks reject);
-  `zigars_tool_call` adds `unknown_tool` and `retired_tool` for its `name`
-  argument
+  `invalid_arguments`, `arguments_too_deep`, `invalid_enum_value`,
+  `below_minimum`, `above_maximum`, or `invalid_argument` (a value the tool's
+  own checks reject); `zigars_tool_call` adds `unknown_tool` and
+  `retired_tool` for its `name` argument
 - `field`: the relevant argument name (`name[index]` for a bad array
-  element), or `null` for a non-object payload
+  element, `name[index].property` for a missing or mistyped property of an
+  object element), or `null` for a non-object payload
 - `expected` and `actual`: compact JSON type names, or the accepted values or
   bound and the value sent
+
+`invalid_arguments` covers a `tools/call` whose `arguments` is not a JSON
+object (an array, string, number, or boolean; `null` and a missing member both
+mean "no arguments"), and input a tool handler rejected as a whole.
+`arguments_too_deep` means the arguments nest arrays and objects more than 64
+levels deep.
 
 Inspect the `tools/list` `inputSchema` for required fields, enums, defaults, and
 path hints. Call `zigars_capabilities` when you need grouping or discovery

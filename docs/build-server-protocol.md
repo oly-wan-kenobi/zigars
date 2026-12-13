@@ -180,7 +180,11 @@ The result keeps the `zig_build_events` shape (`kind`, `ok`, `argv`, `events`,
 `compiler`, `tests`, `timings`, `summary`, `confidence`, `limitations`; the
 `compiler` object is built from the decoded diagnostics, and `tests` and
 `timings` stay empty) with `parsing_basis:
-"build_protocol"`, one `build_step` event per finished step and one
+"build_protocol"`, `argv` set to the equivalent command a person can run
+(`zig build <args>`, the caller's step names and `-D` options in their order,
+which is also what `compiler.next_command` and `tests.rerun_commands` hold),
+`protocol_argv` set to the `zig build --listen=- [-D...]` session zigars
+drove, one `build_step` event per finished step and one
 `compiler_error` event per diagnostic, `diagnostics_text` (the diagnostics in
 the compiler's text layout), and a `build_protocol` object: `status` (`used`,
 `fallback`, `not_attempted`, `error`), `reason_code` and `reason`,

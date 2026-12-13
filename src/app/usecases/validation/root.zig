@@ -8,6 +8,7 @@ test {
     _ = workflows;
     _ = project_intelligence;
     _ = build_protocol_events;
+    _ = @import("jsonl_log_tests.zig");
     _ = @import("workflows_tests.zig");
     _ = @import("project_intelligence_tests.zig");
     _ = @import("build_protocol_events_tests.zig");

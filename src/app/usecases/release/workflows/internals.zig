@@ -15,6 +15,8 @@ const zig_analysis = @import("../../../../domain/zig/analysis.zig");
 const release_intelligence = @import("../release_intelligence.zig");
 const project_values = @import("../../static_analysis/project_values.zig");
 const ci = @import("../ci_evidence.zig");
+const public_api_snapshot = @import("../public_api_snapshot.zig");
+const zon = @import("../../../../domain/zig/zon_dependencies.zig");
 
 /// Aliases the app context wrapper used by this workflow module.
 const App = support.UsecaseApp(app_context.ReleaseWorkflowContext);
@@ -51,7 +53,7 @@ pub fn readEvidenceInput(a: *App, allocator: std.mem.Allocator, args: ?std.json.
     if (support.argString(args, "path")) |path| {
         const bytes = a.workspace.readFileAlloc(a.io, path, 8 * 1024 * 1024) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return err,
+            error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => return err,
             else => return err,
         };
         return .{ .bytes = bytes, .source_kind = "workspace_path", .path = path, .owned = bytes };
@@ -94,7 +96,7 @@ pub fn evidenceInputError(a: *App, allocator: std.mem.Allocator, tool_name: []co
     // Preserve a single error-shaping path so callers receive consistent metadata.
     return switch (err) {
         error.MissingEvidence => support.missingArgumentResult(allocator, tool_name, "content", "inline content or workspace path"),
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => if (support.argString(args, "path")) |path| support.workspacePathErrorResult(a, allocator, tool_name, path, err) else support.missingArgumentResult(allocator, tool_name, "path", "workspace-relative path"),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => if (support.argString(args, "path")) |path| support.workspacePathErrorResult(a, allocator, tool_name, path, err) else support.missingArgumentResult(allocator, tool_name, "path", "workspace-relative path"),
         error.OutOfMemory => error.OutOfMemory,
         else => support.toolErrorFromError(allocator, .{
             .tool = tool_name,
@@ -107,7 +109,37 @@ pub fn evidenceInputError(a: *App, allocator: std.mem.Allocator, tool_name: []co
     };
 }
 
-/// Serializes ci ingest fields into an allocator-owned JSON value; allocation failures propagate.
+/// Why a CI artifact could not be read as the format it claims to be. No
+/// pass/fail verdict can be drawn from such an artifact, so the CI tools report
+/// these as a parse error instead of an empty (and therefore "ok") failure list.
+pub const CiEvidenceError = error{
+    /// The artifact stops in the middle of an element, tag, or JSON value.
+    TruncatedCiEvidence,
+    /// The artifact is complete but is not the JUnit XML or SARIF JSON it was
+    /// read as.
+    InvalidCiEvidence,
+};
+
+/// Maps a `ciIngestValue` failure to the caller-visible result: unreadable CI
+/// evidence becomes a `ci_evidence_parse_failed` tool error naming the tool,
+/// anything else is an allocation failure and propagates.
+pub fn ciIngestError(allocator: std.mem.Allocator, tool_name: []const u8, err: anyerror) !Result {
+    return switch (err) {
+        error.TruncatedCiEvidence, error.InvalidCiEvidence => support.toolErrorFromError(allocator, .{
+            .tool = tool_name,
+            .operation = "parse_ci_evidence",
+            .phase = "ci_ingest",
+            .code = "ci_evidence_parse_failed",
+            .category = "analysis",
+            .resolution = "Pass the complete JUnit XML or SARIF JSON artifact, or set format to log for plain compiler output, then retry.",
+        }, err),
+        else => error.OutOfMemory,
+    };
+}
+
+/// Serializes ci ingest fields into an allocator-owned JSON value. Truncated or
+/// non-conforming JUnit and SARIF input is a `CiEvidenceError`; allocation
+/// failures propagate.
 pub fn ciIngestValue(allocator: std.mem.Allocator, input: EvidenceInput, requested_format: []const u8, limit: usize) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const detected = detectCiFormat(requested_format, input.bytes);
@@ -115,9 +147,13 @@ pub fn ciIngestValue(allocator: std.mem.Allocator, input: EvidenceInput, request
     var annotations = std.json.Array.init(allocator);
     var parser_confidence: []const u8 = "low";
     var parse_summary: std.json.Value = .null;
+    // JUnit reports state their own totals; when they do, the totals are part
+    // of the verdict and a disagreement with the parsed elements is reported.
+    var junit: ?JunitScan = null;
     if (std.mem.eql(u8, detected, "junit")) {
-        try parseJunitFailures(allocator, input.bytes, &failures, limit);
-        parser_confidence = if (failures.items.len > 0) "medium" else "low";
+        const scan = try parseJunitFailures(allocator, input.bytes, &failures, limit);
+        junit = scan;
+        parser_confidence = if (scan.countMismatch()) "low" else if (scan.found > 0 or scan.declared != null) "medium" else "low";
     } else if (std.mem.eql(u8, detected, "sarif")) {
         try parseSarifFailures(allocator, input.bytes, &failures, limit);
         parser_confidence = if (failures.items.len > 0) "medium" else "low";
@@ -135,11 +171,17 @@ pub fn ciIngestValue(allocator: std.mem.Allocator, input: EvidenceInput, request
         "CI ingestion packages observed failure evidence and parser confidence; raw artifacts remain authoritative.",
         "Runner environment, matrix metadata, secrets, and external services are not reproduced by this parser.",
     });
-    try obj.put(allocator, "ok", .{ .bool = failures.items.len == 0 });
+    const failure_count: usize = if (junit) |scan| scan.found else failures.items.len;
+    const declared_count: u64 = if (junit) |scan| scan.declared orelse 0 else 0;
+    try obj.put(allocator, "ok", .{ .bool = failure_count == 0 and declared_count == 0 });
     try obj.put(allocator, "requested_format", try support.ownedString(allocator, requested_format));
     try obj.put(allocator, "format", .{ .string = detected });
     try obj.put(allocator, "parser_confidence", .{ .string = parser_confidence });
-    try obj.put(allocator, "failure_count", .{ .integer = @intCast(failures.items.len) });
+    try obj.put(allocator, "failure_count", .{ .integer = std.math.cast(i64, failure_count) orelse std.math.maxInt(i64) });
+    if (junit) |scan| {
+        try obj.put(allocator, "declared_failure_count", if (scan.declared) |declared| .{ .integer = std.math.cast(i64, declared) orelse std.math.maxInt(i64) } else .null);
+        try obj.put(allocator, "count_mismatch", .{ .bool = scan.countMismatch() });
+    }
     try obj.put(allocator, "failures", .{ .array = failures });
     try obj.put(allocator, "annotations", .{ .array = annotations });
     try obj.put(allocator, "parse_summary", parse_summary);
@@ -173,36 +215,182 @@ fn failureFromAnnotation(allocator: std.mem.Allocator, annotation: std.json.Valu
     return .{ .object = obj };
 }
 
-/// Parses junit failures input using caller-provided storage; malformed input and allocation failures propagate.
-fn parseJunitFailures(allocator: std.mem.Allocator, bytes: []const u8, failures: *std.json.Array, limit: usize) !void {
-    var pos: usize = 0;
-    while (failures.items.len < limit) {
-        const hit = std.mem.indexOfPos(u8, bytes, pos, "<failure") orelse break;
-        // Unterminated <failure> (truncated/streamed report): fall back to a
-        // bounded 240-byte window so a malformed tag still yields one record
-        // rather than swallowing the whole remaining buffer.
-        const end = std.mem.indexOfPos(u8, bytes, hit, "</failure>") orelse @min(bytes.len, hit + 240);
-        const snippet = bytes[hit..@min(bytes.len, end + "</failure>".len)];
-        var obj = std.json.ObjectMap.empty;
-        try obj.put(allocator, "failure_kind", .{ .string = "junit_failure" });
-        try obj.put(allocator, "path", .null);
-        try obj.put(allocator, "line", .null);
-        try obj.put(allocator, "severity", .{ .string = "failure" });
-        try obj.put(allocator, "message", .{ .string = try shortString(allocator, stripXml(snippet), 240) });
-        try obj.put(allocator, "parser_confidence", .{ .string = "medium" });
-        try failures.append(.{ .object = obj });
-        pos = end + 1;
+/// What the JUnit scan saw: every `<failure>` and `<error>` element, including
+/// the ones past the caller's record limit, and the total the report declares
+/// in its `failures`/`errors` attributes when it declares any.
+const JunitScan = struct {
+    found: usize = 0,
+    declared: ?u64 = null,
+
+    /// True when the report states a total that the parsed elements do not
+    /// add up to, so neither number can be trusted alone.
+    fn countMismatch(self: JunitScan) bool {
+        const declared = self.declared orelse return false;
+        return declared != self.found;
     }
+};
+
+/// Scans JUnit XML for `<failure>` and `<error>` elements, self-closing ones
+/// included, appending at most `limit` records while counting all of them, and
+/// sums the `failures`/`errors` totals declared on the outermost `<testsuite>`
+/// elements (or on `<testsuites>` when it states more). A report that ends
+/// inside a tag, comment, CDATA section, or open element is
+/// error.TruncatedCiEvidence; one with no elements or a stray closing tag is
+/// error.InvalidCiEvidence.
+fn parseJunitFailures(allocator: std.mem.Allocator, bytes: []const u8, failures: *std.json.Array, limit: usize) !JunitScan {
+    var scan: JunitScan = .{};
+    var suite_total: ?u64 = null;
+    var root_total: ?u64 = null;
+    var element_count: usize = 0;
+    var depth: usize = 0;
+    var suite_depth: usize = 0;
+    var pos: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, bytes, pos, '<')) |lt| {
+        const rest = bytes[lt..];
+        if (std.mem.startsWith(u8, rest, "<!--")) {
+            pos = (std.mem.indexOfPos(u8, bytes, lt, "-->") orelse return error.TruncatedCiEvidence) + "-->".len;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rest, "<![CDATA[")) {
+            pos = (std.mem.indexOfPos(u8, bytes, lt, "]]>") orelse return error.TruncatedCiEvidence) + "]]>".len;
+            continue;
+        }
+        if (std.mem.startsWith(u8, rest, "<?")) {
+            pos = (std.mem.indexOfPos(u8, bytes, lt, "?>") orelse return error.TruncatedCiEvidence) + "?>".len;
+            continue;
+        }
+        const gt = xmlTagEnd(bytes, lt) orelse return error.TruncatedCiEvidence;
+        const tag = bytes[lt + 1 .. gt];
+        pos = gt + 1;
+        if (tag.len == 0) return error.InvalidCiEvidence;
+        if (tag[0] == '!') continue;
+        if (tag[0] == '/') {
+            if (depth == 0) return error.InvalidCiEvidence;
+            depth -= 1;
+            if (std.mem.eql(u8, xmlTagName(tag[1..]), "testsuite")) suite_depth -|= 1;
+            continue;
+        }
+        const self_closing = tag[tag.len - 1] == '/';
+        const name = xmlTagName(tag);
+        if (name.len == 0) return error.InvalidCiEvidence;
+        element_count += 1;
+        const is_failure = std.mem.eql(u8, name, "failure");
+        if (is_failure or std.mem.eql(u8, name, "error")) {
+            if (!self_closing) {
+                // The element body is free text (often a stack trace); take it
+                // whole instead of scanning it for further tags.
+                const close = if (is_failure) "</failure>" else "</error>";
+                const end = std.mem.indexOfPos(u8, bytes, pos, close) orelse return error.TruncatedCiEvidence;
+                pos = end + close.len;
+            }
+            scan.found += 1;
+            if (failures.items.len < limit) try failures.append(try junitFailureValue(allocator, is_failure, bytes[lt..pos]));
+            continue;
+        }
+        if (std.mem.eql(u8, name, "testsuites")) {
+            root_total = addDeclaredJunitTotals(root_total, tag);
+        } else if (std.mem.eql(u8, name, "testsuite")) {
+            // Nested suites are already included in their parent's totals.
+            if (suite_depth == 0) suite_total = addDeclaredJunitTotals(suite_total, tag);
+            if (!self_closing) suite_depth += 1;
+        }
+        if (!self_closing) depth += 1;
+    }
+    if (depth != 0) return error.TruncatedCiEvidence;
+    if (element_count == 0) return error.InvalidCiEvidence;
+    scan.declared = if (suite_total) |suites| @max(suites, root_total orelse 0) else root_total;
+    return scan;
 }
 
-/// Parses sarif failures input using caller-provided storage; malformed input and allocation failures propagate.
+/// Builds one failure record for a JUnit `<failure>` or `<error>` element.
+/// `markup` is the whole element as written, kept verbatim in `message`.
+fn junitFailureValue(allocator: std.mem.Allocator, is_failure: bool, markup: []const u8) !std.json.Value {
+    var obj = std.json.ObjectMap.empty;
+    try obj.put(allocator, "failure_kind", .{ .string = if (is_failure) "junit_failure" else "junit_error" });
+    try obj.put(allocator, "path", .null);
+    try obj.put(allocator, "line", .null);
+    try obj.put(allocator, "severity", .{ .string = if (is_failure) "failure" else "error" });
+    try obj.put(allocator, "message", .{ .string = try shortString(allocator, stripXml(markup), 240) });
+    try obj.put(allocator, "parser_confidence", .{ .string = "medium" });
+    return .{ .object = obj };
+}
+
+/// Adds the `failures` and `errors` attribute values of a `<testsuite>` or
+/// `<testsuites>` start tag to `total`. Leaves `total` unchanged (null when
+/// nothing was declared so far) when the tag states neither.
+fn addDeclaredJunitTotals(total: ?u64, tag: []const u8) ?u64 {
+    var result = total;
+    for ([_][]const u8{ "failures", "errors" }) |attribute| {
+        const text = std.mem.trim(u8, xmlAttribute(tag, attribute) orelse continue, " \t\r\n");
+        const value = std.fmt.parseInt(u64, text, 10) catch continue;
+        result = (result orelse 0) +| value;
+    }
+    return result;
+}
+
+/// Returns the index of the `>` that ends the tag opened at `lt`, skipping `>`
+/// inside quoted attribute values, or null when the input ends first.
+fn xmlTagEnd(bytes: []const u8, lt: usize) ?usize {
+    var quote: u8 = 0;
+    var index = lt + 1;
+    while (index < bytes.len) : (index += 1) {
+        const byte = bytes[index];
+        if (quote != 0) {
+            if (byte == quote) quote = 0;
+        } else if (byte == '"' or byte == '\'') {
+            quote = byte;
+        } else if (byte == '>') {
+            return index;
+        }
+    }
+    return null;
+}
+
+/// Returns the element name at the start of a tag's inner text (the text
+/// between `<` and `>`, without a leading `/`).
+fn xmlTagName(tag: []const u8) []const u8 {
+    var end: usize = 0;
+    while (end < tag.len and !std.ascii.isWhitespace(tag[end]) and tag[end] != '/') : (end += 1) {}
+    return tag[0..end];
+}
+
+/// Returns the raw (still entity-encoded) value of attribute `wanted` in a
+/// start tag's inner text, or null when the tag has no such quoted attribute.
+fn xmlAttribute(tag: []const u8, wanted: []const u8) ?[]const u8 {
+    var index: usize = xmlTagName(tag).len;
+    while (index < tag.len) {
+        while (index < tag.len and (std.ascii.isWhitespace(tag[index]) or tag[index] == '/')) index += 1;
+        const name_start = index;
+        while (index < tag.len and tag[index] != '=' and !std.ascii.isWhitespace(tag[index])) index += 1;
+        const name = tag[name_start..index];
+        while (index < tag.len and std.ascii.isWhitespace(tag[index])) index += 1;
+        if (index >= tag.len) break;
+        // An attribute without a value: carry on with the next name.
+        if (tag[index] != '=') continue;
+        index += 1;
+        while (index < tag.len and std.ascii.isWhitespace(tag[index])) index += 1;
+        if (index >= tag.len) break;
+        const quote = tag[index];
+        if (quote != '"' and quote != '\'') break;
+        const value_end = std.mem.indexOfScalarPos(u8, tag, index + 1, quote) orelse break;
+        if (std.mem.eql(u8, name, wanted)) return tag[index + 1 .. value_end];
+        index = value_end + 1;
+    }
+    return null;
+}
+
+/// Parses SARIF results into failure records. Input that is not complete JSON
+/// is error.TruncatedCiEvidence or error.InvalidCiEvidence, and JSON without a
+/// top-level `runs` array is error.InvalidCiEvidence: an unreadable report
+/// must not be mistaken for a report with no results.
 fn parseSarifFailures(allocator: std.mem.Allocator, bytes: []const u8, failures: *std.json.Array, limit: usize) !void {
-    // Malformed SARIF yields zero parsed failures rather than an error: the raw
-    // artifact is still surfaced via raw_reference, and parser_confidence stays
-    // "low", so the caller is told the evidence is untrusted, not that it passed.
-    const parsed = std.json.parseFromSlice(std.json.Value, allocator, bytes, .{}) catch return;
-    const root = objectValue(parsed.value) orelse return;
-    const runs = arrayValue(root.get("runs") orelse .null) orelse return;
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, bytes, .{}) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.UnexpectedEndOfInput => error.TruncatedCiEvidence,
+        else => error.InvalidCiEvidence,
+    };
+    const root = objectValue(parsed.value) orelse return error.InvalidCiEvidence;
+    const runs = arrayValue(root.get("runs") orelse .null) orelse return error.InvalidCiEvidence;
     for (runs.items) |run| {
         const run_obj = objectValue(run) orelse continue;
         const results = arrayValue(run_obj.get("results") orelse .null) orelse continue;
@@ -350,10 +538,11 @@ pub fn releaseEvidencePointerValue(allocator: std.mem.Allocator, pointer: releas
     return .{ .object = obj };
 }
 
-/// `zig_api_check` mode=baseline body: snapshots the current
-/// public declarations, compares them against the baseline by name and signature,
-/// and flags removed/changed declarations as a breaking-change risk. Text-level
-/// comparison only; it does not prove ABI or behavior compatibility.
+/// `zig_api_check` mode=baseline body: snapshots the current public
+/// declarations, pairs each with its baseline counterpart by file and
+/// container-qualified name, and flags removed/changed declarations as a
+/// breaking-change risk. Text-level comparison only; it does not prove ABI or
+/// behavior compatibility.
 pub fn apiDiffTool(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value, tool_name: []const u8) !Result {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var arena = std.heap.ArenaAllocator.init(allocator);
@@ -373,7 +562,8 @@ pub fn apiDiffTool(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value,
     const breaking = removed.items.len > 0 or changed.items.len > 0;
     var obj = std.json.ObjectMap.empty;
     try putBase(scratch, &obj, tool_name, "Public declaration baseline comparison", "medium", &.{
-        "Compares public declaration lines by name and signature text.",
+        "Pairs public declaration lines by file and container-qualified name, then compares their signature text.",
+        "Baseline entries without a file or qualified_name are paired by name alone.",
         "Does not prove ABI, behavior, generated exports, or re-export compatibility.",
     });
     try obj.put(scratch, "ok", .{ .bool = !breaking });
@@ -392,43 +582,105 @@ pub fn apiDiffTool(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value,
 pub fn apiBaselineValue(allocator: std.mem.Allocator, a: *App, args: ?std.json.Value, kind: []const u8) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var declarations = std.json.Array.init(allocator);
+    // One declaration allowance for the whole snapshot, however many files.
+    var budget: public_api_snapshot.Budget = .{};
+    // Set for a workspace walk only: what it read, skipped and left out.
+    var coverage: ?WalkCoverage = null;
     if (support.argString(args, "content")) |content| {
-        const file = support.argString(args, "file");
-        const snapshot = try publicDeclSnapshotValue(allocator, file, content);
-        try declarations.appendSlice(snapshot.array.items);
+        try public_api_snapshot.appendSnapshot(allocator, &declarations, support.argString(args, "file"), content, &budget);
     } else if (support.argString(args, "file")) |file| {
         const bytes = try a.workspace.readFileAlloc(a.io, file, support.source_read_limit);
-        const snapshot = try publicDeclSnapshotValue(allocator, file, bytes);
-        try declarations.appendSlice(snapshot.array.items);
+        try public_api_snapshot.appendSnapshot(allocator, &declarations, file, bytes, &budget);
     } else {
-        try collectWorkspacePublicDecls(allocator, a, &declarations, @intCast(result_limits.clampLimit(support.argInt(args, "limit", 500))));
+        coverage = try collectWorkspacePublicDecls(allocator, a, &declarations, @intCast(result_limits.clampLimit(support.argInt(args, "limit", 500))), &budget);
     }
     var obj = std.json.ObjectMap.empty;
     try putBase(allocator, &obj, kind, "Heuristic public declaration snapshot", "medium", &.{
         "Captures public declaration lines only; semantic API compatibility requires release review and compiler-backed validation.",
+        "Qualified names record at most 32 enclosing containers (256 bytes); deeper declarations carry qualified_name_truncated.",
+        "A workspace snapshot that skipped files or hit the file limit is incomplete: their declarations read as removed in a later comparison (see scan).",
     });
+    if (coverage) |walk| try obj.put(allocator, "scan", try walk.value(allocator));
     try obj.put(allocator, "declarations", .{ .array = declarations });
     try obj.put(allocator, "declaration_count", .{ .integer = @intCast(declarations.items.len) });
+    // A cut snapshot is incomplete: a comparison against it reports every
+    // declaration past the cap as removed.
+    try obj.put(allocator, "declarations_truncated", .{ .bool = budget.truncated });
+    try obj.put(allocator, "declaration_limit", .{ .integer = @intCast(public_api_snapshot.max_snapshot_declarations) });
     try obj.put(allocator, "snapshot_format", .{ .string = "zigars.public_api_baseline.v1" });
     return .{ .object = obj };
 }
 
-/// Collects workspace public decls data into caller-provided output storage without taking ownership of inputs.
-fn collectWorkspacePublicDecls(allocator: std.mem.Allocator, a: *App, declarations: *std.json.Array, limit: usize) !void {
-    // Keep this logic centralized so callers observe one consistent behavior path.
+/// Most skipped files named in a workspace snapshot's `scan`; the count is
+/// always exact.
+pub const max_skipped_file_samples: usize = 32;
+
+/// What a workspace snapshot walk covered: the files it read, the ones it
+/// could not read (too large, unreadable, gone), the directories the scanner
+/// could not list, and whether the file limit cut the listing.
+const WalkCoverage = struct {
+    files_read: usize = 0,
+    skipped_count: usize = 0,
+    skipped: std.json.Array,
+    unreadable_dir_count: usize = 0,
+    unreadable_dirs: std.json.Array,
+    files_truncated: bool = false,
+    file_limit: usize,
+
+    fn value(self: WalkCoverage, allocator: std.mem.Allocator) !std.json.Value {
+        var obj = std.json.ObjectMap.empty;
+        try obj.put(allocator, "files_read", .{ .integer = @intCast(self.files_read) });
+        try obj.put(allocator, "skipped_file_count", .{ .integer = @intCast(self.skipped_count) });
+        try obj.put(allocator, "skipped_files", .{ .array = self.skipped });
+        try obj.put(allocator, "unreadable_dir_count", .{ .integer = @intCast(self.unreadable_dir_count) });
+        try obj.put(allocator, "unreadable_dirs", .{ .array = self.unreadable_dirs });
+        try obj.put(allocator, "files_truncated", .{ .bool = self.files_truncated });
+        try obj.put(allocator, "file_limit", .{ .integer = @intCast(self.file_limit) });
+        try obj.put(allocator, "complete", .{ .bool = self.skipped_count == 0 and self.unreadable_dir_count == 0 and !self.files_truncated });
+        return .{ .object = obj };
+    }
+};
+
+/// Collects workspace public decls data into caller-provided output storage
+/// without taking ownership of inputs, and reports what the walk covered: a
+/// file it could not read is named (up to max_skipped_file_samples), never
+/// silently left out of the snapshot.
+fn collectWorkspacePublicDecls(allocator: std.mem.Allocator, a: *App, declarations: *std.json.Array, limit: usize, budget: *public_api_snapshot.Budget) !WalkCoverage {
     const scan = try a.context.workspace_scanner.scanZigFiles(allocator, .{
         .path_prefix = "",
         .max_files = limit,
         .provenance = "release.collect_public_decls",
     });
     defer scan.deinit(allocator);
+    var coverage: WalkCoverage = .{
+        .skipped = std.json.Array.init(allocator),
+        .unreadable_dir_count = scan.unreadable_dir_count,
+        .unreadable_dirs = std.json.Array.init(allocator),
+        .files_truncated = scan.truncated,
+        .file_limit = limit,
+    };
+    for (scan.unreadable_dirs) |dir| try coverage.unreadable_dirs.append(.{ .string = try allocator.dupe(u8, dir) });
     for (scan.files) |entry| {
+        if (budget.truncated) break;
         if (!std.mem.endsWith(u8, entry.path, ".zig") or zig_analysis.skipWorkspacePath(entry.path)) continue;
-        const bytes = a.workspace.readFileAlloc(a.io, entry.path, support.source_read_limit) catch continue;
+        const bytes = a.workspace.readFileAlloc(a.io, entry.path, support.source_read_limit) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                coverage.skipped_count += 1;
+                if (coverage.skipped.items.len < max_skipped_file_samples) {
+                    var skipped = std.json.ObjectMap.empty;
+                    try skipped.put(allocator, "path", .{ .string = try allocator.dupe(u8, entry.path) });
+                    try skipped.put(allocator, "reason", .{ .string = @errorName(err) });
+                    try coverage.skipped.append(.{ .object = skipped });
+                }
+                continue;
+            },
+        };
         defer allocator.free(bytes);
-        const snapshot = try publicDeclSnapshotValue(allocator, entry.path, bytes);
-        try declarations.appendSlice(snapshot.array.items);
+        coverage.files_read += 1;
+        try public_api_snapshot.appendSnapshot(allocator, declarations, entry.path, bytes, budget);
     }
+    return coverage;
 }
 
 /// Implements api baseline from args workflow logic using caller-owned inputs.
@@ -439,114 +691,12 @@ pub fn apiBaselineFromArgs(a: *App, allocator: std.mem.Allocator, args: ?std.jso
     return parseBaselineText(allocator, bytes);
 }
 
-/// Serializes public decl snapshot fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn publicDeclSnapshotValue(allocator: std.mem.Allocator, file: ?[]const u8, contents: []const u8) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    var decls = std.json.Array.init(allocator);
-    var lines = std.mem.splitScalar(u8, contents, '\n');
-    var line_no: usize = 1;
-    while (lines.next()) |line| : (line_no += 1) {
-        const trimmed = std.mem.trim(u8, line, " \t");
-        if (!std.mem.startsWith(u8, trimmed, "pub ")) continue;
-        const kind = zig_analysis.declKind(trimmed) orelse continue;
-        var obj = std.json.ObjectMap.empty;
-        if (file) |path| try obj.put(allocator, "file", try support.ownedString(allocator, path)) else try obj.put(allocator, "file", .null);
-        try obj.put(allocator, "line", .{ .integer = @intCast(line_no) });
-        try obj.put(allocator, "kind", .{ .string = kind });
-        try obj.put(allocator, "name", if (declName(trimmed, kind)) |name| try support.ownedString(allocator, name) else .null);
-        try obj.put(allocator, "signature", try support.ownedString(allocator, trimmed));
-        try decls.append(.{ .object = obj });
-    }
-    return .{ .array = decls };
-}
-
-/// Diffs two public-declaration snapshots by name: declarations only in `after`
-/// are added, only in `before` are removed, and a name in both with a differing
-/// signature is changed. Results are appended to the caller's arrays.
-pub fn comparePublicDecls(allocator: std.mem.Allocator, before: std.json.Array, after: std.json.Array, added: *std.json.Array, removed: *std.json.Array, changed: *std.json.Array) !void {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    for (after.items) |after_decl| {
-        const key = declKey(after_decl) orelse continue;
-        const match = findDeclByKey(before, key);
-        if (match) |before_decl| {
-            if (!std.mem.eql(u8, declSignature(before_decl) orelse "", declSignature(after_decl) orelse "")) {
-                var item = std.json.ObjectMap.empty;
-                try item.put(allocator, "before", before_decl);
-                try item.put(allocator, "after", after_decl);
-                try changed.append(.{ .object = item });
-            }
-        } else {
-            try added.append(after_decl);
-        }
-    }
-    for (before.items) |before_decl| {
-        const key = declKey(before_decl) orelse continue;
-        if (findDeclByKey(after, key) == null) try removed.append(before_decl);
-    }
-}
-
-/// Extracts the identifier following the `pub <kind>` keyword on a source line
-/// (fn/const/type/var/extern/export); null when the kind has no name marker or
-/// no identifier follows. Heuristic text scan, not a parse.
-pub fn declName(line: []const u8, kind: []const u8) ?[]const u8 {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const marker = if (std.mem.eql(u8, kind, "fn") or std.mem.eql(u8, kind, "function"))
-        "fn "
-    else if (std.mem.eql(u8, kind, "const") or std.mem.eql(u8, kind, "type"))
-        "const "
-    else if (std.mem.eql(u8, kind, "var"))
-        "var "
-    else if (std.mem.eql(u8, kind, "extern"))
-        "extern "
-    else if (std.mem.eql(u8, kind, "export"))
-        "export "
-    else
-        return null;
-    const start = (std.mem.indexOf(u8, line, marker) orelse return null) + marker.len;
-    var end = start;
-    while (end < line.len and (std.ascii.isAlphanumeric(line[end]) or line[end] == '_')) : (end += 1) {}
-    if (end == start) return null;
-    return line[start..end];
-}
-
-/// Reads the "name" string from a snapshot declaration JSON object; this is the
-/// key used to pair declarations across baselines. Null if absent or non-string.
-fn declKey(value: std.json.Value) ?[]const u8 {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const obj = switch (value) {
-        .object => |o| o,
-        else => return null,
-    };
-    return switch (obj.get("name") orelse .null) {
-        .string => |s| s,
-        else => null,
-    };
-}
-
-/// Reads the "signature" string from a snapshot declaration JSON object; a
-/// difference here (for a matched name) is what apiDiffTool flags as a change.
-pub fn declSignature(value: std.json.Value) ?[]const u8 {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const obj = switch (value) {
-        .object => |o| o,
-        else => return null,
-    };
-    return switch (obj.get("signature") orelse .null) {
-        .string => |s| s,
-        else => null,
-    };
-}
-
-/// Returns the first declaration in `array` whose name equals `key`, or null;
-/// used to match a current declaration against its baseline counterpart.
-fn findDeclByKey(array: std.json.Array, key: []const u8) ?std.json.Value {
-    for (array.items) |item| {
-        if (declKey(item)) |candidate| {
-            if (std.mem.eql(u8, candidate, key)) return item;
-        }
-    }
-    return null;
-}
+/// Public-declaration snapshots and their comparison live in
+/// public_api_snapshot.zig; re-exported for the workflow entrypoints.
+pub const publicDeclSnapshotValue = public_api_snapshot.publicDeclSnapshotValue;
+pub const comparePublicDecls = public_api_snapshot.comparePublicDecls;
+pub const declName = public_api_snapshot.declName;
+pub const declSignature = public_api_snapshot.declSignature;
 
 /// Parses baseline text input using caller-provided storage; malformed input and allocation failures propagate.
 pub fn parseBaselineText(allocator: std.mem.Allocator, text: []const u8) !std.json.Value {
@@ -574,14 +724,106 @@ fn sourceTextMatchValue(allocator: std.mem.Allocator, path: []const u8, bytes: [
     return .{ .object = obj };
 }
 
-/// Implements dependency inspection from args workflow logic using caller-owned inputs.
-pub fn dependencyInspectionFromArgs(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !std.json.Value {
+/// A build.zig.zon manifest together with the dependency inspection derived
+/// from it. `text` is the inline `manifest` argument (borrowed) or the
+/// workspace file read with the caller's allocator.
+pub const ManifestInspection = struct {
+    text: []const u8,
+    deps: std.json.Value,
+};
+
+/// Reads the manifest from the `manifest` argument, or from build.zig.zon in
+/// the workspace, and inspects its dependencies. Intended for arena callers:
+/// the file bytes are not freed separately.
+pub fn manifestInspectionFromArgs(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !ManifestInspection {
     var scratch_app = support.scratchApp(a, allocator);
     const bytes = if (support.argString(args, "manifest")) |manifest|
         manifest
     else
         try scratch_app.workspace.readFileAlloc(a.io, "build.zig.zon", 1024 * 1024);
-    return project_values.dependencyInspectionValue(allocator, a.context.staticAnalysis(), bytes);
+    return .{ .text = bytes, .deps = try project_values.dependencyInspectionValue(allocator, a.context.staticAnalysis(), bytes) };
+}
+
+/// Implements dependency inspection from args workflow logic using caller-owned inputs.
+pub fn dependencyInspectionFromArgs(a: *App, allocator: std.mem.Allocator, args: ?std.json.Value) !std.json.Value {
+    return (try manifestInspectionFromArgs(a, allocator, args)).deps;
+}
+
+/// The package a build.zig.zon manifest describes: its top-level `.name` and
+/// `.version`, each null when the manifest does not state it.
+pub const PackageIdentity = struct {
+    name: ?[]const u8 = null,
+    version: ?[]const u8 = null,
+};
+
+/// Reads the top-level `.name` (enum literal or string) and `.version`
+/// (string) fields of build.zig.zon text. Fields of nested structs, such as a
+/// dependency called `name`, are ignored, as are strings and comments. The
+/// returned slices borrow from `text`.
+pub fn manifestPackageIdentity(text: []const u8) PackageIdentity {
+    var identity: PackageIdentity = .{};
+    var depth: usize = 0;
+    var index: usize = 0;
+    while (index < text.len) : (index += 1) {
+        switch (text[index]) {
+            '"' => index = zonStringEnd(text, index),
+            '/' => if (index + 1 < text.len and text[index + 1] == '/') {
+                index = std.mem.indexOfScalarPos(u8, text, index, '\n') orelse text.len;
+            },
+            '{' => depth += 1,
+            '}' => depth -|= 1,
+            '.' => if (depth == 1) {
+                const field_end = zonIdentifierEnd(text, index + 1);
+                const field = text[index + 1 .. field_end];
+                const is_name = std.mem.eql(u8, field, "name");
+                if (!is_name and !std.mem.eql(u8, field, "version")) continue;
+                const equals = std.mem.indexOfNonePos(u8, text, field_end, " \t\r\n") orelse break;
+                if (text[equals] != '=') continue;
+                const value_start = std.mem.indexOfNonePos(u8, text, equals + 1, " \t\r\n") orelse break;
+                const value = zonScalarText(text, value_start) orelse continue;
+                if (is_name) identity.name = value else identity.version = value;
+            },
+            else => {},
+        }
+    }
+    return identity;
+}
+
+/// Returns the index of the quote that closes the string opened at `open`, or
+/// the end of the text when the string is not closed.
+fn zonStringEnd(text: []const u8, open: usize) usize {
+    var index = open + 1;
+    while (index < text.len and text[index] != '"') : (index += 1) {
+        if (text[index] == '\\') index += 1;
+    }
+    return @min(index, text.len);
+}
+
+/// Returns the end of the identifier that starts at `start`.
+fn zonIdentifierEnd(text: []const u8, start: usize) usize {
+    var end = start;
+    while (end < text.len and (std.ascii.isAlphanumeric(text[end]) or text[end] == '_')) : (end += 1) {}
+    return end;
+}
+
+/// Returns the text of the scalar that starts at `start`: the contents of a
+/// string, or the identifier of an enum literal (`.name` or `.@"name"`). Null
+/// for anything else, and for empty or unterminated values.
+fn zonScalarText(text: []const u8, start: usize) ?[]const u8 {
+    var open = start;
+    if (text[open] == '.') {
+        open += 1;
+        if (open >= text.len) return null;
+        if (text[open] != '@') {
+            const end = zonIdentifierEnd(text, open);
+            return if (end == open) null else text[open..end];
+        }
+        open += 1;
+    }
+    if (open >= text.len or text[open] != '"') return null;
+    const close = zonStringEnd(text, open);
+    if (close >= text.len or close == open + 1) return null;
+    return text[open + 1 .. close];
 }
 
 /// Serializes dependency update plan fields into an allocator-owned JSON value; allocation failures propagate.
@@ -662,28 +904,168 @@ pub fn dependencyLockAuditValue(allocator: std.mem.Allocator, deps: std.json.Val
     return .{ .object = obj };
 }
 
-/// Serializes dependency impact fields into an allocator-owned JSON value; allocation failures propagate.
+/// `zig_dependency_impact`: compares the `before` and `after` build.zig.zon
+/// texts (a side that is not given is the workspace build.zig.zon) into
+/// `manifest_changes`, then lists the workspace Zig files that mention
+/// `dependency` or, without it, any dependency the change touched. Allocation
+/// and workspace read failures propagate.
 pub fn dependencyImpactValue(allocator: std.mem.Allocator, a: *App, args: ?std.json.Value) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    var impacted = std.json.Array.init(allocator);
+    const limit: usize = @intCast(result_limits.clampLimit(support.argInt(args, "limit", 200)));
     const dependency = support.argString(args, "dependency");
-    if (dependency) |dep| try collectDependencyImportMatches(allocator, a, dep, &impacted, @intCast(result_limits.clampLimit(support.argInt(args, "limit", 200))));
+
+    // `before`/`after` are build.zig.zon texts; a side that is not given is
+    // the workspace build.zig.zon, so `before` alone compares an older
+    // manifest with the current one.
+    var changes = std.json.Array.init(allocator);
+    var diagnostics = std.json.Array.init(allocator);
+    var changed_names: std.ArrayList([]const u8) = .empty;
+    defer changed_names.deinit(allocator);
+    const before_arg = support.argString(args, "before");
+    const after_arg = support.argString(args, "after");
+    const compared = before_arg != null or after_arg != null;
+    // The entry names in `changed_names` borrow these texts, so the workspace
+    // manifest lives until the import trace below is done.
+    const workspace_manifest: []u8 = if (compared and (before_arg == null or after_arg == null))
+        try a.workspace.readFileAlloc(a.io, "build.zig.zon", 1024 * 1024)
+    else
+        &.{};
+    defer allocator.free(workspace_manifest);
+    if (compared) {
+        var before = try zon.parse(allocator, before_arg orelse workspace_manifest);
+        defer before.deinit(allocator);
+        var after = try zon.parse(allocator, after_arg orelse workspace_manifest);
+        defer after.deinit(allocator);
+        try appendManifestDiagnostics(allocator, &diagnostics, "before", before);
+        try appendManifestDiagnostics(allocator, &diagnostics, "after", after);
+        try collectManifestChanges(allocator, before, after, &changes, &changed_names);
+    }
+
+    // Trace the named dependency, or else every dependency the manifest
+    // change touched.
+    var impacted = std.json.Array.init(allocator);
+    const traced: []const []const u8 = if (dependency) |dep| &.{dep} else changed_names.items;
+    if (traced.len > 0) try collectDependencyImportMatches(allocator, a, traced, &impacted, limit);
     var commands = std.json.Array.init(allocator);
     try commands.append(.{ .string = "zig build --fetch" });
     try commands.append(.{ .string = "zig build test" });
     var obj = std.json.ObjectMap.empty;
-    try putBase(allocator, &obj, "zig_dependency_impact", "Dependency name/import text impact scan plus validation fallback", "low", &.{
+    try putBase(allocator, &obj, "zig_dependency_impact", if (compared)
+        "build.zig.zon before/after comparison plus dependency name/import text impact scan"
+    else
+        "Dependency name/import text impact scan plus validation fallback", "low", &.{
         "Impact is based on dependency names and source import text; build.zig can hide dynamic dependency wiring.",
+        "manifest_changes compares the url, hash, and path of each entry in the two build.zig.zon texts; it does not fetch either version.",
     });
     try obj.put(allocator, "dependency", if (dependency) |dep| try support.ownedString(allocator, dep) else .null);
+    try obj.put(allocator, "manifest_compared", .{ .bool = compared });
+    try obj.put(allocator, "manifest_changes", .{ .array = changes });
+    try obj.put(allocator, "manifest_diagnostics", .{ .array = diagnostics });
+    try obj.put(allocator, "traced_dependencies", try stringArrayValue(allocator, traced));
     try obj.put(allocator, "impacted_files", .{ .array = impacted });
-    try obj.put(allocator, "changed_files", if (support.argString(args, "changed_files")) |files| try support.ownedString(allocator, files) else .null);
+    try obj.put(allocator, "changed_files", try changedFilesValue(allocator, args));
     try obj.put(allocator, "recommended_checks", .{ .array = commands });
     return .{ .object = obj };
 }
 
-/// Collects dependency import matches data into caller-provided output storage without taking ownership of inputs.
-fn collectDependencyImportMatches(allocator: std.mem.Allocator, a: *App, dependency: []const u8, impacted: *std.json.Array, limit: usize) !void {
+/// One entry per dependency that `after` adds, removes, or changes against
+/// `before`, in `before` order and then the additions; the name of each goes
+/// to `names`. A changed entry lists the fields (`url`, `hash`, `path`) whose
+/// values differ.
+fn collectManifestChanges(allocator: std.mem.Allocator, before: zon.Model, after: zon.Model, changes: *std.json.Array, names: *std.ArrayList([]const u8)) !void {
+    for (before.entries) |old| {
+        const new = after.find(old.name);
+        var fields = std.json.Array.init(allocator);
+        if (new) |current| {
+            for ([_]struct { []const u8, ?zon.Field, ?zon.Field }{
+                .{ "url", old.url, current.url },
+                .{ "hash", old.hash, current.hash },
+                .{ "path", old.path, current.path },
+            }) |field| {
+                if (!sameField(field[1], field[2])) try fields.append(.{ .string = field[0] });
+            }
+            if (fields.items.len == 0) {
+                fields.deinit();
+                continue;
+            }
+        }
+        try changes.append(try manifestChangeValue(allocator, old.name, if (new == null) "removed" else "changed", fields, old, new));
+        try names.append(allocator, old.name);
+    }
+    for (after.entries) |new| {
+        if (before.find(new.name) != null) continue;
+        try changes.append(try manifestChangeValue(allocator, new.name, "added", std.json.Array.init(allocator), null, new));
+        try names.append(allocator, new.name);
+    }
+}
+
+fn sameField(a: ?zon.Field, b: ?zon.Field) bool {
+    if (a == null and b == null) return true;
+    if (a == null or b == null) return false;
+    return std.mem.eql(u8, a.?.value, b.?.value);
+}
+
+fn manifestChangeValue(allocator: std.mem.Allocator, name: []const u8, change: []const u8, fields: std.json.Array, before: ?zon.Dependency, after: ?zon.Dependency) !std.json.Value {
+    var obj = std.json.ObjectMap.empty;
+    try obj.put(allocator, "name", try support.ownedString(allocator, name));
+    try obj.put(allocator, "change", .{ .string = change });
+    try obj.put(allocator, "changed_fields", .{ .array = fields });
+    try obj.put(allocator, "before", try manifestEntryValue(allocator, before));
+    try obj.put(allocator, "after", try manifestEntryValue(allocator, after));
+    return .{ .object = obj };
+}
+
+fn manifestEntryValue(allocator: std.mem.Allocator, entry: ?zon.Dependency) !std.json.Value {
+    const dep = entry orelse return .null;
+    var obj = std.json.ObjectMap.empty;
+    try obj.put(allocator, "kind", .{ .string = dep.kind() });
+    try obj.put(allocator, "line", .{ .integer = @intCast(dep.line) });
+    inline for (.{ "url", "hash", "path" }) |name| {
+        const field = @field(dep, name);
+        try obj.put(allocator, name, if (field) |value| try support.ownedString(allocator, value.value) else .null);
+    }
+    return .{ .object = obj };
+}
+
+/// Diagnostics `zon.parse` reported for one side of the comparison, so a
+/// side without a readable `.dependencies` block is not mistaken for one
+/// without dependencies.
+fn appendManifestDiagnostics(allocator: std.mem.Allocator, out: *std.json.Array, side: []const u8, model: zon.Model) !void {
+    for (model.diagnostics) |diagnostic| {
+        var obj = std.json.ObjectMap.empty;
+        try obj.put(allocator, "side", .{ .string = side });
+        try obj.put(allocator, "code", try support.ownedString(allocator, diagnostic.code));
+        try obj.put(allocator, "message", try support.ownedString(allocator, diagnostic.message));
+        try obj.put(allocator, "line", .{ .integer = @intCast(diagnostic.line) });
+        try out.append(.{ .object = obj });
+    }
+}
+
+/// The `changed_files` argument as an array of strings (null when absent):
+/// an array keeps its string items, a string is split at commas and
+/// whitespace.
+fn changedFilesValue(allocator: std.mem.Allocator, args: ?std.json.Value) !std.json.Value {
+    const object = switch (args orelse return .null) {
+        .object => |o| o,
+        else => return .null,
+    };
+    var files = std.json.Array.init(allocator);
+    switch (object.get("changed_files") orelse return .null) {
+        .array => |array| for (array.items) |item| {
+            if (item == .string) try files.append(try support.ownedString(allocator, item.string));
+        },
+        .string => |text| {
+            var parts = std.mem.tokenizeAny(u8, text, ", \t\r\n");
+            while (parts.next()) |part| try files.append(try support.ownedString(allocator, part));
+        },
+        else => return .null,
+    }
+    return .{ .array = files };
+}
+
+/// Appends one `impacted_files` record per workspace Zig file that mentions
+/// one of `dependencies` (the first one it mentions), up to `limit` records.
+fn collectDependencyImportMatches(allocator: std.mem.Allocator, a: *App, dependencies: []const []const u8, impacted: *std.json.Array, limit: usize) !void {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const scan = try a.context.workspace_scanner.scanZigFiles(allocator, .{
         .path_prefix = "",
@@ -696,13 +1078,27 @@ fn collectDependencyImportMatches(allocator: std.mem.Allocator, a: *App, depende
         if (!std.mem.endsWith(u8, entry.path, ".zig") or zig_analysis.skipWorkspacePath(entry.path)) continue;
         const bytes = a.workspace.readFileAlloc(a.io, entry.path, 512 * 1024) catch continue;
         defer allocator.free(bytes);
-        const hit = std.mem.indexOf(u8, bytes, dependency) orelse continue;
-        try impacted.append(try sourceTextMatchValue(allocator, entry.path, bytes, hit, "source_import_text"));
+        for (dependencies) |dependency| {
+            if (dependency.len == 0) continue;
+            const hit = std.mem.indexOf(u8, bytes, dependency) orelse continue;
+            var match = try sourceTextMatchValue(allocator, entry.path, bytes, hit, "source_import_text");
+            try match.object.put(allocator, "dependency", try support.ownedString(allocator, dependency));
+            try impacted.append(match);
+            break;
+        }
     }
 }
 
-/// Serializes sbom fields into an allocator-owned JSON value; allocation failures propagate.
-pub fn sbomValue(allocator: std.mem.Allocator, deps: std.json.Value) !std.json.Value {
+/// Builds a CycloneDX 1.5 BOM for the manifest's direct dependencies.
+/// `package` becomes `metadata.component` when the manifest names the package.
+/// A dependency's `version` (and purl version) is the semantic version its
+/// Zig package hash names (`<name>-<semver>-<digest>`); the hash itself is not
+/// a version and is kept as the `zig:package_hash` property. Fields the
+/// manifest does not state (a version, a download reference, the root
+/// component) are left out instead of being written as null, and
+/// `serialNumber` is a name-based RFC 4122 UUID over the BOM content, so the
+/// same manifest always yields the same document.
+pub fn sbomValue(allocator: std.mem.Allocator, deps: std.json.Value, package: PackageIdentity) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const dependencies = deps.object.get("dependencies") orelse std.json.Value{ .array = std.json.Array.init(allocator) };
     var components = std.json.Array.init(allocator);
@@ -711,25 +1107,39 @@ pub fn sbomValue(allocator: std.mem.Allocator, deps: std.json.Value) !std.json.V
             const obj = objectValue(dep) orelse continue;
             var component = std.json.ObjectMap.empty;
             try component.put(allocator, "type", .{ .string = "library" });
-            try component.put(allocator, "name", copyField(obj, "name", .{ .string = "unknown" }));
-            try component.put(allocator, "version", copyField(obj, "hash", .null));
-            try component.put(allocator, "purl", try dependencyPurlValue(allocator, obj));
-            try component.put(allocator, "externalReferences", try dependencyExternalRefsValue(allocator, obj));
+            try component.put(allocator, "name", try support.ownedString(allocator, stringField(obj, "name") orelse "unknown"));
+            const hash = stringField(obj, "hash") orelse "";
+            const version = packageHashVersion(hash);
+            if (version) |text| try component.put(allocator, "version", try support.ownedString(allocator, text));
+            const purl = try dependencyPurlValue(allocator, obj, version);
+            if (purl == .string) try component.put(allocator, "purl", purl);
+            const references = try dependencyExternalRefsValue(allocator, obj);
+            if (references.array.items.len > 0) try component.put(allocator, "externalReferences", references);
+            if (hash.len > 0) {
+                var properties = std.json.Array.init(allocator);
+                var property = std.json.ObjectMap.empty;
+                try property.put(allocator, "name", .{ .string = "zig:package_hash" });
+                try property.put(allocator, "value", try support.ownedString(allocator, hash));
+                try properties.append(.{ .object = property });
+                try component.put(allocator, "properties", .{ .array = properties });
+            }
             try components.append(.{ .object = component });
         }
     }
+    const metadata = try sbomMetadataValue(allocator, package);
     var obj = std.json.ObjectMap.empty;
     try obj.put(allocator, "bomFormat", .{ .string = "CycloneDX" });
     try obj.put(allocator, "specVersion", .{ .string = "1.5" });
-    try obj.put(allocator, "serialNumber", .{ .string = "urn:uuid:zigars-preview" });
+    try obj.put(allocator, "serialNumber", .{ .string = try sbomSerialNumber(allocator, metadata, .{ .array = components }) });
     try obj.put(allocator, "version", .{ .integer = 1 });
-    try obj.put(allocator, "metadata", try sbomMetadataValue(allocator));
+    try obj.put(allocator, "metadata", metadata);
     try obj.put(allocator, "components", .{ .array = components });
     return .{ .object = obj };
 }
 
-/// Serializes sbom metadata fields into an allocator-owned JSON value; allocation failures propagate.
-fn sbomMetadataValue(allocator: std.mem.Allocator) !std.json.Value {
+/// Builds the BOM metadata: the producing tool and, when the manifest names
+/// the package, the root component the BOM describes.
+fn sbomMetadataValue(allocator: std.mem.Allocator, package: PackageIdentity) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var tools = std.json.Array.init(allocator);
     var tool = std.json.ObjectMap.empty;
@@ -738,15 +1148,79 @@ fn sbomMetadataValue(allocator: std.mem.Allocator) !std.json.Value {
     try tools.append(.{ .object = tool });
     var metadata = std.json.ObjectMap.empty;
     try metadata.put(allocator, "tools", .{ .array = tools });
-    try metadata.put(allocator, "component", .{ .object = std.json.ObjectMap.empty });
+    if (package.name) |name| {
+        var component = std.json.ObjectMap.empty;
+        try component.put(allocator, "type", .{ .string = "application" });
+        try component.put(allocator, "name", try support.ownedString(allocator, name));
+        if (package.version) |version| try component.put(allocator, "version", try support.ownedString(allocator, version));
+        try metadata.put(allocator, "component", .{ .object = component });
+    }
     return .{ .object = metadata };
 }
 
-/// Serializes dependency purl fields into an allocator-owned JSON value; allocation failures propagate.
-fn dependencyPurlValue(allocator: std.mem.Allocator, dep: std.json.ObjectMap) !std.json.Value {
+/// Namespace of the zigars SBOM serial numbers: the RFC 4122 URL namespace
+/// UUID (6ba7b811-9dad-11d1-80b4-00c04fd430c8).
+const sbom_uuid_namespace = [16]u8{ 0x6b, 0xa7, 0xb8, 0x11, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8 };
+
+/// Derives the BOM serial number, `urn:uuid:` plus a version 5 (SHA-1,
+/// name-based) RFC 4122 UUID over the serialized metadata and components.
+fn sbomSerialNumber(allocator: std.mem.Allocator, metadata: std.json.Value, components: std.json.Value) ![]u8 {
+    var content: std.ArrayList(u8) = .empty;
+    defer content.deinit(allocator);
+    try content.appendSlice(allocator, "zigars:zig_sbom:");
+    try support.serializeValue(allocator, &content, metadata);
+    try support.serializeValue(allocator, &content, components);
+    var hasher = std.crypto.hash.Sha1.init(.{});
+    hasher.update(&sbom_uuid_namespace);
+    hasher.update(content.items);
+    const digest = hasher.finalResult();
+    var uuid: [16]u8 = digest[0..16].*;
+    uuid[6] = (uuid[6] & 0x0f) | 0x50;
+    uuid[8] = (uuid[8] & 0x3f) | 0x80;
+    const hex = std.fmt.bytesToHex(uuid, .lower);
+    return std.fmt.allocPrint(allocator, "urn:uuid:{s}-{s}-{s}-{s}-{s}", .{ hex[0..8], hex[8..12], hex[12..16], hex[16..20], hex[20..32] });
+}
+
+/// Returns the semantic version a Zig package hash names, or null. Package
+/// hashes of Zig 0.14 and later read `<name>-<semver>-<digest>`: the name is
+/// an identifier (no `-`) and the digest is the last `-` field, so the
+/// version is what lies between them (it may itself contain `-`, as in
+/// `1.0.0-dev`). Legacy multihash hashes (`1220...`) carry no version.
+pub fn packageHashVersion(hash: []const u8) ?[]const u8 {
+    const first = std.mem.indexOfScalar(u8, hash, '-') orelse return null;
+    const last = std.mem.lastIndexOfScalar(u8, hash, '-') orelse return null;
+    if (last <= first + 1 or last + 1 >= hash.len) return null;
+    const version = hash[first + 1 .. last];
+    _ = std.SemanticVersion.parse(version) catch return null;
+    return version;
+}
+
+/// Builds the dependency's package URL, `pkg:generic/zig/<name>` with
+/// `@<version>` only when the package hash names a version; null without a
+/// name. Name and version are percent-encoded.
+fn dependencyPurlValue(allocator: std.mem.Allocator, dep: std.json.ObjectMap, version: ?[]const u8) !std.json.Value {
     const name = stringField(dep, "name") orelse return .null;
-    const hash = stringField(dep, "hash") orelse "";
-    return .{ .string = try std.fmt.allocPrint(allocator, "pkg:generic/zig/{s}@{s}", .{ name, hash }) };
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.appendSlice(allocator, "pkg:generic/zig/");
+    try appendPurlSegment(allocator, &out, name);
+    if (version) |text| {
+        try out.append(allocator, '@');
+        try appendPurlSegment(allocator, &out, text);
+    }
+    return .{ .string = try out.toOwnedSlice(allocator) };
+}
+
+/// Appends `text` percent-encoded as one package URL segment: unreserved
+/// characters are kept, every other byte becomes `%XX`.
+fn appendPurlSegment(allocator: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
+    for (text) |byte| {
+        if (std.ascii.isAlphanumeric(byte) or std.mem.indexOfScalar(u8, "-._~", byte) != null) {
+            try out.append(allocator, byte);
+        } else {
+            try out.print(allocator, "%{X:0>2}", .{byte});
+        }
+    }
 }
 
 /// Serializes dependency external refs fields into an allocator-owned JSON value; allocation failures propagate.
@@ -912,7 +1386,7 @@ pub fn githubDependencySubmitPlanValue(allocator: std.mem.Allocator, deps: std.j
         for (dependencies.array.items) |dep| {
             const obj = objectValue(dep) orelse continue;
             var item = std.json.ObjectMap.empty;
-            try item.put(allocator, "package_url", try dependencyPurlValue(allocator, obj));
+            try item.put(allocator, "package_url", try dependencyPurlValue(allocator, obj, packageHashVersion(stringField(obj, "hash") orelse "")));
             try item.put(allocator, "relationship", .{ .string = "direct" });
             try item.put(allocator, "scope", .{ .string = "runtime" });
             try item.put(allocator, "metadata", dep);
@@ -996,16 +1470,16 @@ pub fn dependencyToolError(allocator: std.mem.Allocator, tool_name: []const u8, 
 }
 
 /// Writes and register artifact fields to the provided JSON stream and propagates writer failures.
-pub fn writeAndRegisterArtifact(a: *App, allocator: std.mem.Allocator, path: []const u8, bytes: []const u8, producer: []const u8, artifact_kind: []const u8, notes: []const u8) !void {
+pub fn writeAndRegisterArtifact(a: *App, allocator: std.mem.Allocator, path: []const u8, bytes: []const u8, producer: []const u8, artifact_kind: []const u8, notes: []const u8) !?[]const u8 {
     try a.workspace.putFile(path, bytes);
     const artifact_abs = try a.workspace.resolveOutput(path);
     defer a.workspace.allocator.free(artifact_abs);
     const identity = try support.artifacts.identityFromBytes(allocator, path, artifact_abs, bytes);
     defer allocator.free(identity.sha256);
     // Best-effort registry indexing: the artifact bytes are already written and
-    // verified above, so a failure to record provenance metadata must not fail
-    // the write. Indexing errors are intentionally swallowed here.
-    support.recordWrittenArtifact(a, allocator, .{
+    // verified above, so a failure to record provenance metadata does not fail
+    // the write; it is returned for the result to report (putRegistryOutcome).
+    return support.recordWrittenArtifactBestEffort(a, allocator, .{
         .identity = identity,
         .provenance = .{
             .producer = producer,
@@ -1019,7 +1493,7 @@ pub fn writeAndRegisterArtifact(a: *App, allocator: std.mem.Allocator, path: []c
             },
         },
         .indexed_at_unix_ms = support.unixMs(a),
-    }, bytes) catch {};
+    }, bytes);
 }
 
 /// Serializes artifact preview identity fields into an allocator-owned JSON value; allocation failures propagate.

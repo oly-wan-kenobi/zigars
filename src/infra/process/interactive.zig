@@ -65,6 +65,9 @@ pub const Runner = struct {
         if (self.cancellation_token) |token| {
             if (token.isCancelled()) return error.Cancelled;
         }
+        // Same rule as `command_runner.Runner.run`: an argument with an
+        // embedded NUL would run as something other than what was checked.
+        if (command_runner.argvHasNul(request.argv)) return error.InvalidRequest;
         if (self.count_command_calls) {
             if (self.command_calls) |counter| counter.* += 1;
         }

@@ -70,6 +70,7 @@ const zlintDiagnosticsResult = sa_results.zlintDiagnosticsResult;
 const zwanzigLintResult = sa_results.zwanzigLintResult;
 const semanticToolError = sa_results.semanticToolError;
 const lintToolError = sa_results.lintToolError;
+const lintBackendArgsError = sa_results.lintBackendArgsError;
 const splitToolArgsError = sa_results.splitToolArgsError;
 const lintErrorCode = sa_results.lintErrorCode;
 const lintErrorCategory = sa_results.lintErrorCategory;
@@ -120,6 +121,7 @@ fn importGraphResult(
         break :blk std.json.Value{ .object = obj };
     };
     try value.object.put(scratch, "mode", .{ .string = "graph" });
+    try graph.putCoverage(scratch, &value.object);
     return staticStructuredValue(allocator, scratch, "zig_imports", value);
 }
 
@@ -527,7 +529,8 @@ pub fn zigTestFailureTriage(
     if (rejection) |found| return mcp_errors.zigArgumentRejected(allocator, "zig_test_failure_triage", found);
     const value = project_values.testFailureTriageFromWorkspaceValue(scratch, context, request) catch |err| switch (err) {
         error.InvalidArguments => return splitToolArgsError(allocator, "zig_test_failure_triage", "args", argString(args, "args") orelse "", err),
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return staticPathError(allocator, context, "zig_test_failure_triage", argString(args, "file") orelse "", err),
+        error.FilterNeedsTestFile => return mcp_errors.invalidArgument(allocator, "zig_test_failure_triage", "filter", "a filter only together with file", request.filter orelse "", "filter is passed to zig test <file> as --test-filter. Without file the tool runs zig build test, which has no standard filter option: drop filter, add file, or pass the project's own build option in args."),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => return staticPathError(allocator, context, "zig_test_failure_triage", argString(args, "file") orelse "", err),
         else => return staticToolError(allocator, "zig_test_failure_triage", "run_tests", "static_analysis", err),
     };
     return staticStructuredValue(allocator, scratch, "zig_test_failure_triage", value);
@@ -615,10 +618,12 @@ pub fn zigZlintFix(
     const extra = splitArgs(scratch, raw_extra_args) catch |err| return splitToolArgsError(allocator, "zig_zlint_fix", "args", raw_extra_args, err);
     const path = argString(args, "path") orelse ".";
     const config = argString(args, "config");
+    const rules = argString(args, "rules");
+    if (try lintBackendArgsError(allocator, scratch, context, "zig_zlint_fix", &.{.{ .field = "rules", .value = rules }}, extra)) |rejected| return rejected;
     const value = lint_intelligence.runZlintFix(scratch, context, .{
         .path = path,
         .config = config,
-        .rules = argString(args, "rules"),
+        .rules = rules,
         .extra = extra,
         .dangerous = argBool(args, "dangerous", false),
         .apply = argBool(args, "apply", false),
@@ -704,8 +709,10 @@ pub fn zigLintBaseline(
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const findings = lint_intelligence.normalizeFindingsText(scratch, text, .zlint) catch return mcp_errors.missingArgument(allocator, "zig_lint_baseline", "findings", "valid JSON findings");
-    const baseline = lint_intelligence.normalizeFindingsText(scratch, argString(args, "baseline") orelse "[]", .zlint) catch std.json.Value{ .array = std.json.Array.init(scratch) };
+    const findings = lint_intelligence.normalizeFindingsText(scratch, text, .zlint) catch |err| return unparseableFindings(allocator, "zig_lint_baseline", "findings", err);
+    // A baseline that is not findings JSON is the caller's error: comparing
+    // against nothing would report every finding as new.
+    const baseline = lint_intelligence.normalizeFindingsText(scratch, argString(args, "baseline") orelse "[]", .zlint) catch |err| return unparseableFindings(allocator, "zig_lint_baseline", "baseline", err);
     const output = argString(args, "output") orelse ".zigars-cache/lint-baseline.json";
     const value = lint_intelligence.lintBaseline(scratch, context, findings.array, baseline.array, argBool(args, "apply", false), output) catch |err| return lintToolError(allocator, context, "zig_lint_baseline", output, "write_lint_baseline", "workspace_store", err);
     return structuredLintValue(allocator, scratch, "zig_lint_baseline", value);
@@ -722,8 +729,12 @@ pub fn zigLintSuppressions(
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const findings = lint_intelligence.normalizeFindingsText(scratch, text, .zlint) catch return mcp_errors.missingArgument(allocator, "zig_lint_suppressions", "findings", "valid JSON findings");
-    const value = try lint_intelligence.suppressionsValue(scratch, findings.array, argString(args, "suppressions") orelse "[]");
+    const findings = lint_intelligence.normalizeFindingsText(scratch, text, .zlint) catch |err| return unparseableFindings(allocator, "zig_lint_suppressions", "findings", err);
+    // Suppressions that are not JSON are refused rather than read as none,
+    // which would report every finding as active.
+    const suppressions_text = argString(args, "suppressions") orelse "[]";
+    _ = lint_intelligence.normalizeFindingsText(scratch, suppressions_text, .zlint) catch |err| return unparseableFindings(allocator, "zig_lint_suppressions", "suppressions", err);
+    const value = try lint_intelligence.suppressionsValue(scratch, findings.array, suppressions_text);
     return structuredLintValue(allocator, scratch, "zig_lint_suppressions", value);
 }
 
@@ -734,15 +745,24 @@ pub fn zigLintTrend(
     args: ?std.json.Value,
 ) mcp.tools.ToolError!mcp.tools.ToolResult {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const before_text = argString(args, "before") orelse return mcp_errors.missingArgument(allocator, "zig_lint_trend", "before", "valid JSON findings");
-    const after_text = argString(args, "after") orelse return mcp_errors.missingArgument(allocator, "zig_lint_trend", "after", "valid JSON findings");
+    const before_text = argString(args, "before") orelse return mcp_errors.missingArgument(allocator, "zig_lint_trend", "before", inline_findings_expected);
+    const after_text = argString(args, "after") orelse return mcp_errors.missingArgument(allocator, "zig_lint_trend", "after", inline_findings_expected);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const before = lint_intelligence.normalizeFindingsText(scratch, before_text, .zlint) catch return mcp_errors.missingArgument(allocator, "zig_lint_trend", "before", "valid JSON findings");
-    const after = lint_intelligence.normalizeFindingsText(scratch, after_text, .zlint) catch return mcp_errors.missingArgument(allocator, "zig_lint_trend", "after", "valid JSON findings");
+    const before = lint_intelligence.normalizeFindingsText(scratch, before_text, .zlint) catch |err| return unparseableFindings(allocator, "zig_lint_trend", "before", err);
+    const after = lint_intelligence.normalizeFindingsText(scratch, after_text, .zlint) catch |err| return unparseableFindings(allocator, "zig_lint_trend", "after", err);
     const value = try lint_intelligence.trendValue(scratch, before.array, after.array);
     return structuredLintValue(allocator, scratch, "zig_lint_trend", value);
+}
+
+const inline_findings_expected = "inline JSON findings text: an array, or an object with a findings, diagnostics, or results array";
+
+/// A findings argument that was supplied but is not findings JSON. It is an
+/// `invalid_argument`, not a missing one; file paths are not read.
+fn unparseableFindings(allocator: std.mem.Allocator, tool_name: []const u8, field: []const u8, err: anyerror) mcp.tools.ToolError!mcp.tools.ToolResult {
+    if (err == error.OutOfMemory) return error.OutOfMemory;
+    return mcp_errors.invalidArgument(allocator, tool_name, field, inline_findings_expected, "text that is not JSON", "Pass the findings JSON itself (as zig_zlint or zig_zwanzig return it), not a path to a file holding it.");
 }
 
 /// Handles MCP `zig_zwanzig` requests: runs zwanzig with `--format json`
@@ -794,6 +814,7 @@ pub fn zigAnalysisGraphs(
     defer arena.deinit();
     const scratch = arena.allocator();
     const extra = splitArgs(scratch, raw_extra_args) catch |err| return splitToolArgsError(allocator, "zig_analysis_graphs", "args", raw_extra_args, err);
+    if (try lintBackendArgsError(allocator, scratch, context, "zig_analysis_graphs", &.{}, extra)) |rejected| return rejected;
     const outcome = lint_intelligence.runZwanzigGraph(scratch, context, .{
         .mode = mode,
         .path = path,
@@ -864,7 +885,7 @@ pub fn zigSemanticQuery(
     const value = semantic_index.query(scratch, context, .{
         .query = query,
         .kind = argString(args, "kind"),
-        .index_limit = limit_arg orelse semantic_index.default_limit,
+        .index_limit = semantic_index.lookupIndexLimit(limit_arg),
         .match_limit = limit_arg orelse 50,
         .refresh = argBool(args, "refresh", false),
     }) catch |err| return semanticToolError(allocator, "zig_semantic_query", "query_index", "query_index", err);
@@ -885,7 +906,7 @@ pub fn zigSemanticDecl(
     const scratch = arena.allocator();
     const value = semantic_index.decl(scratch, context, .{
         .symbol = symbol,
-        .index_limit = limit_arg orelse semantic_index.default_limit,
+        .index_limit = semantic_index.lookupIndexLimit(limit_arg),
         .match_limit = limit_arg orelse 20,
         .refresh = argBool(args, "refresh", false),
     }) catch |err| return semanticToolError(allocator, "zig_semantic_decl", "decl_index", "decl_index", err);
@@ -930,7 +951,7 @@ pub fn zigStaticFusion(
     const scratch = arena.allocator();
     const value = semantic_index.staticFusion(scratch, context, .{
         .query = query_text,
-        .index_limit = limit_arg orelse semantic_index.default_limit,
+        .index_limit = semantic_index.lookupIndexLimit(limit_arg),
         .match_limit = limit_arg orelse 20,
         .zlint_findings = argString(args, "zlint_findings"),
         .zwanzig_findings = argString(args, "zwanzig_findings"),
@@ -982,6 +1003,32 @@ test "semantic adapter metadata preserves public contract fields" {
     try std.testing.expectEqualStrings("zwanzig_backed", zwanzig_obj.get("capability_tier").?.string);
 }
 
+test "metadata lowers confidence once for a scan that skipped files" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const Case = struct { truncated: bool, unreadable: i64, confidence: []const u8, limitations: usize };
+    for ([_]Case{
+        .{ .truncated = false, .unreadable = 0, .confidence = "high", .limitations = 0 },
+        .{ .truncated = true, .unreadable = 0, .confidence = "medium", .limitations = 1 },
+        .{ .truncated = false, .unreadable = 2, .confidence = "medium", .limitations = 1 },
+        .{ .truncated = true, .unreadable = 2, .confidence = "medium", .limitations = 2 },
+    }) |case| {
+        var obj = std.json.ObjectMap.empty;
+        try obj.put(allocator, "scan_truncated", .{ .bool = case.truncated });
+        try obj.put(allocator, "unreadable_dir_count", .{ .integer = case.unreadable });
+        try putMetadata(allocator, &obj, "zig_test_name_resolve");
+        try std.testing.expectEqualStrings(case.confidence, obj.get("confidence").?.string);
+        var added: usize = 0;
+        for (obj.get("limitations").?.array.items) |item| {
+            if (std.mem.eql(u8, item.string, sa_support.scan_truncated_limitation)) added += 1;
+            if (std.mem.eql(u8, item.string, sa_support.unreadable_dirs_limitation)) added += 1;
+        }
+        try std.testing.expectEqual(case.limitations, added);
+    }
+}
+
 test "static analysis adapters exercise scanner and project value wrappers" {
     const backing_allocator = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(backing_allocator);
@@ -1016,7 +1063,7 @@ test "static analysis adapters exercise scanner and project value wrappers" {
     defer mcp_result.deinitToolResult(allocator, graph_json);
     try expectResultHasMetadata(graph_json);
 
-    try scanner.expectScan(.{ .max_files = null, .provenance = "static_analysis.test_map" }, &.{"src/main.zig"});
+    try scanner.expectScan(.{ .max_files = workspace_scans.record_scan_floor, .provenance = "static_analysis.test_map" }, &.{"src/main.zig"});
     try store.expectRead(.{ .path = "src/main.zig", .max_bytes = project_values.default_source_read_limit, .provenance = "static_analysis.test_map" },
         \\test "alpha" {}
         \\pub fn main() void {}
@@ -1340,6 +1387,34 @@ test "static lint adapters exercise argument parsing metadata and backend errors
     ));
     defer mcp_result.deinitToolResult(allocator, trend);
     try expectResultObjectKind(trend, "zig_lint_trend");
+    // A value that is not findings JSON (here a file path, which is not
+    // read) was supplied: invalid, not missing.
+    for ([_][]const u8{ "{\"before\":\"data/f1.json\",\"after\":\"[]\"}", "{\"before\":\"[]\",\"after\":\"{bad\"}" }, [_][]const u8{ "before", "after" }) |json, field| {
+        const refused = try zigLintTrend(allocator, context, try testArgs(arena.allocator(), json));
+        defer mcp_result.deinitToolResult(allocator, refused);
+        try std.testing.expect(refused.is_error);
+        try std.testing.expectEqualStrings("invalid_argument", refused.structuredContent.?.object.get("code").?.string);
+        try std.testing.expectEqualStrings(field, refused.structuredContent.?.object.get("field").?.string);
+    }
+    // The same holds for baseline and suppressions, whose unparseable text
+    // used to be read as none, so every finding came back new or active.
+    const refused_cases = [_]struct { tool: []const u8, json: []const u8, field: []const u8 }{
+        .{ .tool = "zig_lint_baseline", .json = "{\"findings\":\"{bad\"}", .field = "findings" },
+        .{ .tool = "zig_lint_baseline", .json = "{\"findings\":\"[]\",\"baseline\":\".zigars-cache/lint-baseline.json\"}", .field = "baseline" },
+        .{ .tool = "zig_lint_suppressions", .json = "{\"findings\":\"{bad\"}", .field = "findings" },
+        .{ .tool = "zig_lint_suppressions", .json = "{\"findings\":\"[]\",\"suppressions\":\"not json\"}", .field = "suppressions" },
+    };
+    for (refused_cases) |case| {
+        const case_args = try testArgs(arena.allocator(), case.json);
+        const refused = if (std.mem.eql(u8, case.tool, "zig_lint_baseline"))
+            try zigLintBaseline(allocator, context, case_args)
+        else
+            try zigLintSuppressions(allocator, context, case_args);
+        defer mcp_result.deinitToolResult(allocator, refused);
+        try std.testing.expect(refused.is_error);
+        try std.testing.expectEqualStrings("invalid_argument", refused.structuredContent.?.object.get("code").?.string);
+        try std.testing.expectEqualStrings(case.field, refused.structuredContent.?.object.get("field").?.string);
+    }
 
     try store.expectResolve(.{ .path = "src", .provenance = "static_analysis.zwanzig_path" }, "/workspace/src");
     try commands.expectRun(.{
@@ -1381,6 +1456,70 @@ test "static lint adapters exercise argument parsing metadata and backend errors
     defer mcp_result.deinitToolResult(allocator, split_error);
     try std.testing.expect(split_error.is_error);
 
+    try commands.verify();
+    try store.verify();
+    try scanner.verify();
+}
+
+test "lint adapters refuse fix flags, response files, and outside paths in forwarded arguments" {
+    const backing_allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(backing_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var commands = command_runner_fake.FakeCommandRunner.init(backing_allocator);
+    defer commands.deinit();
+    var store = workspace_store_fake.FakeWorkspaceStore.init(backing_allocator);
+    defer store.deinit();
+    var scanner = workspace_scanner_fake.FakeWorkspaceScanner.init(backing_allocator);
+    defer scanner.deinit();
+    var cache = static_cache_fake.FakeStaticCache.init(backing_allocator);
+    defer cache.deinit();
+    const context = testStaticAdapterContext(&commands, &store, &scanner, &cache);
+
+    const Tool = enum { zlint, zwanzig, zlint_fix, graphs };
+    const cases = [_]struct { tool: Tool, args: []const u8, field: []const u8, actual: []const u8, reason: []const u8 }{
+        // zig_zlint and zig_zwanzig are read-only tools without an apply gate:
+        // a fix flag in args must never reach the backend.
+        .{ .tool = .zlint, .args = "{\"path\":\"src\",\"args\":\"--fix\"}", .field = "args", .actual = "--fix", .reason = "source_mutating_flag" },
+        .{ .tool = .zlint, .args = "{\"path\":\"src\",\"args\":\"--verbose --fix-dangerously\"}", .field = "args", .actual = "--fix-dangerously", .reason = "source_mutating_flag" },
+        .{ .tool = .zwanzig, .args = "{\"path\":\"src\",\"args\":\"--fix\"}", .field = "args", .actual = "--fix", .reason = "source_mutating_flag" },
+        .{ .tool = .zlint, .args = "{\"path\":\"src\",\"rules\":\"--fix\"}", .field = "rules", .actual = "--fix", .reason = "rule_list" },
+        .{ .tool = .zwanzig, .args = "{\"path\":\"src\",\"rules_do\":\"/etc/passwd\"}", .field = "rules_do", .actual = "/etc/passwd", .reason = "rule_list" },
+        .{ .tool = .zwanzig, .args = "{\"path\":\"src\",\"rules_skip\":\"--fix\"}", .field = "rules_skip", .actual = "--fix", .reason = "rule_list" },
+        .{ .tool = .zwanzig, .args = "{\"path\":\"src\",\"args\":\"@/tmp/zwanzig.args\"}", .field = "args", .actual = "@/tmp/zwanzig.args", .reason = "response_file" },
+        .{ .tool = .zlint, .args = "{\"path\":\"src\",\"args\":\"/etc/passwd\"}", .field = "args", .actual = "/etc/passwd", .reason = "outside_path" },
+        .{ .tool = .zlint, .args = "{\"path\":\"src\",\"args\":\"--config /etc/zlint.json\"}", .field = "args", .actual = "--config", .reason = "wrapper_owned_flag" },
+        // The fix tool chooses --fix or --fix-dangerously from `dangerous`; args
+        // cannot change what the preview showed.
+        .{ .tool = .zlint_fix, .args = "{\"path\":\"src\",\"apply\":true,\"args\":\"--fix-dangerously\"}", .field = "args", .actual = "--fix-dangerously", .reason = "source_mutating_flag" },
+        .{ .tool = .zlint_fix, .args = "{\"path\":\"src\",\"args\":\"../outside\"}", .field = "args", .actual = "../outside", .reason = "outside_path" },
+        // A second dump flag would write graphs where `output` never checked.
+        .{ .tool = .graphs, .args = "{\"mode\":\"cfg\",\"path\":\"src/main.zig\",\"output\":\".zigars-cache/graphs\",\"args\":\"--dump-cfg /tmp/out\"}", .field = "args", .actual = "--dump-cfg", .reason = "wrapper_owned_flag" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("case: {s} {s}\n", .{ @tagName(case.tool), case.args });
+        const args = try testArgs(arena.allocator(), case.args);
+        const rejected = switch (case.tool) {
+            .zlint => try zigZlint(allocator, context, args),
+            .zwanzig => try zigZwanzig(allocator, context, args),
+            .zlint_fix => try zigZlintFix(allocator, context, args),
+            .graphs => try zigAnalysisGraphs(allocator, context, args),
+        };
+        defer mcp_result.deinitToolResult(allocator, rejected);
+        try std.testing.expect(rejected.is_error);
+        const obj = rejected.structuredContent.?.object;
+        try std.testing.expectEqualStrings("argument_error", obj.get("kind").?.string);
+        try std.testing.expectEqualStrings("invalid_argument", obj.get("code").?.string);
+        try std.testing.expectEqualStrings(case.field, obj.get("field").?.string);
+        try std.testing.expectEqualStrings(case.actual, obj.get("actual").?.string);
+        try std.testing.expectEqualStrings(case.reason, obj.get("policy_reason").?.string);
+    }
+
+    // Nothing ran and nothing was resolved or created for any refused call.
+    try std.testing.expectEqual(@as(usize, 0), commands.calls().len);
+    try std.testing.expectEqual(@as(usize, 0), store.resolveCalls().len);
+    try std.testing.expectEqual(@as(usize, 0), store.ensureDirCalls().len);
     try commands.verify();
     try store.verify();
     try scanner.verify();
@@ -1580,9 +1719,15 @@ test "static adapter public error branches preserve structured failures" {
 
     var no_runner_context = context;
     no_runner_context.command_runner = null;
-    const triage_backend_error = try zigTestFailureTriage(backing_allocator, no_runner_context, try testArgs(allocator, "{\"filter\":\"unit\"}"));
+    const triage_backend_error = try zigTestFailureTriage(backing_allocator, no_runner_context, try testArgs(allocator, "{}"));
     defer mcp_result.deinitToolResult(backing_allocator, triage_backend_error);
     try std.testing.expectEqualStrings("missing_command_runner", triage_backend_error.structuredContent.?.object.get("code").?.string);
+    // Without file the tool runs `zig build test`, which has no standard
+    // filter option: a filter is refused rather than silently dropped.
+    const triage_filter_error = try zigTestFailureTriage(backing_allocator, no_runner_context, try testArgs(allocator, "{\"filter\":\"unit\"}"));
+    defer mcp_result.deinitToolResult(backing_allocator, triage_filter_error);
+    try std.testing.expectEqualStrings("invalid_argument", triage_filter_error.structuredContent.?.object.get("code").?.string);
+    try std.testing.expectEqualStrings("filter", triage_filter_error.structuredContent.?.object.get("field").?.string);
 
     var failing = std.testing.FailingAllocator.init(backing_allocator, .{ .fail_index = 0 });
     try std.testing.expectError(error.OutOfMemory, zigApiCheckGit(failing.allocator(), context, try testArgs(allocator,
@@ -1656,6 +1801,20 @@ test "static adapter public error branches preserve structured failures" {
     const zlint_rules_error = try zigZlintRules(backing_allocator, context, null);
     defer mcp_result.deinitToolResult(backing_allocator, zlint_rules_error);
     try expectResultObjectKind(zlint_rules_error, "backend_error");
+
+    // A ZLint run the client cancelled is not a ZLint fault.
+    try commands.expectRunError(.{
+        .argv = &.{ "zlint-test", "--help" },
+        .cwd = "/workspace",
+        .timeout_ms = 42,
+        .provenance = "static_analysis.zlint_rules_help",
+    }, error.Cancelled);
+    const zlint_rules_cancelled = try zigZlintRules(backing_allocator, context, null);
+    defer mcp_result.deinitToolResult(backing_allocator, zlint_rules_cancelled);
+    try std.testing.expect(zlint_rules_cancelled.is_error);
+    try expectResultObjectKind(zlint_rules_cancelled, "cancelled");
+    try std.testing.expectEqualStrings("zig_zlint_rules", zlint_rules_cancelled.structuredContent.?.object.get("tool").?.string);
+    try std.testing.expectEqualStrings("cancelled", zlint_rules_cancelled.structuredContent.?.object.get("error_kind").?.string);
 
     const zlint_rules_missing_runner = try zigZlintRules(backing_allocator, no_runner_context, null);
     defer mcp_result.deinitToolResult(backing_allocator, zlint_rules_missing_runner);

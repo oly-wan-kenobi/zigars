@@ -65,13 +65,15 @@ pub const Artifact = struct {
 pub const Failure = union(enum) {
     workspace_path_failed: PathFailure,
     output_requires_apply: OutputPolicyFailure,
+    /// `output` is the same file as `input`.
+    output_collision: flamegraph.OutputCollision,
     render_failed: RunFailure,
 
     /// Releases allocations owned by this value; callers must not use owned slices after this returns.
     pub fn deinit(self: *Failure, allocator: std.mem.Allocator) void {
         switch (self.*) {
             .render_failed => |*failure| failure.deinit(allocator),
-            .workspace_path_failed, .output_requires_apply => {},
+            .workspace_path_failed, .output_requires_apply, .output_collision => {},
         }
         self.* = undefined;
     }
@@ -115,6 +117,13 @@ pub fn run(allocator: std.mem.Allocator, context: app_context.ProfilingContext, 
     };
     var output_owned = true;
     defer if (output_owned) allocator.free(output_abs);
+
+    // The SVG is written after zflame read the input, so an output that is the
+    // input file would replace the profile being rendered.
+    if (flamegraph.findOutputCollision(
+        &.{.{ .field = "input", .path = request.input, .abs = input_abs }},
+        &.{.{ .field = "output", .path = request.output, .abs = output_abs }},
+    )) |collision| return .{ .err = .{ .output_collision = collision } };
 
     // Artifact policy runs on the canonical output before zflame runs: source
     // is refused outright, and anything outside the artifact roots (or not

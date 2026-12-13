@@ -366,6 +366,64 @@ The ZLS status resource and `zigars_metrics` expose aggregate document-sync
 state, including open and dirty document counts, retained byte counts, replay
 summary, limits, eviction count, and oversized-drop count.
 
+zigars tracks the documents it has opened in ZLS:
+
+- A file read from disk is read again before each request. When its content
+  changed, zigars sends the new text (`textDocument/didChange` with the next
+  version), so results follow edits made by zigars tools, an editor, or git.
+  A tracked file that was deleted is closed and the call reports it missing.
+- Files are read through the workspace sandbox without blocking, and only
+  regular files are read: a directory, FIFO, socket, or device named `*.zig`
+  fails the call at once as an error about that file (`InvalidRequest`), not
+  as an unavailable ZLS, and a tracked document that became one is closed.
+- Text supplied through `zig_document_open`, `zig_document_change`, or a
+  `content` argument is unsaved state: it stays in place, whatever the file on
+  disk holds, until it is replaced or the document is closed.
+- At the open-document limit zigars closes the least recently used document
+  without unsaved text (`textDocument/didClose`) to make room. A request fails
+  with `code: "document_state_limit"` only when every open document holds
+  unsaved text, when a document is over the per-document size limit, or when
+  the retained-text budget is full.
+- `zig_document_close` closes one document, drops its unsaved text, and sends
+  `textDocument/didClose` when ZLS is running; closing a document that is not
+  open succeeds with `was_open: false`. It changes session state, so it is not
+  advertised read-only.
+- `zig_document_status` reports what is tracked for a file (`open`, `version`,
+  `dirty`, `content_hash`, `retained_bytes`, plus `open_documents`,
+  `max_open_documents`, and `zls_running`) without opening or syncing it.
+- When ZLS is restarted, every tracked document is opened again in the new
+  session, with its unsaved text or the file's current text. A document whose
+  replay fails for its own reasons (its file is gone or is not a regular file)
+  is no longer tracked, so the next call opens it afresh; when the replay
+  stops because the new ZLS stopped, every document stays tracked for the next
+  start.
+- Pushed diagnostics count only for the document version zigars last sent: a
+  late `textDocument/publishDiagnostics` that names an older `version` is not
+  returned as the answer for newer text.
+
+Starting and stopping ZLS is bounded. A ZLS that does not answer `initialize`
+within `--zls-timeout-ms` is terminated and the call returns an error; every
+ZLS tool, including a capability check, first tries to start or restart a
+session that is not running (up to the restart limit) before it reports ZLS as
+unavailable. When the server stops or restarts ZLS it sends `shutdown` and
+`exit`, waits up to 1 second, and then terminates the ZLS process group. The
+group is ended even when ZLS exits by itself within that second, so `zig`
+processes ZLS started do not outlive it.
+
+Writes to ZLS are bounded too. A request, including the write of its message,
+must finish within `--zls-timeout-ms`; a notification (document sync) waits at
+most that long for ZLS to read its input; the `shutdown`/`exit` handshake uses
+its own short timeout. A ZLS that stops reading its stdin therefore cannot hold
+a call, the runtime lock, or server shutdown. When a request times out, or a
+message could only be written in part, the session is treated as dead: the
+call fails with `RequestTimeout` (or the write error), and the next ZLS call
+restarts ZLS and replays the tracked documents. Cancelling the tool call ends
+a write that is waiting for ZLS. On Windows, writes to ZLS are blocking pipe
+writes: cancellation is checked before each message, but a ZLS that stops
+reading can still hold a write until it is stopped.
+Requests ZLS sends to the client (for example `workspace/configuration`) are
+answered with `MethodNotFound` and are never mistaken for responses.
+
 When ZLS is unavailable, command-backed tools such as `zig_build`, `zig_test`,
 `zig_check`, `zig_format`, docs search, and static-analysis summaries still work.
 ZLS-backed tools return structured backend/session errors with the configured
@@ -420,9 +478,53 @@ zlint --rules --format json
 
 If the configured binary does not expose a rule-catalog flag, `zig_zlint_rules`
 returns an empty rule list with capability metadata rather than failing the MCP
-call. If diagnostics or fix output use an incompatible JSON dialect, zigars
+call. If diagnostics output uses an incompatible JSON dialect, zigars
 returns a structured backend-output error with stdout/stderr previews instead
-of treating the tool call as a generic MCP failure. Use `zig_lint_compare` to
+of treating the tool call as a generic MCP failure.
+
+Exit status and output handling:
+
+- A non-zero exit whose stdout still parses to at least one finding is a
+  findings result (`ok: true`) with the status in `backend_exit_code`, because
+  linters exit non-zero when they report errors. A non-zero exit with no
+  findings, a signal, or a timeout is `error_kind: "command_failed"`.
+- Failure results carry `term`, `timed_out`, and the first 16 KiB of each
+  stream in `stdout`/`stderr`, with `stdout_bytes`, `stdout_preview_truncated`,
+  and `stdout_truncated` (and the `stderr_*` twins). Output past the 1 MiB
+  per-stream capture limit cannot be parsed and is reported as
+  `error_kind: "output_limit"` with `output_limit_bytes`.
+- `zig_zlint_fix` with `apply=true` always says what it knows about the
+  source. When the run completes but its output is not findings JSON, the
+  result has `findings_parse_failed: true`, `findings_after_fix: null`,
+  `source_may_be_modified: true`, and no `summary`; it is never reported as
+  zero remaining findings. When the run fails or times out after it was
+  started, the `command_failed` result carries `apply: true`,
+  `source_may_be_modified: true`, and the argv that ran.
+
+Extra `args` for `zig_zlint`, `zig_zlint_fix`, `zig_zwanzig`, and
+`zig_analysis_graphs` are appended after the path and are checked first; a
+refused token returns an `argument_error` naming the field, the token, and a
+`policy_reason`, and nothing runs:
+
+- `source_mutating_flag`: `--fix`, `--fix-dangerously`, any other `--fix*`
+  spelling, `--write`, `--apply`, `--in-place`, and `--autofix`. Fixes run only
+  through `zig_zlint_fix` with `apply=true`, which picks the fix flag from
+  `dangerous`.
+- `response_file`: a token or inline value that starts with `@`.
+- `wrapper_owned_flag`: flags zigars sets itself or exposes as a checked
+  argument (`--format`/`-f`, `--config`, `--rules`, `--do`, `--skip`,
+  `--stdin`/`-S`, `--output`/`-o`, and every `--dump-*` graph flag), in every
+  spelling: `--flag=value`, a short flag with its value glued on (`-fjson`,
+  `-o/tmp/out`), and a short flag inside a cluster of single-letter switches
+  (`-vo`). A single-dash word whose leading letters include `f`, `S`, or `o`
+  is therefore refused too.
+- `outside_path`: an operand, an inline value, or a value glued onto a short
+  flag (`-I/usr/include`) that is absolute, starts with `~`, contains `..`,
+  or resolves outside the workspace through a symlink.
+- `rule_list`: a `rules`, `rules_do`, or `rules_skip` value that is not a
+  comma-separated list of rule names (letters, digits, `_`, `-`, `.`, `:`).
+
+Use `zig_lint_compare` to
 compare normalized ZLint findings with normalized zwanzig findings, and use
 `zig_lint_gate`, `zig_lint_baseline`, `zig_lint_suppressions`, and
 `zig_lint_trend` for policy and adoption workflows over normalized findings.

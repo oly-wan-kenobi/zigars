@@ -163,6 +163,126 @@ test("second install reuses the freshly written cache without invoking fetch", a
   });
 });
 
+function captureStderr() {
+  const lines: string[] = [];
+  return {
+    lines,
+    sink: { write: (chunk: string | Uint8Array) => { lines.push(chunk.toString()); return true; } },
+  };
+}
+
+function checksumAndArchiveFetch(archive: Buffer) {
+  return async (url: string) => {
+    if (url.endsWith("zigars-checksums.txt")) {
+      return response(`${sha256(archive)}  ${target.archiveName}\n`);
+    }
+    return response(archive);
+  };
+}
+
+function writeInstallSync(installDir: string, executable: string) {
+  fs.mkdirSync(installDir, { recursive: true });
+  fs.writeFileSync(path.join(installDir, "zigars"), executable);
+  fs.writeFileSync(path.join(installDir, "install.json"), JSON.stringify({
+    version: "0.2.0",
+    archiveName: target.archiveName,
+    executableName: target.executableName,
+    sha256: sha256(Buffer.from(executable)),
+  }));
+}
+
+// Renaming a directory that holds a running executable fails on Windows.
+function renameRefusingInstallDir(installDir: string, onFirstStagedRename?: () => void) {
+  let stagedRenames = 0;
+  return {
+    ...fs.promises,
+    rename: async (from: fs.PathLike, to: fs.PathLike) => {
+      if (String(from) === installDir) {
+        throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}'`), { code: "EPERM" });
+      }
+      if (String(to) === installDir && stagedRenames++ === 0) {
+        onFirstStagedRename?.();
+      }
+      return fs.promises.rename(from, to);
+    },
+  } as typeof fs.promises;
+}
+
+test("a first install does not warn about the missing install marker", async () => {
+  await withTempDir(async (cacheRoot) => {
+    const archive = Buffer.from("archive bytes");
+    const stderr = captureStderr();
+    await installZigars(target, {
+      version: "0.2.0",
+      cacheRoot,
+      fetch: checksumAndArchiveFetch(archive),
+      spawnSync: (_command, args) => {
+        writeInstallSync(args[3], "executable");
+        return { status: 0, stderr: "" };
+      },
+      stderr: stderr.sink,
+    });
+    assert.deepEqual(stderr.lines, []);
+  });
+});
+
+test("verifiedCachedExecutable warns about a corrupt marker but not a missing one", async () => {
+  await withTempDir(async (cacheRoot) => {
+    const installDir = path.join(cacheRoot, "0.2.0", "linux-x64");
+    const missing = captureStderr();
+    assert.equal(await verifiedCachedExecutable(installDir, "0.2.0", target, fs.promises, missing.sink), null);
+    assert.deepEqual(missing.lines, []);
+
+    await fs.promises.mkdir(installDir, { recursive: true });
+    await fs.promises.writeFile(path.join(installDir, "zigars"), "binary");
+    await fs.promises.writeFile(path.join(installDir, "install.json"), "{not json");
+    const corrupt = captureStderr();
+    assert.equal(await verifiedCachedExecutable(installDir, "0.2.0", target, fs.promises, corrupt.sink), null);
+    assert.equal(corrupt.lines.length, 1);
+    assert.match(corrupt.lines[0], /re-downloading/);
+  });
+});
+
+test("keeps the install a concurrent launcher finished during the download", async () => {
+  await withTempDir(async (cacheRoot) => {
+    const installDir = path.join(cacheRoot, "0.2.0", "linux-x64");
+    const archive = Buffer.from("archive bytes");
+    const executablePath = await installZigars(target, {
+      version: "0.2.0",
+      cacheRoot,
+      fetch: checksumAndArchiveFetch(archive),
+      fsPromises: renameRefusingInstallDir(installDir),
+      spawnSync: (_command, args) => {
+        writeInstallSync(args[3], "ours");
+        // The other launcher completes while this one extracts.
+        writeInstallSync(installDir, "theirs");
+        return { status: 0, stderr: "" };
+      },
+    });
+    assert.equal(executablePath, path.join(installDir, "zigars"));
+    assert.equal(await fs.promises.readFile(executablePath, "utf8"), "theirs");
+  });
+});
+
+test("keeps the concurrent install when it appears just before the staged install is moved in", async () => {
+  await withTempDir(async (cacheRoot) => {
+    const installDir = path.join(cacheRoot, "0.2.0", "linux-x64");
+    const archive = Buffer.from("archive bytes");
+    const executablePath = await installZigars(target, {
+      version: "0.2.0",
+      cacheRoot,
+      fetch: checksumAndArchiveFetch(archive),
+      fsPromises: renameRefusingInstallDir(installDir, () => writeInstallSync(installDir, "theirs")),
+      spawnSync: (_command, args) => {
+        writeInstallSync(args[3], "ours");
+        return { status: 0, stderr: "" };
+      },
+    });
+    assert.equal(executablePath, path.join(installDir, "zigars"));
+    assert.equal(await fs.promises.readFile(executablePath, "utf8"), "theirs");
+  });
+});
+
 test("marker written by install stores the executable sha256 (not the archive sha256)", async () => {
   await withTempDir(async (cacheRoot) => {
     const archive = Buffer.from("archive bytes");

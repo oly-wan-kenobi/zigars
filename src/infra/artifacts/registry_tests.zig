@@ -3,6 +3,7 @@
 //! artifact usecase, which reads through the sandboxed workspace store.
 const std = @import("std");
 const artifacts = @import("registry.zig");
+const workspace_mod = @import("../workspace/workspace.zig");
 
 const Registry = artifacts.Registry;
 const Provenance = artifacts.Provenance;
@@ -12,6 +13,16 @@ const registryValue = artifacts.registryValue;
 const writeRegistry = artifacts.writeRegistry;
 const loadRegistry = artifacts.loadRegistry;
 
+/// Opens a workspace on a fresh `root` directory inside `tmp`.
+fn tmpWorkspace(allocator: std.mem.Allocator, io: std.Io, tmp: *std.testing.TmpDir) !workspace_mod.Workspace {
+    try tmp.dir.createDirPath(io, "root");
+    const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..], "root" });
+    defer allocator.free(base);
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(io, base, allocator);
+    defer allocator.free(root);
+    return workspace_mod.Workspace.init(allocator, io, root, null);
+}
+
 test "artifact registry upserts and loads jsonl entries" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -20,12 +31,8 @@ test "artifact registry upserts and loads jsonl entries" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const rel_base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..] });
-    defer allocator.free(rel_base);
-    const base_z = try std.Io.Dir.cwd().realPathFileAlloc(io, rel_base, allocator);
-    defer allocator.free(base_z);
-    const registry_path = try std.fs.path.join(allocator, &.{ base_z[0..], "registry.jsonl" });
-    defer allocator.free(registry_path);
+    var workspace = try tmpWorkspace(allocator, io, &tmp);
+    defer workspace.deinit();
 
     var registry: Registry = .{};
     defer registry.deinit(allocator);
@@ -63,9 +70,9 @@ test "artifact registry upserts and loads jsonl entries" {
     try std.testing.expectEqualStrings("updated", registry.entries.items[0].notes);
     const registry_json = try registryValue(allocator, registry);
     try std.testing.expectEqual(@as(usize, 1), registry_json.array.items.len);
-    try writeRegistry(allocator, io, registry_path, registry);
+    try writeRegistry(allocator, io, &workspace, registry);
 
-    var loaded = try loadRegistry(allocator, io, registry_path);
+    var loaded = try loadRegistry(allocator, io, &workspace);
     defer loaded.deinit(allocator);
     try std.testing.expectEqual(@as(usize, 1), loaded.entries.items.len);
     try std.testing.expectEqualStrings("zig-out/profile.svg", loaded.entries.items[0].path);
@@ -96,14 +103,10 @@ test "artifact registry load skips malformed and negative-size lines but keeps g
         },
         .indexed_at_unix_ms = 1234,
     });
-    const rel_base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..] });
-    defer allocator.free(rel_base);
-    const base_z = try std.Io.Dir.cwd().realPathFileAlloc(io, rel_base, allocator);
-    defer allocator.free(base_z);
-    const good_path = try std.fs.path.join(allocator, &.{ base_z[0..], "good.jsonl" });
-    defer allocator.free(good_path);
-    try writeRegistry(allocator, io, good_path, good_registry);
-    const good_line_raw = try std.Io.Dir.cwd().readFileAlloc(io, good_path, allocator, .limited(64 * 1024));
+    var workspace = try tmpWorkspace(allocator, io, &tmp);
+    defer workspace.deinit();
+    try writeRegistry(allocator, io, &workspace, good_registry);
+    const good_line_raw = try tmp.dir.readFileAlloc(io, "root/" ++ artifacts.default_registry_path, allocator, .limited(64 * 1024));
     defer allocator.free(good_line_raw);
     const good_line = std.mem.trim(u8, good_line_raw, " \t\r\n");
 
@@ -115,11 +118,9 @@ test "artifact registry load skips malformed and negative-size lines but keeps g
     // Compose a registry: one good line, one syntactically broken line, one negative-size line.
     const composed = try std.fmt.allocPrint(allocator, "{s}\n{{ this is not json\n{s}\n", .{ good_line, negative_bytes_line });
     defer allocator.free(composed);
-    const composed_path = try std.fs.path.join(allocator, &.{ base_z[0..], "registry.jsonl" });
-    defer allocator.free(composed_path);
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = composed_path, .data = composed });
+    try tmp.dir.writeFile(io, .{ .sub_path = "root/" ++ artifacts.default_registry_path, .data = composed });
 
-    var loaded = try loadRegistry(allocator, io, composed_path);
+    var loaded = try loadRegistry(allocator, io, &workspace);
     defer loaded.deinit(allocator);
     try std.testing.expectEqual(@as(usize, 1), loaded.entries.items.len);
     try std.testing.expectEqualStrings("zig-out/profile.svg", loaded.entries.items[0].path);

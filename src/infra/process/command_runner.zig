@@ -90,6 +90,10 @@ pub const Runner = struct {
         const stdout_limit = request.max_stdout_bytes orelse command.output_limit;
         const stderr_limit = request.max_stderr_bytes orelse command.output_limit;
         const title = if (request.provenance.len > 0) request.provenance else "zig command";
+        // The OS reads each argument up to its first NUL byte, so an argument
+        // with an embedded NUL would run as something other than what every
+        // check above this port saw. Refuse it before anything is spawned.
+        if (argvHasNul(request.argv)) return error.InvalidRequest;
         if (self.count_command_calls) {
             if (self.command_calls) |counter| counter.* += 1;
         }
@@ -175,6 +179,14 @@ pub fn resolveEnviron(
 }
 
 /// Normalizes process/filesystem failures into the app port error surface.
+/// True when any argument contains a NUL byte.
+pub fn argvHasNul(argv: []const []const u8) bool {
+    for (argv) |arg| {
+        if (std.mem.indexOfScalar(u8, arg, 0) != null) return true;
+    }
+    return false;
+}
+
 pub fn mapPortError(err: anyerror) ports.PortError {
     // Preserve a single error-shaping path so callers receive consistent metadata.
     return switch (err) {
@@ -188,6 +200,7 @@ pub fn mapPortError(err: anyerror) ports.PortError {
         error.BrokenPipe => error.BrokenPipe,
         error.Cancelled => error.Cancelled,
         error.PathOutsideWorkspace => error.PathOutsideWorkspace,
+        error.PathTooLong => error.PathTooLong,
         error.EmptyPath => error.EmptyPath,
         error.UnsafeWindowsPath => error.UnsafeWindowsPath,
         error.StreamTooLong => error.StreamTooLong,

@@ -256,3 +256,34 @@ test "notes that point back at their own message are decoded a bounded number of
     const bundle: build_protocol.ErrorBundle = .{ .extra = &extra, .string_bytes = "\x00loop\x00" };
     try std.testing.expectError(error.Malformed, build_protocol.diagnostics(allocator, bundle));
 }
+
+test "a source location at the largest line and column decodes without overflow" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // The bundle stores zero-based u32 line and column words; adding one to
+    // 0xFFFFFFFF in u32 is an integer overflow.
+    const max = std.math.maxInt(u32);
+    const extra = [_]u32{
+        1, // one top-level message
+        7, // listed at word 7
+        0, // no @compileLog output
+        1, // msg: string 1 ("boom")
+        1, // count
+        8, // source location at word 8
+        0, // no notes
+        3, // the list entry: the message at word 3
+        6, // src_path: string 6 ("a.zig")
+        max, // line
+        max, // column
+        0, 0, 0, // span
+        0, // no source line
+        0, // empty reference trace
+    };
+    const bundle: build_protocol.ErrorBundle = .{ .extra = &extra, .string_bytes = "\x00boom\x00a.zig\x00" };
+    const decoded = try build_protocol.diagnostics(arena.allocator(), bundle);
+    try std.testing.expectEqual(@as(usize, 1), decoded.items.len);
+    const line = decoded.items[0].line;
+    try std.testing.expectEqual(@as(i64, 4294967296), line.line.?);
+    try std.testing.expectEqual(@as(i64, 4294967296), line.column.?);
+    try std.testing.expectEqualStrings("a.zig:4294967296:4294967296: error: boom", line.raw);
+}

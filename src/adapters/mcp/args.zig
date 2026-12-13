@@ -26,6 +26,15 @@ pub fn validateToolArgs(allocator: std.mem.Allocator, spec: manifest.ToolMeta, a
         else => return try argumentErrorResult(allocator, spec.name, "invalid_arguments", null, "object", jsonTypeName(value)),
     };
 
+    // The message parser already refuses frames nested past
+    // `jsonrpc.max_inbound_depth`; arguments that reach a tool some other way
+    // (a meta-dispatched call, a direct caller) get the same bound here, before
+    // anything walks them. `normalizeListArgs` hands array arguments to std's
+    // JSON writer, which asserts past 256 levels.
+    if (nestsDeeperThan(value, max_argument_depth)) {
+        return try argumentErrorResult(allocator, spec.name, "arguments_too_deep", null, std.fmt.comptimePrint("JSON nested at most {d} levels", .{max_argument_depth}), "deeper nesting");
+    }
+
     var it = obj.iterator();
     while (it.next()) |entry| {
         const field = findSchemaField(spec.input_schema, entry.key_ptr.*) orelse {
@@ -98,8 +107,43 @@ fn isListTextForm(hint: tooling.FieldHint, value: std.json.Value) bool {
     return hint.list_encoding != null and value == .string;
 }
 
-/// Checks every element of an array argument against the field's `items`
-/// type. Returns an `invalid_type` result naming the first bad element.
+/// Deepest nesting of arrays and objects accepted in a tool's arguments; the
+/// arguments object itself is level 1.
+pub const max_argument_depth: usize = mcp.jsonrpc.max_inbound_depth;
+
+/// True when `value` nests arrays and objects more than `levels` deep, the
+/// value itself counting as one level. Recursion stops at the limit, so the
+/// check is safe on a value of any depth.
+fn nestsDeeperThan(value: std.json.Value, levels: usize) bool {
+    switch (value) {
+        .array => |array| {
+            if (levels == 0) return true;
+            for (array.items) |item| {
+                if (nestsDeeperThan(item, levels - 1)) return true;
+            }
+            return false;
+        },
+        .object => |object| {
+            if (levels == 0) return true;
+            var it = object.iterator();
+            while (it.next()) |entry| {
+                if (nestsDeeperThan(entry.value_ptr.*, levels - 1)) return true;
+            }
+            return false;
+        },
+        else => return false,
+    }
+}
+
+/// Checks every element of an array argument against the field's published
+/// `items` schema: the element type, then, for object elements, each declared
+/// property's type and the `required` list. Returns an `invalid_type` or
+/// `missing_required_argument` result naming the first bad element, as
+/// `field[index]` or `field[index].property`.
+///
+/// Elements may carry properties the schema does not list (the schema is not
+/// closed), and an optional property set to `null` counts as absent: tool
+/// results passed back as arguments spell "no value" that way.
 fn validateArrayItems(
     allocator: std.mem.Allocator,
     tool_name: []const u8,
@@ -113,10 +157,25 @@ fn validateArrayItems(
     };
     const items = hint.items orelse return null;
     for (array.items, 0..) |item, index| {
-        if (schemaTypeMatches(items.type, item)) continue;
-        const location = std.fmt.allocPrint(allocator, "{s}[{d}]", .{ field[0], index }) catch return error.OutOfMemory;
-        defer allocator.free(location);
-        return try argumentErrorResult(allocator, tool_name, "invalid_type", location, items.type, jsonTypeName(item));
+        if (!schemaTypeMatches(items.type, item)) {
+            const location = std.fmt.allocPrint(allocator, "{s}[{d}]", .{ field[0], index }) catch return error.OutOfMemory;
+            defer allocator.free(location);
+            return try argumentErrorResult(allocator, tool_name, "invalid_type", location, items.type, jsonTypeName(item));
+        }
+        const element = switch (item) {
+            .object => |object| object,
+            else => continue,
+        };
+        for (items.properties) |property| {
+            const supplied: ?std.json.Value = element.get(property.name);
+            const present = if (supplied) |property_value| property.required or property_value != .null else false;
+            if (present and schemaTypeMatches(property.type, supplied.?)) continue;
+            if (!present and !property.required) continue;
+            const location = std.fmt.allocPrint(allocator, "{s}[{d}].{s}", .{ field[0], index, property.name }) catch return error.OutOfMemory;
+            defer allocator.free(location);
+            if (!present) return try argumentErrorResult(allocator, tool_name, "missing_required_argument", location, property.type, "missing");
+            return try argumentErrorResult(allocator, tool_name, "invalid_type", location, property.type, jsonTypeName(supplied.?));
+        }
     }
     return null;
 }

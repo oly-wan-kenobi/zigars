@@ -22,6 +22,16 @@ const cancellation_poll_interval_ms: i64 = 50;
 /// exits" case fast; the cap bounds timeout and cancellation latency.
 const exit_poll_initial_ms: i64 = 1;
 const exit_poll_max_ms: i64 = 50;
+/// How long the output pipes may stay open after the direct child has exited.
+/// A pipe that outlives the child is held by a descendant the child left
+/// behind (`sh -c 'sleep 600 & exit 0'`); waiting for it would turn a finished
+/// command into a timeout and discard its output. Everything the child itself
+/// wrote is already in the pipe when it exits, so this only has to cover the
+/// time it takes to read that backlog.
+const orphaned_pipe_grace_ms: i64 = 250;
+/// Upper bound on one output wait, so the loop notices the direct child's exit
+/// (and, with a token, a cancellation) even when nothing is written.
+const exit_check_interval_ms: i64 = cancellation_poll_interval_ms;
 /// Stable label describing output-limit behavior in result contracts.
 pub const output_limit_mode = "truncate_on_limit";
 
@@ -147,6 +157,10 @@ pub fn runWithOutputLimitCancellableEnv(
     var term: std.process.Child.Term = .{ .unknown = 0 };
     const deadline = CommandDeadline.start(io, timeout_ms);
     var progress: ProgressCounter = .{ .argv = argv };
+    // Elapsed time at which the direct child was first seen to have exited
+    // while an output pipe was still open.
+    var child_exit_seen_ms: ?i64 = null;
+    var pipes_orphaned = false;
 
     while (true) {
         if (isCancelled(token)) {
@@ -157,10 +171,26 @@ pub fn runWithOutputLimitCancellableEnv(
         }
         if (token) |value| progress.report(value, stdout_reader.buffered(), stderr_reader.buffered(), deadline.elapsedMs(io));
         const remaining_ms = deadline.remainingMs(io) orelse return error.Timeout;
-        // With a cancellation token, cap the wait to the poll interval so a quiet
-        // subprocess still wakes the loop to observe a cancellation; otherwise wait
-        // out the whole remaining deadline as before.
-        const wait_ms = if (token != null) @min(remaining_ms, cancellation_poll_interval_ms) else remaining_ms;
+        if (child_exit_seen_ms) |seen_ms| {
+            if (deadline.elapsedMs(io) - seen_ms >= orphaned_pipe_grace_ms) {
+                // The command itself is done; only a descendant still holds
+                // the pipes. Stop reading, kill what is left of the process
+                // group while the unreaped child still names it, then collect
+                // the child's real exit status (it is a zombie, so the wait
+                // returns at once).
+                multi_reader.batch.cancel(io);
+                tree.killGroup();
+                term = try tree.wait(io);
+                child_active = false;
+                pipes_orphaned = true;
+                break;
+            }
+        } else if (tree.exitedUnreaped()) {
+            child_exit_seen_ms = deadline.elapsedMs(io);
+        }
+        // Cap the wait so a quiet subprocess still wakes the loop to observe
+        // a cancellation, the direct child's exit, and the real deadline.
+        const wait_ms = @min(remaining_ms, exit_check_interval_ms);
         const timeout = std.Io.Timeout{ .duration = .{ .clock = .awake, .raw = std.Io.Duration.fromMilliseconds(@max(1, wait_ms)) } };
         multi_reader.fill(64, timeout) catch |err| switch (err) {
             error.EndOfStream => break,
@@ -180,7 +210,7 @@ pub fn runWithOutputLimitCancellableEnv(
         }
     }
 
-    if (!stdout_truncated and !stderr_truncated) {
+    if (!stdout_truncated and !stderr_truncated and !pipes_orphaned) {
         try multi_reader.checkAnyError();
         // Both pipes reached EOF, but the child can close or redirect its
         // stdout and stderr and keep running. A blocking wait here would

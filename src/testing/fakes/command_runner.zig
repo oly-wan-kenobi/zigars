@@ -186,6 +186,9 @@ pub const FakeCommandRunner = struct {
             .timeout_ms = request.timeout_ms,
             .max_stdout_bytes = request.max_stdout_bytes,
             .max_stderr_bytes = request.max_stderr_bytes,
+            // Recorded so tests can assert the child-environment policy of a
+            // call through `calls()`; it is not part of expectation matching.
+            .env = request.env,
             .provenance = provenance,
         };
     }

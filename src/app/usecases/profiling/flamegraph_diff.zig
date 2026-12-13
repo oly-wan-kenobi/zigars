@@ -155,6 +155,8 @@ pub const RenderFailure = struct {
 pub const Failure = union(enum) {
     workspace_path_failed: PathFailure,
     output_requires_apply: flamegraph.OutputPolicyFailure,
+    /// `output` or `intermediate` is the same file as an input or as each other.
+    output_collision: flamegraph.OutputCollision,
     workspace_input_read_failed: WorkspaceFailure,
     workspace_parent_prepare_failed: WorkspaceFailure,
     backend_run_failed: BackendRunFailure,
@@ -217,6 +219,20 @@ pub fn run(allocator: std.mem.Allocator, context: app_context.ProfilingContext, 
     };
     var resolved_owned = true;
     defer if (resolved_owned) resolved.deinit(allocator);
+
+    // diff-folded writes the intermediate and the render writes the SVG, so
+    // neither may be one of the folded inputs or the other output. apply=true
+    // does not lift this: the write would destroy the evidence being compared.
+    if (flamegraph.findOutputCollision(&.{
+        .{ .field = "before", .path = request.before, .abs = resolved.before_abs },
+        .{ .field = "after", .path = request.after, .abs = resolved.after_abs },
+    }, &.{
+        .{ .field = "output", .path = request.output, .abs = resolved.output_abs },
+        .{ .field = "intermediate", .path = resolved.intermediate, .abs = resolved.intermediate_abs },
+    })) |collision| {
+        resolved_owned = false;
+        return .{ .err = .{ .request = resolved, .failure = .{ .output_collision = collision } } };
+    }
 
     // Artifact policy runs on the canonical paths before either backend runs:
     // diff-folded writes the intermediate and the render writes the SVG.

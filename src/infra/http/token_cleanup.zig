@@ -14,6 +14,12 @@
 //! Everything the handler touches is prepared by `arm` in static storage;
 //! the handler itself makes only async-signal-safe calls (open, read, close,
 //! unlink, raise) and fixed-size computation, never allocation or locking.
+//!
+//! The server normally installs its stop-on-signal handlers first (see
+//! infra/process/shutdown.zig), and `arm` leaves a signal that no longer has
+//! its default disposition alone. That path stops the child process trees and
+//! then calls `removeArmedFile` here before it re-raises the signal, so the
+//! file is removed either way.
 const std = @import("std");
 const builtin = @import("builtin");
 const http_token = @import("../../domain/http_auth.zig");
@@ -47,7 +53,8 @@ const State = struct {
 const PathChar = if (is_windows) u16 else u8;
 
 var state: State = .{};
-var armed: bool = false;
+/// Atomic because the stop-on-signal watcher thread reads it (`removeArmedFile`).
+var armed: std.atomic.Value(bool) = .init(false);
 /// A POSIX signal whose default disposition `arm` replaced, and that
 /// disposition, which `disarm` restores.
 const Replaced = struct {
@@ -64,9 +71,9 @@ var replaced_term: Replaced = .{};
 /// SIGINT ignored (a background job) still ignores Ctrl-C. A no-op on
 /// targets without signals or console handlers.
 pub fn arm(path: []const u8, digest: [Sha256.digest_length]u8) ArmError!void {
-    if (armed) return error.AlreadyArmed;
+    if (armed.load(.seq_cst)) return error.AlreadyArmed;
     try setTarget(path, digest);
-    armed = true;
+    armed.store(true, .seq_cst);
     if (is_windows) {
         _ = SetConsoleCtrlHandler(consoleHandler, 1);
     } else if (has_signals) {
@@ -90,19 +97,28 @@ pub fn arm(path: []const u8, digest: [Sha256.digest_length]u8) ArmError!void {
 /// Restores the dispositions `arm` replaced. Call after the clean-shutdown
 /// path has removed (or kept) the file. Idempotent.
 pub fn disarm() void {
-    if (!armed) return;
+    if (!armed.load(.seq_cst)) return;
     if (is_windows) {
         _ = SetConsoleCtrlHandler(consoleHandler, 0);
     } else if (has_signals) {
         restore(.INT, &replaced_int);
         restore(.TERM, &replaced_term);
     }
-    armed = false;
+    armed.store(false, .seq_cst);
 }
 
 /// True between `arm` and `disarm`.
 pub fn isArmed() bool {
-    return armed;
+    return armed.load(.seq_cst);
+}
+
+/// Removes the armed token file when it still holds this run's token; a
+/// no-op while nothing is armed. For a caller that handles the stop signal
+/// itself (the server's stop-on-signal path) and so keeps this module's own
+/// handlers from being installed.
+pub fn removeArmedFile() void {
+    if (!armed.load(.seq_cst)) return;
+    removeIfOurs();
 }
 
 /// Records the file the handlers remove and the digest it must match.
@@ -297,6 +313,45 @@ test "the signal-time removal deletes only a file that holds this run's token" {
     removeIfOurs();
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(io, path, .{}));
     removeIfOurs();
+}
+
+test "removeArmedFile removes the token file only while armed" {
+    if (comptime !has_signals) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", tmp.sub_path[0..] });
+    defer allocator.free(base);
+    const root = try std.Io.Dir.cwd().realPathFileAlloc(io, base, allocator);
+    defer allocator.free(root);
+    const path = try std.fs.path.join(allocator, &.{ root, "http-8081.token" });
+    defer allocator.free(path);
+
+    const token: [64]u8 = @splat('e');
+    var digest: [Sha256.digest_length]u8 = undefined;
+    Sha256.hash(&token, &digest, .{});
+    try tmp.dir.writeFile(io, .{ .sub_path = "http-8081.token", .data = &(token ++ "\n".*) });
+
+    // Not armed: the file stays.
+    removeArmedFile();
+    _ = try std.Io.Dir.cwd().statFile(io, path, .{});
+
+    // Armed while the stop signals are already handled elsewhere (not at
+    // their default disposition): `arm` installs nothing, and the external
+    // handler's call still removes the file.
+    const ignore: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.IGN }, .mask = std.posix.sigemptyset(), .flags = 0 };
+    var saved_int: std.posix.Sigaction = undefined;
+    var saved_term: std.posix.Sigaction = undefined;
+    std.posix.sigaction(.INT, &ignore, &saved_int);
+    std.posix.sigaction(.TERM, &ignore, &saved_term);
+    defer std.posix.sigaction(.INT, &saved_int, null);
+    defer std.posix.sigaction(.TERM, &saved_term, null);
+    try arm(path, digest);
+    defer disarm();
+    try std.testing.expect(!replaced_int.installed and !replaced_term.installed);
+    removeArmedFile();
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(io, path, .{}));
 }
 
 test "arm and disarm install handlers once and only for default dispositions" {

@@ -118,6 +118,11 @@ pub const line_budgets = [_]LineBudget{
         .reason = "shared diagnostics input-schema and risk vocabulary should stay a compact private building-block module split out of the public tool list",
     },
     .{
+        .path = "src/manifest/definitions/diagnostics_target_schemas.zig",
+        .max_lines = 165,
+        .reason = "fuzzing, binary, emulator, cross-target and embedded input schemas should stay a compact private building-block module split out of the public tool list",
+    },
+    .{
         .path = "src/manifest/definitions/adoption.zig",
         .max_lines = 100,
         .reason = "adoption tool definitions should remain compact and centralized",

@@ -1,9 +1,25 @@
 //! MCP tasks capability bridge over runtime job state, cancellation, and progress views.
+//!
+//! A job belongs to the client whose call started it: a 2025-era HTTP session
+//! (by its uid), or client 0 (stdio, and HTTP requests outside a session).
+//! The bridge binds the runtime store to the MCP call scope, so `tasks/*`,
+//! the job tools, run events, and the `zigars://jobs` resource answer each
+//! client about its own jobs only; another client's job is "not found".
 const std = @import("std");
 const mcp = @import("mcp");
 
+const call_scope = @import("call_scope.zig");
 const jsonrpc = mcp.jsonrpc;
 const pagination = @import("pagination.zig");
+
+/// The client the calling thread serves: the uid of the 2025-era HTTP
+/// session its call scope names, or 0 (stdio, 2026-07-28 requests, threads
+/// that serve no request).
+pub fn callerSessionKey() u64 {
+    const scope = call_scope.installed() orelse return 0;
+    const session = scope.session orelse return 0;
+    return session.uid;
+}
 
 /// Borrowed snapshot of a runtime job for MCP task endpoints. All slices point
 /// into runtime-owned job storage; copy anything that must outlive the handler
@@ -38,9 +54,12 @@ pub const State = struct {
         cancel_job: *const fn (*anyopaque, []const u8, []const u8) ?JobView,
     };
 
-    /// Wraps a runtime task store without taking ownership of it.
+    /// Wraps a runtime task store without taking ownership of it, and scopes
+    /// the store's jobs to the client each call serves (`callerSessionKey`)
+    /// when the store supports it.
     pub fn init(backing: anytype) State {
         const BackingPtr = @TypeOf(backing);
+        if (@hasField(@typeInfo(BackingPtr).pointer.child, "caller_key")) backing.caller_key = &callerSessionKey;
         return .{
             .ptr = backing,
             .vtable = &.{
@@ -48,15 +67,14 @@ pub const State = struct {
                     /// Bridges the typed helper into the callback signature expected by the MCP adapter.
                     fn call(ptr: *anyopaque) usize {
                         const state: BackingPtr = @ptrCast(@alignCast(ptr));
-                        return state.job_count;
+                        return state.visibleJobCount();
                     }
                 }.call,
                 .job_at = struct {
                     /// Bridges the typed helper into the callback signature expected by the MCP adapter.
                     fn call(ptr: *anyopaque, index: usize) ?JobView {
                         const state: BackingPtr = @ptrCast(@alignCast(ptr));
-                        if (index >= state.job_count) return null;
-                        return jobView(&state.jobs[index]);
+                        return jobView(state.visibleJobAt(index) orelse return null);
                     }
                 }.call,
                 .job_by_id = struct {
@@ -79,7 +97,7 @@ pub const State = struct {
         };
     }
 
-    /// Returns the number of retained jobs.
+    /// Returns the number of retained jobs the calling client sees.
     pub fn jobCount(self: State) usize {
         return self.vtable.job_count(self.ptr);
     }

@@ -67,7 +67,7 @@ pub const zigars_job_cancel = tool(.{
     .group = .runtime_ux,
     .risk = .{ .mutates_session_state = true },
     .idempotent = true,
-    .plan = .{ .not_plannable = "Mutates process-local cancellation state; currently records cancellation for completed synchronous jobs." },
+    .plan = .{ .not_plannable = "Mutates process-local cancellation state: a job whose command is still running is stopped (its process tree is killed); for a finished job the request is only recorded." },
 });
 
 /// Read cancellation status for one job or all retained zigars-managed jobs.
@@ -109,9 +109,9 @@ pub const zigars_resource_subscribe = tool(.{
     .plan = .{ .not_plannable = "Mutates process-local subscription state only." },
 });
 
-/// Deactivate a process-local zigars resource subscription by subscription id or URI.
+/// Deactivate a process-local zigars resource subscription by subscription id, or every active subscription for a URI.
 pub const zigars_resource_unsubscribe = tool(.{
-    .description = "Deactivate a process-local zigars resource subscription by subscription id or URI.",
+    .description = "Deactivate a process-local zigars resource subscription by subscription id, or every active subscription for a URI.",
     .input_schema = types.tooling.withRequireAny(schemaWithHints(&.{ .{ "subscription_id", "string", false }, .{ "uri", "string", false } }, &.{
         resource_uri_hint,
         types.fieldHint("subscription_id", .{ .description = "Subscription id returned by zigars_resource_subscribe." }),
@@ -127,7 +127,7 @@ pub const zigars_resource_unsubscribe = tool(.{
 pub const zigars_roots_sync = tool(.{
     .description = "Preview or apply workspace roots, passed in the roots argument, to process-local zigars runtime state.",
     .input_schema = types.schemaWithHints(&.{ .{ "roots", "string", false }, .{ "apply", "boolean", false } }, &.{
-        types.fieldHint("roots", .{ .description = "Workspace roots as newline-separated paths or file:// URIs; defaults to the server workspace." }),
+        types.fieldHint("roots", .{ .description = "Workspace roots, one per line, as paths (spaces allowed) or percent-encoded file:// URIs; defaults to the server workspace." }),
     }),
     .read_only = false,
     .group = .runtime_ux,

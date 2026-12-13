@@ -1,6 +1,7 @@
 //! Parses process startup flags into an owned Config and exposes the CLI help text.
 //! All string fields are heap-allocated; callers must release them via Config.deinit.
 const std = @import("std");
+const builtin = @import("builtin");
 const audit = @import("../infra/observability/audit.zig");
 const backend_paths = @import("../domain/backend_paths.zig");
 const command_timeouts = @import("../domain/command_timeouts.zig");
@@ -41,7 +42,8 @@ pub const Config = struct {
     profile: ToolProfile = profiles.default_profile,
     /// When true (`--inherit-env`), zigars-managed commands inherit the full
     /// server environment instead of the allowlist in src/domain/process_env.zig.
-    /// Agent-chosen commands (zig_profile_run) stay on the allowlist regardless.
+    /// Agent-chosen commands (zig_profile_run, zig_bench_run, zig_coverage_run,
+    /// zig_libfuzzer_run, ...) stay on the allowlist regardless.
     inherit_env: bool = false,
     /// When true (`--allow-broad-workspace`), the server serves a workspace
     /// that is the home directory or contains it instead of refusing to start
@@ -146,6 +148,8 @@ pub const ParseError = error{
     InvalidTransport,
     InvalidAuditLogMode,
     InvalidAuditLogPath,
+    /// `--audit-log-mode` without `--audit-log`: nothing would be recorded.
+    AuditLogModeWithoutLog,
     InvalidProfile,
     EmptyFlagValue,
     UnsafeHttpHost,
@@ -174,6 +178,9 @@ pub fn parseErrorHint(err: anyerror) ?[]const u8 {
         error.UnexpectedFlagValue => "--inherit-env, --allow-broad-workspace, --http-no-auth, --help, and --version take no value; pass the flag alone (for example --inherit-env, not --inherit-env=true)",
         error.InvalidProfile => "--profile accepts core (the default), standard, or full",
         error.ConflictingHttpAuth => "--http-no-auth turns the HTTP bearer-token check off, so it cannot be combined with --http-token-file",
+        error.AuditLogModeWithoutLog => "--audit-log-mode only selects how much an audit log records; add --audit-log <workspace-path> to write one, or drop --audit-log-mode",
+        error.UnsafeHttpHost => "--host must be a loopback address for the HTTP transport: 127.0.0.1, ::1, or localhost",
+        error.InvalidAuditLogMode => "--audit-log-mode accepts metadata (the default), redacted, or full",
         else => null,
     };
 }
@@ -198,6 +205,7 @@ pub fn parse(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const
         for (extra_zig.items) |value| allocator.free(value);
         extra_zig.deinit(allocator);
     }
+    var audit_log_mode_given = false;
 
     var i: usize = 1;
     while (i < raw_args.len) : (i += 1) {
@@ -251,6 +259,7 @@ pub fn parse(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const
         } else if (std.mem.eql(u8, arg, "--audit-log-mode")) {
             const value = try values.next();
             result.audit_log_mode = audit.parseMode(value) orelse return ParseError.InvalidAuditLogMode;
+            audit_log_mode_given = true;
         } else if (std.mem.eql(u8, arg, "--http-token-file")) {
             const value = try dupeNext(allocator, values);
             if (value.len == 0) {
@@ -306,11 +315,59 @@ pub fn parse(allocator: std.mem.Allocator, io: std.Io, raw_args: []const []const
         }
     }
 
+    // One spelling per host from here on: the loopback check, the bind
+    // address, and the Host/Origin allowlist all see the same lower-case,
+    // bracket-free value (`LOCALHOST` -> `localhost`, `[::1]` -> `::1`).
+    try normalizeHost(allocator, &result.host);
     if (result.transport == .http and !isLoopbackHttpHost(result.host)) return ParseError.UnsafeHttpHost;
     if (result.http_no_auth and result.http_token_file != null) return ParseError.ConflictingHttpAuth;
+    // A mode without a log would be accepted and then record nothing.
+    if (audit_log_mode_given and result.audit_log_path == null) return ParseError.AuditLogModeWithoutLog;
+
+    // Every command runs with the workspace as its working directory, so a
+    // relative executable path would be looked up inside the workspace (where
+    // an agent can write) instead of where the operator pointed. Pin each one
+    // to the directory the server was started in, once, here.
+    for ([_]*[]const u8{
+        &result.zig_path,
+        &result.zls_path,
+        &result.zlint_path,
+        &result.zwanzig_path,
+        &result.zflame_path,
+        &result.diff_folded_path,
+    }) |field| try absolutizeExecutable(allocator, cwd, field);
+    for (backends.items) |*entry| try absolutizeExecutable(allocator, cwd, &entry.path);
+    for (extra_zig.items) |*value| try absolutizeExecutable(allocator, cwd, value);
+
     result.backend_paths = try backends.toOwnedSlice(allocator);
     result.extra_zig_paths = try extra_zig.toOwnedSlice(allocator);
     return result;
+}
+
+/// Replaces a relative executable path that has a directory part
+/// (`./tools/zig`, `bin/zls`, `../zig/zig`) with the absolute path it names
+/// from `cwd`, the server's startup directory. A bare name (`zig`) is left for
+/// the PATH lookup and an absolute path is left as it is. `field` is
+/// allocator-owned before and after.
+fn absolutizeExecutable(allocator: std.mem.Allocator, cwd: []const u8, field: *[]const u8) !void {
+    const value = field.*;
+    if (std.fs.path.isAbsolute(value)) return;
+    const has_directory = std.mem.indexOfScalar(u8, value, '/') != null or
+        (builtin.os.tag == .windows and std.mem.indexOfScalar(u8, value, '\\') != null);
+    if (!has_directory) return;
+    const absolute = try std.fs.path.resolve(allocator, &.{ cwd, value });
+    allocator.free(value);
+    field.* = absolute;
+}
+
+/// Lower-cases an owned host value in place and drops the brackets of an IPv6
+/// literal (`[::1]`), so one host has one spelling everywhere it is used.
+fn normalizeHost(allocator: std.mem.Allocator, host: *[]const u8) !void {
+    const value = host.*;
+    const bare = if (value.len >= 2 and value[0] == '[' and value[value.len - 1] == ']') value[1 .. value.len - 1] else value;
+    const normalized = try std.ascii.allocLowerString(allocator, bare);
+    allocator.free(value);
+    host.* = normalized;
 }
 
 /// Parses the flag value as `<name>=<path>` and appends an owned entry.
@@ -495,8 +552,11 @@ pub fn usage() []const u8 {
     \\timeout_ms argument overrides both, up to 3600000.
     \\Spawned commands get an allowlisted environment (PATH, HOME, locale, temp and
     \\cache dirs, ZIG_*, ...); --inherit-env passes the full environment to
-    \\zigars-managed commands. zig_profile_run always uses the allowlist.
-    \\zigars runs only executables configured here. --backend-path sets an optional
+    \\zigars-managed commands. Commands the caller chooses (zig_profile_run,
+    \\zig_bench_run, zig_coverage_run, zig_libfuzzer_run, ...) always use the allowlist.
+    \\zigars runs only executables configured here. A relative executable path with
+    \\a directory part (./tools/zig) is resolved against the directory zigars was
+    \\started in, not the workspace. --backend-path sets an optional
     \\backend (zvm, samply, tracy-capture, lldb, heaptrack, valgrind, afl-fuzz,
     \\llvm-objdump, llvm-dwarfdump, llvm-symbolizer, qemu-<arch>, probe-rs, openocd,
     \\pyocd, picotool); unset backends run by name from PATH. Per-call path
@@ -506,7 +566,8 @@ pub fn usage() []const u8 {
     \\directory, or a directory containing it; --allow-broad-workspace lifts the
     \\home-directory refusal. Filesystem roots are always refused.
     \\Audit logging is off by default. Full audit mode records raw MCP payloads and should
-    \\only be used intentionally for local forensic debugging.
+    \\only be used intentionally for local forensic debugging. --audit-log-mode
+    \\requires --audit-log.
     \\stdout is reserved for MCP JSON-RPC in server mode. In explicit cli mode,
     \\successful command output is JSON on stdout and diagnostics go to stderr.
     \\

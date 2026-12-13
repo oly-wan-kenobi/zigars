@@ -10,12 +10,16 @@ const shell_words = @import("../../../../domain/shell_words.zig");
 const app_context = @import("../../../context.zig");
 const ports = @import("../../../ports.zig");
 const build_flags = @import("../../../../domain/zig/build_flags.zig");
+const test_output = @import("../../../../domain/zig/test_output.zig");
+const compiler_output = @import("../../../../domain/zig/compiler_output.zig");
 const zig_analysis = @import("../../../../domain/zig/analysis.zig");
 const project_values = @import("../../static_analysis/project_values.zig");
 const semantic_usecase = @import("../../static_analysis/semantic_index.zig");
 const workflows = @import("../workflows.zig");
+const jsonl_log = @import("../jsonl_log.zig");
 const types = @import("types.zig");
 const support = @import("support.zig");
+pub const import_graph = @import("import_graph.zig");
 
 const PathList = types.PathList;
 const ArgvList = types.ArgvList;
@@ -53,6 +57,7 @@ const sha256Hex = support.sha256Hex;
 const importsTarget = support.importsTarget;
 const referencesFileStem = support.referencesFileStem;
 const looksLikeTestFile = support.looksLikeTestFile;
+const saturatingI64 = @import("../workflows/internals.zig").saturatingI64;
 
 pub fn validationRiskValue(allocator: std.mem.Allocator, risk: workflows.Risk) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
@@ -139,12 +144,14 @@ pub fn phaseEventsValue(allocator: std.mem.Allocator, phase: workflows.PhaseRun)
     };
 }
 
-/// Serializes history record fields into an allocator-owned JSON value; allocation failures propagate.
+/// Serializes the summary of a run's history record into an allocator-owned
+/// JSON value; allocation failures propagate. Each phase's command and output
+/// are in the run result's `phases` (and once in the stored JSONL line); the
+/// record names failing phases and how to rerun them without repeating them.
 pub fn historyRecordValueFromUsecase(
     allocator: std.mem.Allocator,
     record: workflows.HistoryRecord,
     phases: []const workflows.PhaseRun,
-    skipped: []const workflows.SkippedPhase,
 ) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
     var failures = std.json.Array.init(allocator);
@@ -152,7 +159,10 @@ pub fn historyRecordValueFromUsecase(
         var obj = std.json.ObjectMap.empty;
         try obj.put(allocator, "phase", try ownedString(allocator, failure.phase));
         try obj.put(allocator, "fingerprint", try ownedString(allocator, failure.fingerprint));
-        if (phaseByName(phases, failure.phase)) |phase| try obj.put(allocator, "command", try phaseCommandValue(allocator, phase));
+        if (phaseByName(phases, failure.phase)) |phase| {
+            try obj.put(allocator, "argv", try argvOwnedValue(allocator, phase.argv.items));
+            try obj.put(allocator, "rerun_command", .{ .string = try project_values.commandString(allocator, phase.argv.items) });
+        }
         try failures.append(.{ .object = obj });
     }
     var slow = std.json.Array.init(allocator);
@@ -167,25 +177,25 @@ pub fn historyRecordValueFromUsecase(
     try obj.put(allocator, "schema_version", .{ .integer = workflows.schema_version });
     try obj.put(allocator, "recorded_unix_ms", .{ .integer = record.recorded_unix_ms });
     try obj.put(allocator, "ok", .{ .bool = record.ok });
+    try obj.put(allocator, "status", .{ .string = record.status().name() });
     try obj.put(allocator, "plan_id", try ownedString(allocator, record.plan_id));
     try obj.put(allocator, "phase_count", .{ .integer = @intCast(record.phase_count) });
     try obj.put(allocator, "skipped_count", .{ .integer = @intCast(record.skipped_count) });
     try obj.put(allocator, "failures", .{ .array = failures });
     try obj.put(allocator, "slow_phases", .{ .array = slow });
-    var phase_values = std.json.Array.init(allocator);
-    for (phases) |phase| try phase_values.append(try validationPhaseRunValue(allocator, phase));
-    try obj.put(allocator, "phases", .{ .array = phase_values });
-    try obj.put(allocator, "skipped_phases", try skippedPhasesValue(allocator, skipped));
     return .{ .object = obj };
 }
 
 /// Serializes preimage fields into an allocator-owned JSON value; allocation failures propagate.
+/// `read_error` is set when the file is there but could not be read (for
+/// example `StreamTooLong` above the read bound); its identity is then unknown.
 pub fn preimageValueFromUsecase(allocator: std.mem.Allocator, preimage: workflows.Preimage) !std.json.Value {
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "exists", .{ .bool = preimage.exists });
     try obj.put(allocator, "bytes", .{ .integer = @intCast(preimage.bytes) });
     try obj.put(allocator, "sha256", if (preimage.sha256) |hash| try ownedString(allocator, hash) else .null);
+    if (preimage.read_error) |name| try obj.put(allocator, "read_error", .{ .string = name });
     return .{ .object = obj };
 }
 
@@ -313,8 +323,12 @@ pub fn failureSummaryValue(allocator: std.mem.Allocator, insights: std.json.Valu
     };
     const primary = insights_obj.get("primary") orelse .null;
     try obj.put(allocator, "primary", primary);
-    try obj.put(allocator, "error_class", insights_obj.get("category") orelse .{ .string = "none" });
-    try obj.put(allocator, "rerun_command", insights_obj.get("next_command") orelse .null);
+    const category: ?[]const u8 = if (insights_obj.get("category")) |value| (if (value == .string) value.string else null) else null;
+    try obj.put(allocator, "error_class", .{ .string = compiler_output.failureClass(category, ok, project_values.argvContains(argv, "test")) });
+    // The rerun is the command that failed, argument for argument. It does not
+    // depend on a diagnostic having been parsed: a failing test run has none.
+    try obj.put(allocator, "rerun_command", if (ok or argv.len == 0) .null else .{ .string = try project_values.commandString(allocator, argv) });
+    try obj.put(allocator, "narrow_command", insights_obj.get("narrow_command") orelse .null);
     var suggested = std.json.Array.init(allocator);
     if (!ok) {
         try suggested.append(try ownedString(allocator, "zig_compile_error_index"));
@@ -364,7 +378,6 @@ pub fn buildEventsValue(allocator: std.mem.Allocator, tool_name: []const u8, std
     try collectLineEvents(allocator, &events, stderr, "stderr");
     try collectLineEvents(allocator, &events, stdout, "stdout");
     const compiler = try project_values.compilerInsightsValue(allocator, stdout, stderr, argv);
-    const tests = try project_values.testFailureTriageValue(allocator, stderr, stdout, argv, ok);
     var timings = try timingValue(allocator, stderr);
     const stdout_timings = try timingValue(allocator, stdout);
     try timings.array.appendSlice(stdout_timings.array.items);
@@ -372,21 +385,31 @@ pub fn buildEventsValue(allocator: std.mem.Allocator, tool_name: []const u8, std
         .integer => |n| n,
         else => 0,
     } else 0;
-    const test_failure_count: usize = if (tests.object.get("failures")) |value| switch (value) {
-        .array => |failures| failures.items.len,
-        else => 0,
-    } else 0;
+    // Test counts are the runner's own totals, not a count of lines that
+    // look like failures.
+    const report = test_output.scan(&.{ stderr, stdout });
+    const executed = std.mem.eql(u8, basis, "executed_command");
+    const explained = compiler_error_count > 0 or report.source != .none;
+    // An executed command's exit status says whether it passed. Captured text
+    // has no exit status, so it passes only when a runner summary says so.
+    const summary_seen = report.source == .runner_summary or report.source == .build_summary;
+    const result_ok = if (executed) ok else summary_seen and !report.hasFailure() and compiler_error_count == 0;
+    const tests = try project_values.testFailureTriageValue(allocator, stderr, stdout, argv, result_ok);
     var summary = std.json.ObjectMap.empty;
     try summary.put(allocator, "event_count", .{ .integer = @intCast(events.items.len) });
     try summary.put(allocator, "compiler_error_count", .{ .integer = compiler_error_count });
-    try summary.put(allocator, "test_failure_count", .{ .integer = @intCast(test_failure_count) });
+    try summary.put(allocator, "test_failure_count", project_values.countValue(report.counts.notPassed()));
+    try summary.put(allocator, "test_pass_count", project_values.countValue(report.counts.passed));
+    try summary.put(allocator, "test_skip_count", project_values.countValue(report.counts.skipped));
+    try summary.put(allocator, "test_leak_count", project_values.countValue(report.leaked));
+    try summary.put(allocator, "test_count_source", .{ .string = @tagName(report.source) });
     try summary.put(allocator, "timing_count", .{ .integer = @intCast(timings.array.items.len) });
 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "kind", try ownedString(allocator, tool_name));
     try obj.put(allocator, "schema_version", .{ .integer = schema_version });
-    try obj.put(allocator, "ok", .{ .bool = ok });
+    try obj.put(allocator, "ok", .{ .bool = result_ok });
     try obj.put(allocator, "argv", try argvOwnedValue(allocator, argv));
     try obj.put(allocator, "parsing_basis", try ownedString(allocator, basis));
     try obj.put(allocator, "events", .{ .array = events });
@@ -394,8 +417,18 @@ pub fn buildEventsValue(allocator: std.mem.Allocator, tool_name: []const u8, std
     try obj.put(allocator, "tests", tests);
     try obj.put(allocator, "timings", timings);
     try obj.put(allocator, "summary", .{ .object = summary });
-    try obj.put(allocator, "confidence", .{ .string = if (std.mem.eql(u8, basis, "executed_command")) "high" else "medium" });
-    try obj.put(allocator, "limitations", .{ .string = "Event parsing is best-effort over Zig stdout/stderr; raw command output remains the audit source." });
+    // High only when the exit status is known and, for a failure, the output
+    // explains it. Text that matched neither the compiler's nor the test
+    // runner's grammar gives zero counts that mean "nothing recognised".
+    const confidence: []const u8 = if (executed)
+        (if (ok or explained) "high" else "low")
+    else
+        (if (explained) "medium" else "low");
+    try obj.put(allocator, "confidence", .{ .string = confidence });
+    try obj.put(allocator, "limitations", .{ .string = if (std.mem.eql(u8, confidence, "low"))
+        "No Zig compiler diagnostic or test-runner line was recognised in the output, so the counts are zero because nothing matched, not because nothing failed; read the raw command output."
+    else
+        "Event parsing is best-effort over Zig stdout/stderr; raw command output remains the audit source." });
     return .{ .object = obj };
 }
 
@@ -420,9 +453,13 @@ pub fn collectLineEvents(allocator: std.mem.Allocator, events: *std.json.Array, 
     var lines = std.mem.splitScalar(u8, text_value, '\n');
     var line_no: usize = 1;
     while (lines.next()) |raw| : (line_no += 1) {
-        const line = std.mem.trim(u8, raw, " \t\r");
+        // Leading whitespace is kept for classification: the compiler and the
+        // test runner start their lines at column 0, and an indented line is
+        // a source echo or a test's own output.
+        const anchored = std.mem.trimEnd(u8, raw, " \t\r");
+        const line = std.mem.trimStart(u8, anchored, " \t");
         if (line.len == 0) continue;
-        const event_type = classifyEventLine(line);
+        const event_type = classifyEventLine(anchored);
         if (std.mem.eql(u8, event_type, "output")) continue;
         var obj = std.json.ObjectMap.empty;
         try obj.put(allocator, "line", .{ .integer = @intCast(line_no) });
@@ -433,14 +470,13 @@ pub fn collectLineEvents(allocator: std.mem.Allocator, events: *std.json.Array, 
     }
 }
 
-/// Classifies a command output line for validation event summaries.
+/// Classifies a command output line for validation event summaries with the
+/// compiler and test-runner grammars (src/domain/zig/test_output.zig). Event
+/// names: `compiler_error`, `compiler_warning`, `test_failure`, `test_pass`,
+/// `test_skip`, `test_leak`, `test_summary`, `build_summary`, `build_step`,
+/// and `output` for everything else.
 pub fn classifyEventLine(line: []const u8) []const u8 {
-    if (std.mem.indexOf(u8, line, ": error: ") != null or std.mem.startsWith(u8, line, "error: ")) return "compiler_error";
-    if (std.mem.indexOf(u8, line, ": warning: ") != null or std.mem.startsWith(u8, line, "warning: ")) return "compiler_warning";
-    if (std.mem.indexOf(u8, line, "FAIL") != null or std.mem.indexOf(u8, line, "failed") != null) return "test_failure";
-    if (std.mem.indexOf(u8, line, "PASS") != null or std.mem.indexOf(u8, line, "passed") != null) return "test_pass";
-    if (std.mem.indexOf(u8, line, "Step ") != null) return "build_step";
-    return "output";
+    return test_output.classifyLine(line).eventName();
 }
 
 /// Serializes timing fields into an allocator-owned JSON value; allocation failures propagate.
@@ -451,10 +487,14 @@ pub fn timingValue(allocator: std.mem.Allocator, text: []const u8) !std.json.Val
     while (lines.next()) |raw| {
         const line = std.mem.trim(u8, raw, " \t\r");
         if (line.len == 0) continue;
-        if (parseDurationMs(line)) |ms| {
+        if (parseDurationNs(line)) |ns| {
             var obj = std.json.ObjectMap.empty;
             try obj.put(allocator, "name", try ownedString(allocator, line));
-            try obj.put(allocator, "duration_ms", .{ .integer = ms });
+            // The line is untrusted text: a duration past `maxInt(i64)` ns
+            // (about 292 years) saturates instead of failing the cast.
+            try obj.put(allocator, "duration_ms", .{ .integer = saturatingI64(ns / std.time.ns_per_ms) });
+            // Sub-millisecond steps (`12us`, `340ns`) round to 0 ms above.
+            try obj.put(allocator, "duration_ns", .{ .integer = saturatingI64(ns) });
             try obj.put(allocator, "source", .{ .string = "text" });
             try timings.append(.{ .object = obj });
         }
@@ -462,14 +502,65 @@ pub fn timingValue(allocator: std.mem.Allocator, text: []const u8) !std.json.Val
     return .{ .array = timings };
 }
 
-/// Parses duration ms input using caller-provided storage; malformed input and allocation failures propagate.
+/// The first duration on the line in whole milliseconds, or null.
 pub fn parseDurationMs(line: []const u8) ?i64 {
-    if (std.mem.indexOf(u8, line, "ms")) |ms_pos| {
-        var start = ms_pos;
-        while (start > 0 and std.ascii.isDigit(line[start - 1])) start -= 1;
-        if (start < ms_pos) return std.fmt.parseInt(i64, line[start..ms_pos], 10) catch null;
+    const ns = parseDurationNs(line) orelse return null;
+    return saturatingI64(ns / std.time.ns_per_ms);
+}
+
+/// The first duration token on the line, in nanoseconds, or null. A duration
+/// token is a number directly followed by one of the units Zig prints: `ns`,
+/// `us` (also `μs`/`µs`), `ms`, `s`, `m`. The token must stand alone between
+/// whitespace or brackets, so `items` and `MaxRSS:34M` are not durations.
+pub fn parseDurationNs(line: []const u8) ?u64 {
+    var tokens = std.mem.tokenizeAny(u8, line, " \t");
+    while (tokens.next()) |raw_token| {
+        const token = std.mem.trim(u8, raw_token, "()[]{},;");
+        if (parseDurationToken(token)) |ns| return ns;
     }
     return null;
+}
+
+const DurationUnit = struct { suffix: []const u8, ns: u64 };
+
+// Longer suffixes first, so `ms` is not read as `m` followed by `s`.
+const duration_units = [_]DurationUnit{
+    .{ .suffix = "ns", .ns = 1 },
+    .{ .suffix = "us", .ns = std.time.ns_per_us },
+    .{ .suffix = "\u{03bc}s", .ns = std.time.ns_per_us },
+    .{ .suffix = "\u{00b5}s", .ns = std.time.ns_per_us },
+    .{ .suffix = "ms", .ns = std.time.ns_per_ms },
+    .{ .suffix = "s", .ns = std.time.ns_per_s },
+    .{ .suffix = "m", .ns = std.time.ns_per_min },
+};
+
+/// Parses `<digits>[.<digits>]<unit>` exactly. At most 12 integer digits and
+/// 9 fraction digits are accepted, which keeps the arithmetic inside `u64`
+/// for every unit up to seconds and saturates for minutes.
+fn parseDurationToken(token: []const u8) ?u64 {
+    var int_end: usize = 0;
+    while (int_end < token.len and std.ascii.isDigit(token[int_end])) int_end += 1;
+    if (int_end == 0 or int_end > 12) return null;
+    var frac_start = int_end;
+    var frac_end = int_end;
+    if (int_end < token.len and token[int_end] == '.') {
+        frac_start = int_end + 1;
+        frac_end = frac_start;
+        while (frac_end < token.len and std.ascii.isDigit(token[frac_end])) frac_end += 1;
+        if (frac_end == frac_start or frac_end - frac_start > 9) return null;
+    }
+    const unit_text = token[frac_end..];
+    const unit = for (duration_units) |candidate| {
+        if (std.mem.eql(u8, unit_text, candidate.suffix)) break candidate;
+    } else return null;
+    const whole = std.fmt.parseInt(u64, token[0..int_end], 10) catch return null;
+    var ns = whole *| unit.ns;
+    if (frac_end > frac_start) {
+        const frac = std.fmt.parseInt(u64, token[frac_start..frac_end], 10) catch return null;
+        const scale = std.math.pow(u64, 10, frac_end - frac_start);
+        ns +|= (frac *| unit.ns) / scale;
+    }
+    return ns;
 }
 
 /// Constructs explain argv data from caller-owned inputs, propagating allocation failures.
@@ -541,6 +632,11 @@ pub fn buildZigArgv(
             try appendOwnedArg(allocator, &list, filter_value);
         }
     } else return error.InvalidCommand;
+    // A test filter is `zig test <file> --test-filter <name>`. No other command
+    // has a place for it (`zig build test` filters through whatever option the
+    // project's build.zig defines), so it is refused rather than dropped: a
+    // run that ignores the filter reports on tests the caller did not ask for.
+    if (filter != null and !std.mem.eql(u8, command_name, "test")) return error.FilterNeedsTestFile;
     try appendExtraArgs(allocator, &list, command_name, file != null, extra_args);
     return .{ .items = try list.toOwnedSlice(allocator) };
 }
@@ -707,10 +803,36 @@ pub fn appendUniqueFileObject(allocator: std.mem.Allocator, out: *std.json.Array
     try out.append(.{ .object = obj });
 }
 
-/// Collects importers for file data into caller-provided output storage without taking ownership of inputs.
-pub fn collectImportersForFile(allocator: std.mem.Allocator, imports_value: std.json.Value, out: *std.json.Array, target: []const u8) !void {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const imports = switch (imports_value) {
+/// Appends every file that reaches `target` through imports. Relative imports
+/// are resolved to paths and followed transitively; named modules are followed
+/// where build.zig gives them a root file. When `target` is not a file of the
+/// index (a bare basename, or a file past the scan limit) no path can be
+/// resolved, so importers are matched by name and marked heuristic.
+pub fn collectImportersForFile(
+    allocator: std.mem.Allocator,
+    graph: *const import_graph.Graph,
+    index_root: std.json.ObjectMap,
+    out: *std.json.Array,
+    target: []const u8,
+) !void {
+    const reached = try graph.importersOf(allocator, target);
+    defer allocator.free(reached);
+    for (reached) |importer| {
+        var obj = std.json.ObjectMap.empty;
+        errdefer obj.deinit(allocator);
+        try obj.put(allocator, "file", try ownedString(allocator, importer.file));
+        try obj.put(allocator, "target", try ownedString(allocator, target));
+        try obj.put(allocator, "reason", .{ .string = if (importer.direct) "imports_changed_file" else "imports_changed_file_transitively" });
+        if (!importer.direct) try obj.put(allocator, "via", try ownedString(allocator, importer.via));
+        // An edge read from build.zig text is weaker evidence than a relative
+        // import the parser resolved.
+        try obj.put(allocator, "source", .{ .string = if (importer.through_module) "build_file" else "parser" });
+        try obj.put(allocator, "confidence", .{ .string = if (importer.through_module) "medium" else "high" });
+        try out.append(.{ .object = obj });
+    }
+    if (reached.len > 0 or indexHasFile(index_root.get("files") orelse .null, target)) return;
+
+    const imports = switch (index_root.get("imports") orelse .null) {
         .array => |a| a,
         else => return,
     };
@@ -722,8 +844,76 @@ pub fn collectImportersForFile(allocator: std.mem.Allocator, imports_value: std.
         const imported = stringField(obj, "import") orelse "";
         if (!importMatchesTarget(imported, target)) continue;
         const file = stringField(obj, "file") orelse continue;
-        try appendImpactMatch(allocator, out, file, target, "imports_changed_file", "parser", "high");
+        try appendImpactMatch(allocator, out, file, target, "import_name_matches_changed_file", "heuristic", "medium");
     }
+}
+
+/// Reports whether the semantic index scanned `file`.
+fn indexHasFile(files_value: std.json.Value, file: []const u8) bool {
+    const files = switch (files_value) {
+        .array => |a| a,
+        else => return false,
+    };
+    for (files.items) |item| {
+        const obj = switch (item) {
+            .object => |o| o,
+            else => continue,
+        };
+        if (std.mem.eql(u8, stringField(obj, "file") orelse "", file)) return true;
+    }
+    return false;
+}
+
+/// Records `file` under `build_only` when it needs named modules that only
+/// the build graph provides, and reports whether it does. `zig test file`
+/// cannot compile such a file, so callers recommend `zig build test` instead.
+pub fn noteBuildOnlyFile(allocator: std.mem.Allocator, graph: *const import_graph.Graph, build_only: *std.json.Array, file: []const u8) !bool {
+    const modules = try graph.modulesNeededBy(allocator, file);
+    defer allocator.free(modules);
+    if (modules.len == 0) return false;
+    if (fileListed(.{ .array = build_only.* }, file)) return true;
+    var obj = std.json.ObjectMap.empty;
+    errdefer obj.deinit(allocator);
+    try obj.put(allocator, "file", try ownedString(allocator, file));
+    try obj.put(allocator, "named_imports", try stringArrayValue(allocator, modules));
+    try obj.put(allocator, "command", .{ .string = "zig build test" });
+    try obj.put(allocator, "reason", .{ .string = "zig test <file> cannot resolve named modules; only the build graph provides them" });
+    try build_only.append(.{ .object = obj });
+    return true;
+}
+
+/// Reports whether `file` appears as the `file` field of an object in `value`.
+pub fn fileListed(value: std.json.Value, file: []const u8) bool {
+    const array = switch (value) {
+        .array => |a| a,
+        else => return false,
+    };
+    for (array.items) |item| {
+        const obj = switch (item) {
+            .object => |o| o,
+            else => continue,
+        };
+        if (std.mem.eql(u8, stringField(obj, "file") orelse "", file)) return true;
+    }
+    return false;
+}
+
+/// Serializes the named modules no build.zig root resolved, each with the
+/// files that import it. Importers through these modules cannot be listed.
+pub fn unresolvedModulesValue(allocator: std.mem.Allocator, graph: *const import_graph.Graph) !std.json.Value {
+    var array = std.json.Array.init(allocator);
+    const names = try graph.unresolvedModules(allocator);
+    defer allocator.free(names);
+    for (names) |name| {
+        const importers = try graph.importersOfModule(allocator, name);
+        defer allocator.free(importers);
+        var obj = std.json.ObjectMap.empty;
+        errdefer obj.deinit(allocator);
+        try obj.put(allocator, "module", try ownedString(allocator, name));
+        try obj.put(allocator, "imported_by", try stringArrayValue(allocator, importers));
+        try array.append(.{ .object = obj });
+    }
+    return .{ .array = array };
 }
 
 /// Collects tests for file data into caller-provided output storage without taking ownership of inputs.
@@ -833,8 +1023,17 @@ pub fn appendCommandsFromMatches(allocator: std.mem.Allocator, commands: *std.js
     }
 }
 
-/// Appends commands for impact data into caller-provided storage, propagating allocation failures.
-pub fn appendCommandsForImpact(allocator: std.mem.Allocator, commands: *std.json.Array, reasons: *std.json.Array, value: std.json.Value, reason: []const u8) !void {
+/// Appends a `zig test <file>` command and its reason for every Zig file in
+/// `value`. Files listed in `build_only` need named modules, so they get a
+/// reason that points at `zig build test` and no direct command.
+pub fn appendCommandsForImpact(
+    allocator: std.mem.Allocator,
+    commands: *std.json.Array,
+    reasons: *std.json.Array,
+    value: std.json.Value,
+    reason: []const u8,
+    build_only: std.json.Value,
+) !void {
     // Append in deterministic order so completion and snapshot output remain stable.
     const array = switch (value) {
         .array => |a| a,
@@ -847,6 +1046,10 @@ pub fn appendCommandsForImpact(allocator: std.mem.Allocator, commands: *std.json
         };
         const file = stringField(obj, "file") orelse continue;
         if (!std.mem.endsWith(u8, file, ".zig")) continue;
+        if (fileListed(build_only, file)) {
+            try reasons.append(try ownedString(allocator, try std.fmt.allocPrint(allocator, "{s}: {s}; imports named modules, so it runs through zig build test", .{ file, reason })));
+            continue;
+        }
         try appendUniqueCommand(allocator, commands, try shell_words.pathCommand(allocator, "zig test", file));
         try reasons.append(try ownedString(allocator, try std.fmt.allocPrint(allocator, "{s}: {s}", .{ file, reason })));
     }
@@ -880,20 +1083,20 @@ pub fn profileStateValue(allocator: std.mem.Allocator, context: app_context.Proj
 }
 
 /// Serializes decision record data fields into an allocator-owned JSON value; allocation failures propagate.
+/// `recorded_unix_ms` is the caller's clock reading; it names the record.
 pub fn decisionRecordDataValue(
     allocator: std.mem.Allocator,
-    context: app_context.ProjectIntelligenceContext,
+    recorded_unix_ms: i64,
     title: []const u8,
     decision: []const u8,
     rationale: ?[]const u8,
     category: []const u8,
 ) !std.json.Value {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const instant = try context.clock_and_ids.now();
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
     try obj.put(allocator, "schema_version", .{ .integer = schema_version });
-    try obj.put(allocator, "id", try ownedString(allocator, try std.fmt.allocPrint(allocator, "decision-{d}", .{instant.unix_ms})));
+    try obj.put(allocator, "id", try ownedString(allocator, try std.fmt.allocPrint(allocator, "decision-{d}", .{recorded_unix_ms})));
     try obj.put(allocator, "category", try ownedString(allocator, category));
     try obj.put(allocator, "title", try ownedString(allocator, title));
     try obj.put(allocator, "decision", try ownedString(allocator, decision));
@@ -902,17 +1105,27 @@ pub fn decisionRecordDataValue(
     return .{ .object = obj };
 }
 
-/// Builds preimage identity metadata for the requested workspace path.
-pub fn preimageIdentityForPath(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, path: []const u8) !std.json.Value {
-    // Normalize and constrain path handling here before any downstream filesystem action.
-    const read_result = context.workspace_store.read(allocator, .{
-        .path = path,
-        .max_bytes = 8 * 1024 * 1024,
-        .provenance = "project_intelligence.preimage",
-    }) catch return preimageValue(allocator, false, 0, "");
-    defer read_result.deinit(allocator);
-    const hash = try sha256Hex(allocator, read_result.bytes);
-    return preimageValue(allocator, true, read_result.bytes.len, hash);
+/// Most bytes the live project-memory file may hold. Memory reads use the
+/// same bound, so a file the decision-record tool wrote can be read back.
+pub const project_memory_max_bytes: usize = 4 * 1024 * 1024;
+/// Most bytes left in the project-memory file when it is rotated, the new
+/// record included; the older lines move to an archive file next to it.
+pub const project_memory_retain_bytes: usize = project_memory_max_bytes / 2;
+
+/// Builds preimage identity metadata from what the memory read found. A file
+/// that is there but could not be read is not reported as absent: its
+/// identity is unknown and `read_error` names why.
+pub fn memoryPreimageValue(allocator: std.mem.Allocator, existing: jsonl_log.Existing) !std.json.Value {
+    switch (existing) {
+        .absent => return preimageValue(allocator, false, 0, ""),
+        .present => |bytes| return preimageValue(allocator, true, bytes.len, try sha256Hex(allocator, bytes)),
+        .unreadable => |err| {
+            const there = err == error.StreamTooLong or err == error.AccessDenied or err == error.PermissionDenied;
+            var value = try preimageValue(allocator, there, 0, "");
+            try value.object.put(allocator, "read_error", .{ .string = @errorName(err) });
+            return value;
+        },
+    }
 }
 
 /// Serializes preimage fields into an allocator-owned JSON value; allocation failures propagate.
@@ -931,66 +1144,97 @@ pub fn parseJsonValueOrString(allocator: std.mem.Allocator, text: []const u8) !s
     return cloneValue(allocator, parsed.value);
 }
 
-/// Reads json lines data from the provided context without taking ownership of inputs.
-pub fn loadJsonLines(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, content: ?[]const u8, path: []const u8, limit: usize) !std.json.Value {
+/// Every record of a JSONL or JSON-array memory source.
+pub const LoadedRecords = struct {
+    /// Records that are a JSON object, oldest first.
+    records: std.json.Array,
+    /// Lines or array items that are not a JSON object; they are skipped.
+    malformed: usize = 0,
+};
+
+/// Loads every memory record from inline `content` or, without it, from the
+/// file at `path` (a missing file is an empty memory; other read errors
+/// propagate). Nothing is cut off here: a limit applied before filtering would
+/// hide every record past it from a search.
+pub fn loadJsonLines(allocator: std.mem.Allocator, context: app_context.ProjectIntelligenceContext, content: ?[]const u8, path: []const u8) !LoadedRecords {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    if (content) |text| return .{ .array = try parseJsonLinesOrArray(allocator, text, limit) };
+    if (content) |text| return parseJsonLinesOrArray(allocator, text);
     const read_result = context.workspace_store.read(allocator, .{
         .path = path,
-        .max_bytes = 4 * 1024 * 1024,
+        .max_bytes = project_memory_max_bytes,
         .provenance = "project_intelligence.project_memory",
     }) catch |err| switch (err) {
-        error.FileNotFound, error.NotFound => return .{ .array = std.json.Array.init(allocator) },
+        error.FileNotFound, error.NotFound => return .{ .records = std.json.Array.init(allocator) },
         else => return err,
     };
     defer read_result.deinit(allocator);
-    return .{ .array = try parseJsonLinesOrArray(allocator, read_result.bytes, limit) };
+    return parseJsonLinesOrArray(allocator, read_result.bytes);
 }
 
-/// Parses json lines or array input using caller-provided storage; malformed input and allocation failures propagate.
-pub fn parseJsonLinesOrArray(allocator: std.mem.Allocator, text: []const u8, limit: usize) !std.json.Array {
-    // Normalize input here so downstream paths can rely on validated shape.
+/// Parses JSONL (one record per line) or one JSON array of records. A line or
+/// item that is not a JSON object (a torn write, a stray value) or that nests
+/// deeper than `support.max_record_depth` is skipped and counted instead of
+/// failing the whole read. Allocation failures propagate.
+pub fn parseJsonLinesOrArray(allocator: std.mem.Allocator, text: []const u8) !LoadedRecords {
+    // A syntactically valid record always parses: a repeated key keeps its last value.
+    const options: std.json.ParseOptions = .{ .duplicate_field_behavior = .use_last };
     var out = std.json.Array.init(allocator);
-    if (std.mem.trim(u8, text, " \t\r\n").len == 0) return out;
     const trimmed = std.mem.trim(u8, text, " \t\r\n");
-    if (trimmed[0] == '[') {
-        var parsed = try std.json.parseFromSlice(std.json.Value, allocator, text, .{});
-        defer parsed.deinit();
-        const array = switch (parsed.value) {
-            .array => |a| a,
-            else => return out,
+    if (trimmed.len > 0 and trimmed[0] == '[') array: {
+        var parsed = std.json.parseFromSlice(std.json.Value, allocator, trimmed, options) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // Not one JSON array after all: read it line by line.
+            else => break :array,
         };
-        for (array.items) |item| {
-            if (out.items.len >= limit) break;
+        defer parsed.deinit();
+        const items = switch (parsed.value) {
+            .array => |array| array.items,
+            else => break :array,
+        };
+        var malformed: usize = 0;
+        for (items) |item| {
+            // Too deep to clone safely: skipped like any other bad record.
+            if (item != .object or !support.recordDepthWithin(item)) {
+                malformed += 1;
+                continue;
+            }
             try out.append(try cloneValue(allocator, item));
         }
-        return out;
+        return .{ .records = out, .malformed = malformed };
     }
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |raw| {
-        if (out.items.len >= limit) break;
-        const line = std.mem.trim(u8, raw, " \t\r");
-        if (line.len == 0) continue;
-        var parsed = try std.json.parseFromSlice(std.json.Value, allocator, line, .{});
+    var lines = try jsonl_log.scanLines(allocator, text);
+    defer lines.deinit(allocator);
+    for (lines.records) |line| {
+        var parsed = std.json.parseFromSlice(std.json.Value, allocator, line, options) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // `scanLines` validated the syntax, so this is not expected.
+            else => continue,
+        };
         defer parsed.deinit();
         try out.append(try cloneValue(allocator, parsed.value));
     }
-    return out;
+    return .{ .records = out, .malformed = lines.malformed };
 }
 
+/// The newest matches of a memory query.
+pub const FilteredRecords = struct {
+    /// The newest `limit` matching records, oldest first.
+    notes: std.json.Array,
+    /// Matching records in the whole source, including those not returned.
+    matched: usize,
+};
+
 /// Filters project-memory records by optional category (exact) and query
-/// (case-insensitive substring over title/decision/rationale/category), capped
-/// at `limit`. Returns an allocator-owned JSON array of cloned matches.
-pub fn filterRecords(allocator: std.mem.Allocator, records: std.json.Value, query: ?[]const u8, category: ?[]const u8, limit: usize) !std.json.Value {
+/// (case-insensitive substring over title/decision/rationale/category). Memory
+/// is appended to, so the newest records are the last ones: every record is
+/// tested and the last `limit` matches are returned, in file order, as
+/// allocator-owned clones.
+pub fn filterRecords(allocator: std.mem.Allocator, records: std.json.Array, query: ?[]const u8, category: ?[]const u8, limit: usize) !FilteredRecords {
     // Keep this logic centralized so callers observe one consistent behavior path.
-    const array = switch (records) {
-        .array => |a| a,
-        else => return .{ .array = std.json.Array.init(allocator) },
-    };
     const lower_query = if (query) |q| try std.ascii.allocLowerString(allocator, q) else "";
-    var out = std.json.Array.init(allocator);
-    for (array.items) |item| {
-        if (out.items.len >= limit) break;
+    var matches: std.ArrayList(usize) = .empty;
+    defer matches.deinit(allocator);
+    for (records.items, 0..) |item, index| {
         const obj = switch (item) {
             .object => |o| o,
             else => continue,
@@ -1000,9 +1244,13 @@ pub fn filterRecords(allocator: std.mem.Allocator, records: std.json.Value, quer
             const hay = try std.ascii.allocLowerString(allocator, try searchableRecordText(allocator, obj));
             if (std.mem.indexOf(u8, hay, lower_query) == null) continue;
         }
-        try out.append(try cloneValue(allocator, item));
+        try matches.append(allocator, index);
     }
-    return .{ .array = out };
+    var out = std.json.Array.init(allocator);
+    for (matches.items[matches.items.len -| limit..]) |index| {
+        try out.append(try cloneValue(allocator, records.items[index]));
+    }
+    return .{ .notes = out, .matched = matches.items.len };
 }
 
 /// Concatenates a record's title/decision/rationale/category into one
@@ -1118,13 +1366,15 @@ pub fn sequenceStepValue(allocator: std.mem.Allocator, tool: []const u8, reason:
 /// backed confidence, coverage, limitations, verify_with, cross-checks) onto a
 /// result, branching on whether the tool is impact or test-selection. Keeps
 /// these results honest: parser-backed yet advisory, never a skip-tests proof.
-pub fn putSemanticMetadata(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, tool_name: []const u8) !void {
+pub fn putSemanticMetadata(allocator: std.mem.Allocator, obj: *std.json.ObjectMap, tool_name: []const u8, confidence: []const u8) !void {
     // Keep this logic centralized so callers observe one consistent behavior path.
     const select = std.mem.eql(u8, tool_name, "zig_test_select");
     const analysis_kind = if (select) "parser_backed_semantic_test_selection" else "parser_backed_semantic_impact";
     try obj.put(allocator, "analysis_kind", .{ .string = analysis_kind });
     try obj.put(allocator, "capability_tier", .{ .string = "parser_backed" });
-    try obj.put(allocator, "confidence", .{ .string = "high" });
+    // "high" only when every import could be followed; callers pass "medium"
+    // when named modules stayed unresolved and importers may be missing.
+    try obj.put(allocator, "confidence", .{ .string = confidence });
     try obj.put(allocator, "confidence_class", .{ .string = "advisory" });
     try obj.put(allocator, "source_coverage", .{ .string = semantic_impact_coverage });
     try obj.put(allocator, "limitations", try stringArrayValue(allocator, semantic_impact_limits));
@@ -1138,7 +1388,7 @@ const semantic_impact_coverage = "Readable workspace Zig files up to the request
 const semantic_impact_limits = &.{
     "Advisory impact and test-selection evidence; it does not prove that unselected tests can be skipped.",
     "Parse errors are reported through parser metadata when available and can make file-level impact evidence partial.",
-    "Import matching uses parser-backed import declarations plus path/basename matching and can miss generated, aliased, or comptime-selected dependencies.",
+    "Importers are the transitive closure of parser-resolved relative @import paths, plus named modules whose root file build.zig states literally; generated, aliased, comptime-selected, or otherwise unresolved imports are missed, and unresolved named modules are listed as unknowns.",
     "Release decisions still require compiler-backed validation such as zig build test or project CI.",
 };
 const semantic_impact_verify_with = &.{ "zig ast-check on impacted files", "zig_test_select", "zigars_validation_plan", "zig build test" };

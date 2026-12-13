@@ -33,11 +33,11 @@ pub fn zigarsArtifactIndex(
     const scratch = arena.allocator();
 
     const registry = artifact_registry.readRegistrySnapshot(scratch, context) catch |err| switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_index", artifact_registry.default_registry_path, err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_index", artifact_registry.default_registry_path, err),
         else => return artifactError(allocator, "zigars_artifact_index", "load_registry", artifact_registry.default_registry_path, err, "Confirm zigars can read .zigars-cache artifact registry metadata, then retry."),
     };
     const scan = artifact_registry.scanArtifacts(scratch, context, root_arg, limit, include_hashes) catch |err| switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_index", root_arg orelse artifact_registry.default_registry_path, err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_index", root_arg orelse artifact_registry.default_registry_path, err),
         else => return artifactError(allocator, "zigars_artifact_index", "scan_artifacts", root_arg orelse artifact_registry.default_registry_path, err, "Confirm zigars can scan workspace artifact directories, then retry."),
     };
 
@@ -82,7 +82,7 @@ pub fn zigarsArtifactRead(
     const scratch = arena.allocator();
 
     const artifact = artifact_registry.readArtifact(scratch, context, path, max_bytes) catch |err| switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_read", path, err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_read", path, err),
         else => return artifactError(allocator, "zigars_artifact_read", "read_artifact", path, err, "Confirm the artifact exists inside the workspace, or raise max_bytes for bounded text reads."),
     };
     var omitted = std.json.Array.init(scratch);
@@ -150,11 +150,11 @@ pub fn zigarsArtifactPrune(
     const scratch = arena.allocator();
 
     const preimage = artifact_registry.preimageIdentity(scratch, context) catch |err| switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_prune", artifact_registry.default_registry_path, err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_prune", artifact_registry.default_registry_path, err),
         else => return artifactError(allocator, "zigars_artifact_prune", "read_preimage", artifact_registry.default_registry_path, err, "Confirm zigars can inspect the artifact registry preimage before pruning."),
     };
     const registry = artifact_registry.readRegistrySnapshot(scratch, context) catch |err| switch (err) {
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_prune", artifact_registry.default_registry_path, err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_prune", artifact_registry.default_registry_path, err),
         else => return artifactError(allocator, "zigars_artifact_prune", "load_registry", artifact_registry.default_registry_path, err, "Confirm zigars can read the artifact registry before pruning."),
     };
     const before_count = registry.entries.len;
@@ -165,7 +165,7 @@ pub fn zigarsArtifactPrune(
     // registry untouched so a caller can confirm the preimage identity first.
     if (apply) {
         artifact_registry.persistRegistrySnapshot(scratch, context, pruned.entries) catch |err| switch (err) {
-            error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_prune", artifact_registry.default_registry_path, err),
+            error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath => return workspacePathError(allocator, context, "zigars_artifact_prune", artifact_registry.default_registry_path, err),
             else => return artifactError(allocator, "zigars_artifact_prune", "write_registry", artifact_registry.default_registry_path, err, "Confirm zigars can write .zigars-cache/artifacts before applying prune."),
         };
     }
@@ -544,7 +544,7 @@ test "artifact MCP adapters index read and prune artifact registry data" {
         \\{"mode":"deep","path":"artifacts","limit":3,"include_hashes":true}
     );
     defer index_args.deinit();
-    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load" }, registry_bytes);
+    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load", .entry_only = true }, registry_bytes);
     try workspace.expectResolve(.{ .path = "artifacts", .for_output = false, .provenance = "artifacts.scan.resolve" }, "/workspace/artifacts");
     try workspace.expectScanDirectory(.{ .path = "artifacts", .max_files = 3, .for_output = false, .provenance = "artifacts.scan.walk" }, &.{ "report.json", "big.log" });
     try workspace.expectReadError(.{ .path = "artifacts/big.log", .max_bytes = artifact_registry.max_hash_bytes, .for_output = false, .provenance = "artifacts.scan.hash" }, error.StreamTooLong);
@@ -558,7 +558,7 @@ test "artifact MCP adapters index read and prune artifact registry data" {
         \\{"mode":"compact","path":"artifacts","limit":2,"include_hashes":false}
     );
     defer compact_index_args.deinit();
-    try workspace.expectReadError(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load" }, error.FileNotFound);
+    try workspace.expectReadError(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load", .entry_only = true }, error.FileNotFound);
     try workspace.expectResolve(.{ .path = "artifacts", .for_output = false, .provenance = "artifacts.scan.resolve" }, "/workspace/artifacts");
     try workspace.expectScanDirectory(.{ .path = "artifacts", .max_files = 2, .for_output = false, .provenance = "artifacts.scan.walk" }, &.{ "one.txt", "two.svg" });
     const compact_index = try zigarsArtifactIndex(allocator, context, compact_index_args.value);
@@ -580,8 +580,8 @@ test "artifact MCP adapters index read and prune artifact registry data" {
         \\{"mode":"compact","apply":false}
     );
     defer prune_preview_args.deinit();
-    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.prune.preimage" }, registry_bytes);
-    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load" }, registry_bytes);
+    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.prune.preimage", .entry_only = true }, registry_bytes);
+    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load", .entry_only = true }, registry_bytes);
     try workspace.expectRead(.{ .path = "zig-out/kept.txt", .max_bytes = 5, .for_output = false, .provenance = "artifacts.prune.verify" }, "kept");
     try workspace.expectReadError(.{ .path = "zig-out/missing.txt", .max_bytes = 8, .for_output = false, .provenance = "artifacts.prune.verify" }, error.FileNotFound);
     try workspace.expectRead(.{ .path = "zig-out/changed.txt", .max_bytes = 8, .for_output = false, .provenance = "artifacts.prune.verify" }, "new");
@@ -596,8 +596,8 @@ test "artifact MCP adapters index read and prune artifact registry data" {
     const kept_only = try registryLine(allocator, "zig-out/kept.txt", "kept");
     const kept_entry = try registryEntryFixture(allocator, "zig-out/kept.txt", "kept");
     const expected_registry_write = try serializedRegistryEntry(allocator, kept_entry);
-    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.prune.preimage" }, kept_only);
-    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load" }, kept_only);
+    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.prune.preimage", .entry_only = true }, kept_only);
+    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load", .entry_only = true }, kept_only);
     try workspace.expectRead(.{ .path = "zig-out/kept.txt", .max_bytes = 5, .for_output = false, .provenance = "artifacts.prune.verify" }, "kept");
     try workspace.expectWrite(.{
         .path = artifact_registry.default_registry_path,
@@ -605,6 +605,7 @@ test "artifact MCP adapters index read and prune artifact registry data" {
         .create_parent_dirs = true,
         .replace_existing = true,
         .provenance = "artifacts.prune.write_registry",
+        .entry_only = true,
     }, .{ .bytes_written = expected_registry_write.len, .replaced_existing = true });
     const applied = try zigarsArtifactPrune(allocator, context, prune_apply_args.value);
     try std.testing.expect(applied.structuredContent.?.object.get("applied").?.bool);
@@ -652,12 +653,12 @@ test "artifact MCP adapters surface argument workspace and artifact errors" {
     try std.testing.expect(missing_artifact.is_error);
     try std.testing.expectEqualStrings("artifact_operation_failed", missing_artifact.structuredContent.?.object.get("code").?.string);
 
-    try workspace.expectReadError(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load" }, error.AccessDenied);
+    try workspace.expectReadError(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load", .entry_only = true }, error.AccessDenied);
     const denied_index = try zigarsArtifactIndex(allocator, context, null);
     try std.testing.expect(denied_index.is_error);
     try std.testing.expectEqualStrings("artifact_operation_failed", denied_index.structuredContent.?.object.get("code").?.string);
 
-    try workspace.expectReadError(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load" }, error.PathOutsideWorkspace);
+    try workspace.expectReadError(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load", .entry_only = true }, error.PathOutsideWorkspace);
     const outside_index_registry = try zigarsArtifactIndex(allocator, context, null);
     try std.testing.expect(outside_index_registry.is_error);
     try std.testing.expectEqualStrings("workspace_path_error", outside_index_registry.structuredContent.?.object.get("kind").?.string);
@@ -666,24 +667,24 @@ test "artifact MCP adapters surface argument workspace and artifact errors" {
         \\{"path":"../artifacts"}
     );
     defer outside_scan_args.deinit();
-    try workspace.expectReadError(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load" }, error.FileNotFound);
+    try workspace.expectReadError(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load", .entry_only = true }, error.FileNotFound);
     try workspace.expectResolveError(.{ .path = "../artifacts", .for_output = false, .provenance = "artifacts.scan.resolve" }, error.PathOutsideWorkspace);
     const outside_index_scan = try zigarsArtifactIndex(allocator, context, outside_scan_args.value);
     try std.testing.expect(outside_index_scan.is_error);
     try std.testing.expectEqualStrings("workspace_path_error", outside_index_scan.structuredContent.?.object.get("kind").?.string);
 
-    try workspace.expectReadError(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.prune.preimage" }, error.EmptyPath);
+    try workspace.expectReadError(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.prune.preimage", .entry_only = true }, error.EmptyPath);
     const bad_prune = try zigarsArtifactPrune(allocator, context, null);
     try std.testing.expect(bad_prune.is_error);
     try std.testing.expectEqualStrings("workspace_path_error", bad_prune.structuredContent.?.object.get("kind").?.string);
 
-    try workspace.expectReadError(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.prune.preimage" }, error.AccessDenied);
+    try workspace.expectReadError(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.prune.preimage", .entry_only = true }, error.AccessDenied);
     const denied_prune_preimage = try zigarsArtifactPrune(allocator, context, null);
     try std.testing.expect(denied_prune_preimage.is_error);
     try std.testing.expectEqualStrings("artifact_operation_failed", denied_prune_preimage.structuredContent.?.object.get("code").?.string);
 
-    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.prune.preimage" }, "");
-    try workspace.expectReadError(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load" }, error.EmptyPath);
+    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.prune.preimage", .entry_only = true }, "");
+    try workspace.expectReadError(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load", .entry_only = true }, error.EmptyPath);
     const bad_prune_registry = try zigarsArtifactPrune(allocator, context, null);
     try std.testing.expect(bad_prune_registry.is_error);
     try std.testing.expectEqualStrings("workspace_path_error", bad_prune_registry.structuredContent.?.object.get("kind").?.string);
@@ -692,14 +693,15 @@ test "artifact MCP adapters surface argument workspace and artifact errors" {
         \\{"apply":true}
     );
     defer apply_args.deinit();
-    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.prune.preimage" }, "");
-    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load" }, "");
+    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.prune.preimage", .entry_only = true }, "");
+    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load", .entry_only = true }, "");
     try workspace.expectWriteError(.{
         .path = artifact_registry.default_registry_path,
         .bytes = "",
         .create_parent_dirs = true,
         .replace_existing = true,
         .provenance = "artifacts.prune.write_registry",
+        .entry_only = true,
     }, error.PathOutsideWorkspace);
     const bad_prune_write = try zigarsArtifactPrune(allocator, context, apply_args.value);
     try std.testing.expect(bad_prune_write.is_error);

@@ -33,7 +33,7 @@ pub const HttpRequestTransport = struct {
         if (self.is_closed) return transport_mod.Transport.SendError.ConnectionClosed;
 
         // Only responses and error responses become the HTTP body.
-        if (mcp.jsonrpc.parseMessage(allocator, message)) |parsed| {
+        if (mcp.jsonrpc.parseTrustedMessage(allocator, message)) |parsed| {
             defer parsed.deinit();
             switch (parsed.message) {
                 .request, .notification => return,

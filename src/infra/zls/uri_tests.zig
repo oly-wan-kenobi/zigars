@@ -1,12 +1,102 @@
 //! Tests for the URI helpers: path-to-URI encoding, URI-to-path decoding,
 //! percent-encoding round-trips, error cases (non-file schemes, bad escapes),
-//! and workspace-relative path resolution.
+//! Windows drive and UNC paths, and workspace-relative path resolution.
+//! Both path styles are tested on every host through the `*Style` variants.
 const std = @import("std");
 const uri_mod = @import("uri.zig");
 
-const pathToUri = uri_mod.pathToUri;
-const uriToPath = uri_mod.uriToPath;
+const PathStyle = uri_mod.PathStyle;
 const resolvePath = uri_mod.resolvePath;
+
+/// POSIX-style conversion, whatever the host.
+fn pathToUri(allocator: std.mem.Allocator, path: []const u8) ![]const u8 {
+    return uri_mod.pathToUriStyle(allocator, path, .posix);
+}
+
+/// POSIX-style conversion, whatever the host.
+fn uriToPath(allocator: std.mem.Allocator, uri: []const u8) ![]const u8 {
+    return uri_mod.uriToPathStyle(allocator, uri, .posix);
+}
+
+/// Windows-style conversion, whatever the host.
+fn windowsPathToUri(allocator: std.mem.Allocator, path: []const u8) ![]const u8 {
+    return uri_mod.pathToUriStyle(allocator, path, .windows);
+}
+
+/// Windows-style conversion, whatever the host.
+fn windowsUriToPath(allocator: std.mem.Allocator, uri: []const u8) ![]const u8 {
+    return uri_mod.uriToPathStyle(allocator, uri, .windows);
+}
+
+/// Asserts `path` encodes to `expected_uri` and decodes back to `expected_path`.
+fn expectWindowsRoundTrip(path: []const u8, expected_uri: []const u8, expected_path: []const u8) !void {
+    const allocator = std.testing.allocator;
+    const uri = try windowsPathToUri(allocator, path);
+    defer allocator.free(uri);
+    try std.testing.expectEqualStrings(expected_uri, uri);
+    const back = try windowsUriToPath(allocator, uri);
+    defer allocator.free(back);
+    try std.testing.expectEqualStrings(expected_path, back);
+}
+
+test "Windows drive paths map to RFC 8089 file URIs and back" {
+    try expectWindowsRoundTrip("C:\\work\\proj\\src\\main.zig", "file:///C:/work/proj/src/main.zig", "C:\\work\\proj\\src\\main.zig");
+    // Forward slashes are separators too; decoding writes backslashes.
+    try expectWindowsRoundTrip("d:/work/a.zig", "file:///d:/work/a.zig", "d:\\work\\a.zig");
+    // Characters outside the safe set are percent-encoded, as on POSIX.
+    try expectWindowsRoundTrip("C:\\My Projects\\a#1.zig", "file:///C:/My%20Projects/a%231.zig", "C:\\My Projects\\a#1.zig");
+    try expectWindowsRoundTrip("C:\\", "file:///C:/", "C:\\");
+}
+
+test "Windows UNC and verbatim paths map to file URIs and back" {
+    try expectWindowsRoundTrip("\\\\server\\share\\dir\\a.zig", "file://server/share/dir/a.zig", "\\\\server\\share\\dir\\a.zig");
+    // The verbatim prefix is not part of the URI.
+    try expectWindowsRoundTrip("\\\\?\\C:\\work\\a.zig", "file:///C:/work/a.zig", "C:\\work\\a.zig");
+    try expectWindowsRoundTrip("\\\\?\\UNC\\server\\share\\a.zig", "file://server/share/a.zig", "\\\\server\\share\\a.zig");
+}
+
+test "Windows URI decoding accepts encoded drive colons, localhost, and a bare drive" {
+    const allocator = std.testing.allocator;
+    const cases = [_]struct { uri: []const u8, path: []const u8 }{
+        .{ .uri = "file:///c%3A/work/a.zig", .path = "c:\\work\\a.zig" },
+        .{ .uri = "file://localhost/C:/work/a.zig", .path = "C:\\work\\a.zig" },
+        .{ .uri = "file://LOCALHOST/C:/a.zig", .path = "C:\\a.zig" },
+        .{ .uri = "file:///C:", .path = "C:\\" },
+        .{ .uri = "file://server/share/a%20b.zig", .path = "\\\\server\\share\\a b.zig" },
+        // Not a drive: the leading slash stays (as a backslash).
+        .{ .uri = "file:///tmp/a.zig", .path = "\\tmp\\a.zig" },
+    };
+    for (cases) |case| {
+        const path = try windowsUriToPath(allocator, case.uri);
+        defer allocator.free(path);
+        try std.testing.expectEqualStrings(case.path, path);
+    }
+    try std.testing.expectError(error.InvalidUri, windowsUriToPath(allocator, "http://server/a.zig"));
+    try std.testing.expectError(error.InvalidUri, windowsUriToPath(allocator, "file:///C:/a%ZZ.zig"));
+}
+
+test "the native wrappers follow the host's path style" {
+    const allocator = std.testing.allocator;
+    const path = if (PathStyle.native == .windows) "C:\\work\\a.zig" else "/work/a.zig";
+    const uri = try uri_mod.pathToUri(allocator, path);
+    defer allocator.free(uri);
+    const styled = try uri_mod.pathToUriStyle(allocator, path, PathStyle.native);
+    defer allocator.free(styled);
+    try std.testing.expectEqualStrings(styled, uri);
+    const back = try uri_mod.uriToPath(allocator, uri);
+    defer allocator.free(back);
+    try std.testing.expectEqualStrings(path, back);
+}
+
+test "POSIX conversion keeps backslashes and hosts as path bytes" {
+    const allocator = std.testing.allocator;
+    const uri = try pathToUri(allocator, "/tmp/a\\b.zig");
+    defer allocator.free(uri);
+    try std.testing.expectEqualStrings("file:///tmp/a%5Cb.zig", uri);
+    const back = try uriToPath(allocator, "file://host/a.zig");
+    defer allocator.free(back);
+    try std.testing.expectEqualStrings("host/a.zig", back);
+}
 
 test "path to uri round trip" {
     const allocator = std.testing.allocator;

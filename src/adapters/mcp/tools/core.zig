@@ -374,7 +374,7 @@ fn explainFailureResult(
     // Keep this logic centralized so callers observe one consistent behavior path.
     return switch (failure) {
         .command_run => |command_failure| backendErrorResult(allocator, "zig", operation, command_failure.err, resolution),
-        .workspace_path => |workspace_failure| mcp_errors.workspacePath(allocator, tool_name, workspace_failure.path, context.workspace.root, error.PathOutsideWorkspace),
+        .workspace_path => |workspace_failure| mcp_errors.workspacePath(allocator, tool_name, workspace_failure.path, context.workspace.root, workspace_failure.err),
         else => commandFailureResult(allocator, context, tool_name, failure),
     };
 }
@@ -480,6 +480,8 @@ fn commandErrorValue(allocator: std.mem.Allocator, failure: core_usecase.Command
 
 /// Returns the MCP tool result for backend error.
 fn backendErrorResult(allocator: std.mem.Allocator, backend_name: []const u8, operation: []const u8, err: anyerror, resolution: []const u8) mcp.tools.ToolError!mcp.tools.ToolResult {
+    // A call the client cancelled is not a backend fault: no fixing advice.
+    if (err == error.Cancelled) return mcp_result.cancelled(allocator, backend_name, operation);
     // Keep this logic centralized so callers observe one consistent behavior path.
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -507,6 +509,9 @@ fn compilerInsightsValue(allocator: std.mem.Allocator, stdout: []const u8, stder
 
     try collectCompilerLines(allocator, &findings, stderr, &primary, &error_count, &warning_count, &note_count);
     try collectCompilerLines(allocator, &findings, stdout, &primary, &error_count, &warning_count, &note_count);
+    var summary_lines = std.json.Array.init(allocator);
+    try collectSummaryLines(allocator, &summary_lines, stderr);
+    try collectSummaryLines(allocator, &summary_lines, stdout);
 
     var obj = std.json.ObjectMap.empty;
     errdefer obj.deinit(allocator);
@@ -515,18 +520,32 @@ fn compilerInsightsValue(allocator: std.mem.Allocator, stdout: []const u8, stder
     try obj.put(allocator, "warning_count", .{ .integer = warning_count });
     try obj.put(allocator, "note_count", .{ .integer = note_count });
     try obj.put(allocator, "findings", .{ .array = findings });
+    try obj.put(allocator, "summary_lines", .{ .array = summary_lines });
     if (primary) |p| {
         try obj.put(allocator, "primary", try compilerLineValue(allocator, p));
         try obj.put(allocator, "category", .{ .string = compiler_output.classifyDiagnosticMessage(p.message) });
         try obj.put(allocator, "next_command", try compilerNextCommand(allocator, p, argv));
+        try obj.put(allocator, "narrow_command", try compilerNarrowCommand(allocator, p, argv));
         try obj.put(allocator, "next_actions", try compilerNextActions(allocator, p, note_count));
     } else {
         try obj.put(allocator, "primary", .null);
         try obj.put(allocator, "category", .{ .string = "none" });
         try obj.put(allocator, "next_command", .null);
+        try obj.put(allocator, "narrow_command", .null);
         try obj.put(allocator, "next_actions", .{ .array = std.json.Array.init(allocator) });
     }
     return .{ .object = obj };
+}
+
+/// Collects the compiler's closing summary lines (`error: 3 compilation
+/// errors`, `error: the following command failed ...`). They are kept as text
+/// and are not findings: each restates diagnostics already counted.
+fn collectSummaryLines(allocator: std.mem.Allocator, summary_lines: *std.json.Array, text_value: []const u8) !void {
+    var lines = std.mem.splitScalar(u8, text_value, '\n');
+    while (lines.next()) |raw_line| {
+        const line = std.mem.trim(u8, raw_line, "\r");
+        if (compiler_output.isSummaryLine(line)) try summary_lines.append(try ownedString(allocator, line));
+    }
 }
 
 const CompilerLine = compiler_output.CompilerLine;
@@ -585,18 +604,29 @@ fn compilerLineValue(allocator: std.mem.Allocator, parsed: CompilerLine) !std.js
     return .{ .object = obj };
 }
 
-/// Suggests the next command to run from the primary compiler diagnostic.
+/// The command that reproduces the diagnostics: the original argv, one shell
+/// word per argument, whatever the primary diagnostic is. A guessed
+/// single-file command is not a rerun: `zig ast-check` passes on a type error
+/// and `zig test <file>` cannot see the build graph's modules or its filter.
 fn compilerNextCommand(allocator: std.mem.Allocator, primary: CompilerLine, argv: []const []const u8) !std.json.Value {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const zig = if (argv.len > 0) argv[0] else "zig";
-    const path = primary.path orelse return .{ .string = try commandString(allocator, argv) };
-    if (path.len > 0 and std.mem.endsWith(u8, path, ".zig")) {
-        if (argvContains(argv, "test")) {
-            return .{ .string = try shell_words.toolPathCommand(allocator, zig, "test", path) };
-        }
-        return .{ .string = try shell_words.toolPathCommand(allocator, zig, "ast-check", path) };
-    }
+    _ = primary;
+    if (argv.len == 0) return .null;
     return .{ .string = try commandString(allocator, argv) };
+}
+
+/// A narrower follow-up than the original command, or null. Offered only when
+/// it reports the primary diagnostic by itself: `zig ast-check <file>` for a
+/// parser or AstGen error in a `.zig` file (see
+/// `compiler_output.astCheckReproduces`). Never offered for anything semantic
+/// analysis found, and not when the original command was already `ast-check`.
+fn compilerNarrowCommand(allocator: std.mem.Allocator, primary: CompilerLine, argv: []const []const u8) !std.json.Value {
+    const path = primary.path orelse return .null;
+    if (path.len == 0 or !std.mem.endsWith(u8, path, ".zig")) return .null;
+    if (!std.mem.eql(u8, primary.severity, "error")) return .null;
+    if (!compiler_output.astCheckReproduces(primary.message)) return .null;
+    if (argvContains(argv, "ast-check")) return .null;
+    const zig = if (argv.len > 0) argv[0] else "zig";
+    return .{ .string = try shell_words.toolPathCommand(allocator, zig, "ast-check", path) };
 }
 
 /// Builds follow-up action hints for compiler diagnostic summaries.
@@ -622,7 +652,7 @@ fn compilerNextActions(allocator: std.mem.Allocator, primary: CompilerLine, note
     if (std.mem.eql(u8, compiler_output.classifyDiagnosticMessage(primary.message), "missing_file_or_import")) {
         try actions.append(try ownedString(allocator, "Run zig_imports with mode=resolve for the failing @import name, then check build.zig addImport and build.zig.zon dependency wiring."));
     }
-    try actions.append(try ownedString(allocator, "Rerun the next_command after the focused edit."));
+    try actions.append(try ownedString(allocator, "Rerun the next_command after the focused edit; it is the command that produced these diagnostics."));
     return .{ .array = actions };
 }
 
@@ -641,8 +671,11 @@ fn failureSummaryValue(allocator: std.mem.Allocator, insights: std.json.Value, o
     };
     const primary = insights_obj.get("primary") orelse .null;
     try obj.put(allocator, "primary", primary);
-    try obj.put(allocator, "error_class", insights_obj.get("category") orelse .{ .string = "none" });
-    try obj.put(allocator, "rerun_command", insights_obj.get("next_command") orelse .null);
+    try obj.put(allocator, "error_class", .{ .string = compiler_output.failureClass(categoryOf(insights_obj), ok, argvContains(argv, "test")) });
+    // The rerun is the command that failed, argument for argument. It does not
+    // depend on a diagnostic having been parsed: a failing test run has none.
+    try obj.put(allocator, "rerun_command", if (ok or argv.len == 0) .null else .{ .string = try commandString(allocator, argv) });
+    try obj.put(allocator, "narrow_command", insights_obj.get("narrow_command") orelse .null);
     var suggested = std.json.Array.init(allocator);
     if (!ok) {
         try suggested.append(try ownedString(allocator, "zig_compile_error_index"));
@@ -774,6 +807,12 @@ fn ownedString(allocator: std.mem.Allocator, value: []const u8) !std.json.Value 
 /// Joins command argv into a display string for structured command output.
 fn commandString(allocator: std.mem.Allocator, argv: []const []const u8) ![]u8 {
     return shell_words.joinArgv(allocator, argv);
+}
+
+/// The insights' diagnostic category, when it is a string.
+fn categoryOf(insights_obj: std.json.ObjectMap) ?[]const u8 {
+    const value = insights_obj.get("category") orelse return null;
+    return if (value == .string) value.string else null;
 }
 
 /// Returns true when argv contains an exact `needle` token (e.g. "test").
@@ -965,15 +1004,29 @@ test "core adapter private helpers cover compiler diagnostics and argument parsi
     try std.testing.expect(global_line.object.get("line").? == .null);
     try std.testing.expect(global_line.object.get("column").? == .null);
 
-    const ast_command = try compilerNextCommand(allocator, .{
+    // The next command is the original argv; a guessed single-file command
+    // is not offered for a diagnostic `zig ast-check` does not report.
+    const semantic_line: CompilerLine = .{
         .severity = "error",
         .path = "src/main.zig",
         .line = 1,
         .column = 1,
-        .message = "bad",
-        .raw = "src/main.zig:1:1: error: bad",
-    }, &.{"zig"});
-    try std.testing.expectEqualStrings("zig ast-check src/main.zig", ast_command.string);
+        .message = "expected type 'u8', found 'u16'",
+        .raw = "src/main.zig:1:1: error: expected type 'u8', found 'u16'",
+    };
+    const semantic_command = try compilerNextCommand(allocator, semantic_line, &.{ "zig", "build", "test", "-Dtest-filter=a b" });
+    try std.testing.expectEqualStrings("zig build test '-Dtest-filter=a b'", semantic_command.string);
+    try std.testing.expect((try compilerNarrowCommand(allocator, semantic_line, &.{ "zig", "build" })) == .null);
+    const syntax_line: CompilerLine = .{
+        .severity = "error",
+        .path = "src/main.zig",
+        .line = 1,
+        .column = 1,
+        .message = "expected ';' after statement",
+        .raw = "src/main.zig:1:1: error: expected ';' after statement",
+    };
+    try std.testing.expectEqualStrings("zig ast-check src/main.zig", (try compilerNarrowCommand(allocator, syntax_line, &.{ "zig", "build" })).string);
+    try std.testing.expect((try compilerNarrowCommand(allocator, syntax_line, &.{ "zig", "ast-check", "src/main.zig" })) == .null);
     const rerun_command = try compilerNextCommand(allocator, .{
         .severity = "error",
         .path = "README.md",
@@ -1029,6 +1082,13 @@ test "core adapter private helpers cover compiler diagnostics and argument parsi
     } });
     defer mcp_result.deinitToolResult(allocator, version_workspace);
     try std.testing.expectEqualStrings("workspace_path_error", version_workspace.structuredContent.?.object.get("kind").?.string);
+    const version_too_long = try versionFailureResult(allocator, .{ .workspace_path = .{
+        .error_info = app_errors.workspacePathRejected("a/a", "/workspace", "path_resolution_failed", "PathTooLong", "use a shorter path"),
+        .err = error.PathTooLong,
+        .path = "a/a",
+    } });
+    defer mcp_result.deinitToolResult(allocator, version_too_long);
+    try std.testing.expectEqualStrings("path_too_long", version_too_long.structuredContent.?.object.get("code").?.string);
 
     try std.testing.expectEqualStrings("execution", backendErrorKind(error.UnexpectedCall));
 }

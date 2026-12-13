@@ -2,6 +2,13 @@
 //! language-reference lookups. All tools are read-only, pure-analysis, and
 //! require no network or optional backend — results carry explicit
 //! source/completeness metadata so callers know the data's fidelity.
+//!
+//! They start no process. The toolchain's `lib_dir`, `std_dir`, and `version`
+//! come from the `zig env` snapshot the server takes at startup (re-taken
+//! after a command when the configured Zig changed; see
+//! src/infra/toolchain/env.zig). Without a snapshot for the current Zig, the
+//! builtin tools fall back to the bundled catalog and the stdlib and langref
+//! tools report the toolchain as unavailable.
 const types = @import("../types.zig");
 
 const schema = types.schema;
@@ -10,8 +17,8 @@ const tool = types.tool;
 const fieldHint = types.fieldHint;
 
 /// Shared plan string for every tool in this module: signals to the planner
-/// that no network, ZLS session, or optional backend is involved.
-const docs_plan = "Offline docs lookup; no network, ZLS, or optional backend.";
+/// that no network, ZLS session, optional backend, or process is involved.
+const docs_plan = "Offline docs lookup; no network, ZLS, or optional backend. Starts no process: toolchain paths come from the `zig env` snapshot taken at server start.";
 
 /// Shared enum hint: every docs lookup returns a text summary by default, or the
 /// full structured JSON payload (source/completeness/ranking metadata) when

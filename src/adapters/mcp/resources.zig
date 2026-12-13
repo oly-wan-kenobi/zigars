@@ -293,7 +293,7 @@ fn dynamicResource(allocator: std.mem.Allocator, context: app_context.RuntimeUxC
     const value = runtime_ux.dynamicResourceValue(allocator, context, uri) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.InvalidArguments => return resourceFailure(allocator, uri, dynamicResourceFailure("parse_dynamic_uri", "invalid_dynamic_resource_uri", "path_safety", "Use zigars://file/{+path}/{symbols|diagnostics|imports} with a path inside the configured workspace; percent-encode reserved characters as %XX (malformed escapes and %00 are rejected)."), err),
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath, error.FileNotFound, error.AccessDenied, error.PermissionDenied => return resourceFailure(allocator, uri, dynamicResourceFailure("read_dynamic_file", "dynamic_resource_unavailable", "filesystem", "Confirm the file exists inside the configured workspace and retry the resource read."), err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath, error.FileNotFound, error.AccessDenied, error.PermissionDenied => return resourceFailure(allocator, uri, dynamicResourceFailure("read_dynamic_file", "dynamic_resource_unavailable", "filesystem", "Confirm the file exists inside the configured workspace and retry the resource read."), err),
         else => return resourceFailure(allocator, uri, dynamicResourceFailure("build_dynamic_resource", "dynamic_resource_failed", "analysis", "Retry with zigars_resource_query for a structured tool_error and inspect the requested file."), err),
     };
     return jsonContent(allocator, uri, value);
@@ -314,7 +314,7 @@ fn artifactResource(allocator: std.mem.Allocator, context: app_context.ArtifactC
     const scratch = arena.allocator();
     const registry = artifact_registry.readRegistrySnapshot(scratch, context) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath, error.AccessDenied, error.PermissionDenied => return resourceFailure(allocator, uri, artifactResourceFailure("load_registry", "artifact_registry_unavailable", "Confirm the artifact registry path is readable inside the workspace, then retry."), err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath, error.AccessDenied, error.PermissionDenied => return resourceFailure(allocator, uri, artifactResourceFailure("load_registry", "artifact_registry_unavailable", "Confirm the artifact registry path is readable inside the workspace, then retry."), err),
         else => return resourceFailure(allocator, uri, artifactResourceFailure("load_registry", "artifact_registry_failed", "Regenerate or prune the artifact registry, then retry the resource read."), err),
     };
     const entry = for (registry.entries) |candidate| {
@@ -331,7 +331,7 @@ fn artifactResource(allocator: std.mem.Allocator, context: app_context.ArtifactC
     // which owns the resource `.text` for `deinitResourceContent`.
     const read = artifact_registry.readArtifact(scratch, context, entry.path, artifact_registry.default_read_limit) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath, error.FileNotFound, error.AccessDenied, error.PermissionDenied => return resourceFailure(allocator, uri, artifactResourceFailure("read_artifact", "artifact_resource_unavailable", "Confirm the registered artifact still exists inside the workspace, then retry."), err),
+        error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath, error.FileNotFound, error.AccessDenied, error.PermissionDenied => return resourceFailure(allocator, uri, artifactResourceFailure("read_artifact", "artifact_resource_unavailable", "Confirm the registered artifact still exists inside the workspace, then retry."), err),
         else => return resourceFailure(allocator, uri, artifactResourceFailure("read_artifact", "artifact_resource_failed", "Inspect the artifact registry entry and retry with zigars_artifact_read for a structured tool error."), err),
     };
     const owned_text = allocator.dupe(u8, read.content) catch return error.OutOfMemory;
@@ -812,7 +812,7 @@ test "MCP dynamic resource handler maps success and app-layer errors" {
     const artifact_hash = try artifact_registry.sha256Hex(allocator, "artifact text");
     const artifact_uri = try std.fmt.allocPrint(allocator, "zigars://artifacts/{s}", .{artifact_hash});
     const registry_line = try resourceArtifactRegistryLine(allocator, "zig-out/artifact.txt", "artifact text");
-    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load" }, registry_line);
+    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load", .entry_only = true }, registry_line);
     // The artifact resource now reads through the artifact_registry.readArtifact
     // use case, so its resolve/read provenance is the use case's, not the
     // adapter's former inline strings.
@@ -826,14 +826,14 @@ test "MCP dynamic resource handler maps success and app-layer errors" {
 
     const missing_hash = try artifact_registry.sha256Hex(allocator, "missing");
     const missing_uri = try std.fmt.allocPrint(allocator, "zigars://artifacts/{s}", .{missing_hash});
-    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load" }, registry_line);
+    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load", .entry_only = true }, registry_line);
     const missing_artifact = try handler(&provider, std.testing.io, allocator, missing_uri);
     try std.testing.expect(std.mem.indexOf(u8, missing_artifact.text.?, "artifact_resource_not_found") != null);
 
     const outside_hash = try artifact_registry.sha256Hex(allocator, "outside");
     const outside_uri = try std.fmt.allocPrint(allocator, "zigars://artifacts/{s}", .{outside_hash});
     const outside_registry = try resourceArtifactRegistryLine(allocator, "../secret.txt", "outside");
-    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load" }, outside_registry);
+    try workspace.expectRead(.{ .path = artifact_registry.default_registry_path, .max_bytes = artifact_registry.max_registry_bytes, .for_output = true, .provenance = "artifacts.registry.load", .entry_only = true }, outside_registry);
     try workspace.expectResolveError(.{ .path = "../secret.txt", .for_output = false, .provenance = "artifacts.read.resolve" }, error.PathOutsideWorkspace);
     const outside_artifact = try handler(&provider, std.testing.io, allocator, outside_uri);
     try std.testing.expect(std.mem.indexOf(u8, outside_artifact.text.?, "artifact_resource_unavailable") != null);

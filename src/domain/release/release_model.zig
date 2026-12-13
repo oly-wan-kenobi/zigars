@@ -5,11 +5,16 @@
 const std = @import("std");
 
 /// Caller-provided evidence check and command used to verify it.
-/// `text` is nil when the evidence was not supplied; an empty string is treated as missing.
+/// `text` is nil when the evidence was not supplied; an empty or blank string is treated as missing.
 pub const EvidenceCheckInput = struct {
     name: []const u8,
     text: ?[]const u8,
     verify_with: []const u8,
+    /// True when the evidence is the outcome of a gate (tests, CI, a scan), so
+    /// text that reports a failure blocks the release. False for descriptive
+    /// evidence such as an API diff or a changelog, where words like "error"
+    /// describe the change rather than a failed check.
+    reports_outcome: bool = false,
 };
 
 /// One release-readiness check with an owned optional summary.
@@ -29,8 +34,9 @@ pub const EvidenceCheck = struct {
 };
 
 /// Owned release plan summarizing evidence checks and block status.
-/// `release_blocked` is true when any check has observed=false; callers should
-/// treat a blocked plan as a hard gate, not a suggestion.
+/// `release_blocked` is true when any check is missing (observed=false) or
+/// reports a failure (status "failing"); callers should treat a blocked plan
+/// as a hard gate, not a suggestion.
 pub const ReleasePlan = struct {
     checks: std.ArrayList(EvidenceCheck) = .empty,
     release_blocked: bool = true,
@@ -59,10 +65,30 @@ pub const SemverBump = enum {
     }
 };
 
+/// How the `api_diff` evidence of a semver suggestion was read.
+pub const ApiDiffEvidence = enum {
+    /// No API diff was supplied.
+    absent,
+    /// A JSON object with `breaking_change_risk`, `removed`, `changed`, or
+    /// `added`; its fields decided, not its wording.
+    structured,
+    /// Free text, read like a changelog.
+    text,
+    /// Looked like JSON but did not parse, or carried none of the API-diff
+    /// fields; ignored rather than guessed at.
+    unreadable,
+
+    /// Stable snake_case code for structured results.
+    pub fn code(self: ApiDiffEvidence) []const u8 {
+        return @tagName(self);
+    }
+};
+
 /// Semver recommendation plus human-readable rationale.
 pub const SemverSuggestion = struct {
     bump: SemverBump,
     reason: []const u8,
+    api_diff: ApiDiffEvidence = .absent,
 };
 
 /// Named release-note source text supplied by callers.
@@ -136,30 +162,167 @@ pub fn buildReleasePlan(allocator: std.mem.Allocator, inputs: []const EvidenceCh
     var plan = ReleasePlan{};
     errdefer plan.deinit(allocator);
     for (inputs) |input| try appendEvidenceCheck(allocator, &plan.checks, input);
-    plan.release_blocked = hasMissingEvidence(plan.checks.items);
+    plan.release_blocked = hasBlockingEvidence(plan.checks.items);
     return plan;
 }
 
-/// Suggests a semver bump from explicit breaking/additive wording.
-/// All three text inputs are scanned case-insensitively; the highest applicable bump wins.
-/// No ownership is taken; the returned SemverSuggestion borrows string literals only.
-pub fn suggestSemver(api_diff: []const u8, changelog: []const u8, release_notes: []const u8) SemverSuggestion {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    const bump: SemverBump = if (containsAnyIgnoreCase(&.{ api_diff, changelog, release_notes }, &.{ "breaking_change_risk\":true", "breaking change", "removed", "incompatible" }))
-        .major
-    else if (containsAnyIgnoreCase(&.{ api_diff, changelog, release_notes }, &.{ "added", "feature", "new tool", "capability" }))
-        .minor
-    else
-        .patch;
+/// What one piece of semver evidence says about the change.
+const ChangeSignal = struct {
+    breaking: bool = false,
+    additive: bool = false,
+};
 
+/// Suggests a semver bump; the highest applicable bump wins.
+///
+/// `api_diff` is read structurally when it is a JSON object such as a
+/// `zig_api_check` result: `breaking_change_risk` true or a non-empty
+/// `removed`/`changed` list is breaking, a non-empty `added` list is additive,
+/// and its key names are never mistaken for findings. Free text (changelog,
+/// release notes, a prose API diff) is matched on whole words, and a negated
+/// statement such as "No breaking changes" or "nothing was removed" does not
+/// count. `allocator` only backs the temporary JSON parse of `api_diff`; the
+/// suggestion borrows string literals and owns nothing.
+pub fn suggestSemver(allocator: std.mem.Allocator, api_diff: []const u8, changelog: []const u8, release_notes: []const u8) error{OutOfMemory}!SemverSuggestion {
+    // Keep this logic centralized so callers observe one consistent behavior path.
+    var signal = ChangeSignal{};
+    var api_evidence: ApiDiffEvidence = .absent;
+    const api_trimmed = std.mem.trim(u8, api_diff, " \t\r\n");
+    if (api_trimmed.len > 0) {
+        if (api_trimmed[0] == '{' or api_trimmed[0] == '[') {
+            if (try structuredApiSignal(allocator, api_trimmed)) |structured| {
+                api_evidence = .structured;
+                signal = structured;
+            } else {
+                api_evidence = .unreadable;
+            }
+        } else {
+            api_evidence = .text;
+            mergeSignal(&signal, textChangeSignal(api_trimmed));
+        }
+    }
+    mergeSignal(&signal, textChangeSignal(changelog));
+    mergeSignal(&signal, textChangeSignal(release_notes));
+
+    const bump: SemverBump = if (signal.breaking) .major else if (signal.additive) .minor else .patch;
     return .{
         .bump = bump,
+        .api_diff = api_evidence,
         .reason = switch (bump) {
             .major => "Observed API/removal/breaking-change evidence.",
             .minor => "Observed additive feature evidence without explicit breaking-change evidence.",
-            .patch => "No explicit breaking or additive API evidence was provided.",
+            .patch => if (api_evidence == .unreadable)
+                "The API diff could not be read as JSON and was ignored; no other breaking or additive evidence was provided."
+            else
+                "No explicit breaking or additive API evidence was provided.",
         },
     };
+}
+
+fn mergeSignal(into: *ChangeSignal, from: ChangeSignal) void {
+    into.breaking = into.breaking or from.breaking;
+    into.additive = into.additive or from.additive;
+}
+
+/// Reads an API diff object by its fields. Returns null when the text is not
+/// valid JSON or has none of the API-diff fields.
+fn structuredApiSignal(allocator: std.mem.Allocator, text: []const u8) error{OutOfMemory}!?ChangeSignal {
+    var parsed = std.json.parseFromSlice(std.json.Value, allocator, text, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    defer parsed.deinit();
+    if (parsed.value != .object) return null;
+    const root = parsed.value.object;
+    const risk = root.get("breaking_change_risk");
+    const removed = root.get("removed");
+    const changed = root.get("changed");
+    const added = root.get("added");
+    if (risk == null and removed == null and changed == null and added == null) return null;
+    return .{
+        .breaking = (if (risk) |value| value == .bool and value.bool else false) or reportsEntries(removed) or reportsEntries(changed),
+        .additive = reportsEntries(added),
+    };
+}
+
+/// True for a non-empty list, a positive count, or `true`.
+fn reportsEntries(value: ?std.json.Value) bool {
+    return switch (value orelse return false) {
+        .array => |items| items.items.len > 0,
+        .integer => |count| count > 0,
+        .float => |count| count > 0,
+        .bool => |flag| flag,
+        else => false,
+    };
+}
+
+const breaking_words = [_][]const u8{ "breaking", "incompatible", "removed", "removes", "removal" };
+const additive_words = [_][]const u8{ "added", "adds", "feature", "features", "capability", "capabilities" };
+const additive_phrases = [_][2][]const u8{ .{ "new", "tool" }, .{ "new", "tools" } };
+/// Words that turn the statement they open into its opposite.
+const negation_words = [_][]const u8{ "no", "not", "non", "without", "zero", "0", "never", "none", "nothing", "isn't", "aren't", "wasn't", "weren't", "doesn't", "don't", "didn't" };
+/// A negation reaches this many words ahead ("nothing was removed", "not a
+/// breaking change") and never past the end of its sentence.
+const negation_reach = 3;
+
+/// Classifies free text by whole words, skipping negated statements.
+fn textChangeSignal(text: []const u8) ChangeSignal {
+    var signal = ChangeSignal{};
+    var words = WordIterator{ .text = text };
+    var since_negation: usize = negation_reach + 1;
+    var previous: []const u8 = "";
+    while (words.next()) |word| {
+        if (word.starts_sentence) since_negation = negation_reach + 1;
+        const negated = since_negation <= negation_reach;
+        if (wordIn(word.text, &negation_words)) {
+            since_negation = 0;
+        } else {
+            if (!negated) {
+                if (wordIn(word.text, &breaking_words)) signal.breaking = true;
+                if (wordIn(word.text, &additive_words)) signal.additive = true;
+                for (additive_phrases) |phrase| {
+                    if (std.ascii.eqlIgnoreCase(previous, phrase[0]) and std.ascii.eqlIgnoreCase(word.text, phrase[1])) signal.additive = true;
+                }
+            }
+            since_negation +|= 1;
+        }
+        previous = word.text;
+    }
+    return signal;
+}
+
+const Word = struct {
+    text: []const u8,
+    /// True for the first word after sentence-ending punctuation or a line break.
+    starts_sentence: bool,
+};
+
+/// Splits text into words of letters, digits, and apostrophes, noting sentence starts.
+const WordIterator = struct {
+    text: []const u8,
+    index: usize = 0,
+
+    fn next(self: *WordIterator) ?Word {
+        var starts_sentence = self.index == 0;
+        while (self.index < self.text.len and !isWordByte(self.text[self.index])) : (self.index += 1) {
+            switch (self.text[self.index]) {
+                '.', '!', '?', ';', '\n' => starts_sentence = true,
+                else => {},
+            }
+        }
+        if (self.index >= self.text.len) return null;
+        const start = self.index;
+        while (self.index < self.text.len and isWordByte(self.text[self.index])) self.index += 1;
+        return .{ .text = self.text[start..self.index], .starts_sentence = starts_sentence };
+    }
+};
+
+fn isWordByte(byte: u8) bool {
+    return std.ascii.isAlphanumeric(byte) or byte == '\'';
+}
+
+fn wordIn(word: []const u8, list: []const []const u8) bool {
+    for (list) |candidate| if (std.ascii.eqlIgnoreCase(word, candidate)) return true;
+    return false;
 }
 
 /// Builds an owned markdown release-note draft from non-empty sections.
@@ -194,27 +357,43 @@ pub fn draftReleaseNotes(allocator: std.mem.Allocator, version: ?[]const u8, inp
     };
 }
 
-/// Builds an owned evidence pack and marks it reviewable when non-empty.
-/// `ready_for_release_review` is false only when no inputs were supplied.
-/// Empty-text inputs are recorded as not-provided but still appear in the evidence list.
+/// Builds an owned evidence pack and marks it reviewable when it holds evidence.
+/// `ready_for_release_review` is true only when at least one input carries
+/// non-blank text; a pack of empty slots is not ready. Blank inputs are
+/// recorded as not-provided but still appear in the evidence list.
 pub fn buildEvidencePack(allocator: std.mem.Allocator, inputs: []const EvidencePointerInput) !EvidencePack {
     var pack = EvidencePack{};
     errdefer pack.deinit(allocator);
     for (inputs) |input| try appendEvidencePointer(allocator, &pack.evidence, input);
-    pack.ready_for_release_review = pack.evidence.items.len > 0;
+    pack.ready_for_release_review = providedCount(pack) > 0;
     return pack;
+}
+
+/// Number of evidence slots the caller actually filled.
+pub fn providedCount(pack: EvidencePack) usize {
+    var count: usize = 0;
+    for (pack.evidence.items) |pointer| {
+        if (pointer.provided) count += 1;
+    }
+    return count;
+}
+
+/// True when the caller supplied text that is not just whitespace.
+fn isProvided(text: ?[]const u8) bool {
+    return if (text) |value| std.mem.trim(u8, value, " \t\r\n").len > 0 else false;
 }
 
 /// Appends one evidence check, truncating supplied text for display.
 fn appendEvidenceCheck(allocator: std.mem.Allocator, checks: *std.ArrayList(EvidenceCheck), input: EvidenceCheckInput) !void {
     // Append in deterministic order so completion and snapshot output remain stable.
-    const observed = input.text != null and input.text.?.len > 0;
+    const observed = isProvided(input.text);
+    const failing = observed and input.reports_outcome and try reportsFailure(allocator, input.text.?);
     const summary = if (input.text) |text| try shortString(allocator, text, 240) else null;
     errdefer if (summary) |text| allocator.free(text);
     try checks.append(allocator, .{
         .name = input.name,
         .observed = observed,
-        .status = if (observed) "observed" else "missing",
+        .status = if (!observed) "missing" else if (failing) "failing" else "observed",
         .verify_with = input.verify_with,
         .summary = summary,
     });
@@ -227,15 +406,66 @@ fn appendEvidencePointer(allocator: std.mem.Allocator, evidence: *std.ArrayList(
     errdefer if (summary) |text| allocator.free(text);
     try evidence.append(allocator, .{
         .name = input.name,
-        .provided = input.text != null and input.text.?.len > 0,
+        .provided = isProvided(input.text),
         .summary = summary,
     });
 }
 
-/// Returns whether a release plan includes missing-evidence findings.
-fn hasMissingEvidence(checks: []const EvidenceCheck) bool {
+/// Returns whether any check is missing or reports a failure.
+fn hasBlockingEvidence(checks: []const EvidenceCheck) bool {
     for (checks) |check| {
-        if (!check.observed) return true;
+        if (!check.observed or std.mem.eql(u8, check.status, "failing")) return true;
+    }
+    return false;
+}
+
+const failure_words = [_][]const u8{ "fail", "fails", "failed", "failing", "failure", "failures", "error", "errors", "errored", "broken", "red", "panicked", "crashed" };
+const failure_count_fields = [_][]const u8{ "failure_count", "failures", "failed", "failed_count", "error_count", "errors" };
+const failure_states = [_][]const u8{ "fail", "failed", "failure", "failing", "error", "errored", "cancelled", "canceled", "timed_out", "blocked" };
+
+/// True when gate evidence says the gate did not pass.
+///
+/// A JSON object is read by its fields (`ok`/`passed`/`success` false, a
+/// positive failure or error count, a failed `status`/`conclusion`). Anything
+/// else is scanned for whole failure words; a zero count or a negation next to
+/// the word ("0 failed", "no errors", "failures: 0") is not a failure.
+fn reportsFailure(allocator: std.mem.Allocator, text: []const u8) error{OutOfMemory}!bool {
+    const trimmed = std.mem.trim(u8, text, " \t\r\n");
+    if (trimmed.len > 0 and trimmed[0] == '{') {
+        if (try structuredFailure(allocator, trimmed)) |failed| return failed;
+    }
+    var words = WordIterator{ .text = trimmed };
+    var previous: []const u8 = "";
+    var pending_failure = false;
+    while (words.next()) |word| {
+        // A failure word followed by a zero count ("failures: 0") is a clean report.
+        if (pending_failure) {
+            if (!std.mem.eql(u8, word.text, "0")) return true;
+            pending_failure = false;
+        }
+        if (wordIn(word.text, &failure_words) and !wordIn(previous, &negation_words)) pending_failure = true;
+        previous = word.text;
+    }
+    return pending_failure;
+}
+
+/// Reads a JSON gate report by its fields; null when the text is not a JSON object.
+fn structuredFailure(allocator: std.mem.Allocator, text: []const u8) error{OutOfMemory}!?bool {
+    var parsed = std.json.parseFromSlice(std.json.Value, allocator, text, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    defer parsed.deinit();
+    if (parsed.value != .object) return null;
+    const root = parsed.value.object;
+    for ([_][]const u8{ "ok", "passed", "success" }) |name| {
+        if (root.get(name)) |value| if (value == .bool and !value.bool) return true;
+    }
+    for (failure_count_fields) |name| {
+        if (reportsEntries(root.get(name))) return true;
+    }
+    for ([_][]const u8{ "status", "conclusion", "result" }) |name| {
+        if (root.get(name)) |value| if (value == .string and wordIn(value.string, &failure_states)) return true;
     }
     return false;
 }
@@ -251,28 +481,6 @@ fn releaseNotesMarkdown(allocator: std.mem.Allocator, version: []const u8, secti
         out.writer.print("## {s}\n\n{s}\n\n", .{ section.title, section.body }) catch return error.OutOfMemory;
     }
     return try out.toOwnedSlice();
-}
-
-/// Returns whether any needle appears in haystack with ASCII-insensitive matching.
-fn containsAnyIgnoreCase(haystacks: []const []const u8, needles: []const []const u8) bool {
-    for (haystacks) |haystack| {
-        for (needles) |needle| {
-            if (indexOfIgnoreCase(haystack, needle) != null) return true;
-        }
-    }
-    return false;
-}
-
-/// Returns the byte index of an ASCII-insensitive match when present.
-fn indexOfIgnoreCase(haystack: []const u8, needle: []const u8) ?usize {
-    // Keep this logic centralized so callers observe one consistent behavior path.
-    if (needle.len == 0) return 0;
-    if (needle.len > haystack.len) return null;
-    var index: usize = 0;
-    while (index + needle.len <= haystack.len) : (index += 1) {
-        if (std.ascii.eqlIgnoreCase(haystack[index .. index + needle.len], needle)) return index;
-    }
-    return null;
 }
 
 /// Returns an owned trimmed string, truncating with an ellipsis past limit bytes.

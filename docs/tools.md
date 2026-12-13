@@ -160,6 +160,15 @@ reports the registry preimage identity and stale-entry summary, and with
 `apply=true` it rewrites registry metadata only. It never deletes artifact
 files.
 
+Tools that write an artifact with `apply=true` and then record it in the
+registry (`zig_sbom`, `zig_api_baseline_init`, `zig_toolchain_pin`,
+`zigars_env_export`, `zigars_dev_env_generate`,
+`zigars_backend_evidence_pack`, `zigars_client_config_generate`,
+`zigars_conformance_report`) treat the record as best-effort: the written file
+stands even when the record fails. Their applied results say which happened
+with `artifact_registered`, plus `registry_error` naming the failure (for
+example `Unavailable` for a registry that is a symlink or not a regular file).
+
 Artifact registry results use the shared `result_shape` fields for `mode` and
 `omitted_sections`. Compact mode can omit large collections or hash detail, but
 the omissions name the skipped section, the reason, and the recovery path.
@@ -292,7 +301,10 @@ validation ran.
 Coverage tools parse LCOV and zigars JSON evidence. The read-only `zig_coverage`
 tool selects its operation with `mode`: `map` normalizes file totals and
 line-rate records, `diff` compares current and baseline evidence, and `budget`
-evaluates configured line-rate and changed-file budgets. `zig_coverage_merge`
+evaluates configured line-rate and changed-file budgets. The changed-file
+budget scores only the files passed in `changed_files`; the tool never asks git
+for them, and without `changed_files` it reports that budget as not evaluated
+(a non-zero `min_changed_line_rate_bp` without files is an argument error). `zig_coverage_merge`
 combines two maps. `zig_coverage_baseline` previews or writes a baseline artifact
 only with `apply=true`. `zig_coverage_run` runs a caller-supplied coverage command
 only with `apply=true`; preview returns argv, output path, preimage identity,
@@ -342,12 +354,18 @@ default), fuses sanitizer and crash logs (`mode: "sanitizer"`), or summarizes
 debugger and symbolized stack frames (`mode: "frames"`); with
 `zig_crash_repro_plan` it extracts frames, returns stable crash identity
 fields, and lists follow-up verification steps without invoking a backend.
+An error return trace has no panic line, so its `panic_message` is the
+`error: ...` line (or the test runner's `... FAIL (...)` line) that heads the
+trace.
 
 Memory and fuzzing tools never install optional backends. `zig_heaptrack_run`,
 `zig_valgrind_memcheck`, `zig_callgrind_report`, `zig_afl_run`, and
 `zig_libfuzzer_run` are preview-first and execute only with `apply=true`.
 Applied runs write normalized workspace evidence with preimage and artifact
-identity metadata. `zig_heaptrack_summary`, `zig_fuzz_plan`,
+identity metadata. When the backend writes its own output (`zig_heaptrack_run`,
+`zig_callgrind_report`, and `zig_afl_run`), zigars keeps that output untouched
+and writes its evidence beside it as `<output>.evidence.json`, reported as
+`evidence_output`. `zig_heaptrack_summary`, `zig_fuzz_plan`,
 `zig_fuzz_crash_minimize`, and `zig_fuzz_corpus_summary` parse or plan from
 supplied/workspace evidence without running external tools.
 
@@ -371,12 +389,22 @@ Runtime UX tools expose process-local state for clients that want richer MCP
 interaction without weakening the workspace guard. `zigars_job_start` runs
 allow-listed Zig commands (`build`, `build-test`, `test`, `check`, and
 `fmt-check`) without a shell, retains a bounded job record, and returns output
-tails and a job id; `include_events: true` adds the first page of run events. `zigars_job_status`,
+tails and a job id; `include_events: true` adds the first page of run events.
+Its `mode` shapes the result like `zigars_job_result`'s: `compact` leaves out
+the output tails and events (the truncation flags stay, and
+`omitted_sections` names what to read with `zigars_job_result` or
+`zigars_run_events`), `standard` is the default, and `deep` always adds the
+event page. `zigars_job_status`,
 `zigars_job_result`, `zigars_run_events`, `zigars_job_cancel`, and
 `zigars_cancel_status` read or update that retained state. Jobs and events are
-bounded, process-local, and not persisted across server restarts; cancellation
-records intent for retained jobs but cannot kill a synchronous command that has
-already completed.
+bounded, process-local, and not persisted across server restarts. Over HTTP a
+job belongs to the session that started it: other sessions do not see it in
+lists, events, or task methods, and get "not found" for its id. Cancelling a
+running job (`zigars_job_cancel` or `tasks/cancel`) cancels the call that owns
+it, which stops its command; the job then stays `cancelled` and is never
+overwritten by a later completed or failed status. Both are served while that
+call runs rather than queued behind it. Cancelling a job that has
+already finished only records the request.
 
 MCP task support is advertised for clients that use `tasks/list`, `tasks/get`,
 `tasks/result`, and `tasks/cancel`. The task surface is backed by the same
@@ -460,7 +488,9 @@ ZLS. See [architecture.md](architecture.md#request-concurrency).
 
 `zigars_roots_sync`, `zigars_workspace_map`, and
 `zigars_workspace_select` expose client root guidance while file tools continue
-to resolve paths inside the configured zigars workspace.
+to resolve paths inside the configured zigars workspace. `zigars_roots_sync`
+takes one root per line, so paths keep their spaces; local `file://` URIs
+(empty or `localhost` host) are percent-decoded, and other URIs are rejected.
 
 `completion/complete` returns values for prompt names, resource URIs, workflow
 names, allow-listed command names, and client names. A resource-template
@@ -502,7 +532,17 @@ skipped phases, unknowns, and a stop condition. `zigars_validation_run` executes
 only allow-listed Zig command phases without a shell and records phase results,
 structured events, skipped phases, next action, and a history record. History is
 preview-first: `.zigars-cache/validation/history.jsonl` is appended only when
-`apply=true`, and the preimage identity is reported before the write.
+`apply=true`, and the preimage identity is reported before the write. A run in
+which no command phase ran (for example quick mode over only non-Zig files) is
+`status: "no_evidence"` with `ok: false`, never a pass. A `docs-check` phase
+is planned for changed Markdown only when the project's `build.zig` declares a
+`docs-check` step; otherwise it is listed under `skipped_phases`. The append
+never loses earlier records: only a missing history file counts as empty, a
+file that exists but cannot be read (for example one over the 8 MiB read
+bound) fails the run with `validation_history_unreadable` and is left
+untouched, and a file that would outgrow 8 MiB has its oldest lines moved to an
+archive file next to it (`history.<unix_ms>.jsonl`, reported as
+`history_rotation`). Each phase's command output is stored once per record.
 
 `zig_build_events`, `zig_test_events`, and `zig_test_timing` expose a stable
 event-shaping contract for captured or executed Zig output. Captured text is
@@ -514,21 +554,37 @@ limitations. `zig_build_events` with `command=build` and step names in
 per-step events, compile errors decoded from error bundles, a
 `build_protocol` object, and one progress notification per finished step
 (with `total` set to the steps the build finishes), with stderr parsing as the fallback (see
-[build-server-protocol.md](build-server-protocol.md)).
+[build-server-protocol.md](build-server-protocol.md)). The configuration reads,
+the session, and a fallback stderr run share the one `timeout_ms`: each process
+gets what the earlier ones left, and none starts once it is spent. Test counts
+and durations parsed from output saturate at the largest JSON integer instead
+of failing, and the build runner's per-test reports (`error: '<test>' failed:`,
+`leaked`, `logged`, `terminated with signal`) and run-step failures
+(`error: process exited with code 1`) are test or step events, not compile
+errors. Captured text has no command, so its `rerun_commands` is empty.
 
 `zigars_validation_history` reads supplied history text or workspace-local
 JSONL history and summarizes it as `view: "runs"` (default: last runs and a
 failure summary), `view: "failures"` (recurring failure fingerprints), or
 `view: "flakes"` (flake candidates with a confidence level), with history
-availability. They are workflow memory over observed records, not a
-replacement for CI logs.
+availability. `runs` holds the newest `limit` records (oldest first),
+`last_run` is the newest record in the source, `total_run_count` counts every
+record, and lines that are not a JSON object, or that nest arrays and objects
+more than 64 levels deep, are skipped and counted in `malformed_record_count`.
+They are workflow memory over observed records, not a replacement for CI logs.
 
 `zigars_session_snapshot` packages current goal, changed files, validation
 state, profile state, workspace metadata, a recommended next action, and
 limitations; `handoff: true` wraps it in a portable handoff pack with
 recommended next steps. `zigars_decision_record`
-previews or appends structured decision records only with `apply=true`;
-`zigars_project_memory` reads those records and, unless
+previews or appends structured decision records only with `apply=true`; like
+the validation history, the append fails without writing when the existing
+memory file cannot be read (including one over 4 MiB) and rotates the oldest
+lines into an archive file (`memory_rotation`) instead of dropping them.
+`zigars_project_memory` searches every record and returns the newest `limit`
+matches (`matched_count`, `record_count`, and `malformed_record_count` say how
+many there were; a record nested more than 64 levels deep counts as malformed,
+as do session-file records `zig_dependency_migrate` reads); it reads those records and, unless
 `include_builtins: false`, exposes built-in zigars policies such as
 generated-path and apply-gate rules.
 
@@ -548,11 +604,35 @@ preimage evidence. `zigars_patch_session_create` records current file identities
 and generated/vendor policy for the requested paths. `zigars_patch_session_preview`
 returns per-file diffs plus `expected_preimages`; `zigars_patch_session_apply`
 writes only with `apply=true`, matching expected preimages, and editable source
-paths. Applied sessions write rollback preimages under
-`.zigars-cache/patch-sessions/` and append a bounded JSONL history record.
-`zigars_patch_session_revert` restores only files whose current hash still matches
-the recorded session output, and `zigars_patch_session_validate` delegates to the
-validation workflow with session or edit-derived changed files.
+paths. Paths are resolved through the workspace sandbox first; edit policy,
+duplicate detection, and results use the canonical workspace-relative path, so
+`./src/a.zig` and a symlink to it are the same file, and version-control
+metadata such as `.git/` is never editable. Before the first source write, an
+applied session archives its preimages under
+`.zigars-cache/patch-sessions/<id>+<hash>/apply-<n>/` (the session id in lower
+case plus 16 hex digits of the SHA-256 of the exact id, so ids that differ
+only in case never share a directory, even on a case-insensitive filesystem)
+and appends a JSONL history record. Archives are created readable by their
+owner only, and an apply never reuses an archive directory that already
+exists. Once the source writes begin they run to the end, or roll back,
+even if the call is cancelled meanwhile: a cancellation is honoured only
+before the first source write. If a later write fails, the files already
+written are restored. Every write keeps the replaced file's permission bits,
+and a file that already holds the new content is not rewritten. Session ids
+may contain only letters, digits, `.`, `_`, and `-`, and a `goal` is at most
+4096 bytes. The history is bounded at 8 MiB: when it would outgrow that, its
+oldest lines are dropped and a `zigars_patch_session_history_truncated` marker
+opens the file, so a revert whose session lost its earliest applies reports
+`history_truncated: true` (on its result, or on its `not_found` /
+`already_reverted` refusal) instead of silently ignoring them.
+`zigars_patch_session_revert` reads only that server-side history (it takes no
+inline history), undoes every recorded apply of the session newest first, and
+restores only files whose current hash still matches the recorded session
+output, whose path is still editable, and whose archived preimage matches the
+recorded hash; anything else blocks the revert before a file is written. Each
+file entry reports its `action` and any `blocked_reason`.
+`zigars_patch_session_validate` delegates to the validation workflow with
+session or edit-derived changed files.
 
 Generated and vendor policy tools make non-source paths explicit.
 `zig_generated_file_trace` classifies one path, `zigars_edit_policy_check`
@@ -561,11 +641,22 @@ returns likely source inputs and regeneration commands. These tools are routing
 aids; they do not expand workspace path access or edit generated output.
 
 Refactor helpers are intentionally conservative and diff-first.
-`zig_organize_imports` sorts and deduplicates top-level `@import` declarations,
-`zig_update_imports` performs exact `@import("...")` path replacements,
-`zig_move_decl` moves a heuristic top-level declaration between files, and
-`zig_extract_decl` extracts an explicit line range to another file. Each writes
-only with `apply=true` and returns limitations plus validation guidance.
+`zig_organize_imports` sorts and deduplicates complete single-line top-level
+`@import` declarations together with their doc comments (multi-line and
+computed imports stay in place), `zig_update_imports` performs exact
+`@import("...")` path replacements, `zig_move_decl` moves a parsed top-level
+declaration with its own doc comments between two different files, and
+`zig_extract_decl` extracts an explicit line range to another file
+(`start_line` and `end_line` are one-based and inclusive). A file
+being rewritten must already exist (a missing one is a `file_not_found` error
+and nothing is created); only the receiving file of a move or extraction may be
+new. Each writes only with
+`apply=true`, refuses a rewrite whose Zig or ZON output has parse errors its
+input did not have (`syntax_check`), and returns limitations plus validation
+guidance. Like a patch session, a refactor that has started writing finishes
+or restores every file even if the call is cancelled meanwhile.
+`zig_format` and `zig_patch_preview` with `apply=true` leave a file that
+already holds the result untouched.
 Batched code actions are not offered: inspect actions with `zig_code_actions`
 and preview them one at a time with `zig_code_action_preview`, which returns
 the selected action's edits without writing source.
@@ -621,7 +712,15 @@ Dependency and security tools inspect `build.zig.zon` and supplied scanner
 evidence. `zig_dependency_update_plan`, `zig_dependency_fetch_check`,
 `zig_dependency_lock_audit`, and `zig_dependency_impact` plan updates, fetch
 verification, lock/hash review, and likely source impact without fetching
-packages. `zig_sbom` previews or writes a CycloneDX-style SBOM artifact only
+packages. `zig_dependency_impact` compares the `before` and `after`
+build.zig.zon texts (a side that is not given is the workspace build.zig.zon)
+into `manifest_changes` (added, removed, or changed entries with the
+`changed_fields` among url, hash, and path), then lists the workspace Zig files
+that mention `dependency` or, without it, any dependency that changed.
+`zig_deps_add` writes a dependency named after a Zig keyword as `.@"name"`,
+and checks a `path` dependency against the sandbox-resolved location of the
+manifest, so neither an absolute `manifest_path` nor a symlink lets it point
+out of the workspace. `zig_sbom` previews or writes a CycloneDX-style SBOM artifact only
 with `apply=true`. `zig_zat_scan` and `zig_osv_scan` ingest externally produced
 reports when supplied, otherwise they return explicit unavailable results
 instead of contacting services. `zig_dependency_security_report`,
@@ -653,7 +752,29 @@ returns recommendations unless a stronger dependency model validates them. Use
 `zig_semantic_decl`, `zigars_impact` (`mode: "semantic"`), and
 `zig_test_select` (`mode: "semantic"`) when syntactic precision matters. Parser-backed results
 expose `parse_status`, `partial_result`, `result_complete`, and
-`parse_error_count` so malformed source cannot look complete.
+`parse_error_count` so malformed source cannot look complete. The semantic
+`zigars_impact` and `zig_test_select` results drop to `confidence: "low"` with
+an "index truncated" unknown when the index stopped at its `limit` before
+covering every Zig file (`inspected.scan_truncated`), and to `"medium"` when it
+is partial for unreadable files or parse errors.
+
+Workspace-scanning static tools also say how much of the workspace they read.
+Files are taken in sorted path order up to a file cap, reported as
+`scan_limit`; `scan_truncated`, `matched_file_count`, and `omitted_file_count`
+say whether the cap left files out. A directory the scan cannot open or read
+(for example permission denied) is skipped rather than failing the scan, and
+is counted in `unreadable_dir_count` (also `walk_errors`) with the first paths
+in `unreadable_dirs`. On tools whose `limit` caps returned records (tests,
+matches, sites, operations, helpers), `limit` does not shrink the scan: they
+scan at least 2000 files, more when `limit` is larger. `zig_module_surface`
+returns at most `limit` entries in each list and reports the full totals
+(`public_export_count`, `re_export_count`, `consumer_count`,
+`unused_export_count`); `zig_symbol_dossier` does the same for `declarations`
+and `tests` (`declaration_count`, `test_count`). Both set `truncated` when a
+list was cut. When the cap or an
+unreadable directory left files out, `partial_result` is true, `confidence`
+drops one tier, and `limitations` says why, since a missing match is then not
+evidence of absence.
 
 Parser-backed results also name the two Zig releases involved. zigars parses
 with the `std.zig.Ast` compiled into its own binary, while the project builds
@@ -752,7 +873,9 @@ validation, and conservative fallback commands; they do not prove that
 unselected tests can be skipped.
 `zig_semantic_refs` and `zig_semantic_callers` use ZLint `--print-ast` symbol
 references when the configured backend supports it, then fall back to bounded
-source scans with explicit limits.
+source scans with explicit limits. Because they run that backend, they declare
+`executes_backend`: they carry no `readOnlyHint`, and `zigars_tool_call`
+refuses them.
 
 ZLint-backed tools are optional and separate from zwanzig. `zig_zlint` runs a
 configured ZLint-compatible executable and normalizes diagnostics into findings
@@ -764,7 +887,8 @@ previews the exact ZLint `--fix` argv and runs it only with `apply=true`.
 `zig_lint_compare`, `zig_lint_gate`, `zig_lint_profile`, `zig_lint_fix_plan`,
 `zig_lint_baseline`, `zig_lint_suppressions`, and `zig_lint_trend` consume
 normalized findings for consensus, policy, fix planning, baselines,
-suppressions, and before/after reporting. Verify release decisions with Zig
+suppressions, and before/after reporting; `zig_lint_trend` takes `before` and
+`after` as inline findings JSON, not file paths. Verify release decisions with Zig
 compiler, ZLS, CI, or optional ZLint/zwanzig-backed tools. `zlint_backed` and
 `zwanzig_backed` tools report their tier and do not require those binaries to
 be installed for default zigars operation.
@@ -784,14 +908,23 @@ server process and surfaced through `zigars_workspace_info` and `zigars_metrics`
 Docs tools are intentionally split by source, and each source reports
 provenance/completeness. Bundled builtin and language-reference data is keyed
 by Zig release (0.16 and 0.17). The release is chosen from the project's Zig
-version: `zig env` of the configured Zig first, then the cached `zig version`
-or build.zig.zon `minimum_zig_version`, and the newest bundled release when the
-version is unknown. `index_metadata` reports `selected_release`,
-`release_match` (`exact`, `project_older_than_bundled`,
+version: the `zig env` snapshot of the configured Zig first, then the cached
+`zig version` or build.zig.zon `minimum_zig_version`, and the newest bundled
+release when the version is unknown. `index_metadata` reports
+`selected_release`, `release_match` (`exact`, `project_older_than_bundled`,
 `project_newer_than_bundled`, or `project_version_unknown`),
 `project_zig_version`, and `project_version_source`.
 
-`zig_builtin_*` records the active Zig version from `zig env` and lists the
+The docs tools (`zig_builtin_list`, `zig_builtin_doc`, `zig_std_search`,
+`zig_std_item`, `zig_lang_ref_search`) start no process. zigars runs `zig env`
+once at startup and keeps its output as a snapshot; when the configured Zig
+executable changes later, the snapshot is taken again after the next command a
+command-running tool starts (`zig_format_check`, `zig_check`, `zig_build`,
+...). Without a snapshot for the current Zig, the builtin tools use the bundled
+catalog, and `zig_std_search`, `zig_std_item`, and `zig_lang_ref_search` return
+an error whose `resolution` says the snapshot is missing.
+
+`zig_builtin_*` records the active Zig version from that snapshot and lists the
 configured toolchain's own builtin names when its
 `std/zig/BuiltinFn.zig` is readable (source `toolchain_builtin_source`,
 `source_scan`, versioned with the `zig env` version). Otherwise it lists the

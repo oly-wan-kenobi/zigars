@@ -276,15 +276,15 @@ Profile: `full`
 - `zig_api_check`: optional `mode: string`, `file: string`, `content: string`, `baseline: string`, `baseline_path: string`, `before: string`, `after: string`, `baseline_ref: string`, `limit: integer`
 - `zig_api_docs_diff`: optional `file: string`, `content: string`, `docs_path: string`, `docs_content: string`, `limit: integer`
 - `zig_autodoc_ingest`: optional `path: string`, `content: string`, `limit: integer`
-- `zig_bench_baseline`: optional `command: string`, `results: string`, `current: string`, `baseline: string`, `baseline_id: string`, `output: string`, `apply: boolean`, `timeout_ms: integer`, `threshold_pct: integer`, `limit: integer`
-- `zig_bench_compare`: optional `current: string`, `baseline: string`, `threshold_pct: integer`
+- `zig_bench_baseline`: optional `command: string`, `results: string`, `current: string`, `baseline_id: string`, `output: string`, `apply: boolean`
+- `zig_bench_compare`: required `current: string`, `baseline: string`; optional `threshold_pct: integer`
 - `zig_bench_discover`: optional `limit: integer`
 - `zig_bench_regression_gate`: required `current: string`, `baseline: string`; optional `threshold_pct: integer`, `session_id: string`, `apply: boolean`
 - `zig_bench_run`: required `command: string`; optional `output: string`, `apply: boolean`, `timeout_ms: integer`
-- `zig_benchmark_history`: optional `path: string`, `limit: integer`
-- `zig_binary_size`: required `path: string`; optional `baseline: string`, `objdump_path: string`, `dwarfdump_path: string`, `symbolizer_path: string`, `addresses: string`, `apply: boolean`, `timeout_ms: integer`
-- `zig_binary_size_diff`: required `path: string`; optional `baseline: string`, `objdump_path: string`, `dwarfdump_path: string`, `symbolizer_path: string`, `addresses: string`, `apply: boolean`, `timeout_ms: integer`
-- `zig_board_profile`: optional `board: string`, `target: string`, `image: string`, `flash_tool: string`, `probe_backend: boolean`, `timeout_ms: integer`, `limit: integer`
+- `zig_benchmark_history`: optional `path: string`
+- `zig_binary_size`: required `path: string`
+- `zig_binary_size_diff`: required `path: string`, `baseline: string`
+- `zig_board_profile`: optional `board: string`, `target: string`
 - `zig_build`: optional `args: string`, `timeout_ms: integer`
 - `zig_build_events`: optional `text: string`, `command: string`, `file: string`, `args: string`, `timeout_ms: integer`
 - `zig_build_graph`: optional `source: string`, `timeout_ms: integer`
@@ -292,7 +292,7 @@ Profile: `full`
 - `zig_build_targets`: optional `source: string`, `timeout_ms: integer`
 - `zig_builtin_doc`: required `query: string`; optional `limit: integer`, `output_format: string`
 - `zig_builtin_list`: optional `output_format: string`
-- `zig_callgrind_report`: optional `command: string`, `text: string`, `content: string`, `path: string`, `output: string`, `apply: boolean`, `timeout_ms: integer`, `valgrind_path: string`
+- `zig_callgrind_report`: optional `command: string`, `text: string`, `content: string`, `path: string`, `output: string`, `target: string`, `apply: boolean`, `timeout_ms: integer`, `valgrind_path: string`
 - `zig_changed_files_plan`: optional `timeout_ms: integer`
 - `zig_check`: required `file: string`; optional `timeout_ms: integer`
 - `zig_ci_annotations`: required `file: string`; optional `timeout_ms: integer`
@@ -305,15 +305,15 @@ Profile: `full`
 - `zig_compile_error_index`: optional `text: string`, `command: string`, `file: string`, `args: string`, `timeout_ms: integer`
 - `zig_completion`: required `file: string`, `line: integer`, `character: integer`; optional `content: string`
 - `zig_comptime_diagnose`: optional `text: string`, `path: string`, `diagnostic: string`, `limit: integer`
-- `zig_core_inspect`: required `core: string`; optional `binary: string`, `command: string`, `target: string`, `lldb_path: string`, `apply: boolean`, `timeout_ms: integer`, `probe_backend: boolean`
-- `zig_coverage`: optional `mode: string`, `coverage: string`, `path: string`, `content: string`, `format: string`, `current: string`, `baseline: string`, `min_line_rate_bp: integer`, `min_changed_line_rate_bp: integer`, `changed_files: array`, `limit: integer`
-- `zig_coverage_baseline`: optional `coverage: string`, `path: string`, `content: string`, `format: string`, `baseline_id: string`, `output: string`, `apply: boolean`, `limit: integer`
-- `zig_coverage_merge`: optional `current: string`, `baseline: string`, `left: string`, `right: string`, `output: string`, `apply: boolean`, `min_line_rate_bp: integer`, `min_changed_line_rate_bp: integer`, `changed_files: array`
+- `zig_core_inspect`: required `core: string`; optional `binary: string`, `target: string`, `lldb_path: string`, `apply: boolean`, `timeout_ms: integer`, `limit: integer`
+- `zig_coverage`: optional `mode: string`, `coverage: string`, `path: string`, `content: string`, `format: string`, `current: string`, `baseline: string`, `min_line_rate_bp: integer`, `min_changed_line_rate_bp: integer`, `changed_files: array`
+- `zig_coverage_baseline`: optional `coverage: string`, `path: string`, `content: string`, `format: string`, `baseline_id: string`, `output: string`, `apply: boolean`
+- `zig_coverage_merge`: optional `current: string`, `baseline: string`, `left: string`, `right: string`, `output: string`, `apply: boolean`
 - `zig_coverage_run`: required `command: string`; optional `output: string`, `apply: boolean`, `timeout_ms: integer`, `target: string`, `coverage_backend: string`, `coverage_artifacts: string`
-- `zig_crash_repro_plan`: optional `text: string`, `content: string`, `path: string`, `command: string`, `target: string`, `limit: integer`
-- `zig_cross_smoke`: optional `target: string`, `targets: string`, `command: string`, `binary: string`, `qemu_path: string`, `apply: boolean`, `timeout_ms: integer`
+- `zig_crash_repro_plan`: optional `text: string`, `content: string`, `path: string`, `command: string`, `target: string`
+- `zig_cross_smoke`: optional `target: string`, `targets: string`, `command: string`
 - `zig_dead_decl_candidates`: required `file: string`
-- `zig_debug_plan`: optional `binary: string`, `core: string`, `command: string`, `target: string`, `lldb_path: string`, `apply: boolean`, `timeout_ms: integer`, `probe_backend: boolean`
+- `zig_debug_plan`: optional `binary: string`, `core: string`, `command: string`, `target: string`, `lldb_path: string`, `timeout_ms: integer`, `probe_backend: boolean`
 - `zig_decl_summary`: required `file: string`; optional `engine: string`, `public_only: boolean`, `output_format: string`
 - `zig_definition`: required `file: string`, `line: integer`, `character: integer`; optional `content: string`
 - `zig_dependency_fetch_check`: optional `manifest: string`
@@ -336,24 +336,24 @@ Profile: `full`
 - `zig_document_open`: required `file: string`, `content: string`
 - `zig_document_status`: required `file: string`
 - `zig_document_symbols`: required `file: string`; optional `content: string`
-- `zig_dwarfdump_check`: required `path: string`; optional `baseline: string`, `objdump_path: string`, `dwarfdump_path: string`, `symbolizer_path: string`, `addresses: string`, `apply: boolean`, `timeout_ms: integer`
-- `zig_embedded_detect`: optional `board: string`, `target: string`, `image: string`, `flash_tool: string`, `probe_backend: boolean`, `timeout_ms: integer`, `limit: integer`
+- `zig_dwarfdump_check`: required `path: string`; optional `dwarfdump_path: string`, `target: string`, `apply: boolean`, `timeout_ms: integer`
+- `zig_embedded_detect`: optional `limit: integer`
 - `zig_error_sets`: required `file: string`
 - `zig_explain_errors`: optional `command: string`, `file: string`, `args: string`, `timeout_ms: integer`
 - `zig_extract_decl`: required `file: string`, `target_file: string`, `start_line: integer`, `end_line: integer`; optional `apply: boolean`
 - `zig_file_owner`: required `file: string`
 - `zig_flamegraph`: required `format: string`, `input: string`, `output: string`; optional `title: string`, `subtitle: string`, `colors: string`, `width: integer`, `min_width: integer`, `hash: boolean`, `apply: boolean`
 - `zig_flamegraph_diff`: required `before: string`, `after: string`, `output: string`; optional `intermediate: string`, `title: string`, `subtitle: string`, `colors: string`, `width: integer`, `min_width: integer`, `hash: boolean`, `apply: boolean`
-- `zig_flash_plan`: optional `board: string`, `target: string`, `image: string`, `flash_tool: string`, `probe_backend: boolean`, `timeout_ms: integer`, `limit: integer`
+- `zig_flash_plan`: optional `board: string`, `target: string`, `image: string`, `flash_tool: string`, `probe_backend: boolean`, `timeout_ms: integer`
 - `zig_format`: required `file: string`; optional `apply: boolean`, `content: string`, `timeout_ms: integer`
 - `zig_format_check`: required `path: string`; optional `timeout_ms: integer`
 - `zig_fuzz_corpus_summary`: required `path: string`; optional `limit: integer`
-- `zig_fuzz_crash_minimize`: optional `text: string`, `content: string`, `path: string`, `command: string`, `target: string`, `limit: integer`
-- `zig_fuzz_plan`: optional `text: string`, `content: string`, `path: string`, `command: string`, `target: string`, `limit: integer`
+- `zig_fuzz_crash_minimize`: optional `text: string`, `content: string`, `path: string`, `command: string`
+- `zig_fuzz_plan`: optional `target: string`, `command: string`
 - `zig_generated_file_trace`: required `path: string`
 - `zig_github_dependency_submit_plan`: optional `manifest: string`, `job: string`, `ref: string`, `sha: string`
-- `zig_heaptrack_run`: required `command: string`; optional `output: string`, `apply: boolean`, `timeout_ms: integer`, `heaptrack_path: string`, `valgrind_path: string`
-- `zig_heaptrack_summary`: optional `text: string`, `content: string`, `path: string`, `command: string`, `target: string`, `limit: integer`
+- `zig_heaptrack_run`: required `command: string`; optional `output: string`, `target: string`, `apply: boolean`, `timeout_ms: integer`, `heaptrack_path: string`
+- `zig_heaptrack_summary`: optional `text: string`, `content: string`, `path: string`
 - `zig_hover`: required `file: string`, `line: integer`, `character: integer`; optional `content: string`
 - `zig_import_cycles`: optional `limit: integer`
 - `zig_imports`: optional `mode: string`, `file: string`, `import: string`, `from: string`, `limit: integer`, `output_format: string`
@@ -362,7 +362,7 @@ Profile: `full`
 - `zig_junit`: optional `file: string`, `filter: string`, `args: string`, `timeout_ms: integer`
 - `zig_lang_ref_search`: required `query: string`; optional `mode: string`, `limit: integer`, `output_format: string`
 - `zig_leak_triage`: optional `text: string`, `path: string`, `limit: integer`
-- `zig_libfuzzer_run`: required `command: string`; optional `output: string`, `apply: boolean`, `timeout_ms: integer`
+- `zig_libfuzzer_run`: required `command: string`; optional `output: string`, `target: string`, `apply: boolean`, `timeout_ms: integer`
 - `zig_lint_baseline`: required `findings: array`; optional `baseline: string`, `output: string`, `apply: boolean`
 - `zig_lint_compare`: optional `zlint_findings: array`, `zwanzig_findings: array`
 - `zig_lint_fix_plan`: required `findings: array`
@@ -370,13 +370,13 @@ Profile: `full`
 - `zig_lint_profile`: optional `profile: string`
 - `zig_lint_suppressions`: required `findings: array`; optional `suppressions: string`
 - `zig_lint_trend`: required `before: string`, `after: string`
-- `zig_lldb_backtrace`: required `binary: string`; optional `core: string`, `command: string`, `target: string`, `lldb_path: string`, `apply: boolean`, `timeout_ms: integer`, `probe_backend: boolean`
+- `zig_lldb_backtrace`: required `binary: string`; optional `core: string`, `target: string`, `lldb_path: string`, `apply: boolean`, `timeout_ms: integer`, `limit: integer`
 - `zig_matrix_check`: optional `zig_paths: string`, `args: string`, `timeout_ms: integer`
 - `zig_memory_layout`: optional `path: string`, `limit: integer`, `measure: boolean`, `targets: string`, `allow_project_comptime: boolean`, `timeout_ms: integer`
-- `zig_microzig_plan`: optional `board: string`, `target: string`, `image: string`, `flash_tool: string`, `probe_backend: boolean`, `timeout_ms: integer`, `limit: integer`
+- `zig_microzig_plan`: optional `board: string`, `target: string`
 - `zig_module_surface`: optional `path: string`, `limit: integer`
 - `zig_move_decl`: required `source_file: string`, `target_file: string`, `name: string`; optional `apply: boolean`
-- `zig_objdump_summary`: required `path: string`; optional `baseline: string`, `objdump_path: string`, `dwarfdump_path: string`, `symbolizer_path: string`, `addresses: string`, `apply: boolean`, `timeout_ms: integer`
+- `zig_objdump_summary`: required `path: string`; optional `objdump_path: string`, `target: string`, `apply: boolean`, `timeout_ms: integer`
 - `zig_organize_imports`: required `file: string`; optional `apply: boolean`
 - `zig_osv_scan`: optional `path: string`, `content: string`
 - `zig_package_cache_doctor`: optional `timeout_ms: integer`
@@ -386,14 +386,14 @@ Profile: `full`
 - `zig_perf_evidence_pack`: optional `coverage: string`, `benchmarks: string`, `samply: string`, `tracy: string`, `flamegraph: string`, `validation: string`, `output: string`, `apply: boolean`
 - `zig_profile_open`: required `path: string`; optional `viewer: string`
 - `zig_profile_plan`: optional `binary: string`, `platform: string`, `output_prefix: string`
-- `zig_profile_regression`: optional `comparison: string`, `backend: string`, `command: string`, `threshold_pct: integer`
+- `zig_profile_regression`: required `comparison: string`; optional `backend: string`, `command: string`, `threshold_pct: integer`
 - `zig_profile_run`: required `command: string`; optional `apply: boolean`, `timeout_ms: integer`
-- `zig_qemu_test`: optional `target: string`, `targets: string`, `command: string`, `binary: string`, `qemu_path: string`, `apply: boolean`, `timeout_ms: integer`
+- `zig_qemu_test`: optional `target: string`, `command: string`, `binary: string`, `qemu_path: string`, `apply: boolean`, `timeout_ms: integer`
 - `zig_readme_command_check`: optional `path: string`, `content: string`, `limit: integer`
 - `zig_references`: required `file: string`, `line: integer`, `character: integer`; optional `content: string`, `include_declaration: boolean`
 - `zig_release_evidence_pack`: optional `validation: string`, `ci: string`, `api: string`, `docs: string`, `dependencies: string`, `security: string`, `artifacts: string`
 - `zig_release_notes_draft`: optional `changes: string`, `api_diff: string`, `validation: string`, `ci: string`, `dependencies: string`, `security: string`, `version: string`
-- `zig_release_plan`: optional `goal: string`, `validation: string`, `ci: string`, `api: string`, `docs: string`, `dependencies: string`, `security: string`, `changelog: string`, `changed_files: array`
+- `zig_release_plan`: optional `goal: string`, `validation: string`, `ci: string`, `api: string`, `docs: string`, `dependencies: string`, `security: string`, `changelog: string`
 - `zig_rename`: required `file: string`, `line: integer`, `character: integer`, `new_name: string`; optional `content: string`
 - `zig_safety_site_catalog`: optional `path: string`, `limit: integer`
 - `zig_samply_artifact`: required `path: string`; optional `apply: boolean`
@@ -414,9 +414,9 @@ Profile: `full`
 - `zig_std_item`: required `name: string`; optional `mode: string`, `limit: integer`, `output_format: string`
 - `zig_std_search`: required `query: string`; optional `limit: integer`, `output_format: string`
 - `zig_symbol_dossier`: required `symbol: string`; optional `limit: integer`
-- `zig_symbolize`: required `path: string`, `addresses: string`; optional `baseline: string`, `objdump_path: string`, `dwarfdump_path: string`, `symbolizer_path: string`, `apply: boolean`, `timeout_ms: integer`
+- `zig_symbolize`: required `path: string`, `addresses: string`; optional `symbolizer_path: string`, `target: string`, `apply: boolean`, `timeout_ms: integer`
 - `zig_target_matrix_plan`: optional `targets: string`, `steps: string`
-- `zig_target_runtime_plan`: optional `target: string`, `targets: string`, `command: string`, `binary: string`, `qemu_path: string`, `apply: boolean`, `timeout_ms: integer`
+- `zig_target_runtime_plan`: optional `target: string`, `targets: string`, `command: string`
 - `zig_test`: optional `file: string`, `filter: string`, `args: string`, `timeout_ms: integer`
 - `zig_test_discover`: optional `engine: string`, `file: string`, `limit: integer`
 - `zig_test_events`: optional `text: string`, `command: string`, `file: string`, `filter: string`, `args: string`, `timeout_ms: integer`
@@ -430,14 +430,14 @@ Profile: `full`
 - `zig_toolchain_pin_check`: optional `input: string`, `probe_backends: boolean`, `timeout_ms: integer`
 - `zig_toolchain_resolve`: optional `probe_managers: boolean`, `timeout_ms: integer`
 - `zig_tracy_artifacts`: required `path: string`; optional `apply: boolean`
-- `zig_tracy_capture`: optional `command: string`, `path: string`, `content: string`, `output: string`, `apply: boolean`, `timeout_ms: integer`, `samply_path: string`, `tracy_capture_path: string`, `probe_backend: boolean`, `address: string`, `port: integer`, `seconds: integer`, `limit: integer`
-- `zig_tracy_hints`: optional `profile: string`, `bench: string`, `limit: integer`
+- `zig_tracy_capture`: optional `output: string`, `apply: boolean`, `timeout_ms: integer`, `tracy_capture_path: string`, `address: string`, `port: integer`, `seconds: integer`
+- `zig_tracy_hints`: optional `profile: string`, `bench: string`
 - `zig_tracy_plan`: optional `limit: integer`
 - `zig_tracy_probe`: optional `tracy_capture_path: string`, `probe_backend: boolean`, `timeout_ms: integer`
 - `zig_translate_c`: required `file: string`; optional `args: string`, `timeout_ms: integer`
 - `zig_unsafe_operations_audit`: optional `path: string`, `limit: integer`
 - `zig_update_imports`: required `old_import: string`, `new_import: string`; optional `file: string`, `files: array`, `apply: boolean`
-- `zig_valgrind_memcheck`: required `command: string`; optional `output: string`, `apply: boolean`, `timeout_ms: integer`, `heaptrack_path: string`, `valgrind_path: string`
+- `zig_valgrind_memcheck`: required `command: string`; optional `output: string`, `target: string`, `apply: boolean`, `timeout_ms: integer`, `valgrind_path: string`
 - `zig_workspace_symbols`: required `query: string`; optional `limit: integer`
 - `zig_zat_scan`: optional `path: string`, `content: string`
 - `zig_zlint`: optional `path: string`, `format: string`, `config: string`, `rules: string`, `args: string`, `timeout_ms: integer`
@@ -485,9 +485,8 @@ Profile: `full`
 - `zigars_patch_session_apply`: required `edits: array`; optional `goal: string`, `session_id: string`, `expected_preimages: array`, `apply: boolean`
 - `zigars_patch_session_create`: optional `goal: string`, `files: array`, `patch: string`, `edits: array`
 - `zigars_patch_session_preview`: required `edits: array`; optional `goal: string`, `session_id: string`
-- `zigars_patch_session_revert`: required `session_id: string`; optional `history: array`, `history_path: string`, `apply: boolean`
+- `zigars_patch_session_revert`: required `session_id: string`; optional `apply: boolean`
 - `zigars_patch_session_validate`: optional `session_id: string`, `changed_files: array`, `diff: string`, `edits: array`, `goal: string`, `mode: string`, `include_semantic: boolean`, `stop_on_failure: boolean`, `apply: boolean`, `output: string`, `timeout_ms: integer`
-- `zigars_profile_bootstrap`: optional `mode: string`
 - `zigars_profile_diff`: optional `content: string`, `path: string`
 - `zigars_profile_import`: required `content: string`; optional `apply: boolean`
 - `zigars_profile_validate`: optional `content: string`, `path: string`
@@ -587,7 +586,7 @@ Profile: `full`
 - `zig_docs_index_build`: `pure_analysis` read-only analysis
 - `zig_docs_query`: `pure_analysis` read-only analysis
 - `zig_document_change`: `zls_request` `textDocument/didChange`
-- `zig_document_close`: `pure_analysis` read-only analysis
+- `zig_document_close`: `zls_request` `textDocument/didClose`
 - `zig_document_open`: `zls_request` `textDocument/didOpen`
 - `zig_document_status`: `pure_analysis` read-only analysis
 - `zig_document_symbols`: `zls_request` `textDocument/documentSymbol`
@@ -658,12 +657,12 @@ Profile: `full`
 - `zig_samply_summary`: `pure_analysis` read-only analysis
 - `zig_sbom`: `workspace_artifact` explicit workspace artifact
 - `zig_scip_export`: `workspace_artifact` explicit workspace artifact
-- `zig_semantic_callers`: `pure_analysis` read-only analysis
+- `zig_semantic_callers`: `dynamic_command` runtime-dependent backend plan
 - `zig_semantic_decl`: `dynamic_command` runtime-dependent backend plan
 - `zig_semantic_index_build`: `dynamic_command` runtime-dependent backend plan
 - `zig_semantic_index_status`: `pure_analysis` read-only analysis
 - `zig_semantic_query`: `dynamic_command` runtime-dependent backend plan
-- `zig_semantic_refs`: `pure_analysis` read-only analysis
+- `zig_semantic_refs`: `dynamic_command` runtime-dependent backend plan
 - `zig_semver_suggest`: `pure_analysis` read-only analysis
 - `zig_signature_help`: `zls_request` `textDocument/signatureHelp`
 - `zig_snippet_check`: `pure_analysis` read-only analysis

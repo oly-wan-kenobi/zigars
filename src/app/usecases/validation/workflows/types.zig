@@ -10,8 +10,12 @@ const ports = @import("../../../ports.zig");
 pub const schema_version: i64 = 1;
 /// Default history path used when the caller omits an explicit value.
 pub const history_path_default = ".zigars-cache/validation/history.jsonl";
-/// Shared history max bytes result type used by this workflow module.
+/// Most bytes the live history file may hold. History reads use the same
+/// bound, so a file the run tool wrote can always be read back.
 pub const history_max_bytes: usize = 8 * 1024 * 1024;
+/// Most bytes left in the live history file when it is rotated, the new
+/// record included; the older lines move to an archive file next to it.
+pub const history_retain_bytes: usize = history_max_bytes / 2;
 /// Command output limit applied when collecting workflow evidence.
 pub const command_output_limit: usize = 1024 * 1024;
 /// Command output limit mode applied when collecting workflow evidence.
@@ -191,11 +195,36 @@ pub const PhaseRun = struct {
     }
 };
 
+/// Outcome of one validation run.
+pub const RunStatus = enum {
+    /// At least one command phase ran and every one passed.
+    passed,
+    /// A command phase failed.
+    failed,
+    /// No command phase ran, so the run is evidence of nothing.
+    no_evidence,
+
+    /// Returns the stable wire name for this enum variant.
+    pub fn name(self: RunStatus) []const u8 {
+        return @tagName(self);
+    }
+
+    /// Derives the status from a result's `ok` and `no_evidence` fields.
+    pub fn of(ok: bool, no_evidence: bool) RunStatus {
+        if (no_evidence) return .no_evidence;
+        return if (ok) .passed else .failed;
+    }
+};
+
 /// Carries preimage data across use case and port boundaries.
 pub const Preimage = struct {
     exists: bool,
     bytes: usize,
     sha256: ?[]const u8 = null,
+    /// Name of the error that kept an existing file from being read (for
+    /// example `StreamTooLong` for a file over the read bound). The identity
+    /// is then unknown: `bytes` is 0 and `sha256` is null. Static string.
+    read_error: ?[]const u8 = null,
 
     /// Releases allocations owned by this value; callers must not use owned slices after this returns.
     pub fn deinit(self: *Preimage, allocator: std.mem.Allocator) void {
@@ -207,7 +236,10 @@ pub const Preimage = struct {
 /// Carries history record data across use case and port boundaries.
 pub const HistoryRecord = struct {
     recorded_unix_ms: i64,
+    /// True only when a command phase ran and all of them passed.
     ok: bool,
+    /// True when no command phase ran; `ok` is then false.
+    no_evidence: bool = false,
     plan_id: []const u8,
     phase_count: usize,
     skipped_count: usize,
@@ -222,6 +254,11 @@ pub const HistoryRecord = struct {
         for (self.slow_phases) |*slow| slow.deinit(allocator);
         allocator.free(self.slow_phases);
         self.* = undefined;
+    }
+
+    /// Passed, failed, or no evidence.
+    pub fn status(self: HistoryRecord) RunStatus {
+        return RunStatus.of(self.ok, self.no_evidence);
     }
 };
 
@@ -250,10 +287,28 @@ pub const SlowPhase = struct {
     }
 };
 
+/// A rotation of the history file done by one applied run.
+pub const HistoryRotation = struct {
+    /// Workspace path of the archive that now holds the oldest records.
+    archive_path: []const u8,
+    archived_bytes: usize,
+    /// Bytes of older records left in the live file ahead of the new one.
+    retained_bytes: usize,
+
+    /// Releases allocations owned by this value; callers must not use owned slices after this returns.
+    pub fn deinit(self: *HistoryRotation, allocator: std.mem.Allocator) void {
+        allocator.free(self.archive_path);
+        self.* = undefined;
+    }
+};
+
 /// Carries run report data across use case and port boundaries.
 pub const RunReport = struct {
     schema_version: i64 = 1,
+    /// True only when a command phase ran and all of them passed.
     ok: bool,
+    /// True when the plan selected no command phase; `ok` is then false.
+    no_evidence: bool = false,
     plan: PlanResult,
     phases: []PhaseRun,
     skipped_phases: []SkippedPhase,
@@ -262,6 +317,11 @@ pub const RunReport = struct {
     history_applied: bool,
     requires_apply_for_history: bool,
     preimage_identity: Preimage,
+    /// Set when the applied write moved the oldest records to an archive.
+    history_rotation: ?HistoryRotation = null,
+    /// True when the stored record leaves out command output and line events
+    /// because the full record would not fit the history file.
+    history_output_elided: bool = false,
 
     /// Releases allocations owned by this value; callers must not use owned slices after this returns.
     pub fn deinit(self: *RunReport, allocator: std.mem.Allocator) void {
@@ -274,7 +334,13 @@ pub const RunReport = struct {
         self.history_record.deinit(allocator);
         allocator.free(self.history_path);
         self.preimage_identity.deinit(allocator);
+        if (self.history_rotation) |*rotation| rotation.deinit(allocator);
         self.* = undefined;
+    }
+
+    /// Passed, failed, or no evidence.
+    pub fn status(self: RunReport) RunStatus {
+        return RunStatus.of(self.ok, self.no_evidence);
     }
 };
 
@@ -288,6 +354,9 @@ pub const WorkspaceFailure = struct {
 /// Represents run failure alternatives carried across the workflow boundary.
 pub const RunFailure = union(enum) {
     history_write_failed: WorkspaceFailure,
+    /// The existing history file could not be read (any error other than the
+    /// file being absent), so it was left untouched and nothing was written.
+    history_unreadable: WorkspaceFailure,
 };
 
 /// Represents run outcome alternatives carried across the workflow boundary.
@@ -367,10 +436,18 @@ pub const HistoryResult = struct {
     schema_version: i64 = 1,
     view: HistoryView,
     history_available: bool,
+    /// The newest `limit` records of the source, oldest first.
     runs: []HistoryRun,
+    /// Index in `runs` of the newest record of the source.
     last_run_index: ?usize = null,
+    /// Index in `runs` of the newest passing run among them.
     last_good_index: ?usize = null,
     failure_groups: []FailureGroup,
+    /// Records in the source, including those older than `runs`.
+    total_runs: usize = 0,
+    /// Lines or array items of the source that are not a JSON object; they
+    /// are skipped.
+    malformed_records: usize = 0,
 
     /// Releases allocations owned by this value; callers must not use owned slices after this returns.
     pub fn deinit(self: *HistoryResult, allocator: std.mem.Allocator) void {

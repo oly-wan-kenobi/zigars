@@ -301,7 +301,7 @@ fn profileWriteResult(a: *App, allocator: std.mem.Allocator, args: ?std.json.Val
         if (!valid) return invalidArgumentResult(allocator, tool_name, "content", "valid profile v2 JSON", "invalid_profile", "Fix validation.findings before applying the profile.");
         a.workspace.putFile(profile_path, serialized.items) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.PathOutsideWorkspace, error.EmptyPath, error.UnsafeWindowsPath, error.AccessDenied, error.PermissionDenied => return workspacePathErrorResult(a, allocator, tool_name, profile_path, err),
+            error.PathOutsideWorkspace, error.PathTooLong, error.EmptyPath, error.UnsafeWindowsPath, error.AccessDenied, error.PermissionDenied => return workspacePathErrorResult(a, allocator, tool_name, profile_path, err),
             else => return toolErrorFromError(allocator, .{
                 .tool = tool_name,
                 .operation = "write_profile",
@@ -343,8 +343,9 @@ pub fn zigarsEnvExport(a: *App, allocator: std.mem.Allocator, args: ?std.json.Va
     defer serialized.deinit(allocator);
     try support.serializeValue(allocator, &serialized, pack);
     const preimage = try preimageIdentityForPath(a, allocator, output);
+    var registry_error: ?[]const u8 = null;
     if (apply) {
-        writeAndRegisterArtifact(a, allocator, output, serialized.items, "zigars_env_export", "environment_pack", "zigars_env_pack", "reproducible environment pack export") catch |err|
+        registry_error = writeAndRegisterArtifact(a, allocator, output, serialized.items, "zigars_env_export", "environment_pack", "zigars_env_pack", "reproducible environment pack export") catch |err|
             return artifactWriteErrorResult(allocator, "zigars_env_export", output, err);
     }
     var obj = std.json.ObjectMap.empty;
@@ -352,6 +353,7 @@ pub fn zigarsEnvExport(a: *App, allocator: std.mem.Allocator, args: ?std.json.Va
     try obj.put(allocator, "kind", .{ .string = "zigars_env_export" });
     try obj.put(allocator, "path", .{ .string = output });
     try obj.put(allocator, "applied", .{ .bool = apply });
+    if (apply) try support.putRegistryOutcome(allocator, &obj, registry_error);
     try obj.put(allocator, "requires_apply", .{ .bool = !apply });
     try obj.put(allocator, "preimage_identity", preimage);
     try obj.put(allocator, "artifact", try artifactPreviewIdentityValue(allocator, a, output, serialized.items));
@@ -448,8 +450,9 @@ pub fn zigToolchainPin(a: *App, allocator: std.mem.Allocator, args: ?std.json.Va
     defer serialized.deinit(allocator);
     try support.serializeValue(allocator, &serialized, pin);
     const preimage = try preimageIdentityForPath(a, allocator, output);
+    var registry_error: ?[]const u8 = null;
     if (apply) {
-        writeAndRegisterArtifact(a, allocator, output, serialized.items, "zig_toolchain_pin", "toolchain_pin", "zig_toolchain_pin", "project toolchain pin") catch |err|
+        registry_error = writeAndRegisterArtifact(a, allocator, output, serialized.items, "zig_toolchain_pin", "toolchain_pin", "zig_toolchain_pin", "project toolchain pin") catch |err|
             return artifactWriteErrorResult(allocator, "zig_toolchain_pin", output, err);
     }
     var obj = std.json.ObjectMap.empty;
@@ -457,6 +460,7 @@ pub fn zigToolchainPin(a: *App, allocator: std.mem.Allocator, args: ?std.json.Va
     try obj.put(allocator, "kind", .{ .string = "zig_toolchain_pin" });
     try obj.put(allocator, "path", .{ .string = output });
     try obj.put(allocator, "applied", .{ .bool = apply });
+    if (apply) try support.putRegistryOutcome(allocator, &obj, registry_error);
     try obj.put(allocator, "requires_apply", .{ .bool = !apply });
     try obj.put(allocator, "preimage_identity", preimage);
     try obj.put(allocator, "pin", pin);
@@ -531,8 +535,9 @@ pub fn zigarsDevEnvGenerate(a: *App, allocator: std.mem.Allocator, args: ?std.js
     const content = try devEnvContent(allocator, a, kind);
     defer allocator.free(content);
     const preimage = try preimageIdentityForPath(a, allocator, output);
+    var registry_error: ?[]const u8 = null;
     if (apply) {
-        writeAndRegisterArtifact(a, allocator, output, content, "zigars_dev_env_generate", "dev_environment", "zigars_dev_env_generate", "generated pinned development environment") catch |err|
+        registry_error = writeAndRegisterArtifact(a, allocator, output, content, "zigars_dev_env_generate", "dev_environment", "zigars_dev_env_generate", "generated pinned development environment") catch |err|
             return artifactWriteErrorResult(allocator, "zigars_dev_env_generate", output, err);
     }
     var obj = std.json.ObjectMap.empty;
@@ -541,6 +546,7 @@ pub fn zigarsDevEnvGenerate(a: *App, allocator: std.mem.Allocator, args: ?std.js
     try obj.put(allocator, "artifact_kind", .{ .string = kind });
     try obj.put(allocator, "path", .{ .string = output });
     try obj.put(allocator, "applied", .{ .bool = apply });
+    if (apply) try support.putRegistryOutcome(allocator, &obj, registry_error);
     try obj.put(allocator, "requires_apply", .{ .bool = !apply });
     try obj.put(allocator, "preimage_identity", preimage);
     try obj.put(allocator, "content", .{ .string = content });
@@ -579,8 +585,9 @@ pub fn zigarsBackendEvidencePack(a: *App, allocator: std.mem.Allocator, args: ?s
     defer serialized.deinit(allocator);
     try support.serializeValue(allocator, &serialized, evidence);
     const preimage = try preimageIdentityForPath(a, allocator, output);
+    var registry_error: ?[]const u8 = null;
     if (apply) {
-        writeAndRegisterArtifact(a, allocator, output, serialized.items, "zigars_backend_evidence_pack", "backend_evidence_pack", "zigars_backend_evidence_pack", "backend conformance evidence pack") catch |err|
+        registry_error = writeAndRegisterArtifact(a, allocator, output, serialized.items, "zigars_backend_evidence_pack", "backend_evidence_pack", "zigars_backend_evidence_pack", "backend conformance evidence pack") catch |err|
             return artifactWriteErrorResult(allocator, "zigars_backend_evidence_pack", output, err);
     }
     var obj = std.json.ObjectMap.empty;
@@ -589,6 +596,7 @@ pub fn zigarsBackendEvidencePack(a: *App, allocator: std.mem.Allocator, args: ?s
     try obj.put(allocator, "input", .{ .string = input });
     try obj.put(allocator, "path", .{ .string = output });
     try obj.put(allocator, "applied", .{ .bool = apply });
+    if (apply) try support.putRegistryOutcome(allocator, &obj, registry_error);
     try obj.put(allocator, "requires_apply", .{ .bool = !apply });
     try obj.put(allocator, "preimage_identity", preimage);
     try obj.put(allocator, "evidence", evidence);
@@ -1236,6 +1244,64 @@ test "environment workflow values clean up partially allocated JSON on failure" 
         var failing = std.testing.FailingAllocator.init(backing.allocator(), .{ .fail_index = fail_index });
         _ = stringArrayValue(failing.allocator(), &.{ "a", "b" }) catch {};
         backing.deinit();
+    }
+}
+
+test "environment identity helpers return the real sha256 owned by the result" {
+    // No arena here: the testing allocator overwrites freed memory, so a hash
+    // that was freed before the value is serialized reads back as filler bytes
+    // instead of the digest.
+    const allocator = std.testing.allocator;
+    var runtime = TestEnvironmentRuntime{};
+    var app = App.init(runtime.context(), allocator);
+
+    const profile_digest = try artifacts.sha256Hex(allocator, completeProfileJson());
+    defer allocator.free(profile_digest);
+    var preimage = try preimageIdentityForPath(&app, allocator, profile_path);
+    defer preimage.object.deinit(allocator);
+    const preimage_sha = preimage.object.get("sha256").?.string;
+    defer allocator.free(preimage_sha);
+    try std.testing.expect(preimage.object.get("exists").?.bool);
+    try std.testing.expectEqualStrings(profile_digest, preimage_sha);
+
+    const artifact_bytes = "{\"kind\":\"zigars_env_pack\"}";
+    const artifact_digest = try artifacts.sha256Hex(allocator, artifact_bytes);
+    defer allocator.free(artifact_digest);
+    var artifact = try artifactPreviewIdentityValue(allocator, &app, env_pack_path, artifact_bytes);
+    defer artifact.object.deinit(allocator);
+    const artifact_sha = artifact.object.get("sha256").?.string;
+    defer allocator.free(artifact_sha);
+    try std.testing.expectEqualStrings(artifact_digest, artifact_sha);
+
+    const exe_digest = try artifacts.sha256Hex(allocator, "fake executable bytes");
+    defer allocator.free(exe_digest);
+    const exe_hash = try internals.executableHashValue(allocator, &app, "/bin/zig");
+    defer allocator.free(exe_hash.string);
+    try std.testing.expectEqualStrings(exe_digest, exe_hash.string);
+}
+
+test "profile validation findings keep their rule and message after validation returns" {
+    // Same ownership rule as the identity helpers: the finding borrows its
+    // formatted rule and message, so freeing them before serialization left
+    // filler bytes in every missing-field finding.
+    const allocator = std.testing.allocator;
+    var profile = std.json.ObjectMap.empty;
+    defer profile.deinit(allocator);
+    try profile.put(allocator, "schema_version", .{ .integer = 2 });
+    try profile.put(allocator, "unknowns", .{ .array = std.json.Array.init(allocator) });
+
+    var result = try validateProfileValue(allocator, .{ .object = profile });
+    defer result.object.deinit(allocator);
+    const findings = result.object.get("findings").?.array;
+    defer findings.deinit();
+    try std.testing.expectEqual(@as(usize, 7), findings.items.len);
+    try std.testing.expectEqualStrings("schema.toolchain", findings.items[0].object.get("rule").?.string);
+    try std.testing.expectEqualStrings("missing required profile field `toolchain`", findings.items[0].object.get("message").?.string);
+    try std.testing.expectEqualStrings("schema.verification", findings.items[6].object.get("rule").?.string);
+    for (findings.items) |*finding| {
+        allocator.free(finding.object.get("rule").?.string);
+        allocator.free(finding.object.get("message").?.string);
+        finding.object.deinit(allocator);
     }
 }
 

@@ -7,4 +7,5 @@ test {
     _ = code_intel;
     _ = workflows;
     _ = @import("code_intel_tests.zig");
+    _ = @import("workflows_tests.zig");
 }

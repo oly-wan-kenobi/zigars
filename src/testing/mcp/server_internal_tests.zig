@@ -168,6 +168,42 @@ test "server cancellation notifications mark active and completed requests" {
     try std.testing.expectEqualStrings("completed_late", state.cancellation_events[1].status);
 }
 
+test "a late cancel of a long string id matches that whole id and nothing else" {
+    // The completed-request ring once kept only the first 128 bytes of a string
+    // id: a late cancel of the long id itself read as unknown, while a cancel of
+    // a different id equal to that prefix read as completed_late.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var server = Server.init(std.testing.allocator, .{ .name = "cancel-long-id", .version = "1" });
+    defer server.deinit();
+    var state = observability_mod.State{};
+    server.setObservability(state.recorder());
+
+    const filler: [200]u8 = @splat('x');
+    const long_id: []const u8 = "request-" ++ filler;
+    Server.TestAccess.rememberCompletedRequest(&server, correlation.RequestId.from(.{ .string = long_id }), "tools/call");
+    var notification_correlation = Server.TestAccess.nextCorrelation(&server, correlation.RequestId.absent(), "notifications/cancelled", null);
+
+    const Case = struct { id: []const u8, status: []const u8 };
+    const cases = [_]Case{
+        .{ .id = long_id[0..128], .status = "unknown" },
+        .{ .id = long_id, .status = "completed_late" },
+        .{ .id = long_id ++ "y", .status = "unknown" },
+    };
+    for (cases, 0..) |case, index| {
+        var params: std.json.ObjectMap = .empty;
+        try params.put(allocator, "requestId", .{ .string = case.id });
+        Server.TestAccess.handleCancellationNotification(&server, std.testing.io, .{
+            .method = "notifications/cancelled",
+            .params = .{ .object = params },
+        }, &notification_correlation);
+        try std.testing.expectEqualStrings(case.status, state.cancellation_events[index].status);
+    }
+    try std.testing.expectEqual(@as(u64, 1), state.cancellation_completed);
+}
+
 test "notifications/initialized only transitions to ready from initializing (LOW-2)" {
     var server = Server.init(std.testing.allocator, .{ .name = "lifecycle", .version = "1" });
     defer server.deinit();

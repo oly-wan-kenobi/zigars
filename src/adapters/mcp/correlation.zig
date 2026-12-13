@@ -96,18 +96,57 @@ pub const RequestId = struct {
         };
     }
 
-    /// Compact request id for stderr diagnostics. Ids longer than the 64-byte
-    /// `buffer` are truncated with a trailing "..." so a hostile or oversized
-    /// string id cannot blow up a fixed-size log line.
+    /// Compact request id for stderr diagnostics, rendered by `logField`: a
+    /// string id is the client's to choose, so control bytes are escaped (it
+    /// cannot start a line of its own or drive a terminal) and anything past
+    /// the 64-byte `buffer` is cut with a trailing "...".
     pub fn compactValue(self: *const RequestId, buffer: *[64]u8) []const u8 {
         const value = self.valueString() orelse return "null";
-        if (value.len <= buffer.len) return value;
-        const prefix_len = buffer.len - 3;
-        @memcpy(buffer[0..prefix_len], value[0..prefix_len]);
-        @memcpy(buffer[prefix_len..buffer.len], "...");
-        return buffer[0..];
+        return logField(buffer, value);
     }
 };
+
+/// Longest rendering of a method or tool name in a log prefix.
+pub const max_log_field_len: usize = 64;
+
+/// Renders peer-chosen `text` as one field of a stderr log line. Printable
+/// ASCII is kept; every other byte (CR, LF, ESC and the other controls, DEL,
+/// and non-ASCII) is written as `\xNN`, so the field can neither end the line
+/// it is on nor send an escape sequence to whatever displays stderr. A
+/// rendering longer than `buffer` is cut, on an escape boundary, and ends in
+/// "...". Returns a slice of `buffer`, which must hold at least 4 bytes.
+pub fn logField(buffer: []u8, text: []const u8) []const u8 {
+    const ellipsis = "...";
+    std.debug.assert(buffer.len > ellipsis.len);
+    var rendered_len: usize = 0;
+    for (text) |c| {
+        rendered_len += logFieldByteLen(c);
+        if (rendered_len > buffer.len) break;
+    }
+    const truncated = rendered_len > buffer.len;
+    const limit = if (truncated) buffer.len - ellipsis.len else buffer.len;
+    var len: usize = 0;
+    for (text) |c| {
+        const need = logFieldByteLen(c);
+        if (len + need > limit) break;
+        if (need == 1) {
+            buffer[len] = c;
+        } else {
+            const hex = "0123456789abcdef";
+            buffer[len..][0..4].* = .{ '\\', 'x', hex[c >> 4], hex[c & 0x0f] };
+        }
+        len += need;
+    }
+    if (truncated) {
+        @memcpy(buffer[len..][0..ellipsis.len], ellipsis);
+        len += ellipsis.len;
+    }
+    return buffer[0..len];
+}
+
+fn logFieldByteLen(c: u8) usize {
+    return if (c >= 0x20 and c < 0x7f) 1 else 4;
+}
 
 /// Full request-scoped correlation state.
 pub const Context = struct {
@@ -242,23 +281,29 @@ pub const Context = struct {
 
     /// Formats a compact request correlation prefix for stderr diagnostics into
     /// `prefix_buffer`. `request_id_buffer` backs the compact request-id slice.
+    /// The request id, the method, and the tool name are the client's words:
+    /// each goes through `logField`, escaped and cut to `max_log_field_len`,
+    /// so the prefix is always one line of printable ASCII.
     /// Adapter-local so the MCP server logs correlation without importing infra.
     pub fn formatLogPrefix(self: *const Context, prefix_buffer: []u8, request_id_buffer: *[64]u8) []const u8 {
         // Keep this logic centralized so callers observe one consistent behavior path.
         const request_id = self.request_id.compactValue(request_id_buffer);
         const trace = self.compactTrace();
+        var method_buffer: [max_log_field_len]u8 = undefined;
+        const method = logField(&method_buffer, self.mcp_method);
         if (self.tool_name) |tool_name| {
+            var tool_buffer: [max_log_field_len]u8 = undefined;
             return std.fmt.bufPrint(prefix_buffer, "trace={s} req={s} method={s} tool={s}", .{
                 trace,
                 request_id,
-                self.mcp_method,
-                tool_name,
+                method,
+                logField(&tool_buffer, tool_name),
             }) catch "trace=unavailable req=unavailable method=unavailable";
         }
         return std.fmt.bufPrint(prefix_buffer, "trace={s} req={s} method={s}", .{
             trace,
             request_id,
-            self.mcp_method,
+            method,
         }) catch "trace=unavailable req=unavailable method=unavailable";
     }
 };
@@ -424,6 +469,58 @@ test "correlation model represents notifications with absent ids" {
     try std.testing.expectEqual(RequestId.Kind.absent, request_id.kind);
     try std.testing.expectEqualStrings("null", request_id.typeName());
     try std.testing.expect(request_id.valueString() == null);
+}
+
+test "log fields escape control bytes and are cut to their buffer (G3)" {
+    var buffer: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("tools/call", logField(&buffer, "tools/call"));
+    try std.testing.expectEqualStrings("a\\x0d\\x0ab", logField(&buffer, "a\r\nb"));
+    try std.testing.expectEqualStrings("\\x1b[2J\\x7f\\x00", logField(&buffer, "\x1b[2J\x7f\x00"));
+    try std.testing.expectEqualStrings("caf\\xc3\\xa9", logField(&buffer, "caf\xc3\xa9"));
+    // Exactly the buffer fits; one byte more is cut and marked.
+    try std.testing.expectEqualStrings("0123456789abcdef", logField(&buffer, "0123456789abcdef"));
+    try std.testing.expectEqualStrings("0123456789abc...", logField(&buffer, "0123456789abcdefg"));
+    // The cut never splits an escape.
+    try std.testing.expectEqualStrings("0123456789ab...", logField(&buffer, "0123456789ab\nXYZ"));
+    try std.testing.expectEqualStrings("", logField(&buffer, ""));
+
+    // A long id keeps the shape the compact form always had: 61 bytes, "...".
+    const long_id: [200]u8 = @splat('x');
+    const request_id = RequestId.from(.{ .string = &long_id });
+    var id_buffer: [64]u8 = undefined;
+    const compact = request_id.compactValue(&id_buffer);
+    try std.testing.expectEqual(@as(usize, 64), compact.len);
+    try std.testing.expect(std.mem.endsWith(u8, compact, "xxx..."));
+}
+
+test "a log prefix built from hostile ids, methods, and tool names stays one printable line (G3)" {
+    var generator: Generator = .{};
+    // The reproduction: an id that ends its line, forges a second one, and
+    // clears the screen; a tool name that does the same.
+    var context = generator.next(
+        RequestId.from(.{ .string = "abc\n[zigars/main] error: FAKE-ID \x1b[2J" }),
+        "ping\rmethod",
+        null,
+    );
+    var id_buffer: [64]u8 = undefined;
+    var prefix_buffer: [256]u8 = undefined;
+    const without_tool = context.formatLogPrefix(&prefix_buffer, &id_buffer);
+    try std.testing.expectEqualStrings(
+        "trace=00000001 req=abc\\x0a[zigars/main] error: FAKE-ID \\x1b[2J method=ping\\x0dmethod",
+        without_tool,
+    );
+
+    const long_tool: [300]u8 = @splat('t');
+    context.setToolName("zig_nope\n[zigars/main] error: FAKE-TOOL" ++ long_tool);
+    context.mcp_method = &long_tool;
+    const with_tool = context.formatLogPrefix(&prefix_buffer, &id_buffer);
+    for (with_tool) |c| try std.testing.expect(c >= 0x20 and c < 0x7f);
+    // Every field is cut to its cap, so the prefix always fits its buffer
+    // instead of falling back to "unavailable".
+    try std.testing.expect(std.mem.startsWith(u8, with_tool, "trace=00000001 req=abc\\x0a"));
+    try std.testing.expect(std.mem.indexOf(u8, with_tool, " tool=zig_nope\\x0a[zigars/main] error: FAKE-TOOL") != null);
+    try std.testing.expect(std.mem.endsWith(u8, with_tool, "..."));
+    try std.testing.expect(with_tool.len <= "trace=00000001 req= method= tool=".len + 64 + 2 * max_log_field_len);
 }
 
 test "correlation model generates tool call ids and MCP result metadata" {

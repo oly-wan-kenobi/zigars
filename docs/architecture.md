@@ -216,7 +216,9 @@ Tool handlers must not return bare expected failures. Validation, workspace-path
 rejections, optional backend failures, parsing failures, write failures, and
 known unsupported operations should return structured `argument_error`,
 `workspace_path_error`, `backend_error`, or `tool_error` payloads through the
-shared helpers. `zig build release-check` scans the public handler modules for
+shared helpers. A call the client cancelled is not a backend or tool failure:
+it returns a `cancelled` payload (`kind` and `error_kind` `"cancelled"`) and,
+for ZLS tools, no fallback result. `zig build release-check` scans the public handler modules for
 raw `InvalidArguments`, `ExecutionFailed`, `ResourceNotFound`, and unchecked
 `splitToolArgs` propagation so new tools keep the same error contract.
 
@@ -403,7 +405,7 @@ Scheduling rules while a worker runs:
 | Request | Handling |
 |---|---|
 | `ping`, `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list`, `prompts/get`, `completion/complete`, `logging/setLevel`, `resources/unsubscribe`, notifications | Answered immediately on the dispatcher. |
-| `resources/read`, `resources/subscribe`, `subscriptions/listen`, `tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel` | Need the runtime lock: answered immediately when it is free, otherwise parked FIFO and answered as soon as the worker releases it. A `subscriptions/listen` is acknowledged and registered; the open stream holds no thread. |
+| `resources/read`, `resources/subscribe`, `subscriptions/listen`, `tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel`, and a `tools/call` of `zigars_job_cancel` | Need the runtime lock: answered immediately when it is free, otherwise parked FIFO and answered as soon as the worker releases it. A `subscriptions/listen` is acknowledged and registered; the open stream holds no thread. `zigars_job_cancel` is scheduled like `tasks/cancel` (`dispatch.runtimeControlCall`) because the job it stops is usually the running call; queued behind that call it could only arrive after the job ended. |
 | `tools/call` for a read-only tool, with nothing queued and a side slot free | Started at once on a side worker. |
 | Other `tools/call`, `shutdown` | Queued FIFO and started when the running calls (main and side) finish. |
 | `notifications/cancelled` | Ends an open `subscriptions/listen` stream, flips the running call's token, or drops a still-queued call, without a response; a cancel that arrives after completion is recorded as `completed_late`. |
@@ -455,8 +457,11 @@ changes document state, runs inside a ZLS tool call that holds the runtime
 lock. Those calls are cancellable (manifest risk `executes_backend`), so at
 most one runs at a time and never on a side worker; what can run during the
 wait reads only the per-request snapshot of the session (`status`,
-`initialize_response`, the `running` flag) or the diagnostics cache under its
-lock (`zig_diagnostics_workspace`). `src/manifest/invariants_tests.zig` pins
+`initialize_response`, the `running` flag), the diagnostics cache under its
+lock (`zig_diagnostics_workspace`), or the tracked-document map under its lock
+(`zig_document_status`, which never syncs, closes, or restarts).
+`zig_document_close` changes document state, so it is cancellable like the
+other session tools. `src/manifest/invariants_tests.zig` pins
 both rules, and a dispatcher test answers a parked `resources/read` and
 `tasks/list` while a real `LspClient` request waits on a scripted ZLS.
 
@@ -528,6 +533,8 @@ subprocess, as over stdio. Tool calls that are not read-only, and `shutdown`,
 take turns FIFO through a tool gate (`http_runner.ToolGate`), so two such
 calls never overlap; a read-only call skips the gate, which is safe because it
 never opens a blocking section and so runs entirely under the dispatch lock.
+`zigars_job_cancel` skips it too, for the same reason and so that, like
+`tasks/cancel`, it reaches a job whose call holds the gate.
 A session's `notifications/cancelled` is handled without the dispatch lock:
 the session link finds the call by request id and flips its token, or drops it
 while it waits at the gate; a client's answer to an `elicitation/create` is
@@ -573,6 +580,9 @@ compiler-backed, or optional zwanzig-backed evidence. Static-analysis results
 should include `analysis_kind`,
 `capability_tier`, `confidence`, `confidence_class`, `source_coverage`,
 `limitations`, `verify_with`, `recommended_cross_check`, and skipped-file counts
-when unreadable files are omitted. The release hygiene check fails when a
+when unreadable files are omitted. Workspace scans also report their coverage
+(`scan_limit`, `scan_truncated`, `unreadable_dir_count`): a result limit must
+not shrink the file scan, and an unreadable directory is skipped and counted
+rather than failing the scan. The release hygiene check fails when a
 static-analysis product tool is missing a tiered contract or when a
 source-analysis tool stops being source-read-only.

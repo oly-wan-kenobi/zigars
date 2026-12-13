@@ -137,7 +137,7 @@ const semantic_index_limits = &.{
 const semantic_impact_limits = &.{
     "Advisory impact and test-selection evidence; it does not prove that unselected tests can be skipped.",
     "Parse errors are reported through parser metadata when available and can make file-level impact evidence partial.",
-    "Import matching uses parser-backed import declarations plus path/basename matching and can miss generated, aliased, or comptime-selected dependencies.",
+    "Importers are the transitive closure of parser-resolved relative @import paths, plus named modules whose root file build.zig states literally; generated, aliased, comptime-selected, or otherwise unresolved imports are missed, and unresolved named modules are listed as unknowns.",
     "Release decisions still require compiler-backed validation such as zig build test or project CI.",
 };
 

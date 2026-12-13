@@ -38,6 +38,26 @@ test "process command runner maps output limits counters and provenance" {
 // under kcov corrupts ptrace child-tracking on Linux and drops coverage for
 // later tests, so it is deliberately not exercised here.
 
+test "process command runner refuses an argument with an embedded NUL before spawning" {
+    var calls: usize = 0;
+    var runner = Runner.init(.{
+        .io = std.testing.io,
+        .default_cwd = ".",
+        .default_timeout_ms = 1000,
+        .command_calls = &calls,
+    });
+
+    // `zig test --test-filter "abc\x00def"` would run with the filter `abc`.
+    try std.testing.expectError(error.InvalidRequest, runner.port().run(std.testing.allocator, .{
+        .argv = &.{ "zig", "test", "src/main.zig", "--test-filter", "abc\x00def" },
+    }));
+    try std.testing.expectError(error.InvalidRequest, runner.port().run(std.testing.allocator, .{
+        .argv = &.{"/bin/sh\x00-c"},
+    }));
+    try std.testing.expectEqual(@as(usize, 0), calls);
+    try std.testing.expect(!command_runner.argvHasNul(&.{ "zig", "build", "-Doptimize=Debug" }));
+}
+
 test "process command runner maps timeout to port timeout error" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
 

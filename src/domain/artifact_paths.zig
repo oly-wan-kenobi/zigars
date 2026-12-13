@@ -15,11 +15,22 @@
 //!   apply=true only under an artifact root and only with the tool's
 //!   expected extension. Any other location needs apply=true.
 //!
-//! Paths are workspace-relative. Both `/` and `\` separate components, and
-//! extensions and the `.git` component compare case-insensitively so the
+//! Paths are workspace-relative. The checks that refuse (`.git`, `..`) split
+//! on both `/` and `\`, so they fail closed on every host. The checks that
+//! allow (being under an artifact root, the file name an extension is read
+//! from) split on the separators of the host whose path it is, given as a
+//! `Platform`: on Linux and macOS `\` is an ordinary file-name byte, so
+//! `zig-out\x.svg` is a file at the workspace root, not one under zig-out.
+//! Extensions and the `.git` component compare case-insensitively so the
 //! policy also protects case-insensitive file systems. Artifact roots compare
 //! exactly, which errs toward protection. This module is pure.
 const std = @import("std");
+
+const workspace_scope = @import("workspace_scope.zig");
+
+/// Path syntax of the host a path comes from: `.posix` separates components
+/// with `/` only, `.windows` with `/` and `\`.
+pub const Platform = workspace_scope.Platform;
 
 /// Workspace-relative directories that hold generated output only.
 pub const artifact_roots = [_][]const u8{ ".zigars-cache", "zig-out" };
@@ -46,21 +57,22 @@ pub const OutputVerdict = enum {
     }
 };
 
-/// True for `/` and `\`, the separators either platform may use.
-fn isSeparator(byte: u8) bool {
-    return byte == '/' or byte == '\\';
+/// True for a byte that separates components on `platform`.
+fn isSeparator(byte: u8, platform: Platform) bool {
+    return byte == '/' or (platform == .windows and byte == '\\');
 }
 
 /// Iterates the non-empty, non-`.` components of a workspace-relative path.
 const ComponentIterator = struct {
     path: []const u8,
+    platform: Platform,
     index: usize = 0,
 
     fn next(self: *ComponentIterator) ?[]const u8 {
         while (self.index < self.path.len) {
-            while (self.index < self.path.len and isSeparator(self.path[self.index])) self.index += 1;
+            while (self.index < self.path.len and isSeparator(self.path[self.index], self.platform)) self.index += 1;
             const start = self.index;
-            while (self.index < self.path.len and !isSeparator(self.path[self.index])) self.index += 1;
+            while (self.index < self.path.len and !isSeparator(self.path[self.index], self.platform)) self.index += 1;
             const component = self.path[start..self.index];
             if (component.len == 0 or std.mem.eql(u8, component, ".")) continue;
             return component;
@@ -70,27 +82,34 @@ const ComponentIterator = struct {
 };
 
 /// Returns the last component of a workspace-relative path.
-fn basename(path: []const u8) []const u8 {
-    var it = ComponentIterator{ .path = path };
+fn basename(path: []const u8, platform: Platform) []const u8 {
+    var it = ComponentIterator{ .path = path, .platform = platform };
     var last: []const u8 = "";
     while (it.next()) |component| last = component;
     return last;
 }
 
-/// True when the first component of `path` is one of `artifact_roots` and a
-/// file name follows it. A `..` component anywhere disqualifies the path, so
-/// an unnormalized `.zigars-cache/../src/main.zig` is never treated as an
-/// artifact location.
-pub fn isUnderArtifactRoot(path: []const u8) bool {
-    var it = ComponentIterator{ .path = path };
-    const first = it.next() orelse return false;
-    var has_child = false;
+/// True when any component of `path`, split on both separators, equals
+/// `name` (ASCII case-insensitively when `ignore_case`).
+fn hasComponent(path: []const u8, name: []const u8, ignore_case: bool) bool {
+    var it = ComponentIterator{ .path = path, .platform = .windows };
     while (it.next()) |component| {
-        if (std.mem.eql(u8, component, "..")) return false;
-        has_child = true;
+        if (if (ignore_case) std.ascii.eqlIgnoreCase(component, name) else std.mem.eql(u8, component, name)) return true;
     }
+    return false;
+}
+
+/// True when the first component of `path`, split on `platform`'s
+/// separators, is one of `artifact_roots` and a file name follows it. A `..`
+/// component anywhere, under either separator, disqualifies the path, so an
+/// unnormalized `.zigars-cache/../src/main.zig` is never treated as an
+/// artifact location.
+pub fn isUnderArtifactRoot(path: []const u8, platform: Platform) bool {
+    if (hasComponent(path, "..", false)) return false;
+    var it = ComponentIterator{ .path = path, .platform = platform };
+    const first = it.next() orelse return false;
     // The root directory itself is not an artifact file location.
-    if (!has_child) return false;
+    if (it.next() == null) return false;
     for (artifact_roots) |root| {
         if (std.mem.eql(u8, first, root)) return true;
     }
@@ -99,35 +118,31 @@ pub fn isUnderArtifactRoot(path: []const u8) bool {
 
 /// True when any component of `path` is `.git` (case-insensitive).
 fn isUnderGitDir(path: []const u8) bool {
-    var it = ComponentIterator{ .path = path };
-    while (it.next()) |component| {
-        if (std.ascii.eqlIgnoreCase(component, ".git")) return true;
-    }
-    return false;
+    return hasComponent(path, ".git", true);
 }
 
 /// True when the final component of `path` ends with `extension`
 /// (case-insensitive). `extension` includes the leading dot.
-pub fn hasExtension(path: []const u8, extension: []const u8) bool {
-    const name = basename(path);
+pub fn hasExtension(path: []const u8, extension: []const u8, platform: Platform) bool {
+    const name = basename(path, platform);
     if (name.len <= extension.len) return false;
     return std.ascii.endsWithIgnoreCase(name, extension);
 }
 
 /// True when the final component carries a source extension.
-fn hasSourceExtension(path: []const u8) bool {
+fn hasSourceExtension(path: []const u8, platform: Platform) bool {
     for (source_extensions) |extension| {
-        if (hasExtension(path, extension)) return true;
+        if (hasExtension(path, extension, platform)) return true;
     }
     return false;
 }
 
 /// True when an artifact write must not touch `path`: anything under `.git/`,
 /// or a source-extension file outside the artifact roots.
-pub fn isProtectedSource(path: []const u8) bool {
+pub fn isProtectedSource(path: []const u8, platform: Platform) bool {
     if (isUnderGitDir(path)) return true;
-    if (isUnderArtifactRoot(path)) return false;
-    return hasSourceExtension(path);
+    if (isUnderArtifactRoot(path, platform)) return false;
+    return hasSourceExtension(path, platform);
 }
 
 /// Returns `abs_path` relative to `root` when it lies strictly below it, or
@@ -136,26 +151,42 @@ pub fn isProtectedSource(path: []const u8) bool {
 pub fn workspaceRelative(root: []const u8, abs_path: []const u8) ?[]const u8 {
     if (abs_path.len <= root.len + 1) return null;
     if (!std.mem.startsWith(u8, abs_path, root)) return null;
-    if (!isSeparator(abs_path[root.len])) return null;
+    if (!isSeparator(abs_path[root.len], .windows)) return null;
     return abs_path[root.len + 1 ..];
+}
+
+/// The path syntax of a canonical `abs_path` below `root`, read off the
+/// separator that follows the root: the resolver writes `\` there only on
+/// Windows and `/` everywhere else.
+fn resolvedPlatform(root: []const u8, abs_path: []const u8) Platform {
+    return if (abs_path.len > root.len and abs_path[root.len] == '\\') .windows else .posix;
+}
+
+/// True when the canonical absolute `abs_path` below `root` is protected
+/// source (see `isProtectedSource`; the platform is read as in
+/// `checkResolvedOutput`). A path that is not below the root is not.
+pub fn isProtectedResolved(root: []const u8, abs_path: []const u8) bool {
+    const rel = workspaceRelative(root, abs_path) orelse return false;
+    return isProtectedSource(rel, resolvedPlatform(root, abs_path));
 }
 
 /// Checks the canonical absolute `abs_path` of a caller-chosen artifact
 /// output against `root`. A path that is not below the root (the root itself)
-/// is treated as needing apply=true.
+/// is treated as needing apply=true. Both paths come from the workspace
+/// resolver, so the separator after the root tells the host's path syntax.
 pub fn checkResolvedOutput(root: []const u8, abs_path: []const u8, expected_extension: []const u8, apply: bool) OutputVerdict {
     const rel = workspaceRelative(root, abs_path) orelse return if (apply) .allowed else .requires_apply;
-    return checkOutput(rel, expected_extension, apply);
+    return checkOutput(rel, expected_extension, apply, resolvedPlatform(root, abs_path));
 }
 
 /// Checks a caller-chosen artifact output. `expected_extension` includes the
 /// leading dot (".svg"); pass "" for a directory output, which then only
 /// needs to sit under an artifact root.
-pub fn checkOutput(path: []const u8, expected_extension: []const u8, apply: bool) OutputVerdict {
-    if (isProtectedSource(path)) return .protected_source;
+pub fn checkOutput(path: []const u8, expected_extension: []const u8, apply: bool, platform: Platform) OutputVerdict {
+    if (isProtectedSource(path, platform)) return .protected_source;
     if (apply) return .allowed;
-    if (!isUnderArtifactRoot(path)) return .requires_apply;
-    if (expected_extension.len > 0 and !hasExtension(path, expected_extension)) return .requires_apply;
+    if (!isUnderArtifactRoot(path, platform)) return .requires_apply;
+    if (expected_extension.len > 0 and !hasExtension(path, expected_extension, platform)) return .requires_apply;
     return .allowed;
 }
 
@@ -185,6 +216,7 @@ const workspace_boundary_resolution = "Run zigars_workspace_info to confirm the 
 pub fn pathErrorShape(err_name: []const u8) PathErrorShape {
     if (std.mem.eql(u8, err_name, "EmptyPath")) return .{ .phase = "validate_path", .code = "empty_path", .resolution = workspace_boundary_resolution };
     if (std.mem.eql(u8, err_name, "ProtectedSourcePath")) return .{ .phase = "artifact_output_policy", .code = "protected_source_path", .resolution = protected_source_resolution };
-    if (std.mem.eql(u8, err_name, "UnsafeWindowsPath")) return .{ .phase = "validate_path", .code = "unsafe_windows_path", .resolution = "Pass a plain workspace-relative path: no ':' (NTFS alternate data streams) and no reserved device names such as CON, NUL, COM1, or LPT1, with or without an extension." };
+    if (std.mem.eql(u8, err_name, "UnsafeWindowsPath")) return .{ .phase = "validate_path", .code = "unsafe_windows_path", .resolution = "Pass a plain workspace-relative path: no ':' (NTFS alternate data streams), no reserved device names such as CON, NUL, COM1, or LPT1, with or without an extension, and no name that ends in a dot or a space." };
+    if (std.mem.eql(u8, err_name, "PathTooLong")) return .{ .phase = "validate_path", .code = "path_too_long", .resolution = "Pass a shorter path: zigars refuses paths of 4096 bytes or more, counted as given and again once joined to the workspace root, and the file system refuses names longer than its limit (usually 255 bytes)." };
     return .{ .phase = "workspace_boundary", .code = "path_outside_workspace", .resolution = workspace_boundary_resolution };
 }

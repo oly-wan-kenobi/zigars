@@ -27,6 +27,15 @@ pub const FakeZlsGateway = struct {
     next_request: usize = 0,
     next_published: usize = 0,
     diagnostics_call_count: usize = 0,
+    /// Canned `documentStatus` answer (strings borrowed from the test); null
+    /// answers `error.Unavailable`.
+    document_status: ?ports.ZlsDocumentStatus = null,
+    /// Canned `close` answer (strings borrowed from the test); null answers
+    /// `error.Unavailable`.
+    close_result: ?ports.ZlsDocumentCloseResult = null,
+    /// Files passed to `documentStatus` and `close`, in call order.
+    document_status_records: std.ArrayList([]const u8) = .empty,
+    close_records: std.ArrayList([]const u8) = .empty,
 
     const Self = @This();
 
@@ -148,6 +157,11 @@ pub const FakeZlsGateway = struct {
 
         for (self.published_records.items) |record| freeSyncRequest(self.allocator, record);
         self.published_records.deinit(self.allocator);
+
+        for (self.document_status_records.items) |record| self.allocator.free(record);
+        self.document_status_records.deinit(self.allocator);
+        for (self.close_records.items) |record| self.allocator.free(record);
+        self.close_records.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -162,8 +176,32 @@ pub const FakeZlsGateway = struct {
                 .request = request,
                 .diagnostics = diagnostics,
                 .published_diagnostics = publishedDiagnostics,
+                .document_status = documentStatus,
+                .close = close,
             },
         };
+    }
+
+    /// Records the file and returns the canned `document_status`.
+    fn documentStatus(ptr: *anyopaque, _: Allocator, request_value: ports.ZlsDocumentRequest) ports.PortError!ports.ZlsDocumentStatus {
+        const self: *Self = @ptrCast(@alignCast(ptr));
+        const file = try common.dupString(self.allocator, request_value.file);
+        self.document_status_records.append(self.allocator, file) catch |err| {
+            self.allocator.free(file);
+            return err;
+        };
+        return self.document_status orelse error.Unavailable;
+    }
+
+    /// Records the file and returns the canned `close_result`.
+    fn close(ptr: *anyopaque, _: Allocator, request_value: ports.ZlsDocumentRequest) ports.PortError!ports.ZlsDocumentCloseResult {
+        const self: *Self = @ptrCast(@alignCast(ptr));
+        const file = try common.dupString(self.allocator, request_value.file);
+        self.close_records.append(self.allocator, file) catch |err| {
+            self.allocator.free(file);
+            return err;
+        };
+        return self.close_result orelse error.Unavailable;
     }
 
     /// Adds an ordered successful capability expectation.
@@ -521,6 +559,7 @@ pub const FakeZlsGateway = struct {
             .uri = uri,
             .basis = basis,
             .owns_uri = true,
+            .version = result.version,
         };
     }
 
@@ -537,6 +576,7 @@ pub const FakeZlsGateway = struct {
             .uri = uri,
             .basis = result.basis,
             .owns_uri = true,
+            .version = result.version,
         };
     }
 
