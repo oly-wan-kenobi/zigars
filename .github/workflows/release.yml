@@ -41,10 +41,13 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
 
+      # No build cache: a tag run can restore any cache saved on main, so a
+      # poisoned entry could end up in the attested release binaries.
       - name: Setup Zig
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
+          use-cache: false
 
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
