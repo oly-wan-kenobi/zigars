@@ -292,6 +292,8 @@ The tag workflow (`.github/workflows/release.yml`) runs four jobs:
 
 1. `build` (token: `contents: read`, checkout credentials not persisted)
    generates an SPDX SBOM of the tagged source tree with `anchore/sbom-action`,
+   installs Zig from a mirror or ziglang.org against the SHA-256 pinned in
+   `.github/scripts/install-zig-release.sh` (no Actions cache is restored),
    verifies the tag against `zig build version`, the `@zigars/mcp`,
    `@zigars/skills`, and `@zigars/mcpb` package manifests, and `server.json`
    (its `version` and its npm package `version`), reruns
