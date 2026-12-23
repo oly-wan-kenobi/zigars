@@ -14,7 +14,7 @@
     "node": ">=20"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/client": "2.5.0",
     "@modelcontextprotocol/conformance": "0.1.16",
     "@modelcontextprotocol/sdk": "1.32.2"
   }
