@@ -41,10 +41,11 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
 
-      - name: Setup Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.17.1
+      # Not setup-zig: it restores the compiler archive from the Actions cache
+      # without checking it, and any main run can write that cache. This script
+      # downloads Zig directly and checks a pinned SHA-256.
+      - name: Install Zig (checksum-verified, no cache)
+        run: bash .github/scripts/install-zig-release.sh
 
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
